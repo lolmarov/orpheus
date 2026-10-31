@@ -207,6 +207,13 @@ data class DownloadFile(
     val provider: String?,
     /** The extension found this file by the song's ISRC (the exact recording). */
     val isrcMatched: Boolean,
+    /**
+     * Deezer hands out its files encrypted (Blowfish in stripes): the tracker id decrypts it, and
+     * the key the API returned is used when it is there. Null for every other service.
+     */
+    val deezerTrackId: String? = null,
+    /** The file's md5 as Deezer publishes it (`md5Origin`), checked after decryption. */
+    val deezerMd5: String? = null,
 ) {
     val lossless get() = format == "flac" || format == "dash-flac"
 
@@ -258,6 +265,8 @@ data class DownloadFile(
                 sizeHint = int("sizeHint")?.takeIf { it > 0 },
                 provider = str("provider")?.take(40)?.ifBlank { null },
                 isrcMatched = (o["isrcMatched"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                deezerTrackId = str("deezerTrackId")?.takeIf { it.isNotBlank() }?.take(32),
+                deezerMd5 = str("deezerMd5")?.takeIf { it.isNotBlank() }?.take(32),
             )
         }
     }

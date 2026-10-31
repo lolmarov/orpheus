@@ -181,6 +181,8 @@
     <string name="widget_next">Следующий</string>
     <string name="widget_play_pause">Воспроизвести или пауза</string>
     <string name="offline_only_downloaded">Офлайн: играют только скачанные треки (%1$d из %2$d)</string>
+    <string name="offline_track_not_downloaded">Этот трек не скачан, а интернета нет</string>
+    <string name="offline_skipped_to_downloaded">Трек не скачан — играет ближайший скачанный</string>
     <string name="track_sort_title">Название</string>
     <string name="track_sort_artist">Исполнитель</string>
     <string name="track_sort_album">Альбом</string>

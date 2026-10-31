@@ -389,6 +389,24 @@ object OfflineDownloader {
                 false
             }
             if (!ok) continue
+            // A Deezer file arrives encrypted in stripes. It is opened before the header check,
+            // which would otherwise refuse it as "not a FLAC file" and move on to the next source.
+            if (file.deezerTrackId != null) {
+                val failed = try {
+                    runInterruptible(Dispatchers.IO) {
+                        DeezerCrypto.decryptInPlace(out, file.deezerTrackId!!, null, file.deezerMd5)
+                    }
+                    null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    e
+                }
+                if (failed != null) {
+                    Log.w(TAG, "${meta.title}: $label: decryption failed: ${failed.message}")
+                    continue
+                }
+            }
             val refused = runCatching {
                 if (file.lossless) checkFlacHeader(out, meta, file.bitDepth) else checkAudio(out, meta)
             }.exceptionOrNull()

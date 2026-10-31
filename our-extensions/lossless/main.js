@@ -1,17 +1,22 @@
-// Lossless sources for Myspoti: Qobuz first, then Tidal.
+// Lossless sources for Myspoti: Qobuz, then Tidal, with a fall-down in quality.
 //
-// The rule this file is built around: hand back the song the user asked for, never a
-// different recording of it. So every candidate is checked twice — the artist has to be
-// the same one, and the length has to be the song's — and a cover by someone else is
-// dropped even when it is the only thing a service has.
+// Two rules this file is built around.
+//
+// 1. Hand back the song the user asked for, never a different recording of it. Every
+//    candidate is checked twice — same artist, same length — so a cover by someone else is
+//    dropped even when it is the only thing a service has.
+// 2. Try the quality the user asked for first, then step down: FLAC 24 → FLAC 16 → AAC 320.
+//    A song in a worse quality beats no song. The app takes the list in order and keeps the
+//    first file that passes its own checks, so the cascade is just the order of this list.
 
 var KEY = 'ak_8e3f1a7c2b5d9e4f0a6c3b8d1e5f2a9c7b4d0e6f';
 var QOBUZ = 'https://qobuz.anandserver.cfd';
 var TIDAL = 'https://tidal.anandserver.cfd';
+var DEEZER = 'https://deezer.anandserver.cfd';
 
-// Spotify's length is what the app checks the saved file against; a service copy that
-// runs further than this from it is another version (a live take, an extended mix).
-var LENGTH_SLACK_MS = 10000;
+// Spotify's length is what the app checks the saved file against; a service copy that runs
+// further than this from it is another version (a live take, an extended mix).
+var LENGTH_SLACK_MS = 12000;
 
 function norm(s) {
   return String(s == null ? '' : s)
@@ -23,8 +28,8 @@ function norm(s) {
     .trim();
 }
 
-// "A, B feat. C" is three artists, and any of them matching is enough: the song is by
-// the same people even when the services list the order or the guests differently.
+// "A, B feat. C" is three artists, and any of them matching is enough: the song is by the
+// same people even when the services list the order or the guests differently.
 function artistList(s) {
   var raw = String(s == null ? '' : s);
   var parts = raw.split(/\s*(?:,|;|\/|&|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b|\bx\b|\bvs\.?\b)\s*/i);
@@ -65,30 +70,59 @@ function coreTitle(title) {
     .trim();
 }
 
-function qualityOn(quality) {
-  return quality === 'hi-res' || quality === 'cd' || quality === 'small';
+// A recording that is not the song, when the song asked for is the plain one: a karaoke track,
+// a "less vocal" take, a remix, a slowed re-upload. They share the title and often the length,
+// so neither the artist nor the duration check catches them — only the title can.
+var NOT_THE_SONG = [
+  'instrumental', 'karaoke', 'less vocal', 'off vocal', 'backing track', 'acapella',
+  'cover', 'tribute', 'slowed', 'reverb', 'nightcore', 'sped up', '8d audio',
+  'remix', 'live', 'acoustic', 'demo', 'full ver', 'short ver', 'tv size', 'piano ver'
+];
+
+function titleOk(found, wanted) {
+  var f = norm(found);
+  var w = norm(wanted);
+  if (!w || !f) return true;
+  for (var i = 0; i < NOT_THE_SONG.length; i++) {
+    var word = NOT_THE_SONG[i];
+    if (f.indexOf(word) >= 0 && w.indexOf(word) < 0) return false;
+  }
+  return true;
 }
 
-function qobuzFiles(track, quality) {
-  if (myspoti.settings.get('qobuz') === false) return [];
+function allowed(key) {
+  return myspoti.settings.get(key) !== false;
+}
+
+// ── Qobuz ────────────────────────────────────────────────────────────────────────────────
+// Answers one object for an ISRC and {results: [...]} for a name search.
+
+function qobuzCandidates(track) {
+  if (!allowed('qobuz')) return [];
   var wanted = String(track.durationMs || 0);
-  var myArtists = artistList(track.artist || '');
+  var mine = artistList(track.artist || '');
   var strict = myspoti.settings.get('strict_artist') !== false;
   var isrc = String(track.isrc || '').trim();
-  var picks = [];
+  var out = [];
+  var seen = {};
 
-  function consider(found, byIsrc) {
-    if (!found || !found.track_id) return;
-    var foundArtists = artistList(found.artist || '');
-    if (strict && myArtists.length && foundArtists.length && !sameArtist(myArtists, foundArtists)) return;
-    if (!closeEnough(found.duration_ms, wanted)) return;
-    picks.push({
-      id: String(found.track_id),
-      byIsrc: byIsrc,
-      bitDepth: found.bitDepth || 16,
-      rate: found.sampleRate || 44100,
-      title: found.title || '',
-      artist: found.artist || ''
+  function consider(row, byIsrc) {
+    if (!row || !row.track_id) return;
+    var id = String(row.track_id);
+    if (seen[id]) return;
+    var theirs = artistList(row.artist || '');
+    if (strict && mine.length && theirs.length && !sameArtist(mine, theirs)) return;
+    if (!titleOk(row.title, track.title)) return;
+    if (!closeEnough(row.duration_ms, wanted)) return;
+    seen[id] = true;
+    out.push({
+      provider: 'Qobuz',
+      id: id,
+      url: QOBUZ + '/api/stream/' + id,
+      format: 'flac',
+      bitDepth: row.bitDepth || 16,
+      sampleRate: row.sampleRate || 44100,
+      isrcMatched: byIsrc
     });
   }
 
@@ -102,13 +136,13 @@ function qobuzFiles(track, quality) {
     }
   }
 
-  if (!picks.length) {
+  if (!out.length) {
     var title = coreTitle(track.title || '');
-    var artist = (artistList(track.artist || '')[0] || '');
+    var artist = artistList(track.artist || '')[0] || '';
     var queries = [];
     if (title && artist) queries.push([title, artist]);
     if (title) queries.push([title, '']);
-    for (var q = 0; q < queries.length; q++) {
+    for (var q = 0; q < queries.length && !out.length; q++) {
       var url = QOBUZ + '/api/search?title=' + encodeURIComponent(queries[q][0]) + '&limit=10';
       if (queries[q][1]) url += '&artist=' + encodeURIComponent(queries[q][1]);
       var r = myspoti.http.get(url, { headers: { 'X-API-Key': KEY }, timeout: 12000 });
@@ -116,105 +150,272 @@ function qobuzFiles(track, quality) {
       var body = r.json();
       var rows = (body && body.results) || [];
       for (var i = 0; i < rows.length; i++) consider(rows[i], false);
-      if (picks.length) break;
     }
   }
-
-  // 24 bit first when it is hi-res, 16 bit first otherwise: a hi-res file is a bigger
-  // download and some phones stutter on it, so it is only taken when it was asked for.
-  picks.sort(function (a, b) {
-    var wantHigh = quality === 'hi-res';
-    if (a.bitDepth === b.bitDepth) return 0;
-    return wantHigh ? (b.bitDepth - a.bitDepth) : (a.bitDepth - b.bitDepth);
-  });
-
-  var files = [];
-  for (var p = 0; p < picks.length && files.length < 5; p++) {
-    files.push({
-      url: QOBUZ + '/api/stream/' + picks[p].id,
-      format: 'flac',
-      headers: { 'X-API-Key': KEY },
-      bitDepth: picks[p].bitDepth,
-      sampleRate: picks[p].rate,
-      provider: 'Qobuz',
-      isrcMatched: picks[p].byIsrc
-    });
-  }
-  return files;
+  return out;
 }
 
-function tidalFiles(track, quality) {
-  if (myspoti.settings.get('tidal') === false) return [];
-  var myArtists = artistList(track.artist || '');
+// ── Tidal ────────────────────────────────────────────────────────────────────────────────
+// An ISRC lookup answers ONE object, a name search {data: {items: [...]}}; both lead to the
+// track id the stream endpoint wants.
+
+function tidalRow(row, byIsrc) {
+  if (!row) return null;
+  var id = row.track_id || row.id;
+  if (!id) return null;
+  var artist = row.artist;
+  var name = typeof artist === 'string' ? artist : (artist && artist.name) || '';
+  if (!name && row.artists && row.artists.length) {
+    var first = row.artists[0];
+    name = typeof first === 'string' ? first : (first && first.name) || '';
+  }
+  var ms = row.duration_ms || (row.duration ? row.duration * 1000 : 0);
+  var tags = (row.mediaMetadata && row.mediaMetadata.tags) || row.mediaMetadataTags || [];
+  var hires = false;
+  for (var i = 0; i < tags.length; i++) if (String(tags[i]).indexOf('HIRES') >= 0) hires = true;
+  return {
+    provider: 'Tidal',
+    id: String(id),
+    title: row.title || '',
+    artist: name,
+    durationMs: ms,
+    bitDepth: row.bitDepth || (hires ? 24 : 16),
+    sampleRate: row.sampleRate || 44100,
+    isrcMatched: byIsrc
+  };
+}
+
+function tidalCandidates(track) {
+  if (!allowed('tidal')) return [];
   var wanted = String(track.durationMs || 0);
+  var mine = artistList(track.artist || '');
   var strict = myspoti.settings.get('strict_artist') !== false;
   var isrc = String(track.isrc || '').trim();
-  var found = null;
+  var rows = [];
 
   if (isrc) {
-    var r = myspoti.http.get(TIDAL + '/api/search/isrc/' + encodeURIComponent(isrc), {
+    var exact = myspoti.http.get(TIDAL + '/api/search/isrc/' + encodeURIComponent(isrc), {
       headers: { 'X-API-Key': KEY }, timeout: 12000
     });
-    if (r.ok) {
-      var body = r.json();
-      var rows = Array.isArray(body) ? body : (body && body.results) || (body && body.tracks) || [];
-      for (var i = 0; i < rows.length; i++) {
-        var t = rows[i];
-        var id = t.track_id || t.id;
-        if (!id) continue;
-        var foundArtists = artistList(t.artist || (t.artists && t.artists[0] && t.artists[0].name) || '');
-        if (strict && myArtists.length && foundArtists.length && !sameArtist(myArtists, foundArtists)) continue;
-        if (!closeEnough(t.duration_ms || (t.duration && t.duration * 1000), wanted)) continue;
-        found = { id: String(id) };
-        break;
+    if (exact.ok) {
+      var one = exact.json();
+      // One object for an ISRC; a list only if the service ever answers that way.
+      if (one && one.track_id) {
+        var single = tidalRow(one, true);
+        if (single) rows.push(single);
+      } else if (Array.isArray(one)) {
+        for (var a = 0; a < one.length; a++) {
+          var c0 = tidalRow(one[a], true);
+          if (c0) rows.push(c0);
+        }
       }
     }
   }
 
-  if (!found) return [];
+  if (!rows.length) {
+    var title = coreTitle(track.title || '');
+    var artist = artistList(track.artist || '')[0] || '';
+    var query = (title + ' ' + artist).trim();
+    var r = myspoti.http.get(TIDAL + '/search/?s=' + encodeURIComponent(query), {
+      headers: { 'X-API-Key': KEY }, timeout: 12000
+    });
+    if (r.ok) {
+      var body = r.json();
+      var items = (body && body.data && body.data.items) || (body && body.items) || [];
+      for (var i = 0; i < items.length; i++) {
+        var c = tidalRow(items[i], false);
+        if (c) rows.push(c);
+      }
+    }
+  }
 
-  // small: a real 320 file, which Tidal serves without the album art and the rest of a
-  // FLAC; anything else: lossless.
-  var small = quality === 'small';
-  var url = TIDAL + '/api/stream/' + found.id;
-  if (small) url += '?prefer_aac=true';
-  return [{
-    url: url,
-    format: small ? 'm4a' : 'flac',
+  var out = [];
+  var seen = {};
+  for (var k = 0; k < rows.length; k++) {
+    var cand = rows[k];
+    if (seen[cand.id]) continue;
+    var theirs = artistList(cand.artist);
+    if (strict && mine.length && theirs.length && !sameArtist(mine, theirs)) continue;
+    if (!titleOk(cand.title, track.title)) continue;
+    if (!closeEnough(cand.durationMs, wanted)) continue;
+    seen[cand.id] = true;
+    out.push(cand);
+  }
+  return out;
+}
+
+// ── Deezer ───────────────────────────────────────────────────────────────────────────────
+// The biggest catalogue of the three, and the only one whose files arrive encrypted: the app
+// opens them (deezerTrackId / deezerMd5 below), so this file only has to name the track.
+
+function deezerCandidates(track) {
+  if (!allowed('deezer')) return [];
+  var wanted = String(track.durationMs || 0);
+  var mine = artistList(track.artist || '');
+  var strict = myspoti.settings.get('strict_artist') !== false;
+  var isrc = String(track.isrc || '').trim();
+  var rows = [];
+
+  if (isrc) {
+    var exact = myspoti.http.get(DEEZER + '/api/search/isrc/' + encodeURIComponent(isrc), {
+      headers: { 'X-API-Key': KEY }, timeout: 12000
+    });
+    if (exact.ok) {
+      var one = exact.json();
+      if (one && (one.track_id || one.id)) rows.push(one);
+    }
+  }
+
+  if (!rows.length) {
+    var title = coreTitle(track.title || '');
+    var artist = artistList(track.artist || '')[0] || '';
+    var url = DEEZER + '/api/search?title=' + encodeURIComponent(title) + '&limit=10';
+    if (artist) url += '&artist=' + encodeURIComponent(artist);
+    var r = myspoti.http.get(url, { headers: { 'X-API-Key': KEY }, timeout: 12000 });
+    if (r.ok) {
+      var body = r.json();
+      rows = (body && body.results) || [];
+    }
+  }
+
+  var out = [];
+  var seen = {};
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i];
+    var id = row && (row.track_id || row.id);
+    if (!id || seen[id]) continue;
+    var theirs = artistList(row.artist || (row.artist && row.artist.name) || '');
+    if (strict && mine.length && theirs.length && !sameArtist(mine, theirs)) continue;
+    if (!titleOk(row.title, track.title)) continue;
+    if (!closeEnough(row.duration_ms || (row.duration ? row.duration * 1000 : 0), wanted)) continue;
+    seen[id] = true;
+    // The file's own md5, which Deezer publishes: the app checks the decrypted file against it,
+    // so a wrong key can never leave a broken song on the phone. One request per candidate.
+    var md5 = null;
+    var meta = myspoti.http.get(DEEZER + '/api/track/' + id, {
+      headers: { 'X-API-Key': KEY }, timeout: 12000
+    });
+    if (meta.ok) {
+      var info = meta.json();
+      if (info && info.md5Origin) md5 = String(info.md5Origin);
+    }
+    out.push({
+      provider: 'Deezer',
+      id: String(id),
+      bitDepth: row.bitDepth || 16,
+      sampleRate: row.sampleRate || 44100,
+      md5: md5,
+      isrcMatched: !!isrc
+    });
+  }
+  return out;
+}
+
+// ── Files, and the order they are tried in ───────────────────────────────────────────────
+
+function losslessFile(c) {
+  if (c.provider === 'Deezer') {
+    return {
+      url: DEEZER + '/api/stream/' + c.id,
+      format: 'flac',
+      headers: { 'X-API-Key': KEY },
+      bitDepth: c.bitDepth,
+      sampleRate: c.sampleRate,
+      provider: 'Deezer',
+      isrcMatched: !!c.isrcMatched,
+      // The app opens the file itself: the id gives the key, the md5 proves the result.
+      deezerTrackId: c.id,
+      deezerMd5: c.md5 || null
+    };
+  }
+  return {
+    url: c.provider === 'Qobuz' ? c.url : TIDAL + '/api/stream/' + c.id,
+    format: 'flac',
     headers: { 'X-API-Key': KEY },
-    provider: 'Tidal',
-    isrcMatched: !!isrc
-  }];
+    bitDepth: c.bitDepth,
+    sampleRate: c.sampleRate,
+    provider: c.provider,
+    isrcMatched: !!c.isrcMatched
+  };
+}
+
+// A real 320 from Tidal: no re-encoding on the phone, and it plays where a FLAC of 35 MB
+// would crawl. This is the last step of the cascade.
+function aacFile(c) {
+  return {
+    url: TIDAL + '/api/stream/' + c.id + '?prefer_aac=true',
+    format: 'm4a',
+    headers: { 'X-API-Key': KEY },
+    provider: 'Tidal 320',
+    isrcMatched: !!c.isrcMatched
+  };
+}
+
+function byDepth(list, wantHigh) {
+  return list.slice().sort(function (a, b) {
+    if (a.bitDepth === b.bitDepth) return 0;
+    return wantHigh ? (b.bitDepth - a.bitDepth) : (a.bitDepth - b.bitDepth);
+  });
 }
 
 myspoti.provide('status', function () {
   var out = [];
-  var q = myspoti.http.get(QOBUZ + '/status', { headers: { 'X-API-Key': KEY }, timeout: 4000 });
-  out.push((q.ok && q.json() && q.json().healthy_accounts > 0) ? 'Qobuz ok' : 'Qobuz down');
-  var t = myspoti.http.get(TIDAL + '/status', { timeout: 4000 });
+  var qLive = false;
+  var q = myspoti.http.get(QOBUZ + '/status', { headers: { 'X-API-Key': KEY }, timeout: 5000 });
+  if (q.ok) {
+    var qb = q.json();
+    qLive = !!(qb && qb.healthy_accounts > 0);
+  }
+  out.push(qLive ? 'Qobuz ok' : 'Qobuz down');
+  var t = myspoti.http.get(TIDAL + '/status', { headers: { 'X-API-Key': KEY }, timeout: 5000 });
   out.push(t.ok ? 'Tidal ok' : 'Tidal down');
-  var live = q.ok && q.json() && q.json().healthy_accounts > 0;
-  return { live: live, detail: out.join(', ') };
+  return { live: qLive || t.ok, detail: out.join(', ') };
 });
 
 myspoti.provide('download-source', function (track) {
-  var quality = qualityOn(track.quality) ? track.quality : 'cd';
-  var files = [];
+  var quality = track.quality === 'hi-res' || track.quality === 'cd' || track.quality === 'small'
+    ? track.quality : 'cd';
+
+  var qobuz = [];
+  var tidal = [];
+  var deezer = [];
   try {
-    files = qobuzFiles(track, quality);
+    qobuz = qobuzCandidates(track);
   } catch (e) {
     myspoti.log('qobuz: ' + e);
   }
-  if (!files.length) {
-    try {
-      files = tidalFiles(track, quality);
-    } catch (e) {
-      myspoti.log('tidal: ' + e);
-    }
+  try {
+    tidal = tidalCandidates(track);
+  } catch (e) {
+    myspoti.log('tidal: ' + e);
   }
+  try {
+    deezer = deezerCandidates(track);
+  } catch (e) {
+    myspoti.log('deezer: ' + e);
+  }
+
+  var high = quality === 'hi-res';
+  var files = [];
+
+  if (quality === 'small') {
+    // A small file: the real 320 first, then whatever lossless a service has (the app re-encodes it).
+    for (var s = 0; s < tidal.length && files.length < 3; s++) files.push(aacFile(tidal[s]));
+    var small = byDepth(qobuz, false).concat(byDepth(deezer, false));
+    for (var s2 = 0; s2 < small.length && files.length < 6; s2++) files.push(losslessFile(small[s2]));
+  } else {
+    // The quality asked for first, then the other services' lossless, then 320 as the floor.
+    var lossless = byDepth(qobuz, high).concat(byDepth(tidal, high)).concat(byDepth(deezer, high));
+    var max = quality === 'hi-res' ? 5 : 4;
+    for (var i = 0; i < lossless.length && files.length < max; i++) files.push(losslessFile(lossless[i]));
+    for (var j = 0; j < tidal.length && files.length < 7; j++) files.push(aacFile(tidal[j]));
+  }
+
   if (files.length) {
-    myspoti.log(track.title + ' — ' + files.length + ' file(s) from ' + files[0].provider +
-      (files[0].isrcMatched ? ' (by ISRC)' : ' (by name)'));
+    myspoti.log(track.title + ': ' + files.length + ' file(s), first ' + files[0].provider +
+      (files[0].bitDepth ? ' ' + files[0].bitDepth + ' bit' : ' ' + files[0].format));
+  } else {
+    myspoti.log(track.title + ': nothing found');
   }
   return files;
 });

@@ -1,14 +1,20 @@
 {
   "id": "dev.mark.lossless",
   "name": "Lossless sources",
-  "version": "1.0.0",
-  "versionCode": 1,
+  "version": "1.2.0",
+  "versionCode": 3,
   "apiVersion": 1,
   "author": "Mark",
-  "description": "Finds the song on Qobuz and Tidal: FLAC 16/24 where the service has it, a small file where you asked for one. Matches by ISRC first, then by the song's own artist and length, so a cover is never handed back for the original.",
+  "description": "Finds the song on Qobuz, Tidal and Deezer. Tries the quality you asked for first, then steps down so it still saves: FLAC 24, FLAC 16, real AAC 320. Matches by ISRC first, then by the song's own artist and length, so a cover is never handed back for the original.",
   "main": "main.js",
   "category": "tools",
-  "tags": ["qobuz", "tidal", "flac", "lossless", "download"],
+  "tags": [
+    "qobuz",
+    "tidal",
+    "flac",
+    "lossless",
+    "download"
+  ],
   "actions": [
     {
       "name": "download.source",
@@ -20,6 +26,7 @@
       "hosts": [
         "qobuz.anandserver.cfd",
         "tidal.anandserver.cfd",
+        "deezer.anandserver.cfd",
         "monochrome-api.samidy.com"
       ]
     }
@@ -37,6 +44,13 @@
       "type": "toggle",
       "label": "Tidal",
       "description": "Has Japanese and game labels Qobuz often misses. Gives AAC 320 for small files.",
+      "default": true
+    },
+    {
+      "key": "deezer",
+      "type": "toggle",
+      "label": "Deezer",
+      "description": "The widest catalogue. Its files arrive encrypted; the app opens them as it saves.",
       "default": true
     },
     {

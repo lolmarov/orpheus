@@ -467,21 +467,32 @@ class ContextViewModel(
             }
         }
         // No connection (the Web Player cannot stream), or the data saver on mobile data:
-        // the page's downloaded songs play from the phone. Online, a downloaded song also plays
-        // from its file when the whole list is downloaded (it used to stream anyway).
+        // the page's downloaded songs play from the phone, in the page's own order. A song that
+        // is not on the phone moves on to the nearest downloaded one and says so. Online, a
+        // downloaded song plays from its file when the whole list is downloaded.
         val app = Graph.app
         val store = com.music.spotui.data.offline.OfflineStore
         val limited = com.music.spotui.data.DataSaver.active || !store.isOnline(app)
-        val ids = com.music.spotui.data.offline.LocalPlayPlan.localIds(
+        val choice = com.music.spotui.data.offline.LocalPlayPlan.choose(
             sort.apply(p.tracks).map { it.spotifyTrackId }, song.spotifyTrackId, p.complete,
             offline = !store.isOnline(app), dataSaver = com.music.spotui.data.DataSaver.active, isDownloaded = store::isDownloaded,
         )
-        if (ids != null) {
-            val local = ids.mapNotNull { store.tracks[it] }
-            val at = local.indexOfFirst { it.trackId == song.spotifyTrackId }.coerceAtLeast(0)
+        if (choice is com.music.spotui.data.offline.LocalPlayPlan.Choice.FromPhone) {
+            val local = choice.ids.mapNotNull { store.tracks[it] }
+            if (local.isEmpty()) {
+                android.widget.Toast.makeText(app, app.getString(R.string.offline_track_not_downloaded), android.widget.Toast.LENGTH_SHORT).show()
+                return
+            }
+            val at = local.indexOfFirst { it.trackId == choice.startId }.coerceAtLeast(0)
+            if (choice.skipped)
+                android.widget.Toast.makeText(app, app.getString(R.string.offline_skipped_to_downloaded), android.widget.Toast.LENGTH_SHORT).show()
             if (limited && local.size < p.tracks.size)
                 android.widget.Toast.makeText(app, app.getString(R.string.offline_only_downloaded, local.size, p.tracks.size), android.widget.Toast.LENGTH_SHORT).show()
             com.music.spotui.di.LocalPlayer.play(local.map(store::toLocalTrack), at, shuffle = state.shuffle.value, context = p.name, contextUri = p.uri)
+            return
+        }
+        if (choice == com.music.spotui.data.offline.LocalPlayPlan.Choice.NotDownloaded) {
+            android.widget.Toast.makeText(app, app.getString(R.string.offline_track_not_downloaded), android.widget.Toast.LENGTH_SHORT).show()
             return
         }
         // An extension that gives songs' audio (audio-source): the list plays in the local

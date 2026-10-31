@@ -184,6 +184,8 @@
     <string name="widget_next">Next</string>
     <string name="widget_play_pause">Play or pause</string>
     <string name="offline_only_downloaded">Offline: only the %1$d downloaded songs of %2$d play</string>
+    <string name="offline_track_not_downloaded">This song isn\'t downloaded, and there\'s no connection</string>
+    <string name="offline_skipped_to_downloaded">Not downloaded — playing the nearest downloaded song</string>
     <string name="track_sort_title">Title</string>
     <string name="track_sort_artist">Artist</string>
     <string name="track_sort_album">Album</string>
