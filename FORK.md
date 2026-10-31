@@ -1,0 +1,66 @@
+# Форк myspoti на 2.2.0 — журнал
+
+Ветка `fork-2.2.0` от `origin/main` (2.2.0). Основа репозитория — GPL-3.0, автор Myspoti
+(https://github.com/kota-zo/myspoti); форк остаётся GPL-3.0. Прежняя работа на 2.0.3 — в ветке `main`.
+
+## Что изменилось в 2.2.0 против нашей 2.0.3 (проверено по коду)
+
+- **Скачивания вынесены в расширения.** Пакета `lossless/` больше нет; `OfflineDownloader`
+  ищет файл у расширения с действием `download.source` (`data/offline/OfflineDownloader.kt:36,45`).
+  Без такого расширения приложение отвечает «установите расширение» — из коробки не качает.
+- **Стор расширений пуст:** `raw.githubusercontent.com/kota-zo/myspoti-extensions/main/index.json`
+  = `{"format":1,"extensions":[]}`. Проверено 2026-10-31.
+- **Наши прежние правки уже есть в оригинале** — переносить не нужно:
+  `hardwareDecodes(mime, height)` (`video/MusicVideoController.kt`), офлайн-игра из плейлиста
+  (`ui/screens/ContextScreen.kt:470`, `LocalPlayPlan`), удаление скачанного плейлиста
+  (`playlist_entity_remove_download_dialog_*`), полный русский перевод (17 файлов `values-ru/`,
+  ~1100 строк).
+- **Чего в оригинале нет:** настройки AAC 320 (только `OFF/SMALL/CD/HI_RES/ASK`), встроенных
+  источников (Qobuz/Tidal/Deezer/Яндекс) и нашего выбора источника. Всё это теперь живёт в
+  расширении.
+
+## Что сделано в форке
+
+- `our-extensions/lossless/` — расширение-источник (`manifest.json` + `main.js`, apiVersion 1):
+  - Qobuz через `qobuz.anandserver.cfd` (`/api/search/isrc/{isrc}`, `/api/search`, `/api/stream/{id}`
+    с заголовком `X-API-Key`), поиск по ISRC, затем по названию; каверы отсекаются сравнением
+    артистов (`artistList` + `sameArtist`) и длительности (±10 с).
+  - Tidal через `tidal.anandserver.cfd` (`/api/search/isrc/{isrc}`, `/api/stream/{id}?prefer_aac=true`
+    для качества `small` → настоящий AAC 320, иначе FLAC).
+  - `status`-хук отвечает, живы ли сервисы (в настройках — кнопка «Проверить источники»).
+- `app/build.gradle.kts`: `-PoverDev` теперь даёт id `app.myspoti.dev` и метку «Myspoti dev»
+  (раньше `.stable.dev`), чтобы новая сборка заменяла прежнюю, а не вставала третьей копией.
+
+## Проверено (2026-10-31)
+
+- Qobuz отдаёт FLAC: Loser/Tame Impala — 83 705 518 байт, `audio/flac`, 24 бита.
+  `unhappy/s0rrow` находится по ISRC `QT6G72582171` (track 387770114).
+- Tidal-прокси лежит: `/api/meta/track/...` → `No healthy Tidal sessions available`,
+  `/api/search/isrc/...` → пусто. `monochrome-api.samidy.com` (hifi-api 2.3) ищет, но отдаёт
+  `assetPresentation: PREVIEW` — полный поток не даёт.
+- Deezer-прокси (`deezer.anandserver.cfd`) ищет нормально (unhappy = 4152840552, LOSSLESS),
+  но `/api/stream/{id}` отдаёт 12 321 521 байт без сигнатуры `fLaC` (энтропия первых 4 КБ 4.93,
+  размер не кратен 8) — файл не декодируется. Не подключён.
+- Прогон расширения в Node с реальными запросами (`our-extensions/lossless/test-run.js`):
+  unhappy → Qobuz FLAC 16 по ISRC; Loser → Qobuz FLAC 24 по ISRC; Hoshi No Arika и MY JEALOUSY →
+  ничего (в Qobuz только каверы — отсечены правильно).
+
+## Сборка
+
+- `./gradlew :app:assembleRelease -PoverDev -PappVersionName=2.2.0-fork-r14 --no-daemon`
+  через `systemd-run --property=MemoryMax=3500M --property=MemorySwapMax=2500M`
+  с `GRADLE_OPTS="-Xmx1400m -XX:MaxMetaspaceSize=512m"`.
+- Первая сборка — 1 ч 15 мин, повторная (кэш горячий) — 57 мин; почти всё время занимает
+  `minifyReleaseWithR8` на 2 ядрах.
+- **Память — узкое место:** при 3.9 ГБ RAM и `MemoryMax=3400M` Gradle + Kotlin-демон уходят
+  в своп (swap 2 ГБ, thrashing), компиляция ползёт. Помогает `-Xmx1400m` и `--max-workers=1`.
+- APK: `app.myspoti.dev`, 18 589 309 байт (release с R8 вместо 100 МБ debug), метка «Myspoti dev».
+
+## Грабли
+
+- `-Pkotlin.compiler.execution.strategy=in-process` как property **не работает** — Kotlin-демон
+  всё равно форкается; задавать только через `gradle.properties`.
+- Ветка `fork-2.2.0` содержит upstream-`AGENTS.md` (лицензионное уведомление) — наш журнал живёт
+  в этом файле, `FORK.md`, чтобы не конфликтовать при обновлении.
+- ПК Марка (16 ГБ / 12 ядер) для сборки использовать нельзя без установки `platforms;android-37`:
+  там SDK 34/35/36, а проект требует `compileSdk = 37`.
