@@ -25,9 +25,12 @@ android {
     val version = (findProperty("appVersionName") as String?) ?: "2.2.0"
     // "-beta" as in UpdateChecker.isBeta, one predicate for the app id, the label and the log stripping.
     val beta = findProperty("appVersionName") == null || version.contains("-beta")
+    // -PoverDev: a fork build of ours, installed beside the official app under the same ".dev"
+    // id every fork round used, so a later round replaces it instead of piling up clones.
+    val forkBuild = findProperty("overDev") != null
     defaultConfig {
-        applicationId = if (beta) "app.myspoti" else "app.myspoti.stable"
-        manifestPlaceholders["appLabel"] = if (beta) "Myspoti Beta" else "Myspoti"
+        applicationId = if (beta || forkBuild) "app.myspoti" else "app.myspoti.stable"
+        manifestPlaceholders["appLabel"] = if (forkBuild) "Myspoti dev" else if (beta) "Myspoti Beta" else "Myspoti"
         // The adb command line (com.music.spotui.cli): betas and debug builds only.
         manifestPlaceholders["cliEnabled"] = beta.toString()
         minSdk = 29

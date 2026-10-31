@@ -1,0 +1,56 @@
+{
+  "id": "dev.mark.lossless",
+  "name": "Lossless sources",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "apiVersion": 1,
+  "author": "Mark",
+  "description": "Finds the song on Qobuz and Tidal: FLAC 16/24 where the service has it, a small file where you asked for one. Matches by ISRC first, then by the song's own artist and length, so a cover is never handed back for the original.",
+  "main": "main.js",
+  "category": "tools",
+  "tags": ["qobuz", "tidal", "flac", "lossless", "download"],
+  "actions": [
+    {
+      "name": "download.source",
+      "why": "Gives the file a download is saved from"
+    },
+    {
+      "name": "network",
+      "why": "Looks the song up on Qobuz and Tidal and fetches the audio",
+      "hosts": [
+        "qobuz.anandserver.cfd",
+        "tidal.anandserver.cfd",
+        "monochrome-api.samidy.com"
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "key": "qobuz",
+      "type": "toggle",
+      "label": "Qobuz",
+      "description": "FLAC 16 and 24 bit. The widest catalogue of the two.",
+      "default": true
+    },
+    {
+      "key": "tidal",
+      "type": "toggle",
+      "label": "Tidal",
+      "description": "Has Japanese and game labels Qobuz often misses. Gives AAC 320 for small files.",
+      "default": true
+    },
+    {
+      "key": "strict_artist",
+      "type": "toggle",
+      "label": "Only the same artist",
+      "description": "Off: a song may come from another release of the same artist. On: the artist must match too.",
+      "default": true
+    },
+    {
+      "key": "check",
+      "type": "button",
+      "label": "Check the sources now",
+      "description": "Asks both services whether they answer, and says which ones do."
+    }
+  ]
+}
