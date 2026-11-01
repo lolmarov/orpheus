@@ -183,7 +183,8 @@ internal fun headersOf(e: kotlinx.serialization.json.JsonElement?): Map<String, 
  * ([QUALITIES]: `hi-res` = the best there is, `cd` = 16-bit lossless, `small` = a small lossy file).
  */
 object DownloadQuery {
-    val QUALITIES = listOf("hi-res", "cd", "small")
+    /** What a download-source extension may be asked for: the app sends one of these. */
+    val QUALITIES = listOf("hi-res", "cd", "aac320", "small")
 
     fun toJson(track: TrackInfo, quality: String): String {
         require(quality in QUALITIES) { "quality $quality" }

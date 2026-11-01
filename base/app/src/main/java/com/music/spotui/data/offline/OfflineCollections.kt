@@ -119,6 +119,17 @@ object OfflineCollections {
         OfflineDownloader.enqueue(page.tracks, quality)
     }
 
+    /**
+     * Stops a list's download: what already arrived stays on the phone, the rest of the queue is
+     * dropped and the list stops being marked as kept, so the arrow starts it again where it left
+     * off (a downloaded song is never fetched twice).
+     */
+    fun cancel(uri: String) {
+        val c = collections.remove(uri) ?: return
+        save()
+        c.trackIds.forEach { com.music.spotui.data.offline.OfflineDownloader.cancel(it) }
+    }
+
     /** Stop keeping a list: its songs go, unless another reason keeps them. */
     fun remove(uri: String) {
         val c = collections.remove(uri) ?: return

@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.ArrowCircleDown
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -52,21 +54,30 @@ fun DownloadBadge(status: OfflineStatus?, size: Dp = 16.dp, modifier: Modifier =
     }
 }
 
-/**
- * The download button of an album / playlist: outlined arrow, progress ring while songs
- * download, then a bin once all of them are on the phone (tap = remove the downloads).
- */
+    /**
+     * The download button of an album / playlist: an outlined arrow to start, a cross while songs
+     * arrive (tap = stop), a tick once the list is on the phone. Removing is its own button, so a
+     * download in progress is never mistaken for one that can only be deleted.
+     */
 @Composable
 fun DownloadListButton(downloaded: Int, total: Int, busy: Boolean, kept: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    // A downloaded list shows the bin (tap = stop keeping it); its progress while songs arrive.
-    val all = kept && !busy
     Box(contentAlignment = Alignment.Center, modifier = modifier.size(28.dp).pressable(0.92f, onClick = onClick)) {
         when {
-            all -> Icon(Icons.Outlined.DeleteOutline, stringResource(R.string.context_menu_undownload),
+            busy -> Icon(Icons.Default.Close, stringResource(R.string.context_menu_cancel_download),
+                tint = AppText.copy(alpha = 0.9f), modifier = Modifier.size(28.dp))
+            kept -> Icon(Icons.Default.Check, stringResource(R.string.context_menu_downloaded),
                 tint = AppText.copy(alpha = 0.8f), modifier = Modifier.size(28.dp))
-            busy -> DownloadBadge(OfflineStatus.Downloading(if (total > 0) downloaded.toFloat() / total else -1f), size = 24.dp)
             else -> Icon(Icons.Outlined.ArrowCircleDown, stringResource(R.string.context_menu_download),
                 tint = AppText.copy(alpha = 0.8f), modifier = Modifier.size(28.dp))
         }
+    }
+}
+
+/** The bin beside it: removes the list's downloads, after a confirmation of its own. */
+@Composable
+fun DownloadDeleteButton(modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(contentAlignment = Alignment.Center, modifier = modifier.size(28.dp).pressable(0.92f, onClick = onClick)) {
+        Icon(Icons.Outlined.DeleteOutline, stringResource(R.string.context_menu_undownload),
+            tint = AppText.copy(alpha = 0.8f), modifier = Modifier.size(28.dp))
     }
 }

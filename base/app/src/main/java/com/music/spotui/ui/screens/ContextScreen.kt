@@ -567,6 +567,7 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
     val ctx = LocalContext.current
     var sort by remember(p.uri) { mutableStateOf(TrackOrder.load(ctx, p.uri)) }
     var askRemoveDownloads by remember { mutableStateOf(false) }
+    var askCancelDownload by remember { mutableStateOf(false) }
     var playlistMenu by remember { mutableStateOf(false) }
     var albumMenu by remember { mutableStateOf(false) }
     var addingSongs by remember { mutableStateOf(false) }
@@ -651,6 +652,24 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
         },
         dismissButton = {
             androidx.compose.material3.TextButton(onClick = { askRemoveDownloads = false }) {
+                Text(stringResource(R.string.add_to_playlist_button_cancel), color = AppText)
+            }
+        },
+    )
+    if (askCancelDownload) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { askCancelDownload = false },
+        containerColor = tone(0xFF282828),
+        title = { Text(stringResource(R.string.download_cancel_dialog_title), color = AppText) },
+        text = { Text(stringResource(R.string.download_cancel_dialog_description), color = AppMuted) },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = {
+                askCancelDownload = false
+                com.music.spotui.data.offline.OfflineCollections.cancel(p.uri)
+                android.widget.Toast.makeText(context, context.getString(R.string.download_cancel_dialog_done), android.widget.Toast.LENGTH_SHORT).show()
+            }) { Text(stringResource(R.string.download_cancel_dialog_positive), color = SpotifyGreen) }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(onClick = { askCancelDownload = false }) {
                 Text(stringResource(R.string.add_to_playlist_button_cancel), color = AppText)
             }
         },
@@ -878,14 +897,24 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                     val listKept = com.music.spotui.data.offline.OfflineCollections.isDownloaded(p.uri)
                     LaunchedEffect(listKept, p.complete, p.tracks.size) { if (listKept && p.complete) com.music.spotui.data.offline.OfflineCollections.sync(p) }
                     com.music.spotui.ui.components.DownloadListButton(downloadedCount, ids.size, busy, kept = listKept) {
-                        if (listKept) askRemoveDownloads = true
-                        else {
-                            com.music.spotui.ui.components.DownloadAsk.start(context) { q ->
-                                com.music.spotui.di.Haptics.confirm()
-                                com.music.spotui.data.offline.OfflineCollections.download(p, q)
-                                android.widget.Toast.makeText(context, context.getString(R.string.download_notification_downloading), android.widget.Toast.LENGTH_SHORT).show()
+                        when {
+                            // A download in progress: the same button stops it, after asking.
+                            busy -> askCancelDownload = true
+                            // Already on the phone: the bin beside it is the way back.
+                            listKept -> Unit
+                            else -> {
+                                com.music.spotui.ui.components.DownloadAsk.start(context) { q ->
+                                    com.music.spotui.di.Haptics.confirm()
+                                    com.music.spotui.data.offline.OfflineCollections.download(p, q)
+                                    android.widget.Toast.makeText(context, context.getString(R.string.download_notification_downloading), android.widget.Toast.LENGTH_SHORT).show()
+                                }
                             }
                         }
+                    }
+                    // Its own bin, beside the download button: removing never hides under the same tap.
+                    if (listKept || downloadedCount > 0) {
+                        Spacer(Modifier.width(12.dp))
+                        com.music.spotui.ui.components.DownloadDeleteButton { askRemoveDownloads = true }
                     }
                     if (p.type == "playlist" || p.type == "album" || p.type == "liked" || p.type == "liked-artist") {
                         Spacer(Modifier.width(16.dp))

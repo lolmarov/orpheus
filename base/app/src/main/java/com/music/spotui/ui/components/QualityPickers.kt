@@ -188,6 +188,7 @@ fun DownloadAskHost() {
     val action = DownloadAsk.pending ?: return
     val choices = listOf(
         Option(DownloadQuality.SMALL, R.string.quality_download_small, R.string.quality_download_small_detail),
+        Option(DownloadQuality.AAC320, R.string.quality_download_aac320, R.string.quality_download_aac320_detail),
         Option(DownloadQuality.CD, R.string.quality_download_cd, R.string.quality_download_cd_detail),
         Option(DownloadQuality.HI_RES, R.string.quality_download_hires, R.string.quality_download_hires_detail),
     )
