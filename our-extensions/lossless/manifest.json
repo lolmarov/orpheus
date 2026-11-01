@@ -1,8 +1,8 @@
 {
   "id": "dev.mark.lossless",
   "name": "Lossless sources",
-  "version": "1.2.0",
-  "versionCode": 3,
+  "version": "1.3.0",
+  "versionCode": 6,
   "apiVersion": 1,
   "author": "Mark",
   "description": "Finds the song on Qobuz, Tidal and Deezer. Tries the quality you asked for first, then steps down so it still saves: FLAC 24, FLAC 16, real AAC 320. Matches by ISRC first, then by the song's own artist and length, so a cover is never handed back for the original.",
@@ -29,6 +29,10 @@
         "deezer.anandserver.cfd",
         "monochrome-api.samidy.com"
       ]
+    },
+    {
+      "name": "settings.page",
+      "why": "Lets you choose the sources and see which of them answer"
     }
   ],
   "settings": [

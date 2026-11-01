@@ -38,8 +38,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.myspoti.engine.R
 import com.music.spotui.data.preferences.DownloadQuality
+import com.music.spotui.data.preferences.DownloadSource
 import com.music.spotui.data.preferences.StreamingQuality
 import com.music.spotui.data.preferences.getDownloadQuality
+import com.music.spotui.data.preferences.getDownloadSource
+import com.music.spotui.data.preferences.setDownloadSource
 import com.music.spotui.data.preferences.getStreamingQuality
 import com.music.spotui.data.preferences.setDownloadQuality
 import com.music.spotui.data.preferences.setStreamingQuality
@@ -75,6 +78,7 @@ fun DownloadQualityPicker(modifier: Modifier = Modifier) {
         options = listOf(
             Option(DownloadQuality.OFF, R.string.quality_download_off, R.string.quality_download_off_detail),
             Option(DownloadQuality.SMALL, R.string.quality_download_small, R.string.quality_download_small_detail),
+            Option(DownloadQuality.AAC320, R.string.quality_download_aac320, R.string.quality_download_aac320_detail),
             Option(DownloadQuality.CD, R.string.quality_download_cd, R.string.quality_download_cd_detail),
             Option(DownloadQuality.HI_RES, R.string.quality_download_hires, R.string.quality_download_hires_detail),
             Option(DownloadQuality.ASK, R.string.quality_download_ask, R.string.quality_download_ask_detail),
@@ -86,6 +90,29 @@ fun DownloadQualityPicker(modifier: Modifier = Modifier) {
 }
 
 private class Option<T>(val value: T, val label: Int, val detail: Int)
+
+/**
+ * Where a download comes from: the extension's own order, or one named service. Sits under the
+ * download quality, because the two are read together ("FLAC 24 from Tidal, 320 from anyone").
+ */
+@Composable
+fun DownloadSourcePicker(modifier: Modifier = Modifier) {
+    val ctx = LocalContext.current
+    var current by remember { mutableStateOf(getDownloadSource(ctx)) }
+    QualityGroup(
+        title = stringResource(R.string.source_download_title),
+        detail = stringResource(R.string.source_download_detail),
+        options = listOf(
+            Option(DownloadSource.AUTO, R.string.source_download_auto, R.string.source_download_auto_detail),
+            Option(DownloadSource.QOBUZ, R.string.source_download_qobuz, R.string.source_download_qobuz_detail),
+            Option(DownloadSource.TIDAL, R.string.source_download_tidal, R.string.source_download_tidal_detail),
+            Option(DownloadSource.DEEZER, R.string.source_download_deezer, R.string.source_download_deezer_detail),
+        ),
+        selected = current,
+        onSelect = { current = it; setDownloadSource(ctx, it) },
+        modifier = modifier,
+    )
+}
 
 @Composable
 private fun <T> QualityGroup(

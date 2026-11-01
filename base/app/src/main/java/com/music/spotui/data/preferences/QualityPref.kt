@@ -30,7 +30,7 @@ enum class StreamingQuality(val level: String) {
  * FLAC 16-bit (CD), or FLAC 24-bit when it exists.
  */
 enum class DownloadQuality {
-    OFF, SMALL, CD, HI_RES,
+    OFF, SMALL, AAC320, CD, HI_RES,
     /** Asked when a download starts (once for a whole playlist or album). */
     ASK;
 
@@ -71,6 +71,7 @@ fun getDownloadQuality(c: Context): DownloadQuality = when {
     !isDownloadsEnabled(c) -> DownloadQuality.OFF
     isAskDownloadQuality(c) -> DownloadQuality.ASK
     isSmallDownloads(c) -> DownloadQuality.SMALL
+    isAac320Downloads(c) -> DownloadQuality.AAC320
     isHiRes(c) -> DownloadQuality.HI_RES
     else -> DownloadQuality.CD
 }
@@ -79,6 +80,7 @@ fun setDownloadQuality(c: Context, q: DownloadQuality) {
     setDownloadsEnabled(c, q != DownloadQuality.OFF)
     setHiRes(c, q == DownloadQuality.HI_RES)
     setSmallDownloads(c, q == DownloadQuality.SMALL)
+    setAac320Downloads(c, q == DownloadQuality.AAC320)
     setAskDownloadQuality(c, q == DownloadQuality.ASK)
 }
 

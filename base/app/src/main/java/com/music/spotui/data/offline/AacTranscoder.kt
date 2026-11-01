@@ -16,7 +16,13 @@ import java.nio.ByteOrder
  * checked first, so the small file is still the right recording.
  */
 object AacTranscoder {
-    const val BITRATE = 96_000
+    /** "Smallest": the lightest file that is still music. */
+    const val SMALL_BITRATE = 96_000
+
+    /** "AAC 320": transparent enough that the loss is hard to hear on a phone. */
+    const val HIGH_BITRATE = 320_000
+
+    const val BITRATE = SMALL_BITRATE
     private const val TIMEOUT_US = 10_000L
 
     /** Writes [output]; throws on any codec error (the caller marks the song failed). */

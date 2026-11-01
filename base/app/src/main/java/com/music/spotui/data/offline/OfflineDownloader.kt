@@ -82,6 +82,22 @@ object OfflineDownloader {
 
     private class Unavailable(message: String) : Exception(message)
 
+    /**
+     * How a batch ended: [done] saved, [failed] no source or no working file, [total] asked for.
+     * Shown once, so a run of forty songs does not end in silence.
+     */
+    data class RunSummary(val done: Int, val failed: Int, val total: Int)
+
+    private val _runSummary = kotlinx.coroutines.flow.MutableStateFlow<RunSummary?>(null)
+    /** The last finished batch, until it is taken with [takeRunSummary]. */
+    val runSummary: kotlinx.coroutines.flow.StateFlow<RunSummary?> = _runSummary
+    private var runTotal = 0
+    private var runDone = 0
+    private var runFailed = 0
+
+    /** Reads the summary once: the sheet that shows it clears it. */
+    fun takeRunSummary(): RunSummary? = _runSummary.value.also { _runSummary.value = null }
+
     /** Two AAC encodes at once at most: the CPU stays free for the rest of the app. */
     private val encodeSlots = kotlinx.coroutines.sync.Semaphore(2)
 
@@ -164,11 +180,22 @@ object OfflineDownloader {
 
     private fun enqueueAll(list: List<Request>) {
         val added = synchronized(pending) {
+            // A batch starts when the queue was idle: the counters belong to that run.
+            if (pending.isEmpty()) {
+                runTotal = 0
+                runDone = 0
+                runFailed = 0
+            }
             list.filter { r ->
                 // Last guard before the track download path, whatever the caller (resume, retry, list).
                 !isEpisodeKey(r.trackId) &&
                     !OfflineStore.isDownloaded(r.trackId) && pending.putIfAbsent(r.trackId, r) == null
-            }.also { if (it.isNotEmpty()) savePending() }
+            }.also {
+                if (it.isNotEmpty()) {
+                    runTotal += it.size
+                    savePending()
+                }
+            }
         }
         if (added.isEmpty()) return
         scope.launch(Dispatchers.Main) {
@@ -277,7 +304,19 @@ object OfflineDownloader {
                 Log.w(TAG, "${r.title} failed", t)
                 OfflineStatus.Failed
             }
-            synchronized(pending) { pending.remove(r.trackId); savePending() }
+            synchronized(pending) {
+                pending.remove(r.trackId)
+                if (outcome == null) runDone++ else runFailed++
+                savePending()
+                // The last one of the batch: say how it went, once.
+                if (pending.isEmpty() && runTotal > 0) {
+                    val summary = RunSummary(runDone, runFailed, runTotal)
+                    _runSummary.value = summary
+                    runTotal = 0
+                    runDone = 0
+                    runFailed = 0
+                }
+            }
             if (outcome != null) setStatus(r.trackId, outcome)
         }
         running[r.trackId] = job
@@ -305,13 +344,24 @@ object OfflineDownloader {
                 out = File(OfflineStore.audioDir, "${r.trackId}.${file.lossy}")
                 if (!audioTmp.renameTo(out)) throw IOException("could not move the file")
             } else if (quality == com.music.spotui.data.preferences.DownloadQuality.SMALL) {
-                // "Smallest": the checked FLAC becomes AAC, encoded on the phone.
+                // "Smallest": the checked FLAC becomes AAC 96, encoded on the phone.
                 out = File(OfflineStore.audioDir, "${r.trackId}.m4a")
                 val aacTmp = File(OfflineStore.tmpDir, "${r.trackId}.m4apart")
                 try {
                     // Encoding is long: a few at a time, the other downloads go on meanwhile.
-                    encodeSlots.withPermit { runInterruptible(Dispatchers.Default) { AacTranscoder.transcode(audioTmp, aacTmp) } }
+                    encodeSlots.withPermit { runInterruptible(Dispatchers.Default) { AacTranscoder.transcode(audioTmp, aacTmp, AacTranscoder.SMALL_BITRATE) } }
                     if (aacTmp.length() < 10_000 || !aacTmp.renameTo(out)) throw IOException("could not encode the small file")
+                } finally {
+                    aacTmp.delete()
+                }
+            } else if (quality == com.music.spotui.data.preferences.DownloadQuality.AAC320) {
+                // "AAC 320": a source that serves a real 320 is taken as it is (a lossy file
+                // reaches here above); a FLAC is encoded at 320 on the phone.
+                out = File(OfflineStore.audioDir, "${r.trackId}.m4a")
+                val aacTmp = File(OfflineStore.tmpDir, "${r.trackId}.m4apart")
+                try {
+                    encodeSlots.withPermit { runInterruptible(Dispatchers.Default) { AacTranscoder.transcode(audioTmp, aacTmp, AacTranscoder.HIGH_BITRATE) } }
+                    if (aacTmp.length() < 10_000 || !aacTmp.renameTo(out)) throw IOException("could not encode the 320 file")
                 } finally {
                     aacTmp.delete()
                 }
@@ -333,6 +383,9 @@ object OfflineDownloader {
                     albumId = meta.albumId, durationMs = meta.durationMs, coverUrl = meta.coverUrl,
                     file = out.name, cover = cover, source = file.provider, verified = file.isrcMatched,
                     bytes = out.length(), addedAt = System.currentTimeMillis(), providerId = file.extensionId,
+                    // The file's own numbers, kept for the Downloaded list and the song's summary.
+                    bitDepth = file.bitDepth,
+                    sampleRate = file.sampleRate,
                 )
             }
         } finally {
@@ -347,6 +400,9 @@ object OfflineDownloader {
         val extensionId: String,
         /** The extension of a lossy file kept as served (m4a, mp3); null for a FLAC. */
         val lossy: String? = null,
+        /** What the source announced for a lossless file: kept for the Downloaded list. */
+        val bitDepth: Int? = null,
+        val sampleRate: Int? = null,
     )
 
     /** This download's quality: the one chosen when it started, else Settings (CD when Settings says "ask"). */
@@ -359,6 +415,7 @@ object OfflineDownloader {
     internal fun queryQuality(q: com.music.spotui.data.preferences.DownloadQuality): String = when (q) {
         com.music.spotui.data.preferences.DownloadQuality.HI_RES -> "hi-res"
         com.music.spotui.data.preferences.DownloadQuality.SMALL -> "small"
+        com.music.spotui.data.preferences.DownloadQuality.AAC320 -> "aac320"
         else -> "cd"
     }
 
@@ -368,7 +425,11 @@ object OfflineDownloader {
      */
     private suspend fun resolveAndFetch(r: Request, meta: Meta, out: File, quality: com.music.spotui.data.preferences.DownloadQuality): Fetched {
         val track = com.music.spotui.extensions.Extensions.trackInfo(r.trackId, meta.title, meta.artist, meta.album, meta.durationMs, meta.coverUrl)
-            .copy(isrc = meta.isrc)
+            .copy(
+                isrc = meta.isrc,
+                source = com.music.spotui.data.preferences.getDownloadSource(Graph.app)
+                    .takeIf { it != com.music.spotui.data.preferences.DownloadSource.AUTO }?.key,
+            )
         val (extensionId, extension, files) = com.music.spotui.extensions.Extensions.downloadFiles(track, queryQuality(quality))
             ?: throw Unavailable("no download source has this song")
         for (file in files) {
@@ -416,7 +477,7 @@ object OfflineDownloader {
                 return Fetched(label, file.isrcMatched, extensionId, lossy = file.format)
             }
             Log.i(TAG, "${meta.title}: saved FLAC from $label")
-            return Fetched(label, file.isrcMatched, extensionId)
+            return Fetched(label, file.isrcMatched, extensionId, bitDepth = file.bitDepth, sampleRate = file.sampleRate)
         }
         throw Unavailable("none of the ${files.size} files from $extension could be used")
     }

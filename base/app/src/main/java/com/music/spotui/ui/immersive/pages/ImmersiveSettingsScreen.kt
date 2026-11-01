@@ -58,6 +58,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import app.myspoti.engine.R
 import com.music.spotui.data.preferences.DownloadQuality
+import com.music.spotui.data.preferences.DownloadSource
+import com.music.spotui.data.preferences.getDownloadSource
+import com.music.spotui.data.preferences.setDownloadSource
 import com.music.spotui.data.preferences.StreamingQuality
 import com.music.spotui.data.preferences.getDownloadQuality
 import com.music.spotui.data.preferences.getStreamingQuality
@@ -71,7 +74,7 @@ import com.music.spotui.ui.screens.shareDiagnosticReport
 import kotlinx.coroutines.launch
 
 /** Where the Immersive Settings are: the list of categories, one category, or a choice inside it. */
-private enum class SettingsPage { Root, Playback, StreamingWifi, StreamingCell, Crossfade, Downloads, DownloadQuality, Data, Display, Look, Rotation, Language, App }
+private enum class SettingsPage { Root, Playback, StreamingWifi, StreamingCell, Crossfade, Downloads, DownloadQuality, DownloadSource, Data, Display, Look, Rotation, Language, App }
 
 private val StreamingChoices = listOf(
     Triple(StreamingQuality.AUTO, R.string.quality_streaming_auto, R.string.quality_streaming_auto_detail),
@@ -80,9 +83,17 @@ private val StreamingChoices = listOf(
     Triple(StreamingQuality.HIGH, R.string.quality_streaming_high, R.string.quality_streaming_high_detail),
 )
 
+private val SourceChoices = listOf(
+    Triple(DownloadSource.AUTO, R.string.source_download_auto, R.string.source_download_auto_detail),
+    Triple(DownloadSource.QOBUZ, R.string.source_download_qobuz, R.string.source_download_qobuz_detail),
+    Triple(DownloadSource.TIDAL, R.string.source_download_tidal, R.string.source_download_tidal_detail),
+    Triple(DownloadSource.DEEZER, R.string.source_download_deezer, R.string.source_download_deezer_detail),
+)
+
 private val DownloadChoices = listOf(
     Triple(DownloadQuality.OFF, R.string.quality_download_off, R.string.quality_download_off_detail),
     Triple(DownloadQuality.SMALL, R.string.quality_download_small, R.string.quality_download_small_detail),
+    Triple(DownloadQuality.AAC320, R.string.quality_download_aac320, R.string.quality_download_aac320_detail),
     Triple(DownloadQuality.CD, R.string.quality_download_cd, R.string.quality_download_cd_detail),
     Triple(DownloadQuality.HI_RES, R.string.quality_download_hires, R.string.quality_download_hires_detail),
     Triple(DownloadQuality.ASK, R.string.quality_download_ask, R.string.quality_download_ask_detail),
@@ -134,6 +145,7 @@ fun ImmersiveSettingsScreen(navController: NavController) {
             SettingsPage.Crossfade -> CrossfadePage(back)
             SettingsPage.Downloads -> DownloadsPage(navController, open, back)
             SettingsPage.DownloadQuality -> DownloadQualityPage(back)
+            SettingsPage.DownloadSource -> DownloadSourcePage(back)
             SettingsPage.Data -> DataPage(back)
             SettingsPage.Display -> DisplayPage(open, back)
             SettingsPage.Look -> LookPage(back)
@@ -328,6 +340,13 @@ private fun DownloadsPage(navController: NavController, open: (SettingsPage) -> 
                     onClick = { open(SettingsPage.DownloadQuality) })
             }
         }
+        immersiveGroup("source") {
+            row {
+                ImmersiveGroupRow(stringResource(R.string.source_download_title),
+                    value = stringResource(SourceChoices.first { it.first == getDownloadSource(ctx) }.second), chevron = true,
+                    onClick = { open(SettingsPage.DownloadSource) })
+            }
+        }
         // Where downloads come from: the download-source extensions, in the order they are asked.
         sourcesGroup(app.myspoti.extensions.Action.DOWNLOAD_SOURCE, navController)
         if (com.music.spotui.extensions.Extensions.sources(app.myspoti.extensions.Action.DOWNLOAD_SOURCE).isEmpty()) immersiveGroup("source") {
@@ -377,6 +396,23 @@ private fun DownloadQualityPage(back: () -> Unit) {
                 row {
                     ImmersiveChoiceRow(stringResource(label), selected = current == value, detail = stringResource(detail),
                         onClick = { current = value; setDownloadQuality(ctx, value) })
+                }
+            }
+        }
+    }
+}
+
+/** Where a download comes from: the extension's order, or one named service. */
+@Composable
+private fun DownloadSourcePage(back: () -> Unit) {
+    val ctx = LocalContext.current
+    var current by remember { mutableStateOf(getDownloadSource(ctx)) }
+    ImmersivePage(title = stringResource(R.string.source_download_title), onBack = back) {
+        immersiveGroup("choices", footerRes = R.string.source_download_detail) {
+            SourceChoices.forEach { (value, label, detail) ->
+                row {
+                    ImmersiveChoiceRow(stringResource(label), selected = current == value, detail = stringResource(detail),
+                        onClick = { current = value; setDownloadSource(ctx, value) })
                 }
             }
         }

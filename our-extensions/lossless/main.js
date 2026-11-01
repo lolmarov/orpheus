@@ -80,12 +80,16 @@ var NOT_THE_SONG = [
 ];
 
 function titleOk(found, wanted) {
-  var f = norm(found);
-  var w = norm(wanted);
-  if (!w || !f) return true;
+  var f = ' ' + norm(found) + ' ';
+  var w = ' ' + norm(wanted) + ' ';
+  if (!w.trim() || !f.trim()) return true;
   for (var i = 0; i < NOT_THE_SONG.length; i++) {
-    var word = NOT_THE_SONG[i];
-    if (f.indexOf(word) >= 0 && w.indexOf(word) < 0) return false;
+    var word = ' ' + NOT_THE_SONG[i] + ' ';
+    // Asked for this very version (a cover, a karaoke track, a slowed edit): it is the song
+    // the user wants, not a stand-in for another one.
+    if (w.indexOf(word) >= 0) continue;
+    // Whole words only: "live" must not match "Deliverance", "cover" must not match "Discovery".
+    if (f.indexOf(word) >= 0) return false;
   }
   return true;
 }
@@ -374,32 +378,43 @@ myspoti.provide('status', function () {
 
 myspoti.provide('download-source', function (track) {
   var quality = track.quality === 'hi-res' || track.quality === 'cd' || track.quality === 'small'
-    ? track.quality : 'cd';
+    || track.quality === 'aac320' ? track.quality : 'cd';
 
+  // The service the user picked for this download ("qobuz", "tidal", "deezer"), or null for the
+  // extension's own order. Naming one means that one only: a song it does not have stays
+  // undownloaded rather than quietly coming from somewhere else.
+  var only = String(track.source || '').trim().toLowerCase();
   var qobuz = [];
   var tidal = [];
   var deezer = [];
-  try {
-    qobuz = qobuzCandidates(track);
-  } catch (e) {
-    myspoti.log('qobuz: ' + e);
+  if (!only || only === 'qobuz') {
+    try {
+      qobuz = qobuzCandidates(track);
+    } catch (e) {
+      myspoti.log('qobuz: ' + e);
+    }
   }
-  try {
-    tidal = tidalCandidates(track);
-  } catch (e) {
-    myspoti.log('tidal: ' + e);
+  if (!only || only === 'tidal') {
+    try {
+      tidal = tidalCandidates(track);
+    } catch (e) {
+      myspoti.log('tidal: ' + e);
+    }
   }
-  try {
-    deezer = deezerCandidates(track);
-  } catch (e) {
-    myspoti.log('deezer: ' + e);
+  if (!only || only === 'deezer') {
+    try {
+      deezer = deezerCandidates(track);
+    } catch (e) {
+      myspoti.log('deezer: ' + e);
+    }
   }
 
   var high = quality === 'hi-res';
   var files = [];
 
-  if (quality === 'small') {
-    // A small file: the real 320 first, then whatever lossless a service has (the app re-encodes it).
+  if (quality === 'small' || quality === 'aac320') {
+    // A small file: the real 320 first, then whatever lossless a service has (the app re-encodes
+    // that one — at 96 for "smallest", at 320 for "AAC 320").
     for (var s = 0; s < tidal.length && files.length < 3; s++) files.push(aacFile(tidal[s]));
     var small = byDepth(qobuz, false).concat(byDepth(deezer, false));
     for (var s2 = 0; s2 < small.length && files.length < 6; s2++) files.push(losslessFile(small[s2]));

@@ -23,6 +23,11 @@ data class TrackInfo(
     val durationMs: Long,
     val isrc: String? = null,
     val cover: String? = null,
+    /**
+     * The service the user asked the download from ("qobuz", "tidal", "deezer"), or null for the
+     * extension's own order. Only a download-source hook receives it.
+     */
+    val source: String? = null,
 ) {
     fun toJson(): String = ExtJson.encodeToString(serializer(), this)
 }

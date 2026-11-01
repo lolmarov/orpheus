@@ -12,6 +12,8 @@ private const val KEY_HI_RES = "hires_24bit"
 private const val KEY_ENABLED = "enabled"
 private const val KEY_SMALL = "small_aac"
 private const val KEY_ASK = "ask_each_time"
+private const val KEY_AAC320 = "aac_320"
+private const val KEY_SOURCE = "download_source"
 
 /**
  * Hi-res downloads (24-bit when the source has it: bigger files, ~3× a CD-quality FLAC).
@@ -35,5 +37,31 @@ fun setSmallDownloads(context: Context, on: Boolean) = prefs(context).edit().put
 fun isAskDownloadQuality(context: Context): Boolean = prefs(context).getBoolean(KEY_ASK, false)
 
 fun setAskDownloadQuality(context: Context, on: Boolean) = prefs(context).edit().putBoolean(KEY_ASK, on).apply()
+
+/**
+ * AAC 320 kbit/s: a real 320 from the source when it serves one, else the checked FLAC encoded
+ * at 320 on the phone. Bigger than the 96 kbit/s "smallest", a fraction of a FLAC.
+ */
+fun isAac320Downloads(context: Context): Boolean = prefs(context).getBoolean(KEY_AAC320, false)
+
+fun setAac320Downloads(context: Context, on: Boolean) = prefs(context).edit().putBoolean(KEY_AAC320, on).apply()
+
+/**
+ * Where a download is fetched from. [AUTO] lets the extension try its own order (the best file
+ * first); naming one makes it that service or nothing, for the songs of that service only.
+ */
+enum class DownloadSource(val key: String) {
+    AUTO("auto"), QOBUZ("qobuz"), TIDAL("tidal"), DEEZER("deezer");
+
+    companion object {
+        fun of(name: String?): DownloadSource = entries.firstOrNull { it.key == name } ?: AUTO
+    }
+}
+
+fun getDownloadSource(context: Context): DownloadSource =
+    DownloadSource.of(prefs(context).getString(KEY_SOURCE, null))
+
+fun setDownloadSource(context: Context, source: DownloadSource) =
+    prefs(context).edit().putString(KEY_SOURCE, source.key).apply()
 
 private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)

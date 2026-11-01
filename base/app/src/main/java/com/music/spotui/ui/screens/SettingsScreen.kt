@@ -54,6 +54,7 @@ import androidx.navigation.NavController
 import app.myspoti.engine.R
 import kotlinx.coroutines.launch
 import com.music.spotui.ui.components.DownloadQualityPicker
+import com.music.spotui.ui.components.DownloadSourcePicker
 import com.music.spotui.ui.components.StreamingQualityPicker
 import com.music.spotui.ui.theme.AppBackground
 
@@ -180,6 +181,7 @@ fun SettingsScreen(navController: NavController) {
             if (tab == 1) {
             Section(R.string.settings_section_downloads)
             DownloadQualityPicker()
+            DownloadSourcePicker()
             // Where downloads come from: the download-source extensions, in the order they are asked.
             if (com.music.spotui.extensions.Extensions.sources(app.myspoti.extensions.Action.DOWNLOAD_SOURCE).isNotEmpty())
                 SourcesBlock(app.myspoti.extensions.Action.DOWNLOAD_SOURCE, navController)

@@ -289,6 +289,13 @@ fun DownloadsScreen(navController: NavController) {
                             Spacer(Modifier.width(6.dp))
                             Text(t.artist, color = AppMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                        // The file itself: what it is, and where it came from.
+                        val quality = listOfNotNull(
+                            t.qualityLine().takeIf { it.isNotBlank() },
+                            t.source.takeIf { it.isNotBlank() },
+                        ).joinToString(" · ")
+                        if (quality.isNotBlank() && !t.isEpisode)
+                            Text(quality, color = AppMuted.copy(alpha = 0.75f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Icon(Icons.Default.MoreVert, stringResource(R.string.content_description_context_menu), tint = AppText.copy(alpha = 0.7f),
                         modifier = Modifier.size(24.dp).pressable(0.96f) { menuSong = OfflineStore.toSong(t) })

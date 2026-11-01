@@ -91,3 +91,27 @@
 - Расширение 1.2.0: Deezer в каскаде, фильтр версий (`instrumental`, `karaoke`, `less vocal`,
   `slowed`, `nightcore`, `remix`, `full ver` …) — без него подхватывался «Hoshi No Arika
   (Less Vocal)» с той же длиной.
+
+## r16 — AAC 320, выбор источника, итог пачки, сводка трека (2026-11-01)
+
+Перенесены наши правки из 2.0.3, которых в 2.2.0 не было:
+- `DownloadQuality.AAC320` + `isAac320Downloads` (`data/preferences`). Загрузчик спрашивает у
+  расширения качество `aac320`: настоящий 320 берётся как есть, FLAC кодируется на телефоне
+  (`AacTranscoder.HIGH_BITRATE = 320000`), отдельно от 96 кбит/с «Наименьшего».
+- `DownloadSource` (AUTO/QOBUZ/TIDAL/DEEZER) + `DownloadSourcePicker` в настройках (Classic и
+  Immersive-страница). Выбор уходит в расширение полем `TrackInfo.source`; названный сервис —
+  только он, без тихой подмены другим.
+- `OfflineDownloader.RunSummary` + `runSummary: StateFlow` + `DownloadSummaryDialog` в `App.kt`:
+  после последнего трека пачки — «Сохранено: N» / «Сохранено: N, не скачано: M».
+- `OfflineTrack.bitDepth/sampleRate` (+ JSON, обратная совместимость) и строка качества в
+  «Скачанных»: `FLAC · 16 bit · 44.1 kHz · Tidal`.
+
+**Сборка на этом сервере.** Полная компиляция падала `OutOfMemoryError`: Gradle (3 ГБ) и Kotlin
+(1.5 ГБ) не помещаются в 3.9 ГБ RAM. Рабочая связка: `gradle.properties` →
+`org.gradle.jvmargs=-Xmx3400m`, `kotlin.compiler.execution.strategy=in-process`,
+`org.gradle.workers.max=1`, плюс 4 ГБ swap (`/swapfile2`, `swapon`, не в fstab). Компиляция
+~18 мин, полная сборка release — 1 ч 4 мин.
+
+Расширение 1.3.0: учитывает `track.source` и качество `aac320`; порядок для 320 — Tidal 320,
+затем FLAC (приложение перекодирует). Проверки в `our-extensions/lossless/`: `test-title.js`
+(14 случаев кавер/версии), `test-source.js` (фильтр по источнику + aac320), `test-run.js`.

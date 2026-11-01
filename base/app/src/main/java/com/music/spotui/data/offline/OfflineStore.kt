@@ -39,8 +39,19 @@ data class OfflineTrack(
      * podcast episode, or a download made before this field existed.
      */
     val providerId: String? = null,
+    /** The file's own numbers, as the source announced them. Null/absent: unknown (lossy, or older). */
+    val bitDepth: Int? = null,
+    val sampleRate: Int? = null,
 ) {
     val isEpisode: Boolean get() = kind == KIND_PODCAST
+
+    /** "FLAC · 16 bit · 44.1 kHz", or the file's size when the numbers are not known. */
+    fun qualityLine(): String {
+        val bits = bitDepth?.let { "$it bit" }
+        val rate = sampleRate?.let { if (it % 1000 == 0) "${it / 1000} kHz" else "%.1f kHz".format(it / 1000f) }
+        val parts = listOfNotNull(if (file.endsWith(".flac")) "FLAC" else if (file.endsWith(".m4a")) "AAC" else "MP3", bits, rate)
+        return parts.joinToString(" · ")
+    }
 
     fun toJson(): JSONObject = JSONObject()
         .put("id", trackId).put("title", title).put("artist", artist).put("album", album)
@@ -48,6 +59,8 @@ data class OfflineTrack(
         .put("file", file).put("cover", cover).put("source", source).put("verified", verified)
         .put("bytes", bytes).put("added", addedAt).put("kind", kind)
         .apply { providerId?.let { put("providerId", it) } }
+        .apply { bitDepth?.let { put("bitDepth", it) } }
+        .apply { sampleRate?.let { put("sampleRate", it) } }
 
     companion object {
         const val KIND_MUSIC = "MUSIC"
@@ -63,6 +76,9 @@ data class OfflineTrack(
             kind = o.optString("kind").ifBlank { KIND_MUSIC },
             // Absent in an index written before it was kept: unknown.
             providerId = o.optString("providerId").ifBlank { null },
+            // Absent in an index written before the file's own numbers were kept: unknown.
+            bitDepth = o.optInt("bitDepth", 0).takeIf { it > 0 },
+            sampleRate = o.optInt("sampleRate", 0).takeIf { it > 0 },
         )
     }
 }

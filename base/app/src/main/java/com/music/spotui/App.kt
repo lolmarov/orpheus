@@ -150,6 +150,8 @@ fun App() {
         if (immersive) ImmersiveShell(navController)
         // Over the pages and the bottom bar: pulling it down shows them, already in place.
         else com.music.spotui.ui.navigation.PlayerOverlay(navController)
+        // How the last batch of downloads ended, once, over whatever is open.
+        com.music.spotui.ui.components.DownloadSummaryDialog()
     }
     }
 }
