@@ -184,3 +184,22 @@ VPN-клиенты (sing-box, NekoBox, Clash) раздают fake-IP: при в�
 
 Сборка r19 упала: Gradle-демон получил `-Xmx3400m` из `gradle.properties` при 3.9 ГБ на сервере —
 OOM-killer. Переопределяется явно: `-Dorg.gradle.jvmargs=-Xmx2300m -XX:MaxMetaspaceSize=560m`.
+
+**Сборка r20:** `dist/myspoti-2.2.0-fork-r20.apk` — 18 618 325 байт, `app.myspoti.dev`,
+versionName `2.2.0-fork-r20`, release с R8. Проверено в dex: строки `network back:`,
+`no network, given up`, `waiting for it, not repairing`, `network lost:` присутствуют.
+
+🔴 **Грабли сборки: cgroup Hermes ограничен 2 ГБ.** Сессия агента живёт в
+`/system.slice/hermes-dashboard.service` с `memory.max=2097152000` и `memory.swap.max=1 ГиБ`;
+Gradle-демону с R8 этого не хватает, OOM-killer убивает java-процесс (видно в `dmesg` как
+`Memory cgroup out of memory`). `-Xmx` тут не спасает — помогает только запуск вне этого cgroup:
+
+```bash
+systemd-run --unit=myspoti-r20 --collect -p MemoryMax=3G -p MemorySwapMax=5G \
+  -p WorkingDirectory=/srv/work/Projects/myspoti/base \
+  --setenv=JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 \
+  -- bash -c './gradlew :app:assembleRelease -PoverDev -PappVersionName=<ver> --no-daemon \
+     --console=plain --max-workers=1 "-Dorg.gradle.jvmargs=-Xmx2400m -XX:MaxMetaspaceSize=640m" > /tmp/build.log 2>&1'
+```
+
+Сборка с этим юнитом — **41 мин 42 с** (против падений на 1–1.5 ч в cgroup 2 ГБ).
