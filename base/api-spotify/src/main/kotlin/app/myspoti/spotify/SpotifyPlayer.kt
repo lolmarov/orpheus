@@ -147,6 +147,22 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     /** Reloads the Web Player page (set by the host); used when a stalled player does not recover. */
     @Volatile var reloadHost: (suspend () -> Unit)? = null
     /**
+     * Whether the phone has a network right now (set by the host). A stall while it has none is the
+     * network's doing, not the page's: repairing it spends the song — a seek that waits out its
+     * timeout, then a reload over a page that cannot load, then the track after this one played
+     * because the state said the song was past its end.
+     */
+    @Volatile var networkUp: () -> Boolean = { true }
+    /**
+     * When a call last ended in a network failure (`networkDownSince`). Watchers leave the player
+     * alone for a while after it: the state that arrives then is stale, and repairing it is worse.
+     */
+    @Volatile private var networkDownAt = 0L
+    /** A repair already queued by the network coming back; a second callback adds nothing. */
+    private val networkRecovery = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** When [recoverAfterNetwork] last did its work, for the gap between two of them. */
+    @Volatile private var lastNetworkRecoveryAt = 0L
+    /**
      * True while Spotify is limiting this client (a storm of `429` on the audio licences): every
      * repair — a reload, a replay, a seek — asks for licences again and makes the limit last.
      * The watchers stand still until it is over.
@@ -635,6 +651,25 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             val reason = s?.let { stallOf(it, now, pausedByUser) } ?: (if (silent) SILENT else null)
             if (recoveryHeld()) { key = null; attempts = 0; continue }
             if (s == null || reason == null) { key = null; attempts = 0; continue }
+            // No network, or one that has just failed: the song is not stuck, it simply has
+            // nothing to stream. Repairing it here spends it — a seek that waits out its timeout,
+            // a reload over a page that cannot load, and a skip to the next song when the stale
+            // state said this one was past its end. The reconnect repairs it (recoverAfterNetwork).
+            val downAt = networkDownAt
+            val networkGone = !networkUp() || (downAt != 0L && now - downAt < NETWORK_ECHO_MS)
+            if (networkGone) {
+                if (key != NETWORK_HOLD) {
+                    key = NETWORK_HOLD
+                    attempts = 0
+                    silentSince = 0L
+                    bridge.logger?.invoke(
+                        "player stalled ($reason) on ${s.item?.name}, but the network is gone: waiting for it, not repairing",
+                    )
+                }
+                continue
+            }
+            // The network is back and nothing has repaired the song yet: let the usual repair run.
+            if (key == NETWORK_HOLD) { key = null; attempts = 0; since = now }
             val k = "${s.item?.uri}|$reason"
             if (k != key) { key = k; since = now; attempts = 0; if (reason != SILENT) continue }
             val wait = when (reason) { "past the end" -> END_STUCK_MS; SILENT -> 0L; else -> STUCK_MS }
@@ -1530,16 +1565,93 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
      */
     private suspend fun command(method: String, args: JsonObject = JsonObject(emptyMap()), timeoutMs: Long = 20_000): kotlinx.serialization.json.JsonElement {
         var attempt = 0
+        var waitedForNetwork = 0
         while (true) {
             try {
                 return bridge.call(method, args, timeoutMs)
             } catch (e: app.myspoti.spotify.bridge.BridgeException) {
-                val transient = e.message.orEmpty().let { m -> TRANSIENT.any { it in m } }
+                val msg = e.message.orEmpty()
+                // A timeout means the page heard nothing: with no network it never even left, and
+                // with the wrong VPN location its request went nowhere. Either way it is not a
+                // refusal, and a stall right after it is that failure's echo, not the page's fault.
+                if (msg.startsWith("timeout after")) {
+                    networkDownAt = System.currentTimeMillis()
+                    if (!networkUp()) {
+                        if (waitedForNetwork++ > NETWORK_WAITS) {
+                            bridge.logger?.invoke("$method: no network, given up after ${waitedForNetwork - 1} waits")
+                            throw e
+                        }
+                        bridge.logger?.invoke("$method: no network (${e.message}), held until it is back")
+                        awaitNetwork()
+                        continue
+                    }
+                }
+                val transient = TRANSIENT.any { it in msg }
                 if (!transient || ++attempt > COMMAND_RETRIES) throw e
                 bridge.logger?.invoke("$method not taken (${e.message}): sent again")
                 delay(COMMAND_RETRY_MS * attempt)
                 if (!bridge.ready.value) withTimeoutOrNull(READY_WAIT_MS) { bridge.ready.first { it } }
             }
+        }
+    }
+
+    /** Waits (up to [NETWORK_WAIT_MS]) for a network to come back, then lets its DNS settle. */
+    private suspend fun awaitNetwork() {
+        val until = System.currentTimeMillis() + NETWORK_WAIT_MS
+        while (System.currentTimeMillis() < until) {
+            if (networkUp()) {
+                // A tunnel that has just come up resolves nothing for a moment (the log shows
+                // ERR_NAME_NOT_RESOLVED for a few seconds after every reconnect).
+                delay(1_500)
+                return
+            }
+            delay(500)
+        }
+    }
+
+    /**
+     * The network came back (a VPN reconnected, Wi-Fi or mobile data returned). The page may have
+     * been left with a dead token provider — it answers, but its media element never gets a stream,
+     * and the old code read that as a stalled song and reloaded past it. One repair, here: reload
+     * the page and put the same song back at the position it had.
+     */
+    suspend fun recoverAfterNetwork() {
+        if (!networkRecovery.compareAndSet(false, true)) return
+        try {
+            // A phone that keeps flipping between networks (a VPN switching locations) would
+            // otherwise reload the page on every flip and never let a song play.
+            val now = System.currentTimeMillis()
+            if (now - lastNetworkRecoveryAt < NETWORK_RECOVERY_GAP_MS) {
+                bridge.logger?.invoke("network back: a repair ran ${now - lastNetworkRecoveryAt} ms ago, not again")
+                return
+            }
+            if (recoveryHeld()) {
+                bridge.logger?.invoke("network back: repair held")
+                return
+            }
+            val was = lastTrackState
+            bridge.logger?.invoke("network back: checking the page")
+            // The tunnel needs a moment before its DNS answers anything at all.
+            delay(1_500)
+            val answers = runCatching { bridge.ping(PING_AFTER_NETWORK_MS) }.getOrDefault(false)
+            // The page answering is not enough: with a dead token provider it answers at once and
+            // streams nothing, and the media element sits at zero bytes (seen in the report).
+            val silent = answers && was != null && !was.isPaused && lastMedia?.let { it.time <= 0.0 && it.networkState == 2 } == true
+            if (!answers || silent) {
+                bridge.logger?.invoke(
+                    "network back: " + (if (!answers) "the page does not answer" else "no stream after the reconnect") +
+                        (if (was != null) ", playing ${was.item?.name} again" else ", nothing to resume"),
+                )
+                networkDownAt = 0L
+                lastNetworkRecoveryAt = System.currentTimeMillis()
+                reloadAndPlayOn(was, next = false)
+                return
+            }
+            networkDownAt = 0L
+            lastNetworkRecoveryAt = System.currentTimeMillis()
+            bridge.logger?.invoke("network back: the page plays on")
+        } finally {
+            networkRecovery.set(false)
         }
     }
 
@@ -1888,6 +2000,16 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         const val REFUSED_TOLD_GAP_MS = 30_000L
         /** Errors of a page not able to take a command yet (see [command]). */
         val TRANSIENT = listOf("No such device", "not ready", "page reloaded", "local player is disabled")
+        /** How long a call with no network is held before it is given up on (and how many times). */
+        const val NETWORK_WAITS = 6
+        const val NETWORK_WAIT_MS = 20_000L
+        const val PING_AFTER_NETWORK_MS = 4_000L
+        /** A stall this soon after a network failure is that failure's echo, not the page's fault. */
+        const val NETWORK_ECHO_MS = 90_000L
+        /** Two network repairs closer than this are one repair: a VPN flips faster than that. */
+        const val NETWORK_RECOVERY_GAP_MS = 20_000L
+        /** The stall key while the network is gone: one log line, no repairs. */
+        const val NETWORK_HOLD = "network"
         /** Refusals of a page being reloaded: a skip is then held (see [Intent]). */
         val RELOADING = listOf("local player is disabled", "not ready", "page reloaded")
         /** A held skip is forgotten after that long (an ad break and a reload fit in it). */

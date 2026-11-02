@@ -36,6 +36,12 @@ object MyspotiRuntime {
         host.onPageLoaded = { scope.launch { spotify.onPageLoaded() } }
         host.onPageStarting = { spotify.onPageStarting() }
         spotify.player.reloadHost = { host.reload() }
+        // A VPN that drops and comes back (or a switch to another location) leaves the page with a
+        // dead token provider: it answers, streams nothing, and the song stays at 0:00 until the
+        // app is restarted. The player now takes the page apart and puts the same song back.
+        spotify.player.networkUp = { host.hasNetwork() }
+        host.onNetworkBack = { scope.launch { spotify.player.recoverAfterNetwork() } }
+        host.onNetworkLost = { Logbook.log("network gone: playback waits for it instead of being repaired") }
         // Repairs wait while Spotify limits playback, and while a Spotify sign-in page is open:
         // the player is not there to answer, and the "page not answering" reload threw the user
         // off the e-mail code step while they were away reading the code (reported, log seen).

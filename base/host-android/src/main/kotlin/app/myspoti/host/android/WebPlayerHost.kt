@@ -87,6 +87,20 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     /** Fires when a Web Player page load starts: the old page and its bridge are gone. */
     var onPageStarting: (() -> Unit)? = null
 
+    /** Fires when a network is back after the phone had none (or moved to another one). */
+    @Volatile var onNetworkBack: (() -> Unit)? = null
+
+    /** Fires when the phone loses the network it was on. */
+    @Volatile var onNetworkLost: (() -> Unit)? = null
+
+    /** Whether the phone has a network now: a default network with internet that is validated. */
+    fun hasNetwork(): Boolean = runCatching {
+        val cm = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return@runCatching true
+        val net = cm.activeNetwork ?: return@runCatching false
+        val caps = cm.getNetworkCapabilities(net) ?: return@runCatching false
+        caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }.getOrDefault(true)
+
     /** Debug builds: extra logging (a proxy that fails, a device name rewritten…) — and CDP. */
     private val debuggable = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
 
@@ -124,6 +138,17 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                     if (was == null || was == network) return
                     Logbook.log("network changed: the relay's idle connections dropped")
                     ControlRelay.resetConnections()
+                    // A tunnel that was down and came back leaves the page with a dead token
+                    // provider: it answers, streams nothing, and the song waits at 0:00. The
+                    // player reloads the page once and puts the same song back (recoverAfterNetwork).
+                    onNetworkBack?.invoke()
+                }
+
+                override fun onLost(network: android.net.Network) {
+                    if (network != current) return
+                    current = null
+                    Logbook.log("network lost: nothing is sent until it is back")
+                    onNetworkLost?.invoke()
                 }
             })
         }.onFailure { Logbook.log("network changes not watched: ${it.message}") }
