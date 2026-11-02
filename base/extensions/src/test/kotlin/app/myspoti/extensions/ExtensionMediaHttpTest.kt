@@ -24,9 +24,9 @@ class ExtensionMediaHttpTest {
 
     @Test fun ipv4Boundaries() {
         val local = listOf(ip(0, 0, 0, 0), ip(10, 0, 0, 1), ip(127, 255, 255, 254), ip(100, 64, 0, 0), ip(100, 127, 255, 255), ip(169, 254, 0, 1), ip(172, 16, 0, 0), ip(172, 31, 255, 255),
-            ip(192, 168, 255, 255), ip(192, 0, 0, 1), ip(198, 18, 0, 1), ip(198, 19, 255, 255), ip(224, 0, 0, 1), ip(239, 255, 255, 250), ip(255, 255, 255, 255))
+            ip(192, 168, 255, 255), ip(192, 0, 0, 1), ip(224, 0, 0, 1), ip(239, 255, 255, 250), ip(255, 255, 255, 255))
         local.forEach { assertEquals(it.joinToString("."), true, SafeNet.isPrivateAddress(it)) }
-        val public = listOf(ip(8, 8, 8, 8), ip(100, 63, 255, 255), ip(100, 128, 0, 0), ip(172, 15, 255, 255), ip(172, 32, 0, 0), ip(169, 253, 255, 255), ip(192, 167, 1, 1), ip(198, 17, 0, 1), ip(198, 20, 0, 1), ip(223, 255, 255, 255))
+        val public = listOf(ip(8, 8, 8, 8), ip(100, 63, 255, 255), ip(100, 128, 0, 0), ip(172, 15, 255, 255), ip(172, 32, 0, 0), ip(169, 253, 255, 255), ip(192, 167, 1, 1), ip(198, 17, 0, 1), ip(198, 18, 0, 1), ip(198, 19, 255, 255), ip(198, 20, 0, 1), ip(223, 255, 255, 255))
         public.forEach { assertEquals(it.joinToString("."), false, SafeNet.isPrivateAddress(it)) }
     }
 

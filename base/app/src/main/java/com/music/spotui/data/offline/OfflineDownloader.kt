@@ -108,6 +108,8 @@ object OfflineDownloader {
     /** Requests not finished yet, in order (persisted: a restart resumes them). */
     private val pending = LinkedHashMap<String, Request>()
     private val running = ConcurrentHashMap<String, Job>()
+    /** The one queued write of [pending]; see [savePending]. */
+    private val pendingSave = java.util.concurrent.atomic.AtomicReference<Job?>(null)
     @Volatile private var started = false
 
     private fun start() {
@@ -267,11 +269,24 @@ object OfflineDownloader {
         scope.launch { OfflineCollections.removeAll(); OfflineStore.removeAll() }
     }
 
+    /**
+     * Writes the queue to disk soon, off the caller's thread. Cancelling a long list calls
+     * [cancel] once per song, and a synchronous write (with its flush to the disk) each time
+     * froze the main thread past the ANR limit: one write is scheduled instead, after the burst
+     * of changes has passed.
+     */
     private fun savePending() {
-        runCatching {
-            val a = JSONArray()
-            pending.values.forEach { a.put(it.toJson()) }
-            com.music.spotui.data.writeTextSafely(OfflineStore.pendingFile, a.toString())
+        synchronized(pendingSave) {
+            if (pendingSave.get()?.isActive == true) return
+            pendingSave.set(scope.launch {
+                delay(300)
+                pendingSave.set(null)
+                runCatching {
+                    val a = JSONArray()
+                    synchronized(pending) { pending.values.forEach { a.put(it.toJson()) } }
+                    com.music.spotui.data.writeTextSafely(OfflineStore.pendingFile, a.toString())
+                }
+            })
         }
     }
 

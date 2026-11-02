@@ -67,9 +67,13 @@ object SafeNet {
         fun u(i: Int) = address[i].toInt() and 0xff
         if (address.size == 4) {
             val a = u(0); val b = u(1)
+            // 198.18.0.0/15 is not a local network: it is the benchmarking range, and VPN clients
+            // (sing-box, NekoBox, Clash) hand out addresses from it as fake-IP, so a phone behind
+            // such a VPN would have every host refused as "local". The connection is still made
+            // through the tunnel to the real host, so nothing local is reachable by allowing it.
             return a == 0 || a == 10 || a == 127 || a >= 224 ||
                 (a == 100 && b in 64..127) || (a == 169 && b == 254) || (a == 172 && b in 16..31) ||
-                (a == 192 && b == 168) || (a == 192 && b == 0 && u(2) == 0) || (a == 198 && b in 18..19)
+                (a == 192 && b == 168) || (a == 192 && b == 0 && u(2) == 0)
         }
         if (address.size != 16) return null
         if ((0..9).all { address[it].toInt() == 0 }) {

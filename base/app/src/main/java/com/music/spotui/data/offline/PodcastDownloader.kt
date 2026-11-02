@@ -93,6 +93,8 @@ object PodcastDownloader {
     /** Waiting requests, in order (persisted in podcasts-pending.json: a restart resumes them). */
     private val pending = LinkedHashMap<String, Request>()
     private val running = ConcurrentHashMap<String, Job>()
+    /** The one queued write of [pending]. */
+    private val pendingSave = java.util.concurrent.atomic.AtomicReference<Job?>(null)
     @Volatile private var started = false
 
     private fun start() {
@@ -180,11 +182,19 @@ object PodcastDownloader {
         enqueueAll(listOf(r))
     }
 
+    /** One write shortly after a burst of changes, off the caller's thread; see the song queue. */
     private fun savePending() {
-        runCatching {
-            val a = JSONArray()
-            pending.values.forEach { a.put(it.toJson()) }
-            com.music.spotui.data.writeTextSafely(OfflineStore.podcastPendingFile, a.toString())
+        synchronized(pendingSave) {
+            if (pendingSave.get()?.isActive == true) return
+            pendingSave.set(scope.launch {
+                delay(300)
+                pendingSave.set(null)
+                runCatching {
+                    val a = JSONArray()
+                    synchronized(pending) { pending.values.forEach { a.put(it.toJson()) } }
+                    com.music.spotui.data.writeTextSafely(OfflineStore.podcastPendingFile, a.toString())
+                }
+            })
         }
     }
 

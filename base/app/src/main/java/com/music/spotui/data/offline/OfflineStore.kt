@@ -9,6 +9,13 @@ import com.music.spotui.data.local.LocalTrack
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** A song kept for offline listening, in the app's private storage. */
 data class OfflineTrack(
@@ -102,6 +109,9 @@ sealed interface OfflineStatus {
 object OfflineStore {
     private lateinit var root: File
     private val lock = Any()
+    private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** The one queued write of the index; see [writeIndex]. */
+    private val indexSave = AtomicReference<Job?>(null)
 
     /** Downloaded songs by Spotify track id; every screen reads this. */
     val tracks: SnapshotStateMap<String, OfflineTrack> = mutableStateMapOf()
@@ -258,11 +268,25 @@ object OfflineStore {
     }
 
     private fun writeIndex() {
-        val a = JSONArray()
-        tracks.values.forEach { a.put(it.toJson()) }
-        if (indexFile.exists() && readIndex(indexFile)?.complete == true) indexFile.copyTo(backupFile, overwrite = true)
-        // A failed write keeps the last good index (and its backup) rather than a half-moved one.
-        runCatching { com.music.spotui.data.writeTextSafely(indexFile, a.toString()) }
-            .onFailure { app.myspoti.host.android.Logbook.log("offline: index not saved: ${it.message}") }
+        // A long delete calls this for every song; writing (and re-reading the index for its
+        // backup) each time made removing a big list take minutes, so one write is queued.
+        synchronized(indexSave) {
+            if (indexSave.get()?.isActive == true) return
+            indexSave.set(io.launch {
+                delay(200)
+                indexSave.set(null)
+                val text = synchronized(lock) {
+                    val a = JSONArray()
+                    tracks.values.forEach { a.put(it.toJson()) }
+                    a.toString()
+                }
+                if (indexFile.exists() && readIndex(indexFile)?.complete == true) {
+                    runCatching { indexFile.copyTo(backupFile, overwrite = true) }
+                }
+                // A failed write keeps the last good index (and its backup) rather than a half-moved one.
+                runCatching { com.music.spotui.data.writeTextSafely(indexFile, text) }
+                    .onFailure { app.myspoti.host.android.Logbook.log("offline: index not saved: ${it.message}") }
+            })
+        }
     }
 }

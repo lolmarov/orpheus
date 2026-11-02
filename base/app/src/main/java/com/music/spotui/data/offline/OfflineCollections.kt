@@ -127,7 +127,8 @@ object OfflineCollections {
     fun cancel(uri: String) {
         val c = collections.remove(uri) ?: return
         save()
-        c.trackIds.forEach { com.music.spotui.data.offline.OfflineDownloader.cancel(it) }
+        // One call per song on a list of a thousand: off the caller's thread, or the UI jams.
+        scope.launch { c.trackIds.forEach { com.music.spotui.data.offline.OfflineDownloader.cancel(it) } }
     }
 
     /** Stop keeping a list: its songs go, unless another reason keeps them. */
@@ -135,7 +136,8 @@ object OfflineCollections {
         val c = collections.remove(uri) ?: return
         save()
         com.music.spotui.data.api.ScreenCache.dropOfflinePage(uri.substringAfterLast(':'))
-        c.trackIds.filterNot { isKept(it) }.forEach { OfflineDownloader.remove(it) }
+        val gone = c.trackIds.filterNot { isKept(it) }
+        scope.launch { gone.forEach { OfflineDownloader.remove(it) } }
     }
 
     fun removeAll() {
@@ -241,8 +243,12 @@ object OfflineCollections {
             }
             JSONObject().put("version", 1).put("lists", lists).put("singles", JSONArray(singles.toList())).toString()
         }
-        runCatching { com.music.spotui.data.writeTextSafely(file, text) }
-            .onFailure { app.myspoti.host.android.Logbook.log("offline: downloaded lists not saved: ${it.message}") }
+        // The file is written off the caller's thread: this is called from list buttons, and a
+        // write with a flush to the disk on the main thread is what froze the app once already.
+        scope.launch {
+            runCatching { com.music.spotui.data.writeTextSafely(file, text) }
+                .onFailure { app.myspoti.host.android.Logbook.log("offline: downloaded lists not saved: ${it.message}") }
+        }
     }
 
     private fun read(text: String) {

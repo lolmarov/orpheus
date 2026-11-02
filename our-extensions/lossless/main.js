@@ -18,6 +18,21 @@ var DEEZER = 'https://deezer.anandserver.cfd';
 // further than this from it is another version (a live take, an extended mix).
 var LENGTH_SLACK_MS = 12000;
 
+// The app kills a download hook after 30 s and treats a cut-off call as a network failure, which
+// sets the whole extension aside for minutes — every later download then fails at once, with no
+// request at all. So the extension keeps its own budget well under that, and stops asking services
+// that are slow instead of losing the whole call.
+var BUDGET_MS = 20000;
+var startedAt = 0;
+
+function timeLeft() {
+  return BUDGET_MS - (new Date().getTime() - startedAt);
+}
+
+function canAsk() {
+  return timeLeft() > 3000;
+}
+
 function norm(s) {
   return String(s == null ? '' : s)
     .toLowerCase()
@@ -132,7 +147,7 @@ function qobuzCandidates(track) {
 
   if (isrc) {
     var exact = myspoti.http.get(QOBUZ + '/api/search/isrc/' + encodeURIComponent(isrc), {
-      headers: { 'X-API-Key': KEY }, timeout: 12000
+      headers: { 'X-API-Key': KEY }, timeout: 6000
     });
     if (exact.ok) {
       var one = exact.json();
@@ -149,7 +164,7 @@ function qobuzCandidates(track) {
     for (var q = 0; q < queries.length && !out.length; q++) {
       var url = QOBUZ + '/api/search?title=' + encodeURIComponent(queries[q][0]) + '&limit=10';
       if (queries[q][1]) url += '&artist=' + encodeURIComponent(queries[q][1]);
-      var r = myspoti.http.get(url, { headers: { 'X-API-Key': KEY }, timeout: 12000 });
+      var r = myspoti.http.get(url, { headers: { 'X-API-Key': KEY }, timeout: 6000 });
       if (!r.ok) continue;
       var body = r.json();
       var rows = (body && body.results) || [];
@@ -199,7 +214,7 @@ function tidalCandidates(track) {
 
   if (isrc) {
     var exact = myspoti.http.get(TIDAL + '/api/search/isrc/' + encodeURIComponent(isrc), {
-      headers: { 'X-API-Key': KEY }, timeout: 12000
+      headers: { 'X-API-Key': KEY }, timeout: 6000
     });
     if (exact.ok) {
       var one = exact.json();
@@ -221,7 +236,7 @@ function tidalCandidates(track) {
     var artist = artistList(track.artist || '')[0] || '';
     var query = (title + ' ' + artist).trim();
     var r = myspoti.http.get(TIDAL + '/search/?s=' + encodeURIComponent(query), {
-      headers: { 'X-API-Key': KEY }, timeout: 12000
+      headers: { 'X-API-Key': KEY }, timeout: 6000
     });
     if (r.ok) {
       var body = r.json();
@@ -262,7 +277,7 @@ function deezerCandidates(track) {
 
   if (isrc) {
     var exact = myspoti.http.get(DEEZER + '/api/search/isrc/' + encodeURIComponent(isrc), {
-      headers: { 'X-API-Key': KEY }, timeout: 12000
+      headers: { 'X-API-Key': KEY }, timeout: 6000
     });
     if (exact.ok) {
       var one = exact.json();
@@ -275,7 +290,7 @@ function deezerCandidates(track) {
     var artist = artistList(track.artist || '')[0] || '';
     var url = DEEZER + '/api/search?title=' + encodeURIComponent(title) + '&limit=10';
     if (artist) url += '&artist=' + encodeURIComponent(artist);
-    var r = myspoti.http.get(url, { headers: { 'X-API-Key': KEY }, timeout: 12000 });
+    var r = myspoti.http.get(url, { headers: { 'X-API-Key': KEY }, timeout: 6000 });
     if (r.ok) {
       var body = r.json();
       rows = (body && body.results) || [];
@@ -297,7 +312,7 @@ function deezerCandidates(track) {
     // so a wrong key can never leave a broken song on the phone. One request per candidate.
     var md5 = null;
     var meta = myspoti.http.get(DEEZER + '/api/track/' + id, {
-      headers: { 'X-API-Key': KEY }, timeout: 12000
+      headers: { 'X-API-Key': KEY }, timeout: 6000
     });
     if (meta.ok) {
       var info = meta.json();
@@ -365,13 +380,13 @@ function byDepth(list, wantHigh) {
 myspoti.provide('status', function () {
   var out = [];
   var qLive = false;
-  var q = myspoti.http.get(QOBUZ + '/status', { headers: { 'X-API-Key': KEY }, timeout: 5000 });
+  var q = myspoti.http.get(QOBUZ + '/status', { headers: { 'X-API-Key': KEY }, timeout: 4000 });
   if (q.ok) {
     var qb = q.json();
     qLive = !!(qb && qb.healthy_accounts > 0);
   }
   out.push(qLive ? 'Qobuz ok' : 'Qobuz down');
-  var t = myspoti.http.get(TIDAL + '/status', { headers: { 'X-API-Key': KEY }, timeout: 5000 });
+  var t = myspoti.http.get(TIDAL + '/status', { headers: { 'X-API-Key': KEY }, timeout: 4000 });
   out.push(t.ok ? 'Tidal ok' : 'Tidal down');
   return { live: qLive || t.ok, detail: out.join(', ') };
 });
@@ -383,29 +398,29 @@ myspoti.provide('download-source', function (track) {
   // The service the user picked for this download ("qobuz", "tidal", "deezer"), or null for the
   // extension's own order. Naming one means that one only: a song it does not have stays
   // undownloaded rather than quietly coming from somewhere else.
+  startedAt = new Date().getTime();
   var only = String(track.source || '').trim().toLowerCase();
   var qobuz = [];
   var tidal = [];
   var deezer = [];
-  if (!only || only === 'qobuz') {
-    try {
-      qobuz = qobuzCandidates(track);
-    } catch (e) {
-      myspoti.log('qobuz: ' + e);
+  // Which service to ask first: the one whose best file is worth most, when a hi-res copy is
+  // wanted; otherwise the fastest to answer, so a 30 s hook budget is not spent on a slow one.
+  var order = quality === 'hi-res'
+    ? ['tidal', 'qobuz', 'deezer']
+    : ['deezer', 'tidal', 'qobuz'];
+  for (var oi = 0; oi < order.length; oi++) {
+    var name = order[oi];
+    if (only && only !== name) continue;
+    if (!canAsk()) {
+      myspoti.log('budget spent, stopped before ' + name);
+      break;
     }
-  }
-  if (!only || only === 'tidal') {
     try {
-      tidal = tidalCandidates(track);
+      if (name === 'qobuz') qobuz = qobuzCandidates(track);
+      else if (name === 'tidal') tidal = tidalCandidates(track);
+      else deezer = deezerCandidates(track);
     } catch (e) {
-      myspoti.log('tidal: ' + e);
-    }
-  }
-  if (!only || only === 'deezer') {
-    try {
-      deezer = deezerCandidates(track);
-    } catch (e) {
-      myspoti.log('deezer: ' + e);
+      myspoti.log(name + ': ' + e);
     }
   }
 
@@ -420,7 +435,7 @@ myspoti.provide('download-source', function (track) {
     for (var s2 = 0; s2 < small.length && files.length < 6; s2++) files.push(losslessFile(small[s2]));
   } else {
     // The quality asked for first, then the other services' lossless, then 320 as the floor.
-    var lossless = byDepth(qobuz, high).concat(byDepth(tidal, high)).concat(byDepth(deezer, high));
+    var lossless = byDepth(tidal, high).concat(byDepth(qobuz, high)).concat(byDepth(deezer, high));
     var max = quality === 'hi-res' ? 5 : 4;
     for (var i = 0; i < lossless.length && files.length < max; i++) files.push(losslessFile(lossless[i]));
     for (var j = 0; j < tidal.length && files.length < 7; j++) files.push(aacFile(tidal[j]));
@@ -433,4 +448,53 @@ myspoti.provide('download-source', function (track) {
     myspoti.log(track.title + ': nothing found');
   }
   return files;
+});
+
+
+// The "Check the sources now" button sends this event. Each service is asked whether it answers,
+// and the answer is shown to the user — a button that does nothing looks like a broken extension.
+myspoti.on('setting', function (e) {
+  if (!e || e.key !== 'check') return;
+  var lines = [];
+  var found = 0;
+  var probes = [
+    { key: 'qobuz', name: 'Qobuz', url: QOBUZ + '/status', test: function (j) { return j && j.healthy_accounts > 0; } },
+    { key: 'tidal', name: 'Tidal', url: TIDAL + '/status', test: function (j) { return j && j.service === 'tidal'; } },
+    { key: 'deezer', name: 'Deezer', url: DEEZER + '/status', test: function (j) { return j && j.service === 'deezer'; } }
+  ];
+  for (var i = 0; i < probes.length; i++) {
+    var p = probes[i];
+    if (myspoti.settings.get(p.key) === false) {
+      lines.push(p.name + ': off');
+      continue;
+    }
+    var r = null;
+    try {
+      r = myspoti.http.get(p.url, { headers: { 'X-API-Key': KEY }, timeout: 5000 });
+    } catch (err) {
+      r = null;
+    }
+    if (r && r.ok) {
+      var ok = false;
+      try {
+        ok = p.test(r.json());
+      } catch (err2) {
+        ok = false;
+      }
+      if (ok) {
+        found++;
+        lines.push(p.name + ': ok');
+      } else {
+        lines.push(p.name + ': answers, but not ready');
+      }
+    } else {
+      lines.push(p.name + ': no answer' + (r && r.status ? ' (' + r.status + ')' : ''));
+    }
+  }
+  myspoti.log('sources: ' + lines.join(' | '));
+  try {
+    myspoti.notify(found ? lines.join(' · ') : 'No source answers: ' + lines.join(' · '));
+  } catch (err3) {
+    // notify is optional in older builds.
+  }
 });
