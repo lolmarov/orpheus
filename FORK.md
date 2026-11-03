@@ -203,3 +203,31 @@ systemd-run --unit=myspoti-r20 --collect -p MemoryMax=3G -p MemorySwapMax=5G \
 ```
 
 Сборка с этим юнитом — **41 мин 42 с** (против падений на 1–1.5 ч в cgroup 2 ГБ).
+
+## r22: удаление треков, VPN, fake-IP, ANR (2026-11-03)
+
+`dist/myspoti-2.2.0-fork-r22.apk` — **18 617 433 байт**, `app.myspoti.dev`, `2.2.0-fork-r22`,
+release с R8. Проверено в dex: `offline: song`, `taken out of`, `dropped`, `network back:`.
+Ссылки (48 ч): APK `https://tmpfiles.org/dl/1793675808.6dd8ea67f2306217/wzAmoUfmXQfd/myspoti-2.2.0-fork-r22.apk`,
+расширение 1.7.0 `https://tmpfiles.org/dl/1793675809.fa28d0a484b3bbb6/wOAPoQf3X5g7/lossless-sources-1.7.0.zip`.
+
+**Удаление не работало вовсе.** `OfflineCollections.removeSong()` начинался с
+`if (isKept(trackId)) return false`, а `isKept` истинно для любого трека скачанного списка. У Марка
+скачан «Любимые треки» (1120 треков) → каждая кнопка удаления возвращала «остаётся в списке» и
+ничего не удаляла. Теперь: `removeSong` удаляет файл, вынимает трек из всех списков, **помечает его
+в `OfflineCollection.dropped`** (иначе `sync()` с Spotify скачал бы его заново при следующем
+обновлении списка) и чистит `OfflineStore.status` — иначе `statusOf()` возвращал `Done` и зелёная
+галочка возвращалась, а повторное скачивание было заблокировано. `dropped` хранится в
+`offline-collections.json` и урезается до треков, которые всё ещё есть на странице списка.
+
+**VPN-переподключение** — см. отдельный раздел выше (r20): `networkUp`, удержание вызовов,
+`recoverAfterNetwork`, `NETWORK_ECHO_MS`.
+
+**fake-IP `198.18.0.0/15`** — см. r20: `SafeNet.isPrivateAddress`.
+
+**ANR при отмене** — отложенная запись `pending`/индекса, циклы в `scope.launch`.
+
+**Сборка r22 заняла 1 ч 48 мин** (r20 — 41 мин) из-за сильного свопа: 3.9 ГБ RAM, Hermes сам
+держит ~1.4 ГБ, `pswpout` рос тысячами страниц. R8 упирался в диск. Сторож доставки,
+опрашивавший `systemctl is-active`, **сработал ложно** (статус моргнул) и решил, что сборка упала —
+ждать надо по строке `BUILD SUCCESSFUL` в логе, не по состоянию юнита.

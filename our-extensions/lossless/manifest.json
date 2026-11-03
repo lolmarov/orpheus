@@ -1,11 +1,11 @@
 {
   "id": "dev.mark.lossless",
   "name": "Lossless sources",
-  "version": "1.4.0",
-  "versionCode": 7,
+  "version": "1.7.0",
+  "versionCode": 10,
   "apiVersion": 1,
   "author": "Mark",
-  "description": "Finds the song on Qobuz, Tidal and Deezer. Keeps its own time budget so a slow service cannot make the app set the extension aside; steps down in quality so the file is saved anyway: FLAC 24, FLAC 16, real AAC 320. Matches by ISRC first, then the song's own artist and length.",
+  "description": "Finds the song on Deezer and Tidal (Qobuz only when you pick it) and stops as soon as the file is found. Checks the decrypted file against the name Deezer publishes for it, so a re-uploaded master is no longer thrown away. Steps down in quality: FLAC 24, FLAC 16, real AAC 320.",
   "main": "main.js",
   "category": "tools",
   "tags": [

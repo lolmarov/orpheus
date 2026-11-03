@@ -30,6 +30,11 @@ data class OfflineCollection(
     val syncedAt: Long,
     /** The quality chosen when the list was first downloaded; its new songs follow it. */
     val quality: String = "",
+    /**
+     * Songs the user deleted by hand while the list stays downloaded. The list syncs with Spotify
+     * and would download them again on the next refresh: this is what keeps a deleted song deleted.
+     */
+    val dropped: Set<String> = emptySet(),
 )
 
 /**
@@ -95,14 +100,28 @@ object OfflineCollections {
     }
 
     /**
-     * Remove a song downloaded on its own. Returns false when a downloaded list still
-     * holds it (the file stays).
+     * Remove a song downloaded on its own — or one the user deleted from the "Downloaded" screen.
+     * A list that holds it no longer keeps it: the song is taken out of its lists too and marked
+     * as deleted there, so the next sync with Spotify does not download it again. Without that the
+     * delete button on "Downloaded" returned false for every song that came from a list, which is
+     * every song of a downloaded playlist — it looked like the button did nothing at all.
      */
     fun removeSong(trackId: String): Boolean {
         synchronized(lock) { singles -= trackId }
+        val lists = collections.filter { trackId in it.value.trackIds }.keys.toList()
+        for (uri in lists) {
+            val c = collections[uri] ?: continue
+            collections[uri] = c.copy(
+                trackIds = c.trackIds - trackId,
+                dropped = c.dropped + trackId,
+                syncedAt = System.currentTimeMillis(),
+            )
+        }
         save()
-        if (isKept(trackId)) return false
         OfflineDownloader.remove(trackId)
+        app.myspoti.host.android.Logbook.log(
+            "offline: song $trackId deleted" + if (lists.isEmpty()) "" else ", taken out of ${lists.size} list(s)",
+        )
         return true
     }
 
@@ -133,10 +152,18 @@ object OfflineCollections {
 
     /** Stop keeping a list: its songs go, unless another reason keeps them. */
     fun remove(uri: String) {
-        val c = collections.remove(uri) ?: return
+        val c = collections.remove(uri) ?: run {
+            app.myspoti.host.android.Logbook.log("offline: nothing to remove for $uri")
+            return
+        }
         save()
         com.music.spotui.data.api.ScreenCache.dropOfflinePage(uri.substringAfterLast(':'))
         val gone = c.trackIds.filterNot { isKept(it) }
+        // In the log: a delete that does nothing leaves no trace otherwise, and the answer to
+        // "why does it not delete" is then a guess.
+        app.myspoti.host.android.Logbook.log(
+            "offline: removing ${c.name}: ${c.trackIds.size} song(s), ${gone.size} to delete",
+        )
         scope.launch { gone.forEach { OfflineDownloader.remove(it) } }
     }
 
@@ -156,12 +183,24 @@ object OfflineCollections {
         // Episodes are never part of a downloaded list: they have their own queue and their
         // downloaded copies are kept by their own key, not by the list that shows them.
         val songs = page.tracks.filter { it.spotifyTrackId.isNotBlank() && !isEpisodeKey(it.spotifyTrackId) }
-        val ids = songs.map { it.spotifyTrackId }.toSet()
+        // Songs the user deleted by hand stay out, whatever the list says now. The mark is kept
+        // only while the song is still in the list: one that left it and came back is a new
+        // download, not a deleted one.
+        val onPage = songs.map { it.spotifyTrackId }.toSet()
+        val ids = onPage.filterNot { it in c.dropped }.toSet()
         val gone = c.trackIds - ids
-        collections[page.uri] = c.copy(name = page.name, trackIds = ids, syncedAt = System.currentTimeMillis())
+        collections[page.uri] = c.copy(
+            name = page.name,
+            trackIds = ids,
+            syncedAt = System.currentTimeMillis(),
+            dropped = c.dropped.intersect(onPage),
+        )
         save()
         keepPage(page)
-        val missing = songs.filter { !OfflineStore.isDownloaded(it.spotifyTrackId) && OfflineStore.status[it.spotifyTrackId] == null }
+        val missing = songs.filter {
+            it.spotifyTrackId !in c.dropped &&
+                !OfflineStore.isDownloaded(it.spotifyTrackId) && OfflineStore.status[it.spotifyTrackId] == null
+        }
         if (missing.isNotEmpty()) OfflineDownloader.enqueue(missing, com.music.spotui.data.preferences.DownloadQuality.saved(c.quality), auto = true)
         gone.filterNot { isKept(it) || isEpisodeKey(it) }.forEach { OfflineDownloader.remove(it) }
         if (missing.isNotEmpty() || gone.isNotEmpty()) Log.i(TAG, "${page.name}: +${missing.size} -${gone.size}")
@@ -239,7 +278,8 @@ object OfflineCollections {
             val lists = JSONArray()
             collections.values.forEach { c ->
                 lists.put(JSONObject().put("uri", c.uri).put("type", c.type).put("name", c.name)
-                    .put("synced", c.syncedAt).put("tracks", JSONArray(c.trackIds.toList())).put("quality", c.quality))
+                    .put("synced", c.syncedAt).put("tracks", JSONArray(c.trackIds.toList())).put("quality", c.quality)
+                    .put("dropped", JSONArray(c.dropped.toList())))
             }
             JSONObject().put("version", 1).put("lists", lists).put("singles", JSONArray(singles.toList())).toString()
         }
@@ -257,9 +297,11 @@ object OfflineCollections {
         for (i in 0 until lists.length()) {
             val c = lists.getJSONObject(i)
             val tracks = c.optJSONArray("tracks") ?: JSONArray()
+            val dropped = c.optJSONArray("dropped") ?: JSONArray()
             collections[c.getString("uri")] = OfflineCollection(
                 c.getString("uri"), c.optString("type"), c.optString("name"),
                 (0 until tracks.length()).map { tracks.getString(it) }.toSet(), c.optLong("synced"), c.optString("quality"),
+                (0 until dropped.length()).map { dropped.getString(it) }.toSet(),
             )
         }
         val s = o.optJSONArray("singles") ?: JSONArray()

@@ -191,6 +191,10 @@ object OfflineStore {
             val t = tracks.remove(trackId) ?: return
             File(audioDir, t.file).delete()
             if (t.cover.isNotBlank()) File(coverDir, t.cover).delete()
+            // The status too: it stays `Done` otherwise, and every screen reads it back from here
+            // (isDownloaded is false, statusOf falls through to it), so a deleted song kept its
+            // green mark and could not be downloaded again.
+            status.remove(trackId)
             writeIndex()
         }
     }
