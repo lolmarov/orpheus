@@ -337,8 +337,10 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
         confirmButton = {
             TextButton(onClick = {
                 askRemoveDownloads = false
-                OfflineCollections.remove(p.uri)
-                Toast.makeText(context, context.getString(R.string.toast_undownload), Toast.LENGTH_SHORT).show()
+                val ids = p.tracks.map { it.spotifyTrackId }
+                val files = OfflineCollections.removePage(p.uri, ids)
+                val msg = if (files > 0) R.string.toast_undownload else R.string.toast_undownload_none
+                Toast.makeText(context, context.getString(msg), Toast.LENGTH_SHORT).show()
             }) { Text(stringResource(R.string.playlist_entity_remove_download_dialog_positive_button), style = Immersive.BodyStrong.copy(color = Immersive.Accent)) }
         },
         dismissButton = {

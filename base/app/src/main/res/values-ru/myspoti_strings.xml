@@ -88,6 +88,7 @@
     <string name="local_playlist_empty">Добавляйте треки из локальных файлов кнопкой +.</string>
     <string name="playlist_change_refused">Spotify отклонил изменение этого плейлиста</string>
     <string name="download_kept_by_list">Остаётся скачанным: его держит скачанный плейлист</string>
+    <string name="toast_undownload_none">Здесь ничего не было скачано</string>
     <string name="support_title">Поддержать Myspoti</string>
     <string name="support_body">Myspoti бесплатен, без рекламы и создан в моё свободное время. Если он вам нравится, небольшое пожертвование поможет проекту жить дальше.</string>
     <string name="support_action">Поддержать на Ko-fi</string>

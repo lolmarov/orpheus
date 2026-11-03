@@ -91,6 +91,7 @@
     <string name="local_playlist_empty">Add songs from Local Files with their + button.</string>
     <string name="playlist_change_refused">Spotify refused the change to this playlist</string>
     <string name="download_kept_by_list">Still downloaded: a downloaded playlist holds it</string>
+    <string name="toast_undownload_none">Nothing was downloaded here</string>
     <string name="support_title">Support Myspoti</string>
     <string name="support_body">Myspoti is free, without ads, and made in my spare time. If you enjoy it, a small donation helps keep it going.</string>
     <string name="support_action">Support on Ko-fi</string>

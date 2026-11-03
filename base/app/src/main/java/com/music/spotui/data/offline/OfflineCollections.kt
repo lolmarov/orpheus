@@ -60,13 +60,23 @@ object OfflineCollections {
         file = File(context.filesDir, "offline/collections.json")
         // Songs downloaded before lists existed belong to nothing: they stay until a list
         // that held them is downloaded again and drops them (e.g. a renewed Blend).
+        if (!file.isFile) {
+            app.myspoti.host.android.Logbook.log("offline: no downloaded-list file yet (${file.path})")
+            return
+        }
         runCatching { read(file.readText()) }
+            .onFailure { app.myspoti.host.android.Logbook.log("offline: downloaded lists not read: ${it.message}") }
+        app.myspoti.host.android.Logbook.log(
+            "offline: ${collections.size} downloaded list(s), ${collections.values.sumOf { it.trackIds.size }} song(s), " +
+                "${synchronized(lock) { singles.size }} downloaded on their own",
+        )
     }
 
     /** Reads the downloaded lists again (main thread): another account's downloads were put in place. */
     fun reopen() {
         synchronized(lock) { collections.clear(); singles.clear() }
         runCatching { read(file.readText()) }
+            .onFailure { app.myspoti.host.android.Logbook.log("offline: downloaded lists not read: ${it.message}") }
     }
 
     fun isDownloaded(uri: String) = collections.containsKey(uri)
@@ -150,21 +160,37 @@ object OfflineCollections {
         scope.launch { c.trackIds.forEach { com.music.spotui.data.offline.OfflineDownloader.cancel(it) } }
     }
 
-    /** Stop keeping a list: its songs go, unless another reason keeps them. */
-    fun remove(uri: String) {
-        val c = collections.remove(uri) ?: run {
-            app.myspoti.host.android.Logbook.log("offline: nothing to remove for $uri")
-            return
+    /**
+     * Stop keeping a list: its songs go, unless another downloaded list still holds them.
+     *
+     * The songs come from the page as well as from the collection record, because the record is
+     * not always there: a list downloaded by an older build has the files and the statuses but no
+     * record, and the delete button used to look only at the record — it found nothing, deleted
+     * nothing, and the screen still said "deleted" (seen in a report: `nothing to remove for
+     * spotify:collection:tracks` with 1120 songs on the phone). Returns how many files were there.
+     */
+    fun removePage(uri: String, trackIds: Collection<String>): Int {
+        val c = collections.remove(uri)
+        val ids = (c?.trackIds.orEmpty() + trackIds).filter { it.isNotBlank() }.toSet()
+        if (ids.isEmpty() && c == null) {
+            app.myspoti.host.android.Logbook.log("offline: nothing to remove for $uri, and the page has no songs yet")
+            return 0
         }
+        val keptElsewhere = ids.filterTo(HashSet()) { id -> collections.values.any { id in it.trackIds } }
+        // A song downloaded on its own loses that mark too: the user asked for this list's
+        // downloads to go, and keeping the file because of an older single download would leave
+        // exactly the songs they were deleting.
+        synchronized(lock) { singles.removeAll((ids - keptElsewhere).toSet()) }
         save()
         com.music.spotui.data.api.ScreenCache.dropOfflinePage(uri.substringAfterLast(':'))
-        val gone = c.trackIds.filterNot { isKept(it) }
-        // In the log: a delete that does nothing leaves no trace otherwise, and the answer to
-        // "why does it not delete" is then a guess.
+        val gone = ids - keptElsewhere
+        val files = gone.count { OfflineStore.isDownloaded(it) }
         app.myspoti.host.android.Logbook.log(
-            "offline: removing ${c.name}: ${c.trackIds.size} song(s), ${gone.size} to delete",
+            "offline: deleting ${c?.name ?: uri}: ${ids.size} song(s), ${gone.size} to delete, $files with a file" +
+                if (keptElsewhere.isEmpty()) "" else ", ${keptElsewhere.size} kept by another list",
         )
         scope.launch { gone.forEach { OfflineDownloader.remove(it) } }
+        return files
     }
 
     fun removeAll() {
@@ -295,16 +321,24 @@ object OfflineCollections {
         val o = JSONObject(text)
         val lists = o.optJSONArray("lists") ?: JSONArray()
         for (i in 0 until lists.length()) {
-            val c = lists.getJSONObject(i)
-            val tracks = c.optJSONArray("tracks") ?: JSONArray()
-            val dropped = c.optJSONArray("dropped") ?: JSONArray()
-            collections[c.getString("uri")] = OfflineCollection(
-                c.getString("uri"), c.optString("type"), c.optString("name"),
-                (0 until tracks.length()).map { tracks.getString(it) }.toSet(), c.optLong("synced"), c.optString("quality"),
-                (0 until dropped.length()).map { dropped.getString(it) }.toSet(),
-            )
+            // One unreadable record must not take the others with it: the whole loop used to sit
+            // inside a single runCatching, so a single bad entry left every downloaded list
+            // unknown — 1120 songs on the phone, and a delete button that found nothing to remove.
+            val c = runCatching { lists.getJSONObject(i) }.getOrNull() ?: continue
+            val uri = c.optString("uri").takeIf { it.isNotBlank() } ?: continue
+            runCatching {
+                val tracks = c.optJSONArray("tracks") ?: JSONArray()
+                val dropped = c.optJSONArray("dropped") ?: JSONArray()
+                collections[uri] = OfflineCollection(
+                    uri, c.optString("type"), c.optString("name"),
+                    (0 until tracks.length()).map { tracks.getString(it) }.toSet(), c.optLong("synced"), c.optString("quality"),
+                    (0 until dropped.length()).map { dropped.getString(it) }.toSet(),
+                )
+            }.onFailure {
+                app.myspoti.host.android.Logbook.log("offline: list $uri not read: ${it.message}")
+            }
         }
         val s = o.optJSONArray("singles") ?: JSONArray()
-        synchronized(lock) { (0 until s.length()).forEach { singles += s.getString(it) } }
+        synchronized(lock) { (0 until s.length()).forEach { runCatching { singles += s.getString(it) } } }
     }
 }
