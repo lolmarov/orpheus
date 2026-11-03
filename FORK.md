@@ -253,3 +253,11 @@ release с R8. Проверено в dex: `offline: song`, `taken out of`, `drop
   `runCatching`; раньше весь цикл был внутри одного, и одна ошибка оставляла `collections` пустым.
 - В лог при старте: `offline: N downloaded list(s), M song(s), K downloaded on their own` — сразу
   видно, знает ли приложение о скачанных списках.
+
+**Сборка r23:** `dist/myspoti-2.2.0-fork-r23.apk` — **18 617 969 байт**, `app.myspoti.dev`,
+versionCode 200, versionName `2.2.0-fork-r23`, targetSdk 36, minSdk 29.
+Ссылка (48 ч): `https://tmpfiles.org/dl/1793716265.269cbd2cf01ae5ff/w9AkoPJHP3Ql/myspoti-2.2.0-fork-r23.apk`,
+Telegram msg 5454.
+Проверено в APK: `offline: deleting `, `with a file`, `downloaded list(s)` в dex;
+ресурс `toast_undownload_none` = «Здесь ничего не было скачано» (ru) / «Nothing was downloaded here» (en).
+Компиляция 55 мин, сборка ~1 ч 45 мин (сервер в свопе).
