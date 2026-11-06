@@ -618,4 +618,17 @@
     <string name="show_filter_all_played">Все выпуски прослушаны.</string>
     <string name="show_filter_hide_played">Скрыть прослушанные</string>
     <string name="show_filter_unplayed_first">Сначала непрослушанные</string>
+    <string name="proxy_title">Прокси</string>
+    <string name="proxy_detail">Свой выход в сеть: VPN-слот телефона остаётся свободным</string>
+    <string name="proxy_socks5">SOCKS5</string>
+    <string name="proxy_http">HTTP</string>
+    <string name="proxy_host">Сервер</string>
+    <string name="proxy_port">Порт</string>
+    <string name="proxy_user">Логин (если нужен)</string>
+    <string name="proxy_password">Пароль</string>
+    <string name="proxy_password_set">Пароль (задан; введи новый, чтобы сменить)</string>
+    <string name="proxy_apply">Применить</string>
+    <string name="proxy_saved_on">Прокси сохранён, страница подключится к нему</string>
+    <string name="proxy_saved_off">Прокси выключен</string>
+    <string name="proxy_saved_incomplete">Для прокси нужны сервер и порт</string>
 </resources>

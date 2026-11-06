@@ -22,7 +22,7 @@ var LENGTH_SLACK_MS = 12000;
 // sets the whole extension aside for minutes — every later download then fails at once, with no
 // request at all. So the extension keeps its own budget well under that, and stops asking services
 // that are slow instead of losing the whole call.
-var BUDGET_MS = 28000;
+var BUDGET_MS = 27000;
 var startedAt = 0;
 
 function timeLeft() {
@@ -30,14 +30,14 @@ function timeLeft() {
 }
 
 function canAsk() {
-  return timeLeft() > 14000;
+  return timeLeft() > 1200;
 }
 
 // A service that timed out is not asked again for a few minutes: on a thousand-song list that
 // would cost a timeout per song for nothing. It is tried again once the time is up.
-var DEAD_MS = 180000;
+var DEAD_MS = 90000;
 // One timeout is not proof: a tunnel at that moment can swallow one request and answer the next.
-var DEAD_STRIKES = 1;
+var DEAD_STRIKES = 3;
 
 function deadUntil(name) {
   try {
@@ -78,17 +78,16 @@ function markAlive(name) {
   }
 }
 
-/** One request with the shared budget, one retry and the dead-service memory. */
+/**
+ * One request: its timeout is what is left of the budget, so a slow network gets the whole time
+ * instead of a fixed 5 s that a phone behind a tunnel cannot meet (seen in a report: three
+ * services, `Read timed out`, every song; the same call took 5.5 s just for `/status`).
+ */
 function httpGet(name, url) {
-  if (!canAsk()) throw new Error('budget spent');
-  var r = myspoti.http.get(url, { headers: { 'X-API-Key': KEY }, timeout: 14000 });
-  // A timeout is usually the network swallowing one request, not the service being down: asking
-  // once more saves the song. Only when there is time for a whole second attempt — two 14 s
-  // timeouts would be the hook's entire budget.
-  if (!r.ok && !r.status && timeLeft() > 16000) {
-    myspoti.log(name + ': no answer, asked once more');
-    r = myspoti.http.get(url, { headers: { 'X-API-Key': KEY }, timeout: 14000 });
-  }
+  var left = timeLeft() - 800;
+  if (left < 1500) throw new Error('budget spent');
+  var timeout = Math.min(20000, left);
+  var r = myspoti.http.get(url, { headers: { 'X-API-Key': KEY }, timeout: timeout });
   if (!r.ok) {
     if (!r.status) {
       markDead(name);
@@ -312,11 +311,14 @@ function tidalCandidates(track) {
     }
   }
 
+  // Tidal's own `/search/` does not answer any more (measured: 60 s, zero bytes, twice), so only
+  // the ISRC lookup is used. Asking a dead endpoint costs the whole budget and finds nothing.
   if (!rows.length) {
     var title = coreTitle(track.title || '');
     var artist = artistList(track.artist || '')[0] || '';
     var query = (title + ' ' + artist).trim();
-    var r = httpGet('tidal', TIDAL + '/search/?s=' + encodeURIComponent(query));
+    var r = { ok: false, status: 0 };
+    if (!isrc) myspoti.log('tidal: no ISRC and /search/ does not answer, skipped');
     if (r.ok) {
       var body = r.json();
       var items = (body && body.data && body.data.items) || (body && body.items) || [];
@@ -348,85 +350,92 @@ function tidalCandidates(track) {
 
 function deezerCandidates(track) {
   if (!allowed('deezer')) return [];
-  var wanted = String(track.durationMs || 0);
-  var mine = artistList(track.artist || '');
   var strict = myspoti.settings.get('strict_artist') !== false;
+  var mine = artistList(track.artist || '');
+  var wanted = String(track.durationMs || 0);
   var isrc = String(track.isrc || '').trim();
-  var rows = [];
+  var title = coreTitle(track.title || '');
 
+  /** The accepted songs of one page of results: title, its own artist, length. */
+  function pick(rows) {
+    var picked = [];
+    var seen = {};
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i];
+      var id = row && (row.track_id || row.id);
+      if (!id || seen[id]) continue;
+      var theirs = artistList(row.artist || (row.artist && row.artist.name) || '');
+      if (strict && mine.length && theirs.length && !sameArtist(mine, theirs)) continue;
+      if (!titleOk(row.title, track.title)) continue;
+      if (!closeEnough(row.duration_ms || (row.duration ? row.duration * 1000 : 0), wanted)) continue;
+      seen[id] = true;
+      if (picked.length) {
+        // Only the first is asked for its md5: a second request per candidate is ~5 s on a phone
+        // behind a tunnel, and the app uses the first file anyway.
+        picked.push({ provider: 'Deezer', id: String(id), bitDepth: row.bitDepth || 16,
+          sampleRate: row.sampleRate || 44100, md5: null, isrcMatched: !!isrc });
+        continue;
+      }
+      var md5 = null;
+      try {
+        var meta = httpGet('deezer', DEEZER + '/api/track/' + id);
+        if (meta.ok) {
+          var info = meta.json();
+          // The decrypted file's md5, which is the file's name on Deezer's CDN (in `streamUrl`).
+          // `md5Origin` is the master's and differs for re-uploads.
+          var su = String((info && (info.streamUrl || info.fallbackUrl)) || '');
+          var found = su.match(/([0-9a-f]{32})\.(?:flac|mp3|m4a)/i);
+          if (found) md5 = found[1].toLowerCase();
+          else if (info && info.md5Origin) md5 = String(info.md5Origin).toLowerCase();
+        }
+      } catch (e) {
+        // A failed lookup must not throw the song away: without the md5 the app still has the key.
+        myspoti.log('deezer: no md5 for ' + id + ' (' + e + '), the song is kept');
+      }
+      picked.push({ provider: 'Deezer', id: String(id), bitDepth: row.bitDepth || 16,
+        sampleRate: row.sampleRate || 44100, md5: md5, isrcMatched: !!isrc });
+    }
+    return picked;
+  }
+
+  function search(query) {
+    var r = httpGet('deezer', DEEZER + '/api/search?' + query);
+    if (!r.ok) return [];
+    var body = r.json();
+    return (body && body.results) || [];
+  }
+
+  // 1. By ISRC: one request, and the exact recording by definition.
   if (isrc) {
     var exact = httpGet('deezer', DEEZER + '/api/search/isrc/' + encodeURIComponent(isrc));
     if (exact.ok) {
       var one = exact.json();
-      if (one && (one.track_id || one.id)) rows.push(one);
-    }
-  }
-
-  if (!rows.length) {
-    var title = coreTitle(track.title || '');
-    // Every artist, not only the first: "ATLUS GAME MUSIC, 川村ゆみ, 目黒将司" is filed under the
-    // third one on Deezer, and a search for the first returns other songs of the same album.
-    var names = artistList(track.artist || '');
-    // Every artist, and their results are kept together: stopping at the first non-empty answer
-    // kept the whole album of the first artist and never asked the one the song is filed under
-    // ("School Days" is under the third artist, not the first, on Deezer).
-    for (var ai = 0; ai < names.length && ai < 2; ai++) {
-      if (!canAsk()) break;
-      var one = DEEZER + '/api/search?title=' + encodeURIComponent(title) + '&limit=10&artist=' +
-        encodeURIComponent(names[ai]);
-      var r1 = httpGet('deezer', one);
-      if (r1.ok) {
-        var b1 = r1.json();
-        var more = (b1 && b1.results) || [];
-        for (var mi = 0; mi < more.length; mi++) rows.push(more[mi]);
-      }
-    }
-    // Still nothing: the same title, no artist at all, a wider page. The artist and length filters
-    // below keep a namesake out; without this the song is never seen.
-    if (!rows.length) {
-      var r2 = httpGet('deezer', DEEZER + '/api/search?title=' + encodeURIComponent(title) + '&limit=50');
-      if (r2.ok) {
-        var b2 = r2.json();
-        rows = (b2 && b2.results) || [];
+      if (one && (one.track_id || one.id)) {
+        var byIsrc = pick([one]);
+        if (byIsrc.length) return byIsrc;
       }
     }
   }
 
-  var out = [];
-  var seen = {};
-  for (var i = 0; i < rows.length; i++) {
-    var row = rows[i];
-    var id = row && (row.track_id || row.id);
-    if (!id || seen[id]) continue;
-    var theirs = artistList(row.artist || (row.artist && row.artist.name) || '');
-    if (strict && mine.length && theirs.length && !sameArtist(mine, theirs)) continue;
-    if (!titleOk(row.title, track.title)) continue;
-    if (!closeEnough(row.duration_ms || (row.duration ? row.duration * 1000 : 0), wanted)) continue;
-    seen[id] = true;
-    // The file's own md5, which Deezer publishes: the app checks the decrypted file against it,
-    // so a wrong key can never leave a broken song on the phone. One request per candidate.
-    var md5 = null;
-    var meta = httpGet('deezer', DEEZER + '/api/track/' + id);
-    if (meta.ok) {
-      var info = meta.json();
-      // The decrypted file's md5, which is the file's name on Deezer's CDN (in `streamUrl`).
-      // `md5Origin` is the master's md5 and differs for re-uploads: checking against it rejected
-      // a perfectly good file ("School Days" was found, decrypted and thrown away every time).
-      var su = String((info && (info.streamUrl || info.fallbackUrl)) || '');
-      var found = su.match(/([0-9a-f]{32})\.(?:flac|mp3|m4a)/i);
-      if (found) md5 = found[1].toLowerCase();
-      else if (info && info.md5Origin) md5 = String(info.md5Origin).toLowerCase();
-    }
-    out.push({
-      provider: 'Deezer',
-      id: String(id),
-      bitDepth: row.bitDepth || 16,
-      sampleRate: row.sampleRate || 44100,
-      md5: md5,
-      isrcMatched: !!isrc
-    });
+  // 2. Title with the song's own artist. The first artist is not the one a compilation is filed
+  //    under ("School Days" sits under the third), so every artist is asked, results together.
+  var names = artistList(track.artist || '');
+  var fromArtists = [];
+  for (var ai = 0; ai < names.length && ai < 3; ai++) {
+    if (timeLeft() < 6000) break;
+    var more = search('title=' + encodeURIComponent(title) + '&limit=10&artist=' + encodeURIComponent(names[ai]));
+    for (var mi = 0; mi < more.length; mi++) fromArtists.push(more[mi]);
   }
-  return out;
+  var picked = pick(fromArtists);
+  if (picked.length) return picked;
+
+  // 3. Title alone, a wide page: the same song filed under another artist (a soundtrack, a
+  //    compilation, a featured credit). The filters above keep a namesake out.
+  if (timeLeft() > 7000) {
+    picked = pick(search('title=' + encodeURIComponent(title) + '&limit=30'));
+    if (picked.length) return picked;
+  }
+  return [];
 }
 
 // ── Files, and the order they are tried in ───────────────────────────────────────────────
@@ -509,12 +518,11 @@ myspoti.provide('download-source', function (track) {
   // not answer at all any more (`/api/search` hangs until the client gives up; its `/status` is
   // still green, so it is not dead — it is unusable). So the fast one goes first, and Qobuz is
   // asked only when the user picked it: otherwise it would cost half the hook's budget.
-  var order = quality === 'hi-res'
-    ? ['tidal', 'deezer']
-    : ['deezer', 'tidal'];
-  if (only === 'qobuz' || (!only && quality === 'hi-res' && !myspoti.settings.get('skip_qobuz'))) {
-    if (only === 'qobuz') order = ['qobuz'];
-  }
+  // Deezer answers a search in under a second; Tidal in 6-13 s; Qobuz's `/api/search` does not
+  // answer at all (its `/status` is green, so it is not "dead" — it is unusable). With ~27 s of
+  // hook budget, three services cannot be asked: the first two are, and Qobuz only when the user
+  // picked it.
+  var order = only === 'qobuz' ? ['qobuz'] : ['deezer', 'tidal'];
   var hasHiRes = false;
   var hasLossless = false;
   var hasAac = false;

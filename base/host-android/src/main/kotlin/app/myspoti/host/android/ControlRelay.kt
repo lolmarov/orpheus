@@ -320,6 +320,10 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
         if (steady != null && it.code in 200..299) Logbook.logEvery("relay $method $steady", 60_000, "relay $method $path -> ${it.code} in $net ms")
         else Logbook.log("relay $method $path -> ${it.code} in $net ms")
         if (it.code >= 400) Logbook.log("relay error body: ${text.take(400)}")
+        // A 401 here is the page's own token being refused: the page still answers, its media
+        // element still reports ready, and the song stands still. The player reloads the page on
+        // this (see Auth401), instead of seeking a song that has no licence to play.
+        if (it.code == 401) app.myspoti.spotify.report.Auth401.failed()
         if (it.code in 200..299 && method == "POST" && url.substringBefore('?').endsWith("/track-playback/v1/devices")) onDeviceRegistered?.invoke()
         if (it.code == 402 && !(COMMAND.containsMatchIn(url) || registration)) logRefusal(it, body)
         if (registration) Regex("\"effective_license\"\\s*:\\s*\"([^\"]*)\"").find(text)
@@ -503,6 +507,7 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
                 .pingInterval(15, TimeUnit.SECONDS)
                 .addInterceptor(DECODING)
                 .eventListener(RelayEvents)
+                .proxySelector(ProxyGate.selector())
                 .build()
         }
 

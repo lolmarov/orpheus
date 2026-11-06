@@ -235,6 +235,8 @@ fun SettingsScreen(navController: NavController) {
             }
             if (tab == 3) {
             ExtensionSettingsRows(navController)
+            // The app's own way out (SOCKS5 or an HTTP proxy), instead of the phone's VPN slot.
+            com.music.spotui.ui.components.ProxySection()
             // Third-party extensions: lyrics, a song's audio, scripts reacting to the music.
             Column(
                 Modifier.fillMaxWidth().clickable { navController.navigate(com.music.spotui.ui.navigation.Routes.Extensions.route) }

@@ -329,6 +329,12 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                 _url.value = url
                 _loginRequired.value = isLoginPage(url)
                 if (url.startsWith(PLAYER_URL)) {
+                    // The quiet reload is over: the next one is a real one again, and the bridge
+                    // goes back to reporting readiness as it always did.
+                    if (silentReload) {
+                        silentReload = false
+                        Logbook.log("page: quiet reload done, the page is back")
+                    }
                     onPageLoaded?.invoke()
                     if (!drmAsked) { main.removeCallbacks(drmWatch); main.postDelayed(drmWatch, DRM_WATCH_MS) }
                 }
@@ -436,6 +442,26 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
      * test phone). Learnt from the last load; a language where "/" is final keeps [PLAYER_URL].
      */
     private fun playerRoot(): String = roots.getString(ROOT_KEY, null)?.takeIf { PLAYER_ROOT.matches(it) } ?: PLAYER_URL
+
+    /**
+     * True while the page is being reloaded behind the user's back, because its token died (`401`
+     * from Spotify). The UI then keeps the song it was showing and the screen stays where it is:
+     * [onPageStarting] passes this on, and the bridge does not report "not ready".
+     */
+    @Volatile var silentReload = false
+        private set
+
+    /**
+     * Reloads the page without the app noticing: the same WebView, the same invisible view, the
+     * same song. What cannot be hidden is the second or two of silence while the new page asks for
+     * its licence; everything else — the screen, the queue, the position — stays.
+     */
+    fun reloadSilently() = main.post {
+        if (silentReload) return@post
+        silentReload = true
+        Logbook.log("page: reloading quietly (its token was refused), the screen stays as it is")
+        view.loadUrl(playerRoot())
+    }
 
     /** The player's own URL, not the page's current one: the bridge parks the page on an empty route. */
     fun reload() = main.post {

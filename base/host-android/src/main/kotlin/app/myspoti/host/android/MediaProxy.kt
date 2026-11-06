@@ -89,6 +89,9 @@ internal class MediaProxy(private val client: OkHttpClient, private val identity
         fun client(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
+            // The same way out as everything else: a proxy in the settings is the user's own
+            // route, and audio that ignores it would be the one request that still leaks.
+            .proxySelector(ProxyGate.selector())
             .build()
     }
 }

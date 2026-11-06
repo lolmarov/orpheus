@@ -139,11 +139,13 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope) {
      * The page is going away (a reload or a new load started): not ready until the bridge is
      * injected again, and the calls still waiting fail now instead of each timing out.
      */
-    fun pageGone() {
+    fun pageGone(silent: Boolean = false) {
         pagesGone++
         gone = true
         PageDevice.pageGone()
-        _ready.value = false
+        // A quiet reload keeps "ready" true: the page is coming back in a second, and a screen that
+        // watches this would otherwise clear itself and rebuild for nothing.
+        if (!silent) _ready.value = false
         pending.values.forEach { it.completeExceptionally(BridgeException("page reloaded")) }
     }
 

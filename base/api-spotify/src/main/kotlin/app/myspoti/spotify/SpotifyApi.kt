@@ -97,7 +97,12 @@ class SpotifyApi(
     suspend fun onPageLoaded() = bridge.inject()
 
     /** The host calls this when a Web Player page load starts (reload, renderer back). */
-    fun onPageStarting() = bridge.pageGone()
+    /**
+     * The page went away. [silent] marks a reload the app made on purpose (its token was refused):
+     * the bridge drops the calls it was waiting on, but keeps saying it is ready, so screens that
+     * follow readiness — the home feed above all — do not blank out and reload themselves.
+     */
+    fun onPageStarting(silent: Boolean = false) = bridge.pageGone(silent)
 
     /** True when the page's token belongs to a signed-in user (the cached one is reused). */
     suspend fun isSignedIn(): Boolean = http.isSignedIn()

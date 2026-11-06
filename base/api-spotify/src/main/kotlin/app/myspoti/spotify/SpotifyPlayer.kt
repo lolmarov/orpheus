@@ -8,6 +8,7 @@ import app.myspoti.api.Queue
 import app.myspoti.api.Repeat
 import app.myspoti.api.Uri
 import app.myspoti.spotify.bridge.service
+import app.myspoti.spotify.report.Auth401
 import app.myspoti.spotify.bridge.Bridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -146,6 +147,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     /** Reloads the Web Player page (set by the host); used when a stalled player does not recover. */
     @Volatile var reloadHost: (suspend () -> Unit)? = null
+    /** A reload that leaves the screen alone (the page's token died): set by the host. */
+    @Volatile var silentReloadHost: (suspend () -> Unit)? = null
     /**
      * Whether the phone has a network right now (set by the host). A stall while it has none is the
      * network's doing, not the page's: repairing it spends the song — a seek that waits out its
@@ -162,6 +165,10 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     private val networkRecovery = java.util.concurrent.atomic.AtomicBoolean(false)
     /** When [recoverAfterNetwork] last did its work, for the gap between two of them. */
     @Volatile private var lastNetworkRecoveryAt = 0L
+    /** When the phone lost its network; 0 while it has one. */
+    @Volatile private var networkLostAt = 0L
+    /** When the page was last reloaded because its token was refused (see [Auth401]). */
+    @Volatile private var lastAuthReloadAt = 0L
     /**
      * True while Spotify is limiting this client (a storm of `429` on the audio licences): every
      * repair — a reload, a replay, a seek — asks for licences again and makes the limit last.
@@ -268,8 +275,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
      * Reloads the page, waits for it, then plays from [s]: the song after it ([next], a song
      * stuck at its end or an ad) or [s] itself where it was (a frozen page).
      */
-    private suspend fun reloadAndPlayOn(s: PlayerState?, next: Boolean = true) {
-        val reload = reloadHost ?: return
+    private suspend fun reloadAndPlayOn(s: PlayerState?, next: Boolean = true, quietly: Boolean = false) {
+        val reload = (if (quietly) silentReloadHost else null) ?: reloadHost ?: return
         if (recoveryHeld()) { bridge.logger?.invoke("reload held: a sign-in page is open or Spotify is limiting playback"); return }
         ownReload = true
         try {
@@ -670,6 +677,19 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             }
             // The network is back and nothing has repaired the song yet: let the usual repair run.
             if (key == NETWORK_HOLD) { key = null; attempts = 0; since = now }
+            // Spotify refused the page's token (`401` on everything, the page still answering):
+            // no seek, replay or reload-in-place can bring the sound back, and the old code kept
+            // seeking a song that had no licence for minutes (a report: the same second, ten
+            // times in a row, "Seeking is not allowed with current content"). One quiet reload,
+            // then the same song at the same place.
+            if (Auth401.recent(NETWORK_ECHO_MS) && now - lastAuthReloadAt > AUTH_RELOAD_GAP_MS) {
+                lastAuthReloadAt = now
+                attempts = 0
+                key = null
+                bridge.logger?.invoke("player stalled ($reason) on ${s.item?.name}, and the page's token is refused: quiet reload")
+                reloadAndPlayOn(s.copy(positionMs = s.positionAt(now), timestampMs = now), next = false, quietly = true)
+                continue
+            }
             val k = "${s.item?.uri}|$reason"
             if (k != key) { key = k; since = now; attempts = 0; if (reason != SILENT) continue }
             val wait = when (reason) { "past the end" -> END_STUCK_MS; SILENT -> 0L; else -> STUCK_MS }
@@ -1610,6 +1630,17 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     }
 
     /**
+     * The phone lost its network (the host's callback). Commands wait for it, and repairs stop:
+     * a song that cannot reach its stream is not stuck.
+     */
+    fun onNetworkLost() {
+        val now = System.currentTimeMillis()
+        networkLostAt = now
+        networkDownAt = now
+        bridge.logger?.invoke("network lost: repairs and commands wait for it")
+    }
+
+    /**
      * The network came back (a VPN reconnected, Wi-Fi or mobile data returned). The page may have
      * been left with a dead token provider — it answers, but its media element never gets a stream,
      * and the old code read that as a stalled song and reloaded past it. One repair, here: reload
@@ -2006,6 +2037,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         const val PING_AFTER_NETWORK_MS = 4_000L
         /** A stall this soon after a network failure is that failure's echo, not the page's fault. */
         const val NETWORK_ECHO_MS = 90_000L
+        /** Two quiet reloads closer than this are one: the page needs a moment to get its token. */
+        const val AUTH_RELOAD_GAP_MS = 120_000L
         /** Two network repairs closer than this are one repair: a VPN flips faster than that. */
         const val NETWORK_RECOVERY_GAP_MS = 20_000L
         /** The stall key while the network is gone: one log line, no repairs. */

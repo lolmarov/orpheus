@@ -28,20 +28,28 @@ object MyspotiRuntime {
     /** [loadPage] false (data saver on a metered network): nothing goes out until [resume]. */
     fun start(context: Context, loadPage: Boolean = true) {
         if (isStarted) return
-        val updater = app.myspoti.spotify.gql.GqlOpsUpdater(okhttp3.OkHttpClient(), java.io.File(context.filesDir, "spotify/gql-ops.json"))
+        // The user's own way out (a proxy in the settings) is started before anything talks to
+        // the network: the page, the relay and the audio all take it from here.
+        ProxyGate.init(context)
+        val http = okhttp3.OkHttpClient.Builder().proxySelector(ProxyGate.selector()).build()
+        val updater = app.myspoti.spotify.gql.GqlOpsUpdater(http, java.io.File(context.filesDir, "spotify/gql-ops.json"))
         host = WebPlayerHost(context)
         AudioModeWatch.install(context.applicationContext)
-        spotify = SpotifyApi(host, scope, language = Locale.getDefault().language, ops = updater.load(), deviceId = clientDeviceId(context), userAgent = host.userAgent)
+        spotify = SpotifyApi(host, scope, language = Locale.getDefault().language, ops = updater.load(), deviceId = clientDeviceId(context), userAgent = host.userAgent, http = http)
         spotify.bridge.logger = { line -> Logbook.log(line) }
         host.onPageLoaded = { scope.launch { spotify.onPageLoaded() } }
-        host.onPageStarting = { spotify.onPageStarting() }
+        // A reload of a page whose token died is silent: the UI keeps the song and stays where it
+        // is, the bridge just stops answering for a moment (see WebPlayerHost.reloadSilently).
+        host.onPageStarting = { spotify.onPageStarting(host.silentReload) }
         spotify.player.reloadHost = { host.reload() }
+        // The same reload, done without the screen noticing: used when the page's token died.
+        spotify.player.silentReloadHost = { host.reloadSilently() }
         // A VPN that drops and comes back (or a switch to another location) leaves the page with a
         // dead token provider: it answers, streams nothing, and the song stays at 0:00 until the
         // app is restarted. The player now takes the page apart and puts the same song back.
         spotify.player.networkUp = { host.hasNetwork() }
         host.onNetworkBack = { scope.launch { spotify.player.recoverAfterNetwork() } }
-        host.onNetworkLost = { Logbook.log("network gone: playback waits for it instead of being repaired") }
+        host.onNetworkLost = { scope.launch { spotify.player.onNetworkLost() } }
         // Repairs wait while Spotify limits playback, and while a Spotify sign-in page is open:
         // the player is not there to answer, and the "page not answering" reload threw the user
         // off the e-mail code step while they were away reading the code (reported, log seen).

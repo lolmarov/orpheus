@@ -609,4 +609,17 @@
     <string name="cast_connecting">Connecting…</string>
     <string name="cast_failed">Could not play on %1$s</string>
     <string name="cast_lost">Lost %1$s: back on this phone</string>
+    <string name="proxy_title">Proxy</string>
+    <string name="proxy_detail">Your own way out: the phone keeps its VPN slot</string>
+    <string name="proxy_socks5">SOCKS5</string>
+    <string name="proxy_http">HTTP</string>
+    <string name="proxy_host">Server</string>
+    <string name="proxy_port">Port</string>
+    <string name="proxy_user">User name (if needed)</string>
+    <string name="proxy_password">Password</string>
+    <string name="proxy_password_set">Password (set; type a new one to change)</string>
+    <string name="proxy_apply">Apply</string>
+    <string name="proxy_saved_on">Proxy saved; the page reloads it</string>
+    <string name="proxy_saved_off">Proxy off</string>
+    <string name="proxy_saved_incomplete">Proxy needs a server and a port</string>
 </resources>
