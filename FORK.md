@@ -261,3 +261,29 @@ Telegram msg 5454.
 Проверено в APK: `offline: deleting `, `with a file`, `downloaded list(s)` в dex;
 ресурс `toast_undownload_none` = «Здесь ничего не было скачано» (ru) / «Nothing was downloaded here» (en).
 Компиляция 55 мин, сборка ~1 ч 45 мин (сервер в свопе).
+
+## Сборка APK на ПК (8 минут вместо 1 ч 17 мин на сервере)
+
+Сервер: 2 ядра / 4 ГБ, `assembleRelease` с R8 — 1 ч 17 мин, и то только в `systemd-run` (cgroup
+`hermes-dashboard.service` с `memory.max=2 ГБ` убивает Gradle по OOM). ПК Марка собирает то же
+за 5–9 минут. Рецепт и грабли:
+
+- Скрипт: `/srv/work/_TEMP/myspoti-build/build_on_pc.ps1` (`E:\Work\_TEMP\myspoti-build\build_on_pc.ps1`),
+  лог — `E:\Work\_TEMP\pcbuild.log`.
+- Нужны на ПК: JDK 17 (`F:\DevTools\jdk17`), SDK (`F:\DevTools\android-sdk`) с **platforms/android-37.0**
+  и build-tools 37.0.0, Gradle 9.8.2 в `F:\DevTools\gradle-home\wrapper\dists\gradle-9.8.2-bin\8wepis63pzuhrlfaiy04bagwu\`,
+  кеш зависимостей — он скачивается сам (сеть ПК пропускает `services.gradle.org`, `repo1.maven.org`,
+  `dl.google.com`; на сервере сомневался зря).
+- **`platforms;android-37.0` через `sdkmanager` на ПК не ставится** (висит на 11 %). Брать с сервера:
+  `tar czf android-37.0.tgz android-37.0` из `toolchain/android-sdk/platforms` и распаковать в
+  `F:\DevTools\android-sdk\platforms`.
+- **PowerShell рвёт литерал `-PappVersionName=2.2.0-fork-r25`** на `-PappVersionName=2` + `.2.0-fork-r25`,
+  и Gradle падает с `Task '.2.0-fork-r25' not found`. Версию передавать переменной:
+  `$verArg = '-PappVersionName=' + '2.2.0-fork-r25'`.
+- **Подпись должна быть одна на обе машины.** Сборка на ПК подписывается `C:\Users\lolmy\.android\debug.keystore`,
+  сервер — `/root/.android/debug.keystore`. Разные ключи → при установке поверх
+  «Приложение не установлено, так как оно конфликтует с другим пакетом». Копия серверного ключа
+  залита на ПК (бэкап прежнего — `debug.keystore.pc-backbone`… вернее `debug.keystore.pc-backup`);
+  отпечаток, который должен быть у всех сборок: `a5de3b8fe97ab1b2fe4e38125e75b4ddb8c989169c6ba99cd517b39cb284aa39`.
+  Проверка: `apksigner verify --print-certs <apk>`.
+- Syncthing отдаёт скрипт на ПК с задержкой — перед запуском ждать 20–25 с после правки файла.
