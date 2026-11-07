@@ -438,6 +438,9 @@ object OfflineDownloader {
      * Asks the download-source extensions for [meta]'s files and saves the first one that works
      * into [out]. Unavailable when no extension has a file, or none of them could be used.
      */
+    /** One line per refusal in the in-app journal: a song that does not download has to say why. */
+    private fun note(line: String) = app.myspoti.host.android.Logbook.log("download: $line")
+
     private suspend fun resolveAndFetch(r: Request, meta: Meta, out: File, quality: com.music.spotui.data.preferences.DownloadQuality): Fetched {
         val track = com.music.spotui.extensions.Extensions.trackInfo(r.trackId, meta.title, meta.artist, meta.album, meta.durationMs, meta.coverUrl)
             .copy(
@@ -446,7 +449,8 @@ object OfflineDownloader {
                     .takeIf { it != com.music.spotui.data.preferences.DownloadSource.AUTO }?.key,
             )
         val (extensionId, extension, files) = com.music.spotui.extensions.Extensions.downloadFiles(track, queryQuality(quality))
-            ?: throw Unavailable("no download source has this song")
+            ?: run { note("${meta.title}: no download source has this song"); throw Unavailable("no download source has this song") }
+        note("${meta.title}: ${files.size} file(s) from $extension, Spotify says ${meta.durationMs / 1000}s")
         for (file in files) {
             currentCoroutineContext().ensureActive()
             setStatus(r.trackId, OfflineStatus.Downloading(-1f))
@@ -462,6 +466,7 @@ object OfflineDownloader {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "${meta.title}: $label ${file.format}: ${e.message}")
+                note("${meta.title}: $label ${file.format}: ${e.message}")
                 false
             }
             if (!ok) continue
@@ -480,20 +485,28 @@ object OfflineDownloader {
                 }
                 if (failed != null) {
                     Log.w(TAG, "${meta.title}: $label: decryption failed: ${failed.message}")
+                    note("${meta.title}: $label: decryption failed: ${failed.message}")
                     continue
                 }
             }
             val refused = runCatching {
                 if (file.lossless) checkFlacHeader(out, meta, file.bitDepth) else checkAudio(out, meta)
             }.exceptionOrNull()
-            if (refused != null) { Log.i(TAG, "${meta.title}: $label: ${refused.message}"); continue }
+            if (refused != null) {
+                Log.i(TAG, "${meta.title}: $label: ${refused.message}")
+                note("${meta.title}: $label refused: ${refused.message}")
+                continue
+            }
             if (!file.lossless) {
                 Log.i(TAG, "${meta.title}: saved $label ${file.format}")
+                note("${meta.title}: saved $label ${file.format}")
                 return Fetched(label, file.isrcMatched, extensionId, lossy = file.format)
             }
             Log.i(TAG, "${meta.title}: saved FLAC from $label")
+            note("${meta.title}: saved FLAC from $label")
             return Fetched(label, file.isrcMatched, extensionId, bitDepth = file.bitDepth, sampleRate = file.sampleRate)
         }
+        note("${meta.title}: none of the ${files.size} files from $extension could be used")
         throw Unavailable("none of the ${files.size} files from $extension could be used")
     }
 
