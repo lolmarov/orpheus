@@ -1,11 +1,11 @@
 {
   "id": "dev.mark.lossless",
   "name": "Lossless sources",
-  "version": "1.8.0",
-  "versionCode": 11,
+  "version": "1.9.0",
+  "versionCode": 12,
   "apiVersion": 1,
   "author": "Mark",
-  "description": "Finds the song on Deezer first (under one second), then Tidal by ISRC. Every request gets whatever is left of the hook's time instead of a fixed 5 s, so a phone behind a VPN stops seeing 'read timed out' on every song. Steps down in quality: FLAC 24, FLAC 16, real AAC 320.",
+  "description": "Finds the song on Deezer with one search per song (the artist is matched locally, not asked of the service three times), so a download starts in seconds even behind a VPN. Why a song was not taken is written to the journal — how many rows came back and which filter dropped them. The “Check the sources now” button sends the API key now, so it no longer says 401 for every service.",
   "main": "main.js",
   "category": "tools",
   "tags": [
@@ -68,7 +68,7 @@
       "key": "check",
       "type": "button",
       "label": "Check the sources now",
-      "description": "Asks both services whether they answer, and says which ones do."
+      "description": "Asks every service whether it answers, and says which ones do."
     }
   ]
 }

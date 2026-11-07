@@ -355,85 +355,94 @@ function deezerCandidates(track) {
   var wanted = String(track.durationMs || 0);
   var isrc = String(track.isrc || '').trim();
   var title = coreTitle(track.title || '');
+  var rows = 0;
+  var drop = { title: 0, artist: 0, length: 0 };
+  var near = [];
 
-  /** The accepted songs of one page of results: title, its own artist, length. */
-  function pick(rows) {
-    var picked = [];
-    var seen = {};
-    for (var i = 0; i < rows.length; i++) {
-      var row = rows[i];
-      var id = row && (row.track_id || row.id);
-      if (!id || seen[id]) continue;
-      var theirs = artistList(row.artist || (row.artist && row.artist.name) || '');
-      if (strict && mine.length && theirs.length && !sameArtist(mine, theirs)) continue;
-      if (!titleOk(row.title, track.title)) continue;
-      if (!closeEnough(row.duration_ms || (row.duration ? row.duration * 1000 : 0), wanted)) continue;
-      seen[id] = true;
-      if (picked.length) {
-        // Only the first is asked for its md5: a second request per candidate is ~5 s on a phone
-        // behind a tunnel, and the app uses the first file anyway.
-        picked.push({ provider: 'Deezer', id: String(id), bitDepth: row.bitDepth || 16,
-          sampleRate: row.sampleRate || 44100, md5: null, isrcMatched: !!isrc });
-        continue;
-      }
-      var md5 = null;
-      try {
-        var meta = httpGet('deezer', DEEZER + '/api/track/' + id);
-        if (meta.ok) {
-          var info = meta.json();
-          // The decrypted file's md5, which is the file's name on Deezer's CDN (in `streamUrl`).
-          // `md5Origin` is the master's and differs for re-uploads.
-          var su = String((info && (info.streamUrl || info.fallbackUrl)) || '');
-          var found = su.match(/([0-9a-f]{32})\.(?:flac|mp3|m4a)/i);
-          if (found) md5 = found[1].toLowerCase();
-          else if (info && info.md5Origin) md5 = String(info.md5Origin).toLowerCase();
-        }
-      } catch (e) {
-        // A failed lookup must not throw the song away: without the md5 the app still has the key.
-        myspoti.log('deezer: no md5 for ' + id + ' (' + e + '), the song is kept');
-      }
-      picked.push({ provider: 'Deezer', id: String(id), bitDepth: row.bitDepth || 16,
-        sampleRate: row.sampleRate || 44100, md5: md5, isrcMatched: !!isrc });
+  /** One accepted song, or null with the reason counted so an undownloaded track says why. */
+  function accept(row, byIsrc) {
+    var found = String(row.title || '');
+    var ms = row.duration_ms || (row.duration ? row.duration * 1000 : 0);
+    if (!byIsrc && !titleOk(found, title)) { drop.title++; return null; }
+    var why = null;
+    if (strict && mine.length && !sameArtist(mine, artistList(row.artist || ''))) {
+      drop.artist++; why = 'another artist';
+    } else if (!closeEnough(ms, wanted)) {
+      drop.length++; why = Math.round(ms / 1000) + 's';
     }
-    return picked;
+    if (why) {
+      if (near.length < 3) near.push(found + ' / ' + (row.artist || '?') + ' / ' + why);
+      return null;
+    }
+    return {
+      provider: 'Deezer', id: String(row.track_id || row.id), bitDepth: row.bitDepth || 16,
+      sampleRate: row.sampleRate || 44100,
+      // No md5 lookup: /api/track is one more round trip through a VPN, and the app proves the
+      // file anyway — a wrong key leaves no FLAC header, which it checks itself.
+      md5: null,
+      isrcMatched: !!byIsrc
+    };
   }
 
-  function search(query) {
-    var r = httpGet('deezer', DEEZER + '/api/search?' + query);
-    if (!r.ok) return [];
-    var body = r.json();
-    return (body && body.results) || [];
+  function pickAll(list, byIsrc) {
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var c = accept(list[i], byIsrc);
+      if (c) out.push(c);
+    }
+    return out;
+  }
+
+  /** A Deezer request. A non-2xx is said out loud: it used to look like "the service has nothing". */
+  function ask(path) {
+    var r = httpGet('deezer', DEEZER + path);
+    if (!r.ok) {
+      myspoti.log('deezer ' + path.split('?')[0] + ': http ' + (r.status || '?') + ', the service did not answer');
+      return null;
+    }
+    return r.json();
   }
 
   // 1. By ISRC: one request, and the exact recording by definition.
-  if (isrc) {
-    var exact = httpGet('deezer', DEEZER + '/api/search/isrc/' + encodeURIComponent(isrc));
-    if (exact.ok) {
-      var one = exact.json();
-      if (one && (one.track_id || one.id)) {
-        var byIsrc = pick([one]);
-        if (byIsrc.length) return byIsrc;
-      }
+  if (isrc && timeLeft() > 10000) {
+    var exact = ask('/api/search/isrc/' + encodeURIComponent(isrc));
+    if (exact && (exact.track_id || exact.id)) {
+      rows += 1;
+      var byIsrc = pickAll([exact], true);
+      if (byIsrc.length) return byIsrc;
     }
   }
 
-  // 2. Title with the song's own artist. The first artist is not the one a compilation is filed
-  //    under ("School Days" sits under the third), so every artist is asked, results together.
-  var names = artistList(track.artist || '');
-  var fromArtists = [];
-  for (var ai = 0; ai < names.length && ai < 3; ai++) {
-    if (timeLeft() < 6000) break;
-    var more = search('title=' + encodeURIComponent(title) + '&limit=10&artist=' + encodeURIComponent(names[ai]));
-    for (var mi = 0; mi < more.length; mi++) fromArtists.push(more[mi]);
-  }
-  var picked = pick(fromArtists);
-  if (picked.length) return picked;
-
-  // 3. Title alone, a wide page: the same song filed under another artist (a soundtrack, a
-  //    compilation, a featured credit). The filters above keep a namesake out.
-  if (timeLeft() > 7000) {
-    picked = pick(search('title=' + encodeURIComponent(title) + '&limit=30'));
+  // 2. One wide search by title, the artist matched here. The old code asked the service once per
+  //    artist name: three round trips through a VPN are 15 s of a 30 s hook, and the song was lost
+  //    to the timeout, not to the catalogue.
+  var page = null;
+  if (timeLeft() > 8000) {
+    var body = ask('/api/search?title=' + encodeURIComponent(title) + '&limit=30');
+    page = (body && body.results) || [];
+    rows += page.length;
+    var picked = pickAll(page, false);
     if (picked.length) return picked;
+  }
+
+  // 3. A narrow search per artist, only when the wide one came back empty: some entries are filed
+  //    under a name the plain title search does not reach.
+  if (page && page.length === 0 && timeLeft() > 9000) {
+    for (var ai = 0; ai < mine.length && ai < 2; ai++) {
+      if (timeLeft() < 8000) break;
+      var body2 = ask('/api/search?title=' + encodeURIComponent(title) + '&limit=10&artist=' + encodeURIComponent(mine[ai]));
+      var more = (body2 && body2.results) || [];
+      rows += more.length;
+      var p2 = pickAll(more, false);
+      if (p2.length) return p2;
+    }
+  }
+
+  if (rows) {
+    myspoti.log('deezer: ' + rows + ' row(s) for "' + title + '", kept 0 (title ' + drop.title +
+      ', artist ' + drop.artist + ', length ' + drop.length + ')' +
+      (near.length ? ', nearest: ' + near.join(' | ') : '') +
+      ', the song is ' + Math.round(Number(wanted) / 1000) + 's');
   }
   return [];
 }
@@ -614,7 +623,7 @@ myspoti.on('setting', function (e) {
     }
     var r = null;
     try {
-      r = myspoti.http.get(p.url);
+      r = myspoti.http.get(p.url, { headers: { 'X-API-Key': KEY }, timeout: 6000 });
     } catch (err) {
       r = null;
     }
