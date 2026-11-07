@@ -466,15 +466,21 @@ function deezerCdn(c) {
   if (cdnCache[c.id] !== undefined) return cdnCache[c.id];
   var found = { url: null, md5: null };
   // The provider's own route to Deezer drops often: from the server, two of three /api/track calls
-  // come back as ConnectTimeoutError. One failed try must not push the song onto the slow stream.
+  // come back as a connect timeout after ~15 s, and its /api/stream is answering 502 outright. So
+  // this call is made carefully: a short timeout of its own (a dead route must not eat the hook),
+  // up to three tries, and no "service is dead" mark — one slow metadata call is not a dead service.
   var r = null;
   for (var attempt = 0; attempt < 3; attempt++) {
-    if (attempt && timeLeft() < 9000) break;
+    var left = timeLeft() - 1500;
+    if (left < 5000) break;
     try {
-      r = httpGet('deezer', DEEZER + '/api/track/' + c.id);
-      if (r.ok) break;
+      r = myspoti.http.get(DEEZER + '/api/track/' + c.id, {
+        headers: { 'X-API-Key': KEY }, timeout: Math.min(7000, left)
+      });
+      if (r && r.ok) break;
     } catch (e) {
       r = null;
+      // A cut-off call is the usual case here; the next try may still get through.
     }
   }
   try {

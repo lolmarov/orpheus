@@ -1,11 +1,11 @@
 {
   "id": "dev.mark.lossless",
   "name": "Lossless sources",
-  "version": "2.0.1",
-  "versionCode": 14,
+  "version": "2.0.2",
+  "versionCode": 15,
   "apiVersion": 1,
   "author": "Mark",
-  "description": "Downloads straight from Deezer's own CDN (measured 30 MB/s against 4.7-9.5 MB/s through the provider's stream, which also returns 502 whenever its own route to Deezer hangs). The proxy stream stays as the second file. A self-titled track (\"Low Roar\" by Low Roar) is found now: the search used to stop at a full page that held none of the artist's own songs. Three tries for the CDN link, and the journal says why a song was not taken.",
+  "description": "Audio comes straight from Deezer's CDN (30 MB/s against 4.7-9.5 MB/s, and the provider's own stream currently answers 502). The link is fetched with a short timeout of its own and up to three tries, so a dead route costs seconds, not the whole hook. The proxy stream stays as the second file. A self-titled track is found too. The journal says why a song was not taken.",
   "main": "main.js",
   "category": "tools",
   "tags": [
