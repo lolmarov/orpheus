@@ -449,6 +449,54 @@ function deezerCandidates(track) {
 
 // ── Files, and the order they are tried in ───────────────────────────────────────────────
 
+// Deezer's own CDN, instead of the provider's /api/stream. Measured from the server: the CDN
+// gives 30 MB/s, the proxy 4.7-9.5 MB/s, and it fails with 502 whenever its own egress to Deezer
+// hangs — a song then waits 45 s for nothing. One /api/track call per song buys the direct link.
+// The proxy stream stays in the list right after it, for a phone whose country the CDN refuses.
+var cdnCache = {};
+function deezerCdn(c) {
+  if (cdnCache[c.id] !== undefined) return cdnCache[c.id];
+  var found = { url: null, md5: null };
+  try {
+    var r = httpGet('deezer', DEEZER + '/api/track/' + c.id);
+    if (r.ok) {
+      var info = r.json() || {};
+      var url = String(info.streamUrl || info.fallbackUrl || '');
+      if (url) {
+        found.url = url;
+        // The decrypted file's md5 is the file's name on the CDN; `md5Origin` is the master's.
+        var m = url.match(/([0-9a-f]{32})\.(?:flac|mp3|m4a)/i);
+        if (m) found.md5 = m[1].toLowerCase();
+        else if (info.md5Origin) found.md5 = String(info.md5Origin).toLowerCase();
+      }
+    } else {
+      myspoti.log('deezer: no direct link for ' + c.id + ' (http ' + (r.status || '?') + '), the proxy stream is used');
+    }
+  } catch (e) {
+    myspoti.log('deezer: no direct link for ' + c.id + ' (' + e + '), the proxy stream is used');
+  }
+  cdnCache[c.id] = found;
+  return found;
+}
+
+
+/** The files to try for one candidate, best path first. */
+function losslessFiles(c) {
+  if (c.provider !== 'Deezer') return [losslessFile(c)];
+  var out = [];
+  var cdn = deezerCdn(c);
+  if (cdn.url) {
+    out.push({
+      url: cdn.url, format: 'flac', headers: {},
+      bitDepth: c.bitDepth, sampleRate: c.sampleRate,
+      provider: 'Deezer CDN', isrcMatched: !!c.isrcMatched,
+      deezerTrackId: c.id, deezerMd5: cdn.md5
+    });
+  }
+  out.push(losslessFile(c));
+  return out;
+}
+
 function losslessFile(c) {
   if (c.provider === 'Deezer') {
     return {
@@ -507,6 +555,10 @@ myspoti.provide('status', function () {
   out.push(t.ok ? 'Tidal ok' : 'Tidal down');
   return { live: qLive || t.ok, detail: out.join(', ') };
 });
+
+function pushAll(into, more, limit) {
+  for (var i = 0; i < more.length && into.length < limit; i++) into.push(more[i]);
+}
 
 myspoti.provide('download-source', function (track) {
   var quality = track.quality === 'hi-res' || track.quality === 'cd' || track.quality === 'small'
@@ -577,12 +629,12 @@ myspoti.provide('download-source', function (track) {
     // that one — at 96 for "smallest", at 320 for "AAC 320").
     for (var s = 0; s < tidal.length && files.length < 3; s++) files.push(aacFile(tidal[s]));
     var small = byDepth(qobuz, false).concat(byDepth(deezer, false));
-    for (var s2 = 0; s2 < small.length && files.length < 6; s2++) files.push(losslessFile(small[s2]));
+    for (var s2 = 0; s2 < small.length && files.length < 6; s2++) pushAll(files, losslessFiles(small[s2]), 6);
   } else {
     // The quality asked for first, then the other services' lossless, then 320 as the floor.
     var lossless = byDepth(tidal, high).concat(byDepth(qobuz, high)).concat(byDepth(deezer, high));
     var max = quality === 'hi-res' ? 5 : 4;
-    for (var i = 0; i < lossless.length && files.length < max; i++) files.push(losslessFile(lossless[i]));
+    for (var i = 0; i < lossless.length && files.length < max; i++) pushAll(files, losslessFiles(lossless[i]), max);
     for (var j = 0; j < tidal.length && files.length < 7; j++) files.push(aacFile(tidal[j]));
   }
 

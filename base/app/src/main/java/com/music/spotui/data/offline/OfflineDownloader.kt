@@ -632,7 +632,7 @@ object OfflineDownloader {
                     val position = output.length()
                     // The safe client (see MediaHttp): redirects followed by hand and re-checked, the headers kept on their own host only.
                     try {
-                        MediaHttp.open(url, headers = headers, fixed = mapOf("User-Agent" to DownloadUa, "Range" to "bytes=$position-$end"), timeoutMs = 60_000).use { conn ->
+                        MediaHttp.open(url, headers = headers, fixed = mapOf("User-Agent" to DownloadUa, "Range" to "bytes=$position-$end"), timeoutMs = 30_000).use { conn ->
                             val code = conn.response.code
                             // Asked past the end of a file whose size was unknown: it is complete.
                             if (code == 416 && total <= 0 && position > 0) { done = true; return@use }
@@ -668,7 +668,7 @@ object OfflineDownloader {
                         }
                         break
                     } catch (e: IOException) {
-                        if (attempt >= 3 || e is app.myspoti.extensions.ExtensionMediaHttp.Refused || app.myspoti.extensions.SafeNet.isRefusal(e)) throw e
+                        if (attempt >= 2 || e is app.myspoti.extensions.ExtensionMediaHttp.Refused || app.myspoti.extensions.SafeNet.isRefusal(e)) throw e
                         Log.w(TAG, "chunk at ${output.length()} failed (attempt $attempt): ${e.message}")
                     }
                 }
