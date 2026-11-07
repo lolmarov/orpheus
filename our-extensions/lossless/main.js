@@ -425,16 +425,24 @@ function deezerCandidates(track) {
     if (picked.length) return picked;
   }
 
-  // 3. A narrow search per artist, only when the wide one came back empty: some entries are filed
-  //    under a name the plain title search does not reach.
-  if (page && page.length === 0 && timeLeft() > 9000) {
+  // 3. The artist's own catalogue. Needed not only when the wide search came back empty but also
+  //    when it came back full and nothing in it was the song: a self-titled track ("Low Roar" by
+  //    Low Roar) sits deep in a plain title search, behind the artist's better-known songs.
+  if (timeLeft() > 9000) {
     for (var ai = 0; ai < mine.length && ai < 2; ai++) {
       if (timeLeft() < 8000) break;
-      var body2 = ask('/api/search?title=' + encodeURIComponent(title) + '&limit=10&artist=' + encodeURIComponent(mine[ai]));
-      var more = (body2 && body2.results) || [];
-      rows += more.length;
-      var p2 = pickAll(more, false);
-      if (p2.length) return p2;
+      var queries = [
+        '/api/search?title=' + encodeURIComponent(title) + '&limit=30&artist=' + encodeURIComponent(mine[ai]),
+        '/api/search?artist=' + encodeURIComponent(mine[ai]) + '&limit=30'
+      ];
+      for (var qi = 0; qi < queries.length; qi++) {
+        if (timeLeft() < 8000) break;
+        var body2 = ask(queries[qi]);
+        var more = (body2 && body2.results) || [];
+        rows += more.length;
+        var p2 = pickAll(more, false);
+        if (p2.length) return p2;
+      }
     }
   }
 
@@ -457,9 +465,20 @@ var cdnCache = {};
 function deezerCdn(c) {
   if (cdnCache[c.id] !== undefined) return cdnCache[c.id];
   var found = { url: null, md5: null };
+  // The provider's own route to Deezer drops often: from the server, two of three /api/track calls
+  // come back as ConnectTimeoutError. One failed try must not push the song onto the slow stream.
+  var r = null;
+  for (var attempt = 0; attempt < 3; attempt++) {
+    if (attempt && timeLeft() < 9000) break;
+    try {
+      r = httpGet('deezer', DEEZER + '/api/track/' + c.id);
+      if (r.ok) break;
+    } catch (e) {
+      r = null;
+    }
+  }
   try {
-    var r = httpGet('deezer', DEEZER + '/api/track/' + c.id);
-    if (r.ok) {
+    if (r && r.ok) {
       var info = r.json() || {};
       var url = String(info.streamUrl || info.fallbackUrl || '');
       if (url) {
@@ -470,7 +489,8 @@ function deezerCdn(c) {
         else if (info.md5Origin) found.md5 = String(info.md5Origin).toLowerCase();
       }
     } else {
-      myspoti.log('deezer: no direct link for ' + c.id + ' (http ' + (r.status || '?') + '), the proxy stream is used');
+      myspoti.log('deezer: no direct link for ' + c.id + ' after 3 tries (' +
+        (r ? 'http ' + (r.status || '?') : 'no answer') + '), the proxy stream is used');
     }
   } catch (e) {
     myspoti.log('deezer: no direct link for ' + c.id + ' (' + e + '), the proxy stream is used');
