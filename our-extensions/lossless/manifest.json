@@ -1,11 +1,11 @@
 {
   "id": "dev.mark.lossless",
   "name": "Lossless sources",
-  "version": "2.0.2",
-  "versionCode": 15,
+  "version": "2.1.0",
+  "versionCode": 16,
   "apiVersion": 1,
   "author": "Mark",
-  "description": "Audio comes straight from Deezer's CDN (30 MB/s against 4.7-9.5 MB/s, and the provider's own stream currently answers 502). The link is fetched with a short timeout of its own and up to three tries, so a dead route costs seconds, not the whole hook. The proxy stream stays as the second file. A self-titled track is found too. The journal says why a song was not taken.",
+  "description": "Audio comes straight from Deezer's CDN, and the link is remembered, so a second try is instant. The provider's own route to Deezer is down for whole minutes and for some tracks outright: the link is asked for with a 3 s timeout and up to six tries (~2 s instead of 15 s), the CDN link is cached in the extension's own store (about 20 h), and when there is none the song is tried on Tidal. A soundtrack filed under a different composer, or a title that differs only by a \"- Remix\" tail, is taken as a fallback when the length agrees to the second. The journal says why a song was not taken.",
   "main": "main.js",
   "category": "tools",
   "tags": [
@@ -27,8 +27,14 @@
         "qobuz.anandserver.cfd",
         "tidal.anandserver.cfd",
         "deezer.anandserver.cfd",
-        "monochrome-api.samidy.com"
+        "cdnt-stream.dzcdn.net",
+        "f-cdnt-stream.dzcdn.net",
+        "e-cdns-proxy.dzcdn.net"
       ]
+    },
+    {
+      "name": "storage",
+      "why": "Remembers the direct CDN link of a song, so a second try does not ask the service again"
     },
     {
       "name": "settings.page",

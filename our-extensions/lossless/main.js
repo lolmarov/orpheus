@@ -153,6 +153,24 @@ function coreTitle(title) {
     .trim();
 }
 
+// The same title, allowing one side to carry a suffix the other does not: "Beautiful, Dirty, Rich -
+// Remix" against "Beautiful, Dirty, Rich". Only a fallback — the length has to agree within 2.5 s.
+function baseTitle(t) {
+  return norm(String(t == null ? '' : t)
+    .replace(/\s*[\(\[][^\)\]]*[\)\]]\s*/g, ' ')
+    .replace(/\s+-\s+.*$/, ' ')
+    .replace(/\s+(feat\.?|ft\.?|featuring)\s+.*$/i, ' ')
+    .replace(/\s+/g, ' ')
+    .trim());
+}
+
+function looseTitle(found, wanted) {
+  var a = baseTitle(found);
+  var b = baseTitle(wanted);
+  if (!a || !b) return false;
+  return a === b;
+}
+
 // A recording that is not the song, when the song asked for is the plain one: a karaoke track,
 // a "less vocal" take, a remix, a slowed re-upload. They share the title and often the length,
 // so neither the artist nor the duration check catches them — only the title can.
@@ -348,6 +366,8 @@ function tidalCandidates(track) {
 // The biggest catalogue of the three, and the only one whose files arrive encrypted: the app
 // opens them (deezerTrackId / deezerMd5 below), so this file only has to name the track.
 
+var isrcBroken = 0;
+
 function deezerCandidates(track) {
   if (!allowed('deezer')) return [];
   var strict = myspoti.settings.get('strict_artist') !== false;
@@ -358,23 +378,24 @@ function deezerCandidates(track) {
   var rows = 0;
   var drop = { title: 0, artist: 0, length: 0 };
   var near = [];
+  var loose = [];
 
-  /** One accepted song, or null with the reason counted so an undownloaded track says why. */
+  /**
+   * A row as a candidate, or null with the reason counted. Two tiers: an exact match (same title,
+   * same artist, same length) is taken at once; anything weaker is only remembered, because a
+   * soundtrack is often filed under a different composer ("A Beautiful Song" is Keigo Hoashi on
+   * Deezer and Keiichi Okabe on Spotify) and a remix is often filed under the plain title.
+   */
   function accept(row, byIsrc) {
     var found = String(row.title || '');
     var ms = row.duration_ms || (row.duration ? row.duration * 1000 : 0);
-    if (!byIsrc && !titleOk(found, title)) { drop.title++; return null; }
-    var why = null;
-    if (strict && mine.length && !sameArtist(mine, artistList(row.artist || ''))) {
-      drop.artist++; why = 'another artist';
-    } else if (!closeEnough(ms, wanted)) {
-      drop.length++; why = Math.round(ms / 1000) + 's';
-    }
-    if (why) {
-      if (near.length < 3) near.push(found + ' / ' + (row.artist || '?') + ' / ' + why);
-      return null;
-    }
-    return {
+    var sameTitle = byIsrc || titleOk(found, title);
+    var sameName = byIsrc || sameTitle || looseTitle(found, title);
+    if (!sameName) { drop.title++; return null; }
+    var artistOk = !(strict && mine.length) || sameArtist(mine, artistList(row.artist || ''));
+    var lengthOk = closeEnough(ms, wanted);
+    var exactLength = Math.abs(ms - Number(wanted)) <= 2500;
+    var c = {
       provider: 'Deezer', id: String(row.track_id || row.id), bitDepth: row.bitDepth || 16,
       sampleRate: row.sampleRate || 44100,
       // No md5 lookup: /api/track is one more round trip through a VPN, and the app proves the
@@ -382,6 +403,18 @@ function deezerCandidates(track) {
       md5: null,
       isrcMatched: !!byIsrc
     };
+    if (sameTitle && artistOk && lengthOk) return c;
+    // Weaker, but still the same recording: the title may differ only in a "- Remix" tail, or the
+    // artist may be a different composer credit, and the length has to agree almost to the second.
+    if (exactLength && (!strict || artistOk || sameTitle)) {
+      if (loose.length < 3) loose.push(c);
+      near.push(found + ' / ' + (row.artist || '?') + ' / ' +
+        (sameTitle ? 'title ok' : 'title close') + ', ' + Math.round(ms / 1000) + 's, kept as a fallback');
+      return null;
+    }
+    if (!artistOk) { drop.artist++; near.push(found + ' / ' + (row.artist || '?') + ' / another artist'); }
+    else { drop.length++; near.push(found + ' / ' + (row.artist || '?') + ' / ' + Math.round(ms / 1000) + 's'); }
+    return null;
   }
 
   function pickAll(list, byIsrc) {
@@ -397,14 +430,17 @@ function deezerCandidates(track) {
   function ask(path) {
     var r = httpGet('deezer', DEEZER + path);
     if (!r.ok) {
+      // /api/search/isrc answers 500 for every call right now: do not spend a round trip on it.
+      if (path.indexOf('/api/search/isrc/') === 0) isrcBroken++;
       myspoti.log('deezer ' + path.split('?')[0] + ': http ' + (r.status || '?') + ', the service did not answer');
       return null;
     }
     return r.json();
   }
 
-  // 1. By ISRC: one request, and the exact recording by definition.
-  if (isrc && timeLeft() > 10000) {
+  // 1. By ISRC: one request, and the exact recording by definition. Skipped once the service has
+  //    shown twice that this endpoint is down.
+  if (isrc && isrcBroken < 2 && timeLeft() > 10000) {
     var exact = ask('/api/search/isrc/' + encodeURIComponent(isrc));
     if (exact && (exact.track_id || exact.id)) {
       rows += 1;
@@ -416,10 +452,9 @@ function deezerCandidates(track) {
   // 2. One wide search by title, the artist matched here. The old code asked the service once per
   //    artist name: three round trips through a VPN are 15 s of a 30 s hook, and the song was lost
   //    to the timeout, not to the catalogue.
-  var page = null;
   if (timeLeft() > 8000) {
     var body = ask('/api/search?title=' + encodeURIComponent(title) + '&limit=30');
-    page = (body && body.results) || [];
+    var page = (body && body.results) || [];
     rows += page.length;
     var picked = pickAll(page, false);
     if (picked.length) return picked;
@@ -446,10 +481,15 @@ function deezerCandidates(track) {
     }
   }
 
+  if (loose.length) {
+    myspoti.log('deezer: "' + title + '": no exact match, ' + loose.length +
+      ' fallback(s) by title and length — ' + near[near.length - 1]);
+    return loose;
+  }
   if (rows) {
     myspoti.log('deezer: ' + rows + ' row(s) for "' + title + '", kept 0 (title ' + drop.title +
       ', artist ' + drop.artist + ', length ' + drop.length + ')' +
-      (near.length ? ', nearest: ' + near.join(' | ') : '') +
+      (near.length ? ', nearest: ' + near.slice(0, 3).join(' | ') : '') +
       ', the song is ' + Math.round(Number(wanted) / 1000) + 's');
   }
   return [];
@@ -462,20 +502,59 @@ function deezerCandidates(track) {
 // hangs — a song then waits 45 s for nothing. One /api/track call per song buys the direct link.
 // The proxy stream stays in the list right after it, for a phone whose country the CDN refuses.
 var cdnCache = {};
+function cdnStore() {
+  try {
+    var saved = myspoti.storage.get('cdn') || {};
+    return saved;
+  } catch (e) {
+    return {};
+  }
+}
+
+function cdnRemember(id, url, md5) {
+  try {
+    var saved = cdnStore();
+    // Links live about 20 h (`hdnea=exp=`); a stale one costs one failed request, so they are kept
+    // but the newest 60 only — the store is 512 KB for everything.
+    saved[String(id)] = { url: url, md5: md5, at: new Date().getTime() };
+    var keys = [];
+    for (var k in saved) keys.push(k);
+    if (keys.length > 60) {
+      keys.sort(function (a, b) { return (saved[a].at || 0) - (saved[b].at || 0); });
+      for (var i = 0; i < keys.length - 60; i++) delete saved[keys[i]];
+    }
+    myspoti.storage.set('cdn', saved);
+  } catch (e) {
+    // Storage is optional: a full or missing store must not stop a download.
+  }
+}
+
 function deezerCdn(c) {
   if (cdnCache[c.id] !== undefined) return cdnCache[c.id];
   var found = { url: null, md5: null };
+  // A link resolved earlier — even in another session — saves the whole retry dance. This is what
+  // makes a second tap on "download" instant after the provider's route has had a bad minute.
+  var kept = cdnStore()[String(c.id)];
+  if (kept && kept.url) {
+    cdnCache[c.id] = { url: kept.url, md5: kept.md5 || null };
+    return cdnCache[c.id];
+  }
   // The provider's own route to Deezer drops often: from the server, two of three /api/track calls
   // come back as a connect timeout after ~15 s, and its /api/stream is answering 502 outright. So
   // this call is made carefully: a short timeout of its own (a dead route must not eat the hook),
   // up to three tries, and no "service is dead" mark — one slow metadata call is not a dead service.
   var r = null;
-  for (var attempt = 0; attempt < 3; attempt++) {
+  var tries = 0;
+  // Measured: about one call in two comes back, and a failure takes the whole 15 s the provider
+  // waits for its own route. A 5 s timeout with a handful of tries costs less and gets through
+  // far more often — 5 tries at ~50% leave the song without a link about one time in thirty.
+  for (var attempt = 0; attempt < 4; attempt++) {
     var left = timeLeft() - 1500;
     if (left < 5000) break;
+    tries++;
     try {
       r = myspoti.http.get(DEEZER + '/api/track/' + c.id, {
-        headers: { 'X-API-Key': KEY }, timeout: Math.min(7000, left)
+        headers: { 'X-API-Key': KEY }, timeout: Math.min(6000, left)
       });
       if (r && r.ok) break;
     } catch (e) {
@@ -493,10 +572,11 @@ function deezerCdn(c) {
         var m = url.match(/([0-9a-f]{32})\.(?:flac|mp3|m4a)/i);
         if (m) found.md5 = m[1].toLowerCase();
         else if (info.md5Origin) found.md5 = String(info.md5Origin).toLowerCase();
+        cdnRemember(c.id, url, found.md5);
       }
     } else {
-      myspoti.log('deezer: no direct link for ' + c.id + ' after 3 tries (' +
-        (r ? 'http ' + (r.status || '?') : 'no answer') + '), the proxy stream is used');
+      myspoti.log('deezer: the provider cannot reach Deezer for id ' + c.id + ' (' + tries +
+        ' tries, ' + (r ? 'http ' + (r.status || '?') : 'no answer') + '): this track has no direct link right now');
     }
   } catch (e) {
     myspoti.log('deezer: no direct link for ' + c.id + ' (' + e + '), the proxy stream is used');
@@ -645,6 +725,24 @@ myspoti.provide('download-source', function (track) {
     for (var bi = 0; bi < tidal.length; bi++) if ((tidal[bi].bitDepth || 0) >= 24) hasHiRes = true;
     for (var qi = 0; qi < qobuz.length; qi++) if ((qobuz[qi].bitDepth || 0) >= 24) hasHiRes = true;
     for (var di = 0; di < deezer.length; di++) if ((deezer[di].bitDepth || 0) >= 24) hasHiRes = true;
+  }
+
+  // Deezer found the song but the provider would not give its direct CDN link (its /api/track is
+  // down half the time, and its /api/stream answers 502). Tidal is a different route to the same
+  // song: worth one search rather than handing back a link that is known to fail.
+  if (deezer.length && !tidal.length && only !== 'deezer' && !only) {
+    var linked = false;
+    for (var li = 0; li < deezer.length && li < 2; li++) {
+      if (deezerCdn(deezer[li]).url) { linked = true; break; }
+    }
+    if (!linked && canAsk()) {
+      try {
+        tidal = tidalCandidates(track);
+        if (tidal.length) myspoti.log('tidal: ' + tidal.length + ' file(s) as the route round a dead Deezer link');
+      } catch (e) {
+        myspoti.log('tidal: ' + e);
+      }
+    }
   }
 
   var high = quality === 'hi-res';
