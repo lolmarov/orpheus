@@ -408,3 +408,41 @@ VISIONOS дают `streamingData.adaptiveFormats`, официальные мас
 `process.stdout.write(...)` и сразу `process.exit(0)` — на Node 18+ пайп обрезается, и харнесс
 падает с `Unterminated string in JSON`. В самом расширении этого нет (оно живёт в Rhino);
 лечится `fs.writeSync(1, ...)`. Стоит отправить им PR.
+
+## Сравнение сторонних расширений (2026-11-08, всё замерено)
+
+### 1. Mornye (`codeberg.org/kotazi-dev/mornye-download-integration`, 2.0.5) — лучший из трёх
+
+- Собирается штатно: `python3 build.py` → `main.js` (118 643 символа из 4 частей), `scripts/pack.py` →
+  zip из 6 файлов; `git status` чистый, то есть собранное совпадает с коммитом.
+- Действия: `audio.source` + `download.source` + `network` + `storage` + `settings.page` + `notify` +
+  `webview.auth` — всё это наш APK поддерживает (`Actions.kt`, `Conflicts.kt`: ORDERED).
+- Бэкенд `api.zarz.moe`: `/v2/health` → `{"status":"ok","version":"v2"}`; `/v1/health` перечисляет
+  deezer, qobuz, tidal, amazon, apple, soundcloud, beatport — **ok**, pandora — fail, общий `degraded`.
+  0.3–0.4 с ответ.
+- Требует **однократной проверки Cloudflare Turnstile** в webview (`/v2/challenge`): без неё
+  `/v2/bootstrap` отдаёт `challenge_id`, а не сессию. С сервера пройти не удалось (клик по виджету
+  внутри shadow DOM не срабатывает) — то есть доставку файла end-to-end я **не подтвердил**,
+  подтверждено только, что шлюз жив и перечисляет 7 источников как рабочие.
+- 2 596 строк, LGPL, есть `integration-tests/` (в т.ч. `SourceSpeedLiveTest`, `ConcurrentDownloadFaultTest`).
+
+### 2. Наше `lossless-sources` 2.2.0 — второй
+
+Живой путь ровно один: Deezer через `/api/track/{id}` (~50 % успеха, 6 с × 4 попытки) и CDN
+(`cdnt-stream.dzcdn.net`, 30 МБ/с). Tidal-прокси работает, но медленно (17 МБ за 13 с). Qobuz-прокси
+не отвечает вовсе (40 с, ноль байт). `audio.source` нет — играть из него нельзя.
+
+### 3. Lossless-Hi-Res-Myspoti (`app.eljohnzc.lossless`, 4.13.4) — третий, для Марка негодный
+
+3 956 строк, много настроек (`qobuzEmail`, `qobuzPassword`, `poolUrl`, `tidalToken`, `relayApi`),
+но работает только с личными аккаунтами: пул Qobuz по умолчанию пуст, Tidal-токен в дефолтах —
+заглушка. Релеи, на которые он опирается, **мертвы**: `heisenbergbackaaahh.de.deplexo.com` → 503
+«App unavailable», `eljohnzc-addon.de.deplexo.com` → 503, `deezer.rickyaddons.dpdns.org` → поиск
+отдаёт пустые массивы, стрим 404. В собственном комментарии автора: пул Qobuz отдаёт `sample: true`,
+то есть 30-секундные превью. `archive.org` как последний довод живой (36 FLAC-записей по «School
+Days»), но это 78-обороты и концертники, а не мастера.
+
+### Вывод
+
+Ставить Mornye первым источником (7 сервисов + стриминг), наше — вторым (keyless Deezer CDN без
+настроек), YouTube Music — третьим. Из идей Mornye стоит взять: гонку источников и `audio.source`.
