@@ -384,3 +384,27 @@ the 1 files could be used`, и `not-found (59028 ms)` — хук съедал б
 Настоящие «нет в каталоге» (проверено поиском по Deezer):
 `Akage (赤毛)` — нет такой песни; `Beautiful, Dirty, Rich - Remix` — у Deezer только 172-секундная версия
 против 213 с в Spotify; `A Beautiful Song` — версии 246/303/372 с, ни одна не равна 348 с.
+
+## YouTube Music как второй источник (расширение y-exe, 1.0.4)
+
+Марк прав: YouTube реализуем, и это уже сделано другими — `github.com/y-exe/myspoti-youtube-music`.
+Никакой расшифровки там нет: публичные `youtubei/v1/search` + `youtubei/v1/player` с клиентом
+VISIONOS дают `streamingData.adaptiveFormats`, официальные мастера `MUSIC_VIDEO_TYPE_ATV` в AAC/M4A.
+Проверено с нашего сервера: поиск отвечает 200, 20 официальных строк на запрос; для `Patience`
+(Low Roar) ссылка на файл получена и скачана.
+
+**Важно про приоритет источников.** `Extensions.downloadFiles` (`app/.../extensions/Extensions.kt:675`)
+спрашивает **все** `download.source`-расширения разом в порядке приоритета
+(`HookDispatch.firstInOrder`, `async` на каждого) и берёт первый непустой ответ. Отсюда правило:
+расширение, которое отдаёт файл, **обязано** отдавать рабочий файл — иначе следующее расширение уже
+не спросят. Поэтому из нашего lossless 2.2.0 убран прокси-стрим (`deezer.anandserver.cfd/api/stream`,
+он отвечает 502): нет прямой ссылки CDN — отвечаем пусто, и приложение уходит на YouTube.
+
+Порядок в приложении: Настройки → Расширения → установленные → порядок источников:
+1. Lossless sources (FLAC, когда есть),
+2. YouTube Music (всё остальное, AAC 256).
+
+Попутно найдена ошибка в их тестовом стенде: `scripts/http_agent.js` делает
+`process.stdout.write(...)` и сразу `process.exit(0)` — на Node 18+ пайп обрезается, и харнесс
+падает с `Unterminated string in JSON`. В самом расширении этого нет (оно живёт в Rhino);
+лечится `fs.writeSync(1, ...)`. Стоит отправить им PR.

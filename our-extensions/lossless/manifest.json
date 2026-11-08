@@ -1,11 +1,11 @@
 {
   "id": "dev.mark.lossless",
   "name": "Lossless sources",
-  "version": "2.1.0",
-  "versionCode": 16,
+  "version": "2.2.0",
+  "versionCode": 17,
   "apiVersion": 1,
   "author": "Mark",
-  "description": "Audio comes straight from Deezer's CDN, and the link is remembered, so a second try is instant. The provider's own route to Deezer is down for whole minutes and for some tracks outright: the link is asked for with a 3 s timeout and up to six tries (~2 s instead of 15 s), the CDN link is cached in the extension's own store (about 20 h), and when there is none the song is tried on Tidal. A soundtrack filed under a different composer, or a title that differs only by a \"- Remix\" tail, is taken as a fallback when the length agrees to the second. The journal says why a song was not taken.",
+  "description": "Lossless (FLAC) from Deezer's own CDN, searched by ISRC, title and the artist's catalogue. Now it also works as a team player: when Deezer has no direct link, the extension answers with nothing instead of a stream that is known to fail, so the app falls through to the next download-source extension (YouTube Music). Four link requests go out at once, and a link already found is remembered.",
   "main": "main.js",
   "category": "tools",
   "tags": [
@@ -22,7 +22,7 @@
     },
     {
       "name": "network",
-      "why": "Looks the song up on Qobuz and Tidal and fetches the audio",
+      "why": "Search songs and get their direct CDN links",
       "hosts": [
         "qobuz.anandserver.cfd",
         "tidal.anandserver.cfd",

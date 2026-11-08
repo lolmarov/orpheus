@@ -545,10 +545,29 @@ function deezerCdn(c) {
   // up to three tries, and no "service is dead" mark — one slow metadata call is not a dead service.
   var r = null;
   var tries = 0;
+  // Four attempts at once when the app can: the provider answers about one call in two, and a
+  // parallel round costs one timeout instead of four. Falls back to one-by-one on older builds.
+  var canBatch = myspoti.http && myspoti.http.all && myspoti.features &&
+    myspoti.features.indexOf('http.all') >= 0;
+  if (canBatch && timeLeft() > 8000) {
+    try {
+      var batch = [];
+      for (var bi = 0; bi < 4; bi++) {
+        batch.push({ url: DEEZER + '/api/track/' + c.id, headers: { 'X-API-Key': KEY }, timeout: 6000 });
+      }
+      var answers = myspoti.http.all(batch) || [];
+      tries = answers.length;
+      for (var ai2 = 0; ai2 < answers.length; ai2++) {
+        if (answers[ai2] && answers[ai2].ok) { r = answers[ai2]; break; }
+      }
+    } catch (e) {
+      r = null;
+    }
+  }
   // Measured: about one call in two comes back, and a failure takes the whole 15 s the provider
   // waits for its own route. A 5 s timeout with a handful of tries costs less and gets through
   // far more often — 5 tries at ~50% leave the song without a link about one time in thirty.
-  for (var attempt = 0; attempt < 4; attempt++) {
+  for (var attempt = 0; (!r || !r.ok) && attempt < 4; attempt++) {
     var left = timeLeft() - 1500;
     if (left < 5000) break;
     tries++;
@@ -586,21 +605,22 @@ function deezerCdn(c) {
 }
 
 
-/** The files to try for one candidate, best path first. */
+/**
+ * The files to try for one candidate. For Deezer that is the direct CDN link only: the provider's
+ * /api/stream answers 502 for whole minutes at a time, and a file the app is about to refuse is
+ * worse than no answer at all — the app asks the next download-source extension (YouTube Music)
+ * only when this one comes back empty.
+ */
 function losslessFiles(c) {
   if (c.provider !== 'Deezer') return [losslessFile(c)];
-  var out = [];
   var cdn = deezerCdn(c);
-  if (cdn.url) {
-    out.push({
-      url: cdn.url, format: 'flac', headers: {},
-      bitDepth: c.bitDepth, sampleRate: c.sampleRate,
-      provider: 'Deezer CDN', isrcMatched: !!c.isrcMatched,
-      deezerTrackId: c.id, deezerMd5: cdn.md5
-    });
-  }
-  out.push(losslessFile(c));
-  return out;
+  if (!cdn.url) return [];
+  return [{
+    url: cdn.url, format: 'flac', headers: {},
+    bitDepth: c.bitDepth, sampleRate: c.sampleRate,
+    provider: 'Deezer CDN', isrcMatched: !!c.isrcMatched,
+    deezerTrackId: c.id, deezerMd5: cdn.md5
+  }];
 }
 
 function losslessFile(c) {
