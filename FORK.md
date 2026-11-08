@@ -382,5 +382,5 @@ the 1 files could be used`, и `not-found (59028 ms)` — хук съедал б
 - в журнал добавлены `loose`-кандидаты и точная причина: `the provider cannot reach Deezer for id …`.
 
 Настоящие «нет в каталоге» (проверено поиском по Deezer):
-`Akage (赤毛)` — нет такой песни; `Beautiful, Dirty, Rich - Remix` — у Deezer只有 172-секундная версия
+`Akage (赤毛)` — нет такой песни; `Beautiful, Dirty, Rich - Remix` — у Deezer только 172-секундная версия
 против 213 с в Spotify; `A Beautiful Song` — версии 246/303/372 с, ни одна не равна 348 с.
