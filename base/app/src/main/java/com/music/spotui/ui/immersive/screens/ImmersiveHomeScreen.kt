@@ -9,6 +9,7 @@ import com.music.spotui.ui.immersive.shell.immersiveHazeSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import com.music.spotui.ui.components.arrivingRow
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -38,6 +40,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -48,9 +51,12 @@ import app.myspoti.engine.R
 import com.music.spotui.data.api.Features
 import com.music.spotui.data.api.ProfileCache
 import com.music.spotui.data.api.Response
+import com.music.spotui.data.api.Api
 import com.music.spotui.data.entity.HomeFeedModel
 import com.music.spotui.data.entity.HomeItem
 import com.music.spotui.data.entity.HomeSection
+import com.music.spotui.data.entity.withLikedFirst
+import com.music.spotui.data.entity.withoutDj
 import com.music.spotui.di.Graph
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.components.pressHint
@@ -71,6 +77,7 @@ import com.music.spotui.ui.immersive.shell.LocalBarControlSize
 import com.music.spotui.ui.immersive.shell.immersiveChromeScroll
 import com.music.spotui.ui.immersive.shell.immersiveHeaderContentPadding
 import com.music.spotui.ui.immersive.shell.rememberTopBarCollapse
+import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.TabReselect
 import com.music.spotui.ui.navigation.albumRoute
 import com.music.spotui.ui.navigation.artistRoute
@@ -92,6 +99,8 @@ fun ImmersiveHomeScreen(navController: NavController) {
     val facet = homeViewModel.facet.value
     val context = LocalContext.current
     LaunchedEffect(Unit) { ProfileCache.ensure(context) }
+    // An old feed is read again when Home shows again (see HomeViewModel.refreshIfStale).
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { homeViewModel.refreshIfStale() }
 
     // Re-tapping the Home tab while on Home scrolls back to the top, as in the Classic screen.
     val listState = rememberLazyListState()
@@ -120,17 +129,21 @@ fun ImmersiveHomeScreen(navController: NavController) {
     }
 
     // Podcasts can be off: their shows and episodes then leave the feed.
-    val sections = remember(feed) { feed?.let { visibleSections(it) }.orEmpty() }
+    val hideDj = com.music.spotui.data.preferences.HideDjPref.hidden
+    val sections = remember(feed, hideDj) { feed?.let { visibleSections(it) }.orEmpty().let { if (hideDj) it.withoutDj() else it } }
     // Only the untitled section the web home starts with is a shortcut grid; a titled lead
     // section is a carousel like any other.
     val gridSection = sections.firstOrNull()?.takeIf { it.title.isBlank() }
     val carousels = if (gridSection != null) sections.drop(1) else sections
+    // Liked Songs leads the shortcuts when Spotify's grid does not carry it.
+    val likedName = stringResource(R.string.collection_liked_songs_title)
+    val shortcuts = remember(gridSection, likedName) { gridSection?.items?.withLikedFirst(likedName) }
     // The shortcuts at the top load in the background, ready before a tap.
-    LaunchedEffect(gridSection?.items?.map { it.name }) {
-        val top = gridSection?.items.orEmpty().take(8).mapNotNull { item ->
+    LaunchedEffect(shortcuts?.map { it.name }) {
+        val top = shortcuts.orEmpty().mapNotNull { item ->
             when (item) {
                 is HomeItem.Album -> item.id.takeIf { it.isNotBlank() }?.let { "album" to it }
-                is HomeItem.Playlist -> item.id.takeIf { it.isNotBlank() }?.let { "playlist" to it }
+                is HomeItem.Playlist -> if (item.id == Api.HomeCache.LIKED_SONGS_ID) "liked" to "" else item.id.takeIf { it.isNotBlank() }?.let { "playlist" to it }
                 else -> null
             }
         }
@@ -146,35 +159,35 @@ fun ImmersiveHomeScreen(navController: NavController) {
             modifier = Modifier.fillMaxSize().immersiveHazeSource().immersiveChromeScroll(),
         ) {
             item(key = "home:facets") {
-                ImmersiveChipRow {
-                    ImmersiveChip(stringResource(R.string.filter_chip_all_label), selected = facet.isEmpty()) {
-                        if (facet.isNotEmpty()) homeViewModel.selectFacet(facet)
-                    }
-                    ImmersiveChip(stringResource(R.string.recents_content_filter_music), selected = facet == "music-chip") {
-                        homeViewModel.selectFacet("music-chip")
-                    }
-                    if (Features.PODCASTS) {
-                        ImmersiveChip(stringResource(R.string.ad_category_title_podcasts), selected = facet == "podcasts-chip") {
-                            homeViewModel.selectFacet("podcasts-chip")
-                        }
-                        ImmersiveChip(stringResource(R.string.audiobooks_title), selected = facet == "audiobooks-chip") {
-                            homeViewModel.selectFacet("audiobooks-chip")
-                        }
-                    }
-                }
+                ImmersiveHomeFacets(
+                    facet,
+                    labels = mapOf(
+                        "" to stringResource(R.string.filter_chip_all_label),
+                        "music-chip" to stringResource(R.string.recents_content_filter_music),
+                        "podcasts-chip" to stringResource(R.string.ad_category_title_podcasts),
+                        "audiobooks-chip" to stringResource(R.string.audiobooks_title),
+                    ),
+                    podcasts = Features.PODCASTS,
+                    select = homeViewModel::selectFacet,
+                )
             }
             when {
                 feed != null && feed.sections.isNotEmpty() -> {
-                    gridSection?.let { section ->
+                    shortcuts?.let { tiles ->
                         item(key = "home:shortcuts") {
-                            ShortcutGrid(navController, section.items.take(8), playingContext)
+                            // The feed fades in over its placeholder (see immersiveFeedSkeleton).
+                            Box(arrivingRow()) {
+                                ShortcutGrid(navController, tiles, playingContext)
+                            }
                         }
                     }
                     carousels.forEachIndexed { index, section ->
                         item(key = "home:section:$index:${section.title}") {
                             // The lead carousel gets the big cards, unless it is a row of artists.
                             val hero = index == 0 && section.items.none { it is HomeItem.Artist }
-                            if (hero) HeroSection(navController, section, playingContext) else ShelfSection(navController, section, playingContext)
+                            Box(arrivingRow()) {
+                                if (hero) HeroSection(navController, section, playingContext) else ShelfSection(navController, section, playingContext)
+                            }
                         }
                     }
                     // Sections from extensions (home.sections), after Spotify's own.
@@ -192,9 +205,16 @@ fun ImmersiveHomeScreen(navController: NavController) {
                 }
             }
         }
-        // The greeting and the profile disc on floating glass; the feed scrolls under it.
+        // The greeting, the bell and the profile disc on floating glass; the feed scrolls under it.
         ImmersiveFloatingHeader(title, collapse = rememberTopBarCollapse(listState, 24.dp)) {
+            // Friend activity, out of the tab bar: beside the profile, as Spotify has it.
+            com.music.spotui.ui.immersive.shell.ImmersiveBarAction(
+                androidx.compose.ui.graphics.vector.ImageVector.vectorResource(R.drawable.ic_friends_big),
+                contentDescription = stringResource(R.string.friends_title),
+                onClick = { navController.navigate(com.music.spotui.ui.navigation.Routes.Friends.route) },
+            )
             val size = LocalBarControlSize.current
+            WhatsNewBell(size) { navController.navigate(Routes.WhatsNew.route) }
             // The tap area is the header's full height and reaches past the disc toward the
             // title, so the small disc of the minimized bar is still easy to hit.
             Box(
@@ -215,6 +235,25 @@ fun ImmersiveHomeScreen(navController: NavController) {
     }
 }
 
+/** The bell left of the profile disc: opens "What's New". Its tap area is the header's full height, as the disc's is. */
+@Composable
+private fun WhatsNewBell(size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .height(ImmersiveHeaderContentHeight)
+            .width(size)
+            .immersiveClickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        androidx.compose.material3.Icon(
+            androidx.compose.material.icons.Icons.Rounded.NotificationsNone,
+            contentDescription = stringResource(R.string.whats_new_title),
+            tint = Immersive.Text,
+            modifier = Modifier.size(size * 0.55f),
+        )
+    }
+}
+
 private fun visibleSections(feed: HomeFeedModel): List<HomeSection> =
     if (Features.PODCASTS) feed.sections
     else feed.sections.map { s -> s.copy(items = s.items.filterNot { it is HomeItem.Show }) }.filter { it.items.isNotEmpty() }
@@ -223,7 +262,9 @@ private fun visibleSections(feed: HomeFeedModel): List<HomeSection> =
 private fun prefetchHomeItem(item: HomeItem) {
     when (item) {
         is HomeItem.Album -> if (item.id.isNotBlank()) ContextViewModel.prefetch("album", item.id)
-        is HomeItem.Playlist -> if (item.id.isNotBlank()) ContextViewModel.prefetch("playlist", item.id)
+        is HomeItem.Playlist ->
+            if (item.id == Api.HomeCache.LIKED_SONGS_ID) ContextViewModel.prefetch("liked", "")
+            else if (item.id.isNotBlank()) ContextViewModel.prefetch("playlist", item.id)
         else -> {}
     }
 }
@@ -237,7 +278,8 @@ private fun onHomeItemClick(navController: NavController, item: HomeItem) {
             else navController.navigate(showRoute(item.id, item.name))
         // The real playlist content by its id (daily mixes, etc).
         is HomeItem.Playlist ->
-            if (item.id.isNotBlank()) navController.navigate(playlistRoute(item.id, item.name))
+            if (item.id == Api.HomeCache.LIKED_SONGS_ID) navController.navigate(Routes.Liked.route)
+            else if (item.id.isNotBlank()) navController.navigate(playlistRoute(item.id, item.name))
             else navController.navigate(albumRoute(item.name))
     }
 }

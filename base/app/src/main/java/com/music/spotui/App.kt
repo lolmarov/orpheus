@@ -6,7 +6,6 @@ import com.music.spotui.ui.theme.AppText
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.widthIn
 import com.music.spotui.ui.components.pressable
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
@@ -18,8 +17,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.background
 import android.annotation.SuppressLint
 import android.os.Build
-import androidx.annotation.RequiresApi
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.Scaffold
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.Composable
@@ -30,7 +27,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.navigation.compose.rememberNavController
 import com.music.spotui.ui.navigation.MainBottomNavigation
@@ -41,8 +37,6 @@ import com.music.spotui.ui.navigation.navigateSingleTop
 @SuppressLint("UnusedMaterial3ScaffoldPaddingParameter")
 @Composable
 fun App() {
-    val bottomBarState = rememberSaveable { (mutableStateOf(true)) }
-    val bottomBarPlayerState = rememberSaveable { (mutableStateOf(true)) }
     val navController = rememberNavController()
 
     // Debug and beta builds: `myspoti-cli nav <route>` (see CliReceiver).
@@ -136,11 +130,11 @@ fun App() {
         Scaffold(
             modifier = Modifier.weight(1f),
             bottomBar = {
-                if (!immersive) MainBottomNavigation(navController = navController, bottomBarState = bottomBarState, bottomBarPlayerState)
+                if (!immersive) MainBottomNavigation(navController)
             }
         ) {
             MyNavHost(
-                navHostController = navController, bottomBarState = bottomBarState, bottomBarPlayerState,
+                navHostController = navController,
                 // Immersive: each page marks its own list as what the glass bars blur (a source on
                 // the whole host would hold the pages' own top bars too).
                 modifier = if (immersive) Modifier.background(com.music.spotui.ui.immersive.Immersive.Page) else Modifier,
@@ -150,8 +144,10 @@ fun App() {
         if (immersive) ImmersiveShell(navController)
         // Over the pages and the bottom bar: pulling it down shows them, already in place.
         else com.music.spotui.ui.navigation.PlayerOverlay(navController)
-        // How the last batch of downloads ended, once, over whatever is open.
-        com.music.spotui.ui.components.DownloadSummaryDialog()
+        // "Not interested" and its Undo, over the pages and the players.
+        com.music.spotui.ui.components.HiddenSongUndo()
+        // A sponsor read skipped in a podcast (SponsorBlock), and its Undo.
+        com.music.spotui.podcast.SponsorSkipUndo()
     }
     }
 }
@@ -168,7 +164,7 @@ private fun ImmersiveShell(navController: androidx.navigation.NavHostController)
     androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
         com.music.spotui.ui.immersive.shell.ImmersiveBottomChrome(
             navController,
-            miniPlayer = { m -> com.music.spotui.ui.immersive.player.ImmersiveMiniPlayer(navController, m) },
+            miniPlayer = { m -> com.music.spotui.ui.immersive.player.ImmersiveMiniPlayer(m) },
             modifier = Modifier.align(androidx.compose.ui.Alignment.BottomCenter),
         )
         com.music.spotui.ui.immersive.player.ImmersivePlayerOverlay(navController)
@@ -183,6 +179,12 @@ private val updateCardOpen = mutableStateOf(false)
  * Settings, which is why it is not private to [UpdatePrompt].
  */
 internal val updateRelease = mutableStateOf<com.music.spotui.data.api.UpdateChecker.Release?>(null)
+
+/**
+ * The Orpheon release the "Myspoti is becoming Orpheon" card shows, once no Myspoti update is on
+ * screen. The automatic check fills it; so does the Orpheon row in Settings > About.
+ */
+internal val orpheonRelease = mutableStateOf<com.music.spotui.data.api.UpdateChecker.Release?>(null)
 
 /**
  * The donation reminder (see SupportReminder): a card a few seconds after launch, only
@@ -302,14 +304,19 @@ private fun UpdatePrompt() {
             while (true) {
                 if (com.music.spotui.data.preferences.AutoUpdateCheckPref.on) {
                     // The request runs on the IO dispatcher, nothing waits for it.
-                    com.music.spotui.data.api.UpdateChecker.check(context)?.let { release = it }
+                    val update = com.music.spotui.data.api.UpdateChecker.check(context)
+                    if (update != null) release = update
+                    // Myspoti up to date: Orpheon, unless put off with "Later" less than a day ago.
+                    else com.music.spotui.data.api.UpdateChecker.orpheon(context)?.let { orpheonRelease.value = it }
                 }
                 kotlinx.coroutines.delay(com.music.spotui.data.api.UpdateChecker.PERIODIC_MS)
             }
         }
     }
-    updateCardOpen.value = release != null
-    val r = release ?: return
+    val orpheon = orpheonRelease.value
+    updateCardOpen.value = release != null || orpheon != null
+    val r = release
+    if (r == null) { if (orpheon != null) OrpheonPrompt(orpheon); return }
     com.music.spotui.extensions.ProtectedSurfaceEffect(app.myspoti.extensions.ProtectedSurface.UPDATE)
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val updater = com.music.spotui.data.api.AppUpdater
@@ -338,7 +345,8 @@ private fun UpdatePrompt() {
     }
     val busy = state is com.music.spotui.data.api.AppUpdater.State.Downloading || state == com.music.spotui.data.api.AppUpdater.State.Installing
     UpdateDialog(
-        version = r.version,
+        title = androidx.compose.ui.res.stringResource(app.myspoti.engine.R.string.main_update_available),
+        subtitle = "Myspoti ${r.version}",
         notes = r.notes,
         status = status,
         progress = (state as? com.music.spotui.data.api.AppUpdater.State.Downloading)?.progress,
@@ -365,11 +373,83 @@ private fun UpdatePrompt() {
     )
 }
 
+/**
+ * "Myspoti is becoming Orpheon": the newest Orpheon release of this build's channel, installed as
+ * a new app next to Myspoti (nothing is uninstalled), or opened once it is there. "Later" puts it
+ * off for a day ([com.music.spotui.data.api.UpdateChecker.ORPHEON_LATER_MS]); Settings > About
+ * offers it again.
+ */
+@Composable
+private fun OrpheonPrompt(offer: com.music.spotui.data.api.UpdateChecker.Release) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    com.music.spotui.extensions.ProtectedSurfaceEffect(app.myspoti.extensions.ProtectedSurface.UPDATE)
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val updater = com.music.spotui.data.api.AppUpdater
+    val state by updater.state.collectAsState()
+    val pkg = com.music.spotui.data.api.UpdateChecker.orpheonPackageOf(offer)
+    val start = { scope.launch { updater.update(context, offer, pkg) }; Unit }
+    // Installed by this card or by hand meanwhile: asked again after each install and each return.
+    var resumes by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val installed = androidx.compose.runtime.remember(state, resumes) { updater.isInstalled(context, pkg) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                resumes++
+                // Back from the "Install unknown apps" page with the switch on: carry on by itself.
+                if (updater.state.value == com.music.spotui.data.api.AppUpdater.State.NeedsPermission &&
+                    updater.canInstall(context)) start()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val later = { updater.reset(); com.music.spotui.data.api.UpdateChecker.orpheonLater(context); orpheonRelease.value = null }
+    val res = context.resources
+    val status = when (val s = state) {
+        is com.music.spotui.data.api.AppUpdater.State.Downloading ->
+            res.getString(app.myspoti.engine.R.string.update_downloading, (s.progress.coerceAtLeast(0f) * 100).toInt())
+        com.music.spotui.data.api.AppUpdater.State.Installing -> res.getString(app.myspoti.engine.R.string.update_installing)
+        com.music.spotui.data.api.AppUpdater.State.NeedsPermission -> res.getString(app.myspoti.engine.R.string.orpheon_needs_permission)
+        is com.music.spotui.data.api.AppUpdater.State.Failed -> res.getString(app.myspoti.engine.R.string.orpheon_failed, s.message)
+        com.music.spotui.data.api.AppUpdater.State.Idle -> null
+    }
+    val busy = state is com.music.spotui.data.api.AppUpdater.State.Downloading || state == com.music.spotui.data.api.AppUpdater.State.Installing
+    UpdateDialog(
+        title = androidx.compose.ui.res.stringResource(app.myspoti.engine.R.string.orpheon_title),
+        subtitle = "Orpheon ${offer.version}",
+        notes = offer.notes,
+        footnote = androidx.compose.ui.res.stringResource(app.myspoti.engine.R.string.orpheon_keep),
+        status = status.takeUnless { installed && !busy },
+        progress = (state as? com.music.spotui.data.api.AppUpdater.State.Downloading)?.progress,
+        button = res.getString(orpheonButton(installed && !busy, state)),
+        onUpdate = {
+            when {
+                busy -> Unit
+                // Opened: the card comes back a day later at the soonest, like "Later".
+                installed -> { later(); updater.open(context, pkg) }
+                state == com.music.spotui.data.api.AppUpdater.State.NeedsPermission && !updater.canInstall(context) ->
+                    updater.openInstallSettings(context)
+                else -> start()
+            }
+        },
+        onLater = { if (!busy) later() },
+    )
+}
+
+/** The Orpheon card's button: open it once installed, else install it (or the install's next step). */
+internal fun orpheonButton(installed: Boolean, state: com.music.spotui.data.api.AppUpdater.State): Int = when {
+    installed -> app.myspoti.engine.R.string.orpheon_open
+    state == com.music.spotui.data.api.AppUpdater.State.NeedsPermission -> app.myspoti.engine.R.string.update_allow
+    state is com.music.spotui.data.api.AppUpdater.State.Failed -> app.myspoti.engine.R.string.update_retry
+    else -> app.myspoti.engine.R.string.orpheon_install
+}
+
 /** The update card, in the app's own style (dark sheet, green pill), not a system dialog. */
 @Composable
 private fun UpdateDialog(
-    version: String, notes: String, status: String?, progress: Float?, button: String,
-    onUpdate: () -> Unit, onLater: () -> Unit,
+    title: String, subtitle: String, notes: String, status: String?, progress: Float?, button: String,
+    onUpdate: () -> Unit, onLater: () -> Unit, footnote: String? = null,
 ) {
     // Only the buttons close it: a touch outside must not (the back gesture still means "Later").
     androidx.compose.ui.window.Dialog(
@@ -391,14 +471,14 @@ private fun UpdateDialog(
                     .background(tone(0xFF181818)),
             )
             androidx.compose.material3.Text(
-                androidx.compose.ui.res.stringResource(app.myspoti.engine.R.string.main_update_available),
+                title,
                 color = AppText, fontFamily = com.music.spotui.ui.theme.AppSans,
                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, fontSize = 20.sp,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 modifier = Modifier.padding(top = 18.dp),
             )
             androidx.compose.material3.Text(
-                "Myspoti $version", color = AppText.copy(alpha = 0.7f),
+                subtitle, color = AppText.copy(alpha = 0.7f),
                 fontFamily = com.music.spotui.ui.theme.AppSans, fontSize = 15.sp, modifier = Modifier.padding(top = 6.dp),
             )
             // What's new (the release's CHANGELOG section), scrollable if long.
@@ -407,6 +487,11 @@ private fun UpdateDialog(
                 fontFamily = com.music.spotui.ui.theme.AppSans, fontSize = 14.sp, lineHeight = 20.sp,
                 modifier = Modifier.padding(top = 16.dp).fillMaxWidth().heightIn(max = 240.dp)
                     .verticalScroll(androidx.compose.foundation.rememberScrollState()),
+            )
+            if (footnote != null) androidx.compose.material3.Text(
+                footnote, color = AppText.copy(alpha = 0.6f),
+                fontFamily = com.music.spotui.ui.theme.AppSans, fontSize = 13.sp, lineHeight = 18.sp,
+                modifier = Modifier.padding(top = 12.dp).fillMaxWidth(),
             )
             // The download and install, under the notes.
             if (status != null) androidx.compose.material3.Text(

@@ -22,6 +22,7 @@ import app.myspoti.extensions.SpotifyDispatcher
 import app.myspoti.extensions.SpotifyRaw
 import app.myspoti.extensions.DownloadFile
 import app.myspoti.extensions.PlaybackEvent
+import app.myspoti.extensions.Romanize
 import app.myspoti.extensions.Storage
 import app.myspoti.extensions.TrackInfo
 import app.myspoti.host.cdp.CdpHost
@@ -46,13 +47,16 @@ private const val USAGE = """myspoti-ext: build and try Myspoti extensions on a 
                                      level, why). It never calls a hook (use run or test for that)
   run <folder|zip> <hook> [options]  calls a hook as the app would, prints what it answered
       --title T --artist A [--album B] [--duration MS] [--id SPOTIFY_ID] [--isrc ISRC]
-      --set key=value                a setting's value (repeatable)
+      --set key=value                a setting's value (repeatable; key@cell=value: a perNetwork setting's mobile data value)
+      --network wifi|cell            the network the phone is on, for perNetwork settings (default wifi)
       --cdp PORT|URL                 myspoti.spotify works on the account signed in to the Web Player
                                      of a Chrome started with --remote-debugging-port=PORT; a change
                                      that removes something (delete, remove, unfollow, clear) asks
                                      yes or no on this terminal first
       --quality hi-res|cd|small      download-source only: the quality asked (default cd)
       --ahead true                   audio-source only: asked before the song plays (ahead: true)
+      --lines FILE [--language L]    lyrics-romanize only: the song's lines, one per row (the ones in another
+                                     script than Latin are sent, by index), and their language (ja, ko, ru...)
   run <folder|zip> track [options]   delivers the "track" event (same options, and --origin, --provider)
   run <folder|zip> playback [options] delivers a play of the song: start, a progress every 10 s,
       [--played MS] [--leave skip|end|stop] [--context URI] [--shuffle true] [--source local|spotify]
@@ -66,8 +70,8 @@ private const val USAGE = """myspoti-ext: build and try Myspoti extensions on a 
   pack <folder> [out-folder]         builds <id>-<version>.zip and prints its index entry
   index <folder-of-zips> <name>      writes index.json for a repository of packages
 
-Hooks: lyrics, audio-source, download-source, trackinfo, home, search (--query Q), menu (--kind track|album|
-playlist|artist), player, page, message (--data JSON), tap (--action ID), status (live or not). Each hook gets the
+Hooks: lyrics, lyrics-romanize (--lines FILE), audio-source, download-source, trackinfo, home, search (--query Q),
+menu (--kind track|album|playlist|artist), player, page, message (--data JSON), tap (--action ID), status (live or not). Each hook gets the
 app's own time limit (HookBudgets). Everything the manifest asks is granted here. Without --cdp,
 myspoti.spotify has no account and its calls fail."""
 
@@ -94,7 +98,9 @@ private class DesktopHost(
     private val settings: Map<String, String>,
     private val track: TrackInfo?,
     private val spotify: SpotifyDispatcher? = null,
+    private val cell: Boolean = false,
 ) : Host {
+    override fun metered(): Boolean = cell
     private val store = MemoryStorage()
     override suspend fun spotify(extensionId: String, call: SpotifyCall): String =
         spotify?.execute(call) ?: super.spotify(extensionId, call)
@@ -163,6 +169,11 @@ private fun load(path: File): Pair<Manifest, String> = if (path.isDirectory) {
 private fun check(dir: File) {
     val (m, script) = load(dir)
     val problems = m.problems()
+    // section, role and perNetwork: refused by the check only; the app shows such a setting on its page, as one value.
+    val fieldProblems = m.settingFieldProblems()
+    fieldProblems.forEach { println("✗ $it") }
+    m.settingFieldWarnings().forEach { println("! $it") }
+    m.uiWarnings().forEach { println("! $it") }
     problems.forEach { println("✗ $it") }
     if (m.isLegacy) println("! old format (provides + permissions): it still installs, mapped to actions; write \"actions\" instead (docs/extensions/API.md §2)")
     val granted = m.asks().map { it.key }.toSet()
@@ -182,7 +193,7 @@ private fun check(dir: File) {
     m.categoryWarning()?.let { println("! $it") }
     println("In the store: ${m.category().key}${if (m.category == null) " (set \"category\" to choose)" else ""}" +
         (m.minAppVersion?.let { ", Myspoti $it or newer" } ?: "") + (if (m.tags.isNotEmpty()) ", tags ${m.tags}" else ""))
-    if (problems.isNotEmpty()) exitProcess(1)
+    if (problems.isNotEmpty() || fieldProblems.isNotEmpty()) exitProcess(1)
 }
 
 /** `test <dir> --scenario file.json [--state file.json]`: each step's result; exit 1 when one failed. */
@@ -209,6 +220,7 @@ private fun run(path: File, hookName: String, rest: List<String>) {
         if (k == "set") settings[v.substringBefore('=')] = v.substringAfter('=') else opts[k] = v
         i += 2
     }
+    opts["lines"]?.let { opts["text"] = File(it).readText() }
     val artist = opts["artist"] ?: ""
     val track = TrackInfo(
         id = opts["id"] ?: "", uri = opts["id"]?.let { "spotify:track:$it" } ?: "", title = opts["title"] ?: usage(),
@@ -216,7 +228,7 @@ private fun run(path: File, hookName: String, rest: List<String>) {
         album = opts["album"] ?: "", durationMs = opts["duration"]?.toLongOrNull() ?: 0, isrc = opts["isrc"],
     )
     val account = opts["cdp"]?.let { Account(it) }
-    ExtensionRuntime(m, script, DesktopHost(settings, track, account?.dispatcher), m.asks().map { it.key }.toSet()).use { rt ->
+    ExtensionRuntime(m, script, DesktopHost(settings, track, account?.dispatcher, cell = opts["network"] == "cell"), m.asks().map { it.key }.toSet()).use { rt ->
         account.use { runScript(rt, m, hookName, track, opts) }
     }
 }
@@ -232,6 +244,8 @@ private fun runScript(rt: ExtensionRuntime, m: Manifest, hookName: String, track
     if (!rt.provides(hook)) throw ExtensionException("this extension does not provide $hookName (or its action is not in the manifest)")
     val started = System.currentTimeMillis()
     val input = hookInput(hook, track, opts) ?: usage()
+    // The app asks only when a line needs it: a song all in Latin letters is never sent.
+    if (hook == Hook.LYRICS_ROMANIZE && Romanize.asked(input).isEmpty()) { println("— nothing to romanize: no line in another script than Latin"); return }
     if (hook == Hook.STATUS) {
         // As the app asks it: only live: false is inactive; a failure or a late answer proves nothing.
         val s = ExtensionStatus.probe(rt, HookBudgets.STATUS)
@@ -264,7 +278,7 @@ private fun runScript(rt: ExtensionRuntime, m: Manifest, hookName: String, track
             if (l == null) println("— empty lyrics ($ms ms)")
             else {
                 println("✓ ${l.lines.size} lines from ${l.provider}, synced=${l.synced}, word by word=${l.wordSynced} ($ms ms)")
-                l.lines.take(8).forEach { println("  [${it.startMs}] ${it.text}") }
+                l.lines.take(8).forEach { println("  [${it.startMs}] ${it.text}" + listOfNotNull(it.translation, it.romanization, it.voice?.let { v -> "voice $v" }, it.background?.let { b -> "bg: $b" }).joinToString("") { x -> "  | $x" }) }
             }
         }
         Hook.AUDIO_SOURCE -> AudioStream.parse(out).let { a ->
@@ -284,6 +298,16 @@ private fun runScript(rt: ExtensionRuntime, m: Manifest, hookName: String, track
             }
         }
         Hook.PAGE -> PageContent.parse(out, m.name).let { println("✓ page \"${it.title}\" ($ms ms)\n${it.html.take(2_000)}") }
+        Hook.LYRICS_ROMANIZE -> {
+            // As the app keeps them: only the lines it asked for, each line next to its romanization.
+            val asked = Romanize.asked(input)
+            val got = Romanize.parse(out).filterKeys { it in asked }
+            if (got.isEmpty()) println("— no romanization ($ms ms)")
+            else {
+                println("✓ ${got.size} of ${asked.size} line(s) romanized ($ms ms)")
+                asked.forEach { (i, text) -> println("  [$i] $text  | ${got[i] ?: "—"}") }
+            }
+        }
         else -> println("✓ $out ($ms ms)")
     }
 }

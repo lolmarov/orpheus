@@ -48,16 +48,13 @@ import com.music.spotui.ui.immersive.components.ImmersiveListRow
 import com.music.spotui.ui.immersive.components.ImmersiveMessageState
 import com.music.spotui.ui.immersive.components.ImmersiveShelfCard
 import com.music.spotui.ui.immersive.components.immersiveSongListSkeleton
-import com.music.spotui.ui.immersive.components.ImmersiveCover
 import com.music.spotui.ui.immersive.components.immersiveClickable
 import com.music.spotui.ui.immersive.motion.immersiveItemPlacement
-import com.music.spotui.ui.immersive.screens.ImmersiveRowDivider
 import com.music.spotui.ui.immersive.components.SectionHeader
 import com.music.spotui.ui.navigation.artistRoute
 import com.music.spotui.ui.screens.ReleaseTile
 import com.music.spotui.ui.screens.route
 import com.music.spotui.ui.screens.rangeLabels
-import com.music.spotui.ui.theme.AppAccent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -164,6 +161,30 @@ fun ImmersiveEpisodesScreen(navController: NavController) {
                         },
                     )
                 }
+                }
+            }
+        }
+    }
+}
+
+/** "New episodes": the episodes not played yet of the followed shows, newest first; a tap opens the episode. */
+@Composable
+fun ImmersiveNewEpisodesScreen(navController: NavController) {
+    val episodes by produceState<List<com.music.spotui.data.entity.SongsModel>?>(null) { value = Graph.api.getNewEpisodes() }
+    ImmersivePage(title = stringResource(R.string.new_episodes_title), onBack = { navController.popBackStack() }) {
+        val list = episodes
+        when {
+            list == null -> immersiveSongListSkeleton(count = 7)
+            list.isEmpty() -> item(key = "empty") { ImmersiveMessageState(stringResource(R.string.new_episodes_empty)) }
+            else -> items(list, key = { it.url }) { e ->
+                Column(immersiveItemPlacement()) {
+                    ImmersiveListRow(
+                        title = e.title,
+                        subtitle = e.singer + " • " + e.releaseDate.take(10),
+                        imageUrl = e.coverUri,
+                        round = false,
+                        onClick = { navController.navigate(com.music.spotui.ui.navigation.episodeRoute(e.url.removePrefix("episode:"), e.title)) },
+                    )
                 }
             }
         }

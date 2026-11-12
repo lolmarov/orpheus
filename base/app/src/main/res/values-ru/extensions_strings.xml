@@ -78,7 +78,6 @@
     <string name="extensions_move_up">Выше</string>
     <string name="extensions_move_down">Ниже</string>
     <string name="extension_off">Выключено</string>
-    <string name="extension_by">автор: %1$s</string>
     <string name="extension_changelog">Что нового</string>
     <string name="extension_update_from">Доступно обновление: %1$s → %2$s</string>
     <string name="extension_not_listed">Этого расширения нет в ваших репозиториях (или они ещё загружаются).</string>
@@ -96,6 +95,7 @@
     <string name="action_playback_queue">Изменять очередь</string>
     <string name="action_playback_events">Знать, что вы слушаете</string>
     <string name="action_lyrics_provide">Предоставлять тексты</string>
+    <string name="action_lyrics_romanize">Латинизировать тексты</string>
     <string name="action_trackinfo_provide">Добавлять сведения о треках</string>
     <string name="action_audio_source">Воспроизводить звук из другого источника</string>
     <string name="action_download_source">Предоставлять загрузки</string>
@@ -218,6 +218,10 @@
     <string name="extension_sign_in_later">Не сейчас</string>
     <string name="extension_sign_in_needed">%1$s: войдите, чтобы и дальше пользоваться его источником</string>
     <string name="outcome_bug">ошибка расширения</string>
+    <string name="ext_section_settings">Настройки %1$s</string>
+    <string name="ext_setting_wifi">%1$s · Wi-Fi</string>
+    <string name="ext_setting_cell">%1$s · Мобильные данные</string>
+    <string name="why_source_ext_quality">Её настройка: %1$s (%2$s)</string>
     <string name="outcome_found">найдено</string>
     <string name="outcome_network">ошибка сети или тайм-аут</string>
     <string name="outcome_not_found">не найдено</string>
@@ -240,4 +244,6 @@
     <string name="why_source_open_ok">Открыто за %1$d мс</string>
     <string name="why_source_skipped">пропущено: %1$s</string>
     <string name="why_source_title">Почему этот источник?</string>
+    <string name="extensions_guide">Как установить расширения</string>
+    <string name="extension_log_copy">Скопировать журнал</string>
 </resources>

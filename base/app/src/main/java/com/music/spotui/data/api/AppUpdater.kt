@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit
  * Downloads a release's APK and installs it over this app with Android's package
  * installer: the system asks the user to confirm, nothing opens in a browser.
  * The APK is signed with the same key as the installed app, or Android refuses it.
+ * The same way installs Orpheon, another app (its own package, next to this one).
  */
 object AppUpdater {
     sealed interface State {
@@ -53,15 +54,22 @@ object AppUpdater {
         )
     }
 
-    /** Downloads [release]'s APK, then starts the install. Updates [state] as it goes. */
-    suspend fun update(context: Context, release: UpdateChecker.Release) {
+    /**
+     * Downloads [release]'s APK, then starts the install. Updates [state] as it goes.
+     * [packageName]: the app the APK must be, this one by default (an update); Orpheon's package
+     * installs it as a new app, and Android refuses an APK of any other package.
+     */
+    suspend fun update(context: Context, release: UpdateChecker.Release, packageName: String = context.packageName) {
         val app = context.applicationContext
         if (!canInstall(app)) { _state.value = State.NeedsPermission; return }
         _state.value = State.Downloading(-1f)
+        val apk = File(File(app.cacheDir, "updates"), "$packageName-${release.version}.apk")
         val result = runCatching {
-            val apk = download(app, release)
-            install(app, apk)
+            download(release, apk)
+            install(app, apk, packageName)
         }
+        // The installer session holds its own copy once committed; a failed download left a partial one.
+        runCatching { apk.delete() }
         result.exceptionOrNull()?.let {
             android.util.Log.w("AppUpdater", "update failed", it)
             _state.value = State.Failed(it.message ?: it.javaClass.simpleName)
@@ -70,13 +78,27 @@ object AppUpdater {
 
     fun reset() { _state.value = State.Idle }
 
-    private suspend fun download(context: Context, release: UpdateChecker.Release): File = withContext(Dispatchers.IO) {
-        val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+    /** [packageName] is installed (Orpheon's packages are declared in the manifest's queries). */
+    fun isInstalled(context: Context, packageName: String): Boolean = try {
+        context.packageManager.getPackageInfo(packageName, 0); true
+    } catch (e: android.content.pm.PackageManager.NameNotFoundException) { false }
+
+    /** Opens the installed app [packageName]; false when it has nothing to open. */
+    fun open(context: Context, packageName: String): Boolean {
+        val launch = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+        return runCatching { context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
+    }
+
+    /** No release of this app comes near it; a bigger answer is not an APK of ours. */
+    private const val MAX_APK_BYTES = 200L * 1024 * 1024
+
+    private suspend fun download(release: UpdateChecker.Release, file: File): Unit = withContext(Dispatchers.IO) {
+        val dir = file.parentFile!!.apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() }
-        val file = File(dir, "myspoti-${release.version}.apk")
         http.newCall(Request.Builder().url(release.apkUrl).build()).execute().use { r ->
             if (!r.isSuccessful) throw java.io.IOException("HTTP ${r.code}")
             val total = r.body.contentLength()
+            if (total > MAX_APK_BYTES) throw java.io.IOException("the download is too big ($total bytes)")
             var done = 0L
             var shown = -1
             r.body.byteStream().use { input ->
@@ -87,6 +109,7 @@ object AppUpdater {
                         if (n < 0) break
                         out.write(buf, 0, n)
                         done += n
+                        if (done > MAX_APK_BYTES) throw java.io.IOException("the download is too big (over $MAX_APK_BYTES bytes)")
                         if (total > 0) {
                             val pct = (done * 100 / total).toInt()
                             if (pct != shown) { shown = pct; _state.value = State.Downloading(pct / 100f) }
@@ -96,33 +119,40 @@ object AppUpdater {
             }
             if (total > 0 && done != total) throw java.io.IOException("download cut at $done / $total bytes")
         }
-        file
     }
 
     /** Streams the APK into an installer session; [StatusReceiver] gets the outcome. */
-    private suspend fun install(context: Context, apk: File) = withContext(Dispatchers.IO) {
+    private suspend fun install(context: Context, apk: File, packageName: String) = withContext(Dispatchers.IO) {
         _state.value = State.Installing
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-            setAppPackageName(context.packageName)
+            // The session installs this package only: an APK of another one fails.
+            setAppPackageName(packageName)
             setSize(apk.length())
             // User action stays required (the default): without the
             // UPDATE_PACKAGES_WITHOUT_USER_ACTION permission a NOT_REQUIRED flag
             // would be ignored anyway; the confirmation is the user's last check.
         }
         val id = installer.createSession(params)
-        installer.openSession(id).use { session ->
-            session.openWrite("myspoti.apk", 0, apk.length()).use { out ->
-                apk.inputStream().use { it.copyTo(out) }
-                session.fsync(out)
+        var committed = false
+        try {
+            installer.openSession(id).use { session ->
+                session.openWrite("base.apk", 0, apk.length()).use { out ->
+                    apk.inputStream().use { it.copyTo(out) }
+                    session.fsync(out)
+                }
+                val callback = PendingIntent.getBroadcast(
+                    context, id,
+                    Intent(ACTION).setPackage(context.packageName).setClass(context, StatusReceiver::class.java),
+                    // Mutable: the installer adds the status extras.
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+                )
+                session.commit(callback.intentSender)
+                committed = true
             }
-            val callback = PendingIntent.getBroadcast(
-                context, id,
-                Intent(ACTION).setPackage(context.packageName).setClass(context, StatusReceiver::class.java),
-                // Mutable: the installer adds the status extras.
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
-            )
-            session.commit(callback.intentSender)
+        } finally {
+            // A session that never reached the commit would stay open, holding a copy of the APK.
+            if (!committed) runCatching { installer.abandonSession(id) }
         }
     }
 
@@ -136,7 +166,8 @@ object AppUpdater {
                         else intent.getParcelableExtra(Intent.EXTRA_INTENT)
                     confirm?.let { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
                 }
-                // On success this process is replaced by the new version.
+                // On success this process is replaced by the new version (Orpheon: the window
+                // stays, and offers to open it).
                 PackageInstaller.STATUS_SUCCESS -> _state.value = State.Idle
                 PackageInstaller.STATUS_FAILURE_ABORTED -> _state.value = State.Idle
                 else -> _state.value = State.Failed(

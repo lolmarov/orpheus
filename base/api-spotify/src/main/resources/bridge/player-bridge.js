@@ -229,6 +229,17 @@
   // Not heard, yet not "muted audio" to Chromium (see 'media.mute').
   const SILENT = 0.001;
 
+  // Holds an element unheard while an ad is muted or the page hushed: the page sets its own volume
+  // again after a mute (a new song, its fade-in, a Spotify Connect volume), and a one-off set left
+  // the ad heard until the next mute two seconds later. The host's document-start hook puts the
+  // same guard on every element from its first play (window.__mspSilence); this one is the fallback.
+  const silence = window.__mspSilence || (el => {
+    if (el.__mspGuard) return;
+    el.__mspGuard = () => { if ((window.__mspMuted || window.__mspHushed) && !el.muted && el.volume > SILENT) el.volume = SILENT; };
+    el.addEventListener('volumechange', el.__mspGuard);
+    el.addEventListener('playing', el.__mspGuard);
+  });
+
   // A fade is a list of setTimeout steps: a second fade, a plain volume set or a mute must
   // cancel the pending ones, or they would override it seconds later (the up-ramp of a
   // crossfade undone by the tail of its own down-ramp, a restored volume pulled down again).
@@ -343,6 +354,9 @@
   // ad that came through was tools/playback_test.py's own fake.
   let adsLatched = false;
   const adsOff = () => {
+    // A Premium account (the host sets window.__mspKeepAds from its AccountPlan): no ads to turn off,
+    // and the page's own ad managers are left as they are.
+    if (window.__mspKeepAds) return 'kept (Premium)';
     if (!services) return 'not ready';
     if (adsLatched) return 'already off';
     let audio = null;
@@ -463,6 +477,7 @@
       // The end of an ad's mute leaves a hushed page unheard ('media.hush'): seen, the page heard
       // over the local player it mirrors after an ad, on an element the hush had not reached yet.
       for (const el of els) {
+        silence(el);
         el.muted = false;
         el.volume = a.on || window.__mspHushed ? SILENT : (player && el === player._player ? ownLevel(player) : 1);
       }
@@ -478,11 +493,7 @@
       const player = await localPlayer().catch(() => null);
       const els = new Set([...(window.__mspMedia || []), ...document.querySelectorAll('audio, video'), ...await playerMedia()]);
       for (const el of els) {
-        if (!el.__mspHush) {
-          el.__mspHush = () => { if (window.__mspHushed && !window.__mspMuted && el.volume > SILENT) el.volume = SILENT; };
-          el.addEventListener('volumechange', el.__mspHush);
-          el.addEventListener('playing', el.__mspHush);
-        }
+        silence(el);
         if (a.on) { cancelFade(); el.muted = false; el.volume = SILENT; }
         else if (!window.__mspMuted) el.volume = player && el === player._player ? ownLevel(player) : 1;
       }
@@ -494,14 +505,20 @@
     // level: the element's volume (0..1), which local fades move; own: the level the page
     // player itself wants there. playerVolume: what the page player itself is set to, read
     // here too so the host's periodic volume check costs no second call.
-    // -> {paused, muted, volume, level, own, time, readyState, networkState, error, keys, ended, playerVolume, active} | null (no element yet)
+    // keyWaits: how many times the element stopped for a decryption key it did not have
+    // ("waitingforkey": a licence refused, B4), counted from the first read of it.
+    // -> {paused, muted, volume, level, own, time, readyState, networkState, error, keys, keyWaits, ended, playerVolume, active} | null (no element yet)
     'media.state': async () => {
       const player = await localPlayer();
       const el = player && player._player;
       if (!(el instanceof HTMLMediaElement)) return null;
+      if (!el.__mspKeyWatch) {
+        el.__mspKeyWatch = true;
+        el.addEventListener('waitingforkey', () => { el.__mspKeyWaits = (el.__mspKeyWaits || 0) + 1; });
+      }
       let playerVolume = null;
       try { playerVolume = await need().playback.getVolume(); } catch (e) { /* unknown */ }
-      return { paused: el.paused, muted: el.muted, volume: el.volume, level: el.volume, own: ownLevel(player), time: el.currentTime, readyState: el.readyState, networkState: el.networkState, error: el.error ? el.error.code + ':' + String(el.error.message || '').slice(0, 80) : null, keys: el.mediaKeys ? 1 : 0, ended: el.ended, playerVolume, active: await activeDevice() };
+      return { paused: el.paused, muted: el.muted, volume: el.volume, level: el.volume, own: ownLevel(player), time: el.currentTime, readyState: el.readyState, networkState: el.networkState, error: el.error ? el.error.code + ':' + String(el.error.message || '').slice(0, 80) : null, keys: el.mediaKeys ? 1 : 0, keyWaits: el.__mspKeyWaits || 0, ended: el.ended, playerVolume, active: await activeDevice() };
     },
     // The media element's volume, on this phone only: no Spotify Connect command (refused on
     // some accounts, slow on a busy network) and nothing reported to Spotify, as the player's

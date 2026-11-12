@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -184,7 +183,8 @@ fun ImmersiveDownloadsScreen(navController: NavController) {
                     val line = when (status) {
                         OfflineStatus.Unavailable -> stringResource(R.string.download_unavailable)
                         OfflineStatus.Failed ->
-                            stringResource(R.string.download_badge_error_content_description) + " · " + stringResource(R.string.download_retry)
+                            (OfflineStore.notAnswering[r.trackId]?.let { stringResource(R.string.download_source_not_answering, it) }
+                                ?: stringResource(R.string.download_badge_error_content_description)) + " · " + stringResource(R.string.download_retry)
                         else -> stringResource(R.string.download_notification_downloading)
                     }
                     ImmersiveListRow(
@@ -221,7 +221,7 @@ fun ImmersiveDownloadsScreen(navController: NavController) {
                             val gone = OfflineCollections.removeSong(t.trackId)
                             Toast.makeText(
                                 context,
-                                context.getString(if (gone) R.string.toast_undownload else R.string.download_kept_by_list),
+                                if (gone) context.getString(R.string.toast_undownload) else OfflineCollections.keptMessage(context, t.trackId),
                                 Toast.LENGTH_SHORT,
                             ).show()
                         }) {

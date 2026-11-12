@@ -16,11 +16,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 
 class LibraryViewModel constructor(
     private val repository: AppRepository = Graph.repository,
     private val context: android.content.Context = Graph.app,
+    private val api: com.music.spotui.data.api.Api = Graph.api,
 ) : ViewModel() {
 
     private val _entries: MutableStateFlow<Response<List<LibraryEntry>>> = MutableStateFlow(Response.Loading())
@@ -32,6 +34,13 @@ class LibraryViewModel constructor(
     private val _followedArtists: MutableStateFlow<List<com.music.spotui.data.entity.ArtistsModel>> =
         MutableStateFlow(emptyList())
     val followedArtists: StateFlow<List<com.music.spotui.data.entity.ArtistsModel>> = _followedArtists
+
+    private val _followedShows: MutableStateFlow<Response<List<LibraryEntry>>> = MutableStateFlow(Response.Loading())
+    /**
+     * The shows the user follows, read when the Podcasts chip is chosen (see [loadFollowedShows]):
+     * an error only while none was ever read, so the chip says so instead of "none followed".
+     */
+    val followedShows: StateFlow<Response<List<LibraryEntry>>> = _followedShows
 
     /** The list as Spotify gave it; [entries] is this with the changes not yet in Spotify's list on top. */
     @Volatile private var server: List<LibraryEntry>? = null
@@ -65,7 +74,7 @@ class LibraryViewModel constructor(
         _refreshing.value = true
         viewModelScope.launch {
             // Both flows end when Spotify has answered (or failed): that is when the spinner goes.
-            kotlinx.coroutines.joinAll(load(), loadFollowedArtists())
+            listOfNotNull(load(), loadFollowedArtists(), if (showsAsked) loadFollowedShows() else null).joinAll()
             _refreshing.value = false
         }
     }
@@ -92,6 +101,19 @@ class LibraryViewModel constructor(
         val artists = repository.provideFollowedArtists()
         _followedArtists.value = artists
         if (artists.isNotEmpty()) cacheFollowedArtists(context, artists)
+    }
+
+    /** The Podcasts chip was chosen once: a pull-to-refresh reads the shows again too. */
+    @Volatile private var showsAsked = false
+
+    /** Reads the followed shows again; a list already read stays when Spotify does not answer. */
+    fun loadFollowedShows() = viewModelScope.launch(Dispatchers.IO) {
+        showsAsked = true
+        if (_followedShows.value !is Response.Success) _followedShows.value = Response.Loading()
+        api.followedShows().fold(
+            onSuccess = { _followedShows.value = Response.Success(it) },
+            onFailure = { if (_followedShows.value !is Response.Success) _followedShows.value = Response.Error(it.message ?: "error") },
+        )
     }
 
     private fun loadAccount() = viewModelScope.launch(Dispatchers.IO) {

@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="immersive_player_close">Player schließen</string>
     <string name="immersive_player_play">Wiedergabe</string>
     <string name="immersive_player_pause">Pause</string>
     <string name="immersive_player_previous">Zurück</string>
@@ -18,10 +17,9 @@
     <string name="immersive_player_repeat_off">Wiederholen: aus</string>
     <string name="immersive_player_repeat_all">Wiederholen: alle</string>
     <string name="immersive_player_repeat_one">Wiederholen: Titel</string>
+    <string name="immersive_player_repeat_once">Einmal wiederholen</string>
     <string name="immersive_player_volume_down">Leiser</string>
     <string name="immersive_player_volume_up">Lauter</string>
     <string name="immersive_player_ad">Werbung</string>
-    <string name="immersive_player_explicit">Explizit</string>
     <string name="immersive_player_added_to_liked">Zu Lieblingssongs hinzugefügt</string>
-    <string name="immersive_player_mini_player">Player öffnen</string>
 </resources>

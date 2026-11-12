@@ -43,6 +43,9 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
     @Volatile var onDeviceRegistered: (() -> Unit)? = null
     private val main = Handler(Looper.getMainLooper())
 
+    /** The guarded fallback channel of a WebView without web message listeners (see [PlayerChannel]). */
+    internal var channel: PlayerChannel? = null
+
     /** The same client ([http]), pinned to one address family (see RelayRoutes); same pool. */
     private val v4Client by lazy { http.newBuilder().dns(FamilyDns(IpFamily.V4)).build() }
     private val v6Client by lazy { http.newBuilder().dns(FamilyDns(IpFamily.V6)).build() }
@@ -52,7 +55,7 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
         NetworkReport.logOnce(view.context.applicationContext)
         // Before Android 14: Cronet from Play services, ready before any refusal needs it.
         CronetStack.prepare(view.context)
-        view.exposeToPlayer("MyspotiNet", ::onMessage)
+        channel = view.exposeToPlayer("MyspotiNet", ::onMessage)
         val documentStart = androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)
         if (documentStart) androidx.webkit.WebViewCompat.addDocumentStartJavaScript(view, SCRIPT, setOf("https://open.spotify.com"))
         Logbook.log("control relay installed (document start: $documentStart)")
@@ -107,6 +110,11 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
             Logbook.log("page identity: ${identity.toString().take(320)}")
             return
         }
+        // A relayed answer that came back after its page was replaced: the new page left it alone.
+        if (m.optString("type") == "stale") {
+            Logbook.log("relay reply #${m.optInt("id")} for a previous page ignored")
+            return
+        }
         if (m.optString("type") == "direct") {
             if (m.has("kept")) {
                 Logbook.log("commands from the page: ${if (m.optBoolean("kept")) "kept, the music plays" else "dropped, nothing played in 10 s"}")
@@ -132,12 +140,12 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
         }
         val id = m.optInt("id", -1).takeIf { it >= 0 } ?: return
         val body = if (m.isNull("body")) null else m.optString("body")
-        send(id, m.optString("url"), m.optString("method", "GET"), m.optJSONObject("headers") ?: JSONObject(), body)
+        send(id, m.optString("doc"), m.optString("url"), m.optString("method", "GET"), m.optJSONObject("headers") ?: JSONObject(), body)
     }
 
-    private fun send(id: Int, url: String, method: String, given: JSONObject, body: String?) {
+    private fun send(id: Int, doc: String, url: String, method: String, given: JSONObject, body: String?) {
         if (!isRelayed(url)) {
-            reply(id, 0, "{}", "")
+            reply(id, doc, 0, "{}", "")
             return
         }
         val built = relayHeaders(given, identity, fingerprint.userAgent, fallbackLanguage, fingerprint.secChUa)
@@ -195,7 +203,7 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
         fun finish(answer: Answer) {
             matrixDone(page = answer.code == 402)
             if (command) app.myspoti.spotify.report.Refusal402.command(kind, answer.code, retried = refusal != null)
-            handle(id, url, method, body, registration, asked, answer)
+            handle(id, doc, url, method, body, registration, asked, answer)
         }
         fun attempt(route: RelayRoute) {
             tried += route
@@ -213,7 +221,7 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
                         // A kept route the network no longer offers (IPv6 gone with the Wi-Fi): this
                         // request goes the default way; the route stays kept for the next ones.
                         route != RelayRoute.DEFAULT && RelayRoute.DEFAULT !in tried -> attempt(RelayRoute.DEFAULT)
-                        else -> reply(id, 0, "{}", "")
+                        else -> reply(id, doc, 0, "{}", "")
                     }
                     return@fetch
                 }
@@ -308,7 +316,7 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
     }
 
     /** What the page gets back, and what the logs keep of it. */
-    private fun handle(id: Int, url: String, method: String, body: String?, registration: Boolean, asked: Long, it: Answer) {
+    private fun handle(id: Int, doc: String, url: String, method: String, body: String?, registration: Boolean, asked: Long, it: Answer) {
         val out = JSONObject()
         it.headers.forEach { (name, value) -> out.put(name, value) }
         val text = it.text
@@ -320,14 +328,13 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
         if (steady != null && it.code in 200..299) Logbook.logEvery("relay $method $steady", 60_000, "relay $method $path -> ${it.code} in $net ms")
         else Logbook.log("relay $method $path -> ${it.code} in $net ms")
         if (it.code >= 400) Logbook.log("relay error body: ${text.take(400)}")
-        // A 401 here is the page's own token being refused: the page still answers, its media
-        // element still reports ready, and the song stands still. The player reloads the page on
-        // this (see Auth401), instead of seeking a song that has no licence to play.
-        if (it.code == 401) app.myspoti.spotify.report.Auth401.failed()
+        // The page's token went stale (a network change seen to do it): the player reloads the page.
+        if (it.code == 401) app.myspoti.spotify.bridge.PageAuth.unauthorized("relay $method $path")
+        // A command sent before the page's device joined: the player sends its play again once it has.
+        if (it.code == 404 && COMMAND.containsMatchIn(url) && "DEVICE_NOT_FOUND" in text) app.myspoti.spotify.bridge.PageDevice.commandLost()
         if (it.code in 200..299 && method == "POST" && url.substringBefore('?').endsWith("/track-playback/v1/devices")) onDeviceRegistered?.invoke()
         if (it.code == 402 && !(COMMAND.containsMatchIn(url) || registration)) logRefusal(it, body)
-        if (registration) Regex("\"effective_license\"\\s*:\\s*\"([^\"]*)\"").find(text)
-            ?.let { m -> Logbook.log("registration: effective_license=${m.groupValues[1]}") }
+        if (registration) effectiveLicense(text)?.let { Logbook.log("registration: effective_license=$it") }
         if (registration) app.myspoti.spotify.report.Refusal402.registered(it.code)
         if (registration && it.code in 200..299) Logbook.log("registration answer: ${registrationSummary(text)}")
         // The page's connect-state PUT (joining the cluster): its status and its answer's header names.
@@ -338,7 +345,7 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
             app.myspoti.spotify.bridge.PageDevice.joined()
         if (registration && it.code in 200..299) runCatching { JSONObject(text).optLong("initial_seq_num", 0) }.getOrNull()?.let(devices::answered)
         if (method == "DELETE" && it.code in 200..299 && url.contains("/track-playback/v1/devices/")) devices.deregistered(url)
-        if (registration) Logbook.fact("registration", "${it.code}" + (Regex("\"effective_license\"\\s*:\\s*\"([^\"]*)\"").find(text)?.let { m -> " effective_license=${m.groupValues[1]}" } ?: ""))
+        if (registration) Logbook.fact("registration", "${it.code}" + (effectiveLicense(text)?.let { " effective_license=$it" } ?: ""))
         // What Spotify holds for this account's devices (this player's license, whether
         // it may play, another device active): the cluster comes back on joining and
         // on every cluster read, the one the page makes after a refused command.
@@ -373,14 +380,14 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
             if (app.myspoti.spotify.bridge.AdBlock.ahead.value != a) Logbook.log("ad ahead: ${a.nextUri} is played before the end")
             app.myspoti.spotify.bridge.AdBlock.ahead.value = a
         }
-        reply(id, it.code, out.toString(), sent)
+        reply(id, doc, it.code, out.toString(), sent)
     }
 
-    private fun reply(id: Int, status: Int, headersJson: String, body: String) {
+    private fun reply(id: Int, doc: String, status: Int, headersJson: String, body: String) {
         val posted = android.os.SystemClock.uptimeMillis()
         // Quoted here, on the network thread: a large reply (a track-playback state machine) was
         // quoted on the main thread, which also draws the app and runs every tap behind it.
-        val script = "window.__mspNetDone && window.__mspNetDone($id, $status, ${JSONObject.quote(headersJson)}, ${JSONObject.quote(body)})"
+        val script = "window.__mspNetDone && window.__mspNetDone($id, $status, ${JSONObject.quote(headersJson)}, ${JSONObject.quote(body)}, ${JSONObject.quote(doc)})"
         main.post { replyNow(id, script, posted) }
     }
 
@@ -502,12 +509,13 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
          */
         private val http: OkHttpClient by lazy {
             OkHttpClient.Builder()
+                // The page's own requests follow the user's proxy as well.
+                .proxySelector(ProxyGate.selector())
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(10, TimeUnit.SECONDS)
                 .pingInterval(15, TimeUnit.SECONDS)
                 .addInterceptor(DECODING)
                 .eventListener(RelayEvents)
-                .proxySelector(ProxyGate.selector())
                 .build()
         }
 
@@ -693,6 +701,12 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
 
         private val COMMAND = Regex("/connect-state/v1/(player/command|connect/transfer)/")
 
+        /** The license Spotify granted this player in its registration answer. */
+        private val EFFECTIVE_LICENSE = Regex("\"effective_license\"\\s*:\\s*\"([^\"]*)\"")
+
+        private fun effectiveLicense(text: String): String? =
+            EFFECTIVE_LICENSE.find(text)?.groupValues?.get(1)
+
         /** The header names a request carries, lowercased and sorted: never their values. */
         internal fun headerNames(given: JSONObject): String =
             given.keys().asSequence().map { it.lowercase() }.sorted().joinToString(",")
@@ -815,9 +829,19 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
               // Silent is a tiny volume, never muted: Chromium pauses muted media of a hidden page.
               const media = new Set();
               window.__mspMedia = media;
+              // Held silent from its first play while the flags stand: the page raises its own
+              // volume after a mute (a new song, its fade-in, a Connect volume), which left an ad heard.
+              const silence = el => {
+                if (el.__mspGuard) return;
+                el.__mspGuard = () => { if ((window.__mspMuted || window.__mspHushed) && !el.muted && el.volume > 0.001) el.volume = 0.001; };
+                el.addEventListener('volumechange', el.__mspGuard);
+                el.addEventListener('playing', el.__mspGuard);
+              };
+              window.__mspSilence = silence;
               const play = HTMLMediaElement.prototype.play;
               HTMLMediaElement.prototype.play = function () {
                 media.add(this);
+                silence(this);
                 if (window.__mspMuted || window.__mspHushed) { this.muted = false; this.volume = 0.001; }
                 return play.apply(this, arguments);
               };
@@ -830,6 +854,10 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
               let registered = false;
               const pending = new Map();
               let seq = 0;
+              // This document's own mark on its requests: ids start again at 1 in every page, and an
+              // answer relayed for the page before a reload must not resolve the new page's request
+              // of the same id.
+              const doc = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
               const original = window.fetch;
               const command = /player\/command|connect\/transfer/;
               // A refused play or transfer (free accounts in some countries): the app tries another way.
@@ -868,7 +896,11 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
                 }, 10000);
               };
               const direct = (url, init) => original.call(window, url, init).then(r => { tell(r.status, url, false, init && init.body); return r; });
-              window.__mspNetDone = (id, status, headers, body) => {
+              window.__mspNetDone = (id, status, headers, body, from) => {
+                if (from !== doc) {
+                  try { window.MyspotiNet.postMessage(JSON.stringify({ type: 'stale', id })); } catch (e) { /* host gone */ }
+                  return;
+                }
                 const p = pending.get(id);
                 if (!p) return;
                 pending.delete(id);
@@ -903,7 +935,7 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
                 return new Promise((resolve, reject) => {
                   const id = ++seq;
                   pending.set(id, { resolve, reject, url, init, method });
-                  window.MyspotiNet.postMessage(JSON.stringify({ id, url, method, headers, body: body == null ? null : body }));
+                  window.MyspotiNet.postMessage(JSON.stringify({ id, doc, url, method, headers, body: body == null ? null : body }));
                 });
               };
             })();

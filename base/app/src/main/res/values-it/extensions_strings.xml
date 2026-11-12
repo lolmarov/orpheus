@@ -78,7 +78,6 @@
     <string name="extensions_move_up">Sposta su</string>
     <string name="extensions_move_down">Sposta giù</string>
     <string name="extension_off">Disattivata</string>
-    <string name="extension_by">di %1$s</string>
     <string name="extension_changelog">Novità</string>
     <string name="extension_update_from">Aggiornamento disponibile: %1$s → %2$s</string>
     <string name="extension_not_listed">Questa estensione non è nei tuoi repository (o sono ancora in caricamento).</string>
@@ -96,6 +95,7 @@
     <string name="action_playback_queue">Modificare la coda</string>
     <string name="action_playback_events">Sapere cosa ascolti</string>
     <string name="action_lyrics_provide">Fornire testi</string>
+    <string name="action_lyrics_romanize">Romanizzare i testi</string>
     <string name="action_trackinfo_provide">Aggiungere dettagli sui brani</string>
     <string name="action_audio_source">Riprodurre audio da altrove</string>
     <string name="action_download_source">Fornire download</string>
@@ -218,6 +218,10 @@
     <string name="extension_sign_in_later">Non ora</string>
     <string name="extension_sign_in_needed">%1$s: accedi per continuare a usare la sua sorgente</string>
     <string name="outcome_bug">errore dell\'estensione</string>
+    <string name="ext_section_settings">Impostazioni di %1$s</string>
+    <string name="ext_setting_wifi">%1$s · Wi-Fi</string>
+    <string name="ext_setting_cell">%1$s · Dati mobili</string>
+    <string name="why_source_ext_quality">La sua impostazione: %1$s (%2$s)</string>
     <string name="outcome_found">trovato</string>
     <string name="outcome_network">errore di rete o tempo scaduto</string>
     <string name="outcome_not_found">non trovato</string>
@@ -240,4 +244,5 @@
     <string name="why_source_open_ok">Aperto in %1$d ms</string>
     <string name="why_source_skipped">saltata: %1$s</string>
     <string name="why_source_title">Perché questa sorgente?</string>
+    <string name="extensions_guide">Come installare le estensioni</string>
 </resources>

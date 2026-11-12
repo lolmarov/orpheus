@@ -82,22 +82,6 @@ object OfflineDownloader {
 
     private class Unavailable(message: String) : Exception(message)
 
-    /**
-     * How a batch ended: [done] saved, [failed] no source or no working file, [total] asked for.
-     * Shown once, so a run of forty songs does not end in silence.
-     */
-    data class RunSummary(val done: Int, val failed: Int, val total: Int)
-
-    private val _runSummary = kotlinx.coroutines.flow.MutableStateFlow<RunSummary?>(null)
-    /** The last finished batch, until it is taken with [takeRunSummary]. */
-    val runSummary: kotlinx.coroutines.flow.StateFlow<RunSummary?> = _runSummary
-    private var runTotal = 0
-    private var runDone = 0
-    private var runFailed = 0
-
-    /** Reads the summary once: the sheet that shows it clears it. */
-    fun takeRunSummary(): RunSummary? = _runSummary.value.also { _runSummary.value = null }
-
     /** Two AAC encodes at once at most: the CPU stays free for the rest of the app. */
     private val encodeSlots = kotlinx.coroutines.sync.Semaphore(2)
 
@@ -108,8 +92,6 @@ object OfflineDownloader {
     /** Requests not finished yet, in order (persisted: a restart resumes them). */
     private val pending = LinkedHashMap<String, Request>()
     private val running = ConcurrentHashMap<String, Job>()
-    /** The one queued write of [pending]; see [savePending]. */
-    private val pendingSave = java.util.concurrent.atomic.AtomicReference<Job?>(null)
     @Volatile private var started = false
 
     private fun start() {
@@ -182,22 +164,11 @@ object OfflineDownloader {
 
     private fun enqueueAll(list: List<Request>) {
         val added = synchronized(pending) {
-            // A batch starts when the queue was idle: the counters belong to that run.
-            if (pending.isEmpty()) {
-                runTotal = 0
-                runDone = 0
-                runFailed = 0
-            }
             list.filter { r ->
                 // Last guard before the track download path, whatever the caller (resume, retry, list).
                 !isEpisodeKey(r.trackId) &&
                     !OfflineStore.isDownloaded(r.trackId) && pending.putIfAbsent(r.trackId, r) == null
-            }.also {
-                if (it.isNotEmpty()) {
-                    runTotal += it.size
-                    savePending()
-                }
-            }
+            }.also { if (it.isNotEmpty()) savePending() }
         }
         if (added.isEmpty()) return
         scope.launch(Dispatchers.Main) {
@@ -269,28 +240,17 @@ object OfflineDownloader {
         scope.launch { OfflineCollections.removeAll(); OfflineStore.removeAll() }
     }
 
-    /**
-     * Writes the queue to disk soon, off the caller's thread. Cancelling a long list calls
-     * [cancel] once per song, and a synchronous write (with its flush to the disk) each time
-     * froze the main thread past the ANR limit: one write is scheduled instead, after the burst
-     * of changes has passed.
-     */
     private fun savePending() {
-        synchronized(pendingSave) {
-            if (pendingSave.get()?.isActive == true) return
-            pendingSave.set(scope.launch {
-                delay(300)
-                pendingSave.set(null)
-                runCatching {
-                    val a = JSONArray()
-                    synchronized(pending) { pending.values.forEach { a.put(it.toJson()) } }
-                    com.music.spotui.data.writeTextSafely(OfflineStore.pendingFile, a.toString())
-                }
-            })
+        runCatching {
+            val a = JSONArray()
+            pending.values.forEach { a.put(it.toJson()) }
+            com.music.spotui.data.writeTextSafely(OfflineStore.pendingFile, a.toString())
         }
     }
 
-    private suspend fun setStatus(id: String, s: OfflineStatus?) = withContext(Dispatchers.Main) {
+    /** [by]: the download sources a failure waits for (Extensions.NotAnswering), shown on its row. */
+    private suspend fun setStatus(id: String, s: OfflineStatus?, by: List<String> = emptyList()) = withContext(Dispatchers.Main) {
+        if (by.isEmpty()) OfflineStore.notAnswering.remove(id) else OfflineStore.notAnswering[id] = by.joinToString(", ")
         if (s == null) OfflineStore.status.remove(id) else OfflineStore.status[id] = s
     }
 
@@ -303,36 +263,34 @@ object OfflineDownloader {
             if (synchronized(pending) { !pending.containsKey(r.trackId) }) return
         }
         val job = scope.launch {
+            var by = emptyList<String>()
             val outcome: OfflineStatus? = try {
                 setStatus(r.trackId, OfflineStatus.Downloading(-1f))
                 val t = download(r)
                 // Already on the IO scope: the index rewrite stays off the main thread.
                 OfflineStore.add(t)
                 withContext(Dispatchers.Main) { requests.remove(r.trackId) }
+                // Its lyrics kept with it, for playing offline (looked up behind, one song at a time).
+                if (com.music.spotui.data.preferences.LyricsOfflinePref.on) com.music.spotui.data.api.LyricsApi.keepForOffline(
+                    com.music.spotui.data.api.LyricsApi.Track(r.trackId, r.title, r.artist, r.album, r.durationMs, r.coverUrl))
                 null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Unavailable) {
                 Log.i(TAG, "${r.title}: ${e.message}")
                 OfflineStatus.Unavailable
+            } catch (e: com.music.spotui.extensions.Extensions.NotAnswering) {
+                // Failed, not unavailable: a source could not answer or was not asked (inactive, still starting),
+                // so a tap on the song tries it again.
+                Log.i(TAG, "${r.title}: download source not answering: ${e.message}")
+                by = e.sources
+                OfflineStatus.Failed
             } catch (t: Throwable) {
                 Log.w(TAG, "${r.title} failed", t)
                 OfflineStatus.Failed
             }
-            synchronized(pending) {
-                pending.remove(r.trackId)
-                if (outcome == null) runDone++ else runFailed++
-                savePending()
-                // The last one of the batch: say how it went, once.
-                if (pending.isEmpty() && runTotal > 0) {
-                    val summary = RunSummary(runDone, runFailed, runTotal)
-                    _runSummary.value = summary
-                    runTotal = 0
-                    runDone = 0
-                    runFailed = 0
-                }
-            }
-            if (outcome != null) setStatus(r.trackId, outcome)
+            synchronized(pending) { pending.remove(r.trackId); savePending() }
+            if (outcome != null) setStatus(r.trackId, outcome, by)
         }
         running[r.trackId] = job
         job.join()
@@ -359,24 +317,13 @@ object OfflineDownloader {
                 out = File(OfflineStore.audioDir, "${r.trackId}.${file.lossy}")
                 if (!audioTmp.renameTo(out)) throw IOException("could not move the file")
             } else if (quality == com.music.spotui.data.preferences.DownloadQuality.SMALL) {
-                // "Smallest": the checked FLAC becomes AAC 96, encoded on the phone.
+                // "Smallest": the checked FLAC becomes AAC, encoded on the phone.
                 out = File(OfflineStore.audioDir, "${r.trackId}.m4a")
                 val aacTmp = File(OfflineStore.tmpDir, "${r.trackId}.m4apart")
                 try {
                     // Encoding is long: a few at a time, the other downloads go on meanwhile.
-                    encodeSlots.withPermit { runInterruptible(Dispatchers.Default) { AacTranscoder.transcode(audioTmp, aacTmp, AacTranscoder.SMALL_BITRATE) } }
+                    encodeSlots.withPermit { runInterruptible(Dispatchers.Default) { AacTranscoder.transcode(audioTmp, aacTmp) } }
                     if (aacTmp.length() < 10_000 || !aacTmp.renameTo(out)) throw IOException("could not encode the small file")
-                } finally {
-                    aacTmp.delete()
-                }
-            } else if (quality == com.music.spotui.data.preferences.DownloadQuality.AAC320) {
-                // "AAC 320": a source that serves a real 320 is taken as it is (a lossy file
-                // reaches here above); a FLAC is encoded at 320 on the phone.
-                out = File(OfflineStore.audioDir, "${r.trackId}.m4a")
-                val aacTmp = File(OfflineStore.tmpDir, "${r.trackId}.m4apart")
-                try {
-                    encodeSlots.withPermit { runInterruptible(Dispatchers.Default) { AacTranscoder.transcode(audioTmp, aacTmp, AacTranscoder.HIGH_BITRATE) } }
-                    if (aacTmp.length() < 10_000 || !aacTmp.renameTo(out)) throw IOException("could not encode the 320 file")
                 } finally {
                     aacTmp.delete()
                 }
@@ -396,11 +343,12 @@ object OfflineDownloader {
                 OfflineTrack(
                     trackId = r.trackId, title = meta.title, artist = meta.artist, album = meta.album,
                     albumId = meta.albumId, durationMs = meta.durationMs, coverUrl = meta.coverUrl,
-                    file = out.name, cover = cover, source = file.provider, verified = file.isrcMatched,
+                    file = out.name, cover = cover,
+                    source = if (quality == com.music.spotui.data.preferences.DownloadQuality.SMALL && file.lossy == null)
+                        "${providerWithoutQuality(file.providerName)} AAC ${AacTranscoder.BITRATE / 1000} kbit/s" else file.provider,
+                    verified = file.isrcMatched,
                     bytes = out.length(), addedAt = System.currentTimeMillis(), providerId = file.extensionId,
-                    // The file's own numbers, kept for the Downloaded list and the song's summary.
-                    bitDepth = file.bitDepth,
-                    sampleRate = file.sampleRate,
+                    extensionQuality = com.music.spotui.extensions.Extensions.qualityLine(file.extensionId, app.myspoti.extensions.SettingSection.DOWNLOADS),
                 )
             }
         } finally {
@@ -415,9 +363,8 @@ object OfflineDownloader {
         val extensionId: String,
         /** The extension of a lossy file kept as served (m4a, mp3); null for a FLAC. */
         val lossy: String? = null,
-        /** What the source announced for a lossless file: kept for the Downloaded list. */
-        val bitDepth: Int? = null,
-        val sampleRate: Int? = null,
+        /** Source name before the measured quality is appended (encoding may change it). */
+        val providerName: String = provider,
     )
 
     /** This download's quality: the one chosen when it started, else Settings (CD when Settings says "ask"). */
@@ -430,101 +377,119 @@ object OfflineDownloader {
     internal fun queryQuality(q: com.music.spotui.data.preferences.DownloadQuality): String = when (q) {
         com.music.spotui.data.preferences.DownloadQuality.HI_RES -> "hi-res"
         com.music.spotui.data.preferences.DownloadQuality.SMALL -> "small"
-        com.music.spotui.data.preferences.DownloadQuality.AAC320 -> "aac320"
         else -> "cd"
     }
 
     /**
      * Asks the download-source extensions for [meta]'s files and saves the first one that works
-     * into [out]. Unavailable when no extension has a file, or none of them could be used.
+     * into [out]: all of them are asked at once, and their files are tried best fit to [quality]
+     * first ([downloadFit]; ties: the exact recording, then the user's order, then the order the
+     * extension gave). When none of a round's files can be used, the extensions that answered
+     * meanwhile are tried. Unavailable when no extension has a file, or none of them could be used.
      */
-    /** One line per refusal in the in-app journal: a song that does not download has to say why. */
-    private fun note(line: String) = app.myspoti.host.android.Logbook.log("download: $line")
-
     private suspend fun resolveAndFetch(r: Request, meta: Meta, out: File, quality: com.music.spotui.data.preferences.DownloadQuality): Fetched {
         val track = com.music.spotui.extensions.Extensions.trackInfo(r.trackId, meta.title, meta.artist, meta.album, meta.durationMs, meta.coverUrl)
-            .copy(
-                isrc = meta.isrc,
-                source = com.music.spotui.data.preferences.getDownloadSource(Graph.app)
-                    .takeIf { it != com.music.spotui.data.preferences.DownloadSource.AUTO }?.key,
-            )
-        val (extensionId, extension, files) = com.music.spotui.extensions.Extensions.downloadFiles(track, queryQuality(quality))
-            ?: run { note("${meta.title}: no download source has this song"); throw Unavailable("no download source has this song") }
-        note("${meta.title}: ${files.size} file(s) from $extension, Spotify says ${meta.durationMs / 1000}s")
-        for (file in files) {
-            currentCoroutineContext().ensureActive()
-            setStatus(r.trackId, OfflineStatus.Downloading(-1f))
-            val label = listOfNotNull(file.provider ?: extension, file.bitDepth?.takeIf { file.lossless }?.let { "$it-bit" }).joinToString(" ")
-            val ok = try {
-                when {
-                    file.format == "dash-flac" -> runInterruptible(Dispatchers.IO) {
-                        DashFlacRemux.download("data:application/dash+xml;base64,${file.manifest}", out, file.headers)
-                    }
-                    else -> fetchWithProgress(r.trackId, file.url!!, out, file.headers)
-                } && out.length() >= 10_000
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "${meta.title}: $label ${file.format}: ${e.message}")
-                note("${meta.title}: $label ${file.format}: ${e.message}")
-                false
+            .copy(isrc = meta.isrc)
+        val seen = mutableListOf<String>()
+        var tried = 0
+        // The last error of a file that could not be fetched (not refused or failed a check): the song is then
+        // a download that failed and can be tried again, not a recording that was not found.
+        var fetchError: Exception? = null
+        val fetched = com.music.spotui.extensions.Extensions.download(
+            track, queryQuality(quality),
+            fit = { files -> files.maxOf { downloadFit(quality, it) } },
+            bestFit = BEST_FIT,
+            graceMs = { best -> if (best >= BEST_FIT) GRACE_BEST_MS else GRACE_MS },
+        ) { offers ->
+            seen += offers.map { it.name }
+            val files = downloadOrder(quality, offers.map { it.files })
+            Log.i(TAG, "${meta.title}: trying ${files.size} files from ${offers.joinToString { it.name }}")
+            files.firstNotNullOfOrNull { (i, file) ->
+                tried++
+                fetchOne(r, meta, out, file, offers[i].extensionId, offers[i].name) { fetchError = it }
             }
-            if (!ok) continue
-            // A Deezer file arrives encrypted in stripes. It is opened before the header check,
-            // which would otherwise refuse it as "not a FLAC file" and move on to the next source.
-            if (file.deezerTrackId != null) {
-                val failed = try {
-                    runInterruptible(Dispatchers.IO) {
-                        DeezerCrypto.decryptInPlace(out, file.deezerTrackId!!, null, file.deezerMd5)
-                    }
-                    null
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    e
-                }
-                if (failed != null) {
-                    Log.w(TAG, "${meta.title}: $label: decryption failed: ${failed.message}")
-                    note("${meta.title}: $label: decryption failed: ${failed.message}")
-                    continue
-                }
-            }
-            val refused = runCatching {
-                if (file.lossless) checkFlacHeader(out, meta, file.bitDepth) else checkAudio(out, meta)
-            }.exceptionOrNull()
-            if (refused != null) {
-                Log.i(TAG, "${meta.title}: $label: ${refused.message}")
-                note("${meta.title}: $label refused: ${refused.message}")
-                continue
-            }
-            if (!file.lossless) {
-                Log.i(TAG, "${meta.title}: saved $label ${file.format}")
-                note("${meta.title}: saved $label ${file.format}")
-                return Fetched(label, file.isrcMatched, extensionId, lossy = file.format)
-            }
-            Log.i(TAG, "${meta.title}: saved FLAC from $label")
-            note("${meta.title}: saved FLAC from $label")
-            return Fetched(label, file.isrcMatched, extensionId, bitDepth = file.bitDepth, sampleRate = file.sampleRate)
         }
-        note("${meta.title}: none of the ${files.size} files from $extension could be used")
-        throw Unavailable("none of the ${files.size} files from $extension could be used")
+        if (fetched != null) {
+            com.music.spotui.extensions.Extensions.downloaded(fetched.extensionId, meta.title)
+            return fetched
+        }
+        if (seen.isEmpty()) throw Unavailable("no download source has this song")
+        fetchError?.let { throw IOException("none of the $tried files from ${seen.joinToString()} could be fetched: ${it.message}", it) }
+        throw Unavailable("none of the $tried files from ${seen.joinToString()} could be used")
+    }
+
+    /**
+     * [file] saved into [out] and checked, or null when it could not be fetched or is not the song
+     * ([onFetchError] hears of a failure that is not a refusal).
+     */
+    private suspend fun fetchOne(
+        r: Request, meta: Meta, out: File, file: app.myspoti.extensions.DownloadFile, extensionId: String, extension: String,
+        onFetchError: (Exception) -> Unit,
+    ): Fetched? {
+        currentCoroutineContext().ensureActive()
+        setStatus(r.trackId, OfflineStatus.Downloading(-1f))
+        val provider = file.provider ?: extension
+        var label = provider
+        val ok = try {
+            when {
+                file.format == "dash-flac" -> runInterruptible(Dispatchers.IO) {
+                    DashFlacRemux.download("data:application/dash+xml;base64,${file.manifest}", out, file.headers)
+                }
+                else -> fetchWithProgress(r.trackId, file.url!!, out, file.headers)
+            } && out.length() >= 10_000 && runInterruptible(Dispatchers.IO) {
+                file.transform?.let { spec ->
+                    val staged = File.createTempFile("download-transform-", ".partial", out.parentFile)
+                    try {
+                        out.inputStream().use { input -> staged.outputStream().use { output ->
+                            app.myspoti.extensions.PatternedBlowfish.transform(input, output, spec)
+                        } }
+                        if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("transform cancelled")
+                        java.nio.file.Files.move(staged.toPath(), out.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                    } finally { staged.delete() }
+                }
+                true
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "${meta.title}: $label ${file.format}: ${e.message}")
+            if (e !is app.myspoti.extensions.ExtensionMediaHttp.Refused && !app.myspoti.extensions.SafeNet.isRefusal(e)) onFetchError(e)
+            false
+        }
+        if (!ok) return null
+        val refused = runCatching {
+            if (file.lossless) {
+                val actual = checkFlacHeader(out, meta)
+                label = downloadSourceLabel(provider, actual)
+                if (file.bitDepth != null && file.bitDepth != actual.bitDepth)
+                    Log.i(TAG, "${meta.title}: source labelled ${file.bitDepth}-bit, file is ${actual.bitDepth}-bit")
+            } else checkAudio(out, meta)
+        }.exceptionOrNull()
+        if (refused != null) { Log.i(TAG, "${meta.title}: $label: ${refused.message}"); return null }
+        if (!file.lossless) {
+            Log.i(TAG, "${meta.title}: saved $label ${file.format}")
+            return Fetched(label, file.isrcMatched, extensionId, lossy = file.format)
+        }
+        Log.i(TAG, "${meta.title}: saved FLAC from $label")
+        return Fetched(label, file.isrcMatched, extensionId, providerName = provider)
     }
 
     /**
      * A STREAMINFO read on the saved file: anything that is not a FLAC file (an encrypted or
      * AAC stream) is refused, a preview or another cut is caught (the header states the real
-     * length), and a misplaced 24-bit label shows up in the log.
+     * length). Bit depth and sample rate come from the file, not the extension's label.
      */
-    private fun checkFlacHeader(file: File, meta: Meta, bitDepth: Int?) {
-        val seconds = runCatching {
+    private fun checkFlacHeader(file: File, meta: Meta): FlacStreamInfo {
+        val actual = runCatching {
             file.inputStream().use { s ->
                 val head = ByteArray(42); var off = 0
                 while (off < head.size) { val n = s.read(head, off, head.size - off); if (n < 0) break; off += n }
-                flacDurationSec(head)
+                flacStreamInfo(head.copyOf(off))
             }
         }.getOrNull() ?: throw Unavailable("the source did not send a FLAC file")
-        checkLength(seconds.toLong(), meta)
-        Log.d(TAG, "${meta.title}: FLAC ${seconds}s header check, labelled ${bitDepth ?: "-"}-bit")
+        checkLength(actual.durationSeconds, meta)
+        Log.d(TAG, "${meta.title}: FLAC ${actual.durationSeconds}s, ${actual.bitDepth}-bit, ${actual.sampleRate} Hz")
+        return actual
     }
 
     /** An M4A / MP3 as served: the phone's own extractor must find an audio track of the song's length. */
@@ -632,7 +597,7 @@ object OfflineDownloader {
                     val position = output.length()
                     // The safe client (see MediaHttp): redirects followed by hand and re-checked, the headers kept on their own host only.
                     try {
-                        MediaHttp.open(url, headers = headers, fixed = mapOf("User-Agent" to DownloadUa, "Range" to "bytes=$position-$end"), timeoutMs = 30_000).use { conn ->
+                        MediaHttp.open(url, headers = headers, fixed = mapOf("User-Agent" to DownloadUa, "Range" to "bytes=$position-$end"), timeoutMs = 60_000).use { conn ->
                             val code = conn.response.code
                             // Asked past the end of a file whose size was unknown: it is complete.
                             if (code == 416 && total <= 0 && position > 0) { done = true; return@use }
@@ -668,7 +633,7 @@ object OfflineDownloader {
                         }
                         break
                     } catch (e: IOException) {
-                        if (attempt >= 2 || e is app.myspoti.extensions.ExtensionMediaHttp.Refused || app.myspoti.extensions.SafeNet.isRefusal(e)) throw e
+                        if (attempt >= 3 || e is app.myspoti.extensions.ExtensionMediaHttp.Refused || app.myspoti.extensions.SafeNet.isRefusal(e)) throw e
                         Log.w(TAG, "chunk at ${output.length()} failed (attempt $attempt): ${e.message}")
                     }
                 }
@@ -709,17 +674,72 @@ object OfflineDownloader {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
-    /** Length from a FLAC STREAMINFO header, or null if [head] is not one. */
-    internal fun flacDurationSec(head: ByteArray): Int? {
-        if (head.size < 26 || String(head, 0, 4, Charsets.US_ASCII) != "fLaC") return null
+    internal data class FlacStreamInfo(val sampleRate: Int, val bitDepth: Int, val channels: Int, val totalSamples: Long) {
+        val durationSeconds: Long get() = totalSamples / sampleRate
+    }
+
+    /** The first metadata block must be the complete, 34-byte FLAC STREAMINFO block. */
+    internal fun flacStreamInfo(head: ByteArray): FlacStreamInfo? {
+        if (head.size < 42 || String(head, 0, 4, Charsets.US_ASCII) != "fLaC") return null
+        if ((head[4].toInt() and 0x7F) != 0 || head[5] != 0.toByte() || head[6] != 0.toByte() || head[7] != 34.toByte()) return null
         // Bytes 18..25: sample rate (20 bits), channels (3), bits/sample (5), total samples (36).
         var bits = 0L
         for (i in 18..25) bits = (bits shl 8) or (head[i].toLong() and 0xFF)
         val sampleRate = (bits ushr 44).toInt()
+        val channels = ((bits ushr 41) and 7).toInt() + 1
+        val bitDepth = ((bits ushr 36) and 31).toInt() + 1
         val totalSamples = bits and 0xFFFFFFFFFL
-        if (sampleRate <= 0 || totalSamples <= 0) return null
-        return (totalSamples / sampleRate).toInt()
+        if (sampleRate !in 1..768_000 || bitDepth !in 4..32 || totalSamples <= 0) return null
+        return FlacStreamInfo(sampleRate, bitDepth, channels, totalSamples)
     }
+
+    /** Length from a checked FLAC STREAMINFO header. */
+    internal fun flacDurationSec(head: ByteArray): Int? = flacStreamInfo(head)?.durationSeconds?.toInt()
+
+    /** Strip descriptive quality suffixes before appending what the file actually contains. */
+    internal fun providerWithoutQuality(provider: String): String = provider.trim()
+        .replace(Regex("(?i)(?:\\s+(?:\\d{1,2}\\s*-?\\s*bit|hi[- ]?res))+$"), "").trim()
+
+    internal fun downloadSourceLabel(provider: String, actual: FlacStreamInfo): String {
+        val rate = if (actual.sampleRate % 1000 == 0) (actual.sampleRate / 1000).toString()
+            else "%.1f".format(java.util.Locale.ROOT, actual.sampleRate / 1000.0)
+        return "${providerWithoutQuality(provider)} ${actual.bitDepth}-bit · $rate kHz"
+    }
+
+    /** The best [downloadFit]. */
+    internal const val BEST_FIT = 3
+    /** How long the best fit waits for the extensions above it, once it is in. */
+    private const val GRACE_BEST_MS = 2_000L
+    /** How long a lesser fit waits for a better one from a slower extension. */
+    private const val GRACE_MS = 8_000L
+
+    /**
+     * How well [file] fits [quality], up to [BEST_FIT]: hi-res wants more than 16-bit or 48 kHz,
+     * CD a 16-bit FLAC (a bigger one next), small a file kept as served (a FLAC is encoded to AAC
+     * on the phone). A lossy file for CD or hi-res comes last, but is still kept as served.
+     */
+    internal fun downloadFit(quality: com.music.spotui.data.preferences.DownloadQuality, file: app.myspoti.extensions.DownloadFile): Int = when (quality) {
+        com.music.spotui.data.preferences.DownloadQuality.SMALL -> if (file.lossless) 2 else 3
+        com.music.spotui.data.preferences.DownloadQuality.HI_RES -> when {
+            !file.lossless -> 1
+            (file.bitDepth ?: 0) > 16 || (file.sampleRate ?: 0) > 48_000 -> 3
+            else -> 2
+        }
+        else -> when {
+            !file.lossless -> 1
+            (file.bitDepth ?: 16) > 16 -> 2
+            else -> 3
+        }
+    }
+
+    /**
+     * The files of a round's [offers] (best first, as [Extensions.download] gave them) in the
+     * order they are tried, each with its offer's index: best fit, then the exact recording
+     * (found by ISRC), then the offers' order, then each extension's own order.
+     */
+    internal fun downloadOrder(quality: com.music.spotui.data.preferences.DownloadQuality, offers: List<List<app.myspoti.extensions.DownloadFile>>): List<Pair<Int, app.myspoti.extensions.DownloadFile>> =
+        offers.flatMapIndexed { i, files -> files.map { i to it } }
+            .sortedWith(compareByDescending<Pair<Int, app.myspoti.extensions.DownloadFile>> { downloadFit(quality, it.second) }.thenByDescending { it.second.isrcMatched })
 
     /** Why a file of [seconds] is not the song of [durationMs], or null when it is (or the song's length is unknown). */
     internal fun lengthMismatch(seconds: Long, durationMs: Long): String? {

@@ -1,5 +1,6 @@
 package com.music.spotui.ui.immersive.pages
 
+import com.music.spotui.ui.immersive.sheets.ImmersiveAlertDialog
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +19,6 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -82,8 +82,8 @@ import com.music.spotui.ui.screens.installedRoute
 import com.music.spotui.ui.screens.offer
 import com.music.spotui.ui.screens.rememberEnabler
 import com.music.spotui.ui.screens.rememberPackagePicker
+import com.music.spotui.ui.screens.rowRoute
 import com.music.spotui.ui.screens.stateLine
-import com.music.spotui.ui.screens.storeRoute
 import com.music.spotui.ui.screens.toastError
 import kotlinx.coroutines.launch
 
@@ -176,7 +176,7 @@ fun ImmersiveExtensionsScreen(navController: NavController) {
                     entries.forEach { entry ->
                         row {
                             StoreRow(url, entry, Store.action(entry, installedCodes[entry.id], appVersion), entry.id in busy, registry,
-                                onOpen = { navController.navigate(storeRoute(entry.id)) },
+                                onOpen = { navController.navigate(rowRoute(entry.id, entry.id in installedCodes)) },
                                 onInstall = { scope.launch { installFromStore(ctx, url, entry) } },
                                 onInstalled = { navController.navigate(installedRoute(entry.id)) })
                         }
@@ -191,7 +191,7 @@ fun ImmersiveExtensionsScreen(navController: NavController) {
                         row {
                             val entry = r.item
                             StoreRow(app.myspoti.extensions.Discovery.SOURCE, entry, Store.action(entry, installedCodes[entry.id], appVersion), entry.id in busy, registry,
-                                onOpen = { navController.navigate(storeRoute(entry.id)) },
+                                onOpen = { navController.navigate(rowRoute(entry.id, entry.id in installedCodes)) },
                                 onInstall = { scope.launch { installFromStore(ctx, app.myspoti.extensions.Discovery.SOURCE, entry) } },
                                 onInstalled = { navController.navigate(installedRoute(entry.id)) },
                                 rating = r.rating, hidden = app.myspoti.extensions.Ranking.hidden(r, blocks, System.currentTimeMillis()) != null)
@@ -283,6 +283,7 @@ private fun EmptyState() {
     Column(Modifier.fillMaxWidth()) {
         Text(stringResource(R.string.extensions_empty_title), style = Immersive.BodyStrong)
         Text(stringResource(R.string.extensions_empty_body), style = Immersive.Subhead, modifier = Modifier.padding(top = 4.dp))
+        com.music.spotui.ui.screens.GuideLink(Modifier.padding(top = 10.dp)) { Text(it, style = Immersive.BodyStrong, color = Immersive.Accent) }
     }
 }
 
@@ -471,9 +472,8 @@ private fun InstalledRow(
         m?.let { ActionIcons(it.asks().filter { a -> a.key in e.granted }) }
         extra()
     }
-    if (askUninstall) AlertDialog(
+    if (askUninstall) ImmersiveAlertDialog(
         onDismissRequest = { askUninstall = false },
-        containerColor = Immersive.Raised,
         text = { Text(stringResource(R.string.extension_uninstall_confirm, e.name), style = Immersive.Body) },
         confirmButton = {
             TextButton(onClick = {

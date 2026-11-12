@@ -188,7 +188,7 @@ fun ExtensionEntryScreen(navController: NavController, id: String) {
             Text(e.changelog, color = AppText, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp))
         }
         incompatibleWith(e, registry)?.let { Text(it, color = Warning, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) }
-        ActionsList(m.asks())
+        ActionsList(m.asksShown())
         ExtDivider()
         ExtSection(R.string.extension_details)
         e.updatedAt?.let { Detail(R.string.extension_detail_updated, it.take(10)) }
@@ -239,7 +239,7 @@ fun ExtensionScreen(navController: NavController, id: String) {
         // A GitHub update that asks more than the user accepted: what it changes, Accept / Keep current.
         // Unticked actions left from before installs granted everything: paused until one OK.
         val refused = Grants.refused(e, m)
-        if (refused.isNotEmpty()) RefusedNeedsOk(m.asks().filter { it.key in refused }) {
+        if (refused.isNotEmpty()) RefusedNeedsOk(m.asksShown().filter { it.key in refused }) {
             scope.launch { Extensions.acceptAll(id); enable(id, true) }
         }
         e.pendingUpdate?.let { p -> UpdateNeedsOk(e.name, e.version, p, onAccept = { scope.launch { runCatching { ExtensionUpdates.accept(id) }.onFailure { toastError(ctx, it) } } },
@@ -280,7 +280,7 @@ fun ExtensionScreen(navController: NavController, id: String) {
         if (Extensions.hasPage(id)) OutlinedButton(onClick = { navController.navigate(extensionPageRoute(id)) }, border = BorderStroke(1.dp, AppAccent.copy(alpha = 0.6f)),
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) { Text(stringResource(R.string.ext_open_page), color = AppAccent) }
         ExtSection(R.string.actions_title)
-        Column(Modifier.padding(horizontal = 20.dp)) { m.asks().sortedByDescending { it.critical }.forEach { a -> ActionRow(a) } }
+        Column(Modifier.padding(horizontal = 20.dp)) { m.asksShown().sortedByDescending { it.critical }.forEach { a -> ActionRow(a) } }
         // Writes allowed for good from a confirmation ("Always"): each one revocable here.
         if (e.rawGrants.isNotEmpty()) {
             Text(stringResource(R.string.ext_grants_title), color = AppText, fontSize = 14.sp, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp))
@@ -295,7 +295,7 @@ fun ExtensionScreen(navController: NavController, id: String) {
         if (m.settings.isNotEmpty()) {
             ExtDivider()
             ExtSection(R.string.extension_settings)
-            m.settings.forEach { s -> SettingEditor(id, s) }
+            m.settings.forEach { s -> networkEditors(id, s).forEach { SettingEditor(id, it) } }
         }
         ExtDivider()
         ExtSection(R.string.extension_details)
@@ -340,8 +340,20 @@ fun ExtensionScreen(navController: NavController, id: String) {
         lines.takeLast(150).asReversed().forEach {
             Text(it, color = AppMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(horizontal = 20.dp, vertical = 1.dp))
         }
-        if (lines.isNotEmpty()) TextButton(onClick = { Extensions.clearLog(id) }, modifier = Modifier.padding(horizontal = 12.dp)) {
-            Text(stringResource(R.string.extension_log_clear), color = AppAccent)
+        if (lines.isNotEmpty()) Row {
+            val context = androidx.compose.ui.platform.LocalContext.current
+            TextButton(onClick = {
+                // The whole journal, newest last, into the clipboard: a report to paste anywhere.
+                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                    as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText(
+                    "Myspoti ${e.name} ${e.version}", lines.joinToString("\n")))
+            }, modifier = Modifier.padding(start = 12.dp)) {
+                Text(stringResource(R.string.extension_log_copy), color = AppAccent)
+            }
+            TextButton(onClick = { Extensions.clearLog(id) }, modifier = Modifier.padding(horizontal = 12.dp)) {
+                Text(stringResource(R.string.extension_log_clear), color = AppAccent)
+            }
         }
         Spacer(Modifier.height(com.music.spotui.ui.components.bottomBarsSpace()))
     }
@@ -383,6 +395,32 @@ internal fun saveSetting(id: String, s: Setting, v: String) {
     Extensions.setSetting(id, s.key, json)
 }
 
+/**
+ * A setting as the editors it is shown with: itself, or for a per-network one
+ * ([Setting.splitsByNetwork]) its Wi-Fi value (kept under its key) and its mobile data value (kept
+ * under [Setting.cellKey], showing the Wi-Fi value until it is set, as `myspoti.settings.get` reads it).
+ */
+@Composable
+internal fun networkEditors(id: String, s: Setting): List<Setting> {
+    if (!s.splitsByNetwork) return listOf(s)
+    val wifi = Extensions.settingValues(id)[s.key]?.let { runCatching { kotlinx.serialization.json.Json.parseToJsonElement(it) }.getOrNull() }
+    return listOf(
+        s.copy(label = stringResource(R.string.ext_setting_wifi, s.label)),
+        s.copy(key = Setting.cellKey(s.key), label = stringResource(R.string.ext_setting_cell, s.label), default = wifi ?: s.default),
+    )
+}
+
+/**
+ * An extension's settings announced in Settings → Playback or Downloads (manifest `section`),
+ * under a discreet "<name> settings", drawn as on its page.
+ */
+@Composable
+internal fun ExtensionSectionSettings(p: com.music.spotui.extensions.SectionPlacement) {
+    Text(stringResource(R.string.ext_section_settings, p.name), color = AppMuted, fontSize = 12.sp,
+        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 2.dp))
+    p.settings.forEach { s -> networkEditors(p.extensionId, s).forEach { SettingEditor(p.extensionId, it) } }
+}
+
 /** One of the extension's options (manifest `settings`), saved as JSON as it changes. */
 @Composable
 private fun SettingEditor(id: String, s: Setting) {
@@ -403,7 +441,7 @@ private fun SettingEditor(id: String, s: Setting) {
             s.options.forEach { o ->
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().toggleable(value == o, role = Role.RadioButton) { save(o) }) {
                     RadioButton(selected = value == o, onClick = null)
-                    Text(o, color = AppText, modifier = Modifier.padding(start = 8.dp))
+                    Text(s.optionLabel(o), color = AppText, modifier = Modifier.padding(start = 8.dp))
                 }
             }
         }

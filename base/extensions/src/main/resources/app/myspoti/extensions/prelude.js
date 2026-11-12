@@ -54,6 +54,8 @@
 
   var myspoti = {
     apiVersion: 1,
+    /** The language the app shows, as a BCP 47 tag ('fr', 'pt-BR'): asked at each read, so it follows a change of language. */
+    get locale() { return String(host.locale()); },
     extension: Object.freeze(parse(host.info())),
 
     /**
@@ -71,7 +73,8 @@
     /**
      * Listens to the app: on('track' | 'playback', fn) needs playback.events, on('auth', fn)
      * webview.auth, on('online', fn) network, on('setting', fn) settings.page ({ key } when one of
-     * its settings changed, { key, pressed: true } for a button setting).
+     * its settings changed, { key, pressed: true } for a button setting, { key, network: true } when the
+     * network changed a perNetwork setting's value).
      */
     on: function (event, fn) {
       if (typeof fn !== 'function') throw new TypeError('on("' + event + '", fn): fn must be a function');
@@ -122,9 +125,12 @@
 
     /**
      * What this app understands beyond the first API, for an extension to adapt to: "audio.manifest",
-     * "audio.expires", "audio.quality", "audio.source", "audio.ahead", "http.all", "status", "raw.base64", "results" (source hooks may answer { outcome }), "player.localMute" only when the user granted playback.mirror, and "attest" only when it granted attest.
+     * "audio.expires", "audio.quality", "audio.source", "audio.ahead", "http.all", "status", "raw.base64", "results" (source hooks may answer { outcome }), "settings.section" (manifest section, role, perNetwork), "util.sleep", "lyrics.romanize" (the lyrics-romanize hook), "player.localMute" only when the user granted playback.mirror, and "attest" only when it granted attest.
      */
-    features: Object.freeze(['audio.manifest', 'audio.expires', 'audio.quality', 'audio.source', 'audio.ahead', 'http.all', 'status', 'raw.base64', 'results'].concat(parse(host.info()).mirror ? ['player.localMute'] : [], parse(host.info()).attest ? ['attest'] : [])),
+    sources: Object.freeze({ race: function (hook, query, lanes) {
+      return parse(host.sourceRace(String(hook),JSON.stringify(query),JSON.stringify(lanes)));
+    } }),
+    features: Object.freeze(['audio.manifest', 'audio.expires', 'audio.quality', 'audio.source', 'audio.ahead', 'http.all', 'status', 'raw.base64', 'results', 'download.transform', 'audio.transform', 'sources.race', 'settings.section', 'util.sleep', 'lyrics.romanize'].concat(parse(host.info()).mirror ? ['player.localMute'] : [], parse(host.info()).attest ? ['attest'] : [])),
 
     /**
      * A sign-in page (webview.auth): open({ url, callback, hidden }) shows url in a web view of its
@@ -175,6 +181,11 @@
     },
 
     util: Object.freeze({
+      /** Synchronous backoff, counted in the hook's budget; at most two seconds. */
+      sleep: function (ms) {
+        if (typeof ms !== 'number' || !isFinite(ms) || ms < 0 || Math.floor(ms) !== ms) throw new TypeError('util.sleep: a non-negative integer number of milliseconds');
+        host.util('sleep', String(Math.min(ms, 2000)));
+      },
       base64Encode: function (text) { return host.util('base64Encode', String(text)); },
       base64Decode: function (text) { return host.util('base64Decode', String(text)); },
       md5: function (text) { return host.util('md5', String(text)); },

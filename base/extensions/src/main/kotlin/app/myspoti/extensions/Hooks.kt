@@ -23,18 +23,21 @@ data class TrackInfo(
     val durationMs: Long,
     val isrc: String? = null,
     val cover: String? = null,
-    /**
-     * The service the user asked the download from ("qobuz", "tidal", "deezer"), or null for the
-     * extension's own order. Only a download-source hook receives it.
-     */
-    val source: String? = null,
 ) {
     fun toJson(): String = ExtJson.encodeToString(serializer(), this)
 }
 
-/** An extension's lyrics, checked: at most [MAX_LINES] lines, times in milliseconds. */
-data class LyricsResult(val provider: String, val synced: Boolean, val lines: List<Line>) {
-    data class Line(val startMs: Long, val endMs: Long?, val text: String, val words: List<Word>?)
+/**
+ * An extension's lyrics, checked: at most [MAX_LINES] lines, times in milliseconds. A line may add
+ * a [Line.translation] (in [translationLanguage]), a [Line.romanization], who sings it
+ * ([Line.voice]) and backing vocals ([Line.background]); a wrong type for one of them is ignored,
+ * never an error.
+ */
+data class LyricsResult(val provider: String, val synced: Boolean, val lines: List<Line>, val translationLanguage: String? = null) {
+    data class Line(
+        val startMs: Long, val endMs: Long?, val text: String, val words: List<Word>?,
+        val translation: String? = null, val romanization: String? = null, val voice: Int? = null, val background: String? = null,
+    )
     data class Word(val startMs: Long, val endMs: Long?, val text: String)
 
     val wordSynced: Boolean get() = synced && lines.any { !it.words.isNullOrEmpty() }
@@ -43,8 +46,9 @@ data class LyricsResult(val provider: String, val synced: Boolean, val lines: Li
         const val MAX_LINES = 3_000
 
         /**
-         * `{ provider?, synced?, lines: [{ time?, end?, text, words?: [{ time, end?, text }] }] }`,
-         * or `{ provider?, plain: "text" }`. Null when there is nothing to show.
+         * `{ provider?, synced?, translationLanguage?, lines: [{ time?, end?, text, words?: [{ time, end?, text }],
+         * translation?, romanization?, voice?, background? }] }`, or `{ provider?, plain: "text" }`.
+         * Null when there is nothing to show.
          */
         fun parse(json: String, fallbackProvider: String): LyricsResult? {
             val o = runCatching { ExtJson.parseToJsonElement(json).jsonObject }.getOrNull() ?: throw ExtensionException("lyrics: not an object")
@@ -62,10 +66,28 @@ data class LyricsResult(val provider: String, val synced: Boolean, val lines: Li
                     val wo = w.jsonObject
                     Word(ms(wo["time"]) ?: throw ExtensionException("lyrics: a word without its time"), ms(wo["end"]), text(wo["text"]))
                 }
-                Line(ms(l["time"]) ?: 0, ms(l["end"]), text(l["text"]), words?.takeIf { it.isNotEmpty() })
+                Line(
+                    ms(l["time"]) ?: 0, ms(l["end"]), text(l["text"]), words?.takeIf { it.isNotEmpty() },
+                    translation = optText(l["translation"]), romanization = optText(l["romanization"]),
+                    voice = voice(l["voice"]), background = optText(l["background"]),
+                )
             }
             val synced = (o["synced"] as? JsonPrimitive)?.booleanOrNull ?: raw.any { (it as JsonObject)["time"] != null }
-            return LyricsResult(provider, synced, lines).takeIf { lines.any { it.text.isNotBlank() } }
+            val language = (o["translationLanguage"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { LANGUAGE.matches(it) }
+            return LyricsResult(provider, synced, lines, language).takeIf { lines.any { it.text.isNotBlank() } }
+        }
+
+        private val LANGUAGE = Regex("[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8}){0,2}")
+
+        /** An optional text: a string, trimmed, 500 characters at most; anything else is none. */
+        private fun optText(e: kotlinx.serialization.json.JsonElement?): String? =
+            (e as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.take(500)?.ifBlank { null }
+
+        /** Who sings: 1, 2... (0: together) as a number, "2" or "v2"; anything else is unknown. */
+        private fun voice(e: kotlinx.serialization.json.JsonElement?): Int? {
+            val p = e as? JsonPrimitive ?: return null
+            val n = p.longOrNull ?: p.contentOrNull?.trim()?.removePrefix("v")?.toLongOrNull() ?: return null
+            return n.takeIf { it in 0..99 }?.toInt()
         }
 
         private fun ms(e: kotlinx.serialization.json.JsonElement?): Long? =
@@ -99,6 +121,7 @@ data class AudioStream(
      * 44.1 kHz"), 80 characters at most.
      */
     val source: String? = null,
+    val transform: FileTransform? = null,
 ) {
     /** How long the app keeps this answer: [expiresInMs], at most [maxMs]. */
     fun keepMs(maxMs: Long): Long = expiresInMs?.coerceIn(0, maxMs) ?: maxMs
@@ -137,6 +160,7 @@ data class AudioStream(
             )
             val manifest = (o["manifest"] as? JsonPrimitive)?.contentOrNull
             if (manifest != null) {
+                if (o["transform"] != null) throw ExtensionException("transform: not for DASH")
                 if (manifest.length > MAX_MANIFEST) throw ExtensionException("audio-source: manifest over 1 MB")
                 val mpd = runCatching { String(java.util.Base64.getMimeDecoder().decode(manifest)) }.getOrNull()
                 if (mpd == null || !mpd.contains("<MPD")) throw ExtensionException("audio-source: manifest is not a base64 MPEG-DASH manifest")
@@ -145,7 +169,7 @@ data class AudioStream(
             }
             val url = (o["url"] as? JsonPrimitive)?.contentOrNull ?: return null
             checkUrl("audio-source", url)
-            return base.copy(url = url)
+            return base.copy(url = url, transform = parseFileTransform(o["transform"]))
         }
     }
 }
@@ -159,6 +183,16 @@ object AudioQuery {
         val o = ExtJson.encodeToJsonElement(TrackInfo.serializer(), track).jsonObject
         return JsonObject(o + ("ahead" to JsonPrimitive(ahead))).toString()
     }
+}
+
+private fun parseFileTransform(raw: kotlinx.serialization.json.JsonElement?): FileTransform? = raw?.let {
+    val t = it as? JsonObject ?: throw ExtensionException("transform: must be an object")
+    fun text(k: String) = (t[k] as? JsonPrimitive)?.contentOrNull
+    fun number(k: String, default: Int) = if (k !in t) default else
+        text(k)?.toIntOrNull() ?: throw ExtensionException("transform: invalid $k")
+    if (text("algorithm") != "blowfish-cbc-pattern") throw ExtensionException("transform: unsupported algorithm")
+    FileTransform(text("keyHex") ?: "", text("ivHex") ?: "", number("segmentBytes",2048),
+        number("every",3), number("offset",0)).checked()
 }
 
 /** A public http(s) address, or the hook's error. */
@@ -183,8 +217,7 @@ internal fun headersOf(e: kotlinx.serialization.json.JsonElement?): Map<String, 
  * ([QUALITIES]: `hi-res` = the best there is, `cd` = 16-bit lossless, `small` = a small lossy file).
  */
 object DownloadQuery {
-    /** What a download-source extension may be asked for: the app sends one of these. */
-    val QUALITIES = listOf("hi-res", "cd", "aac320", "small")
+    val QUALITIES = listOf("hi-res", "cd", "small")
 
     fun toJson(track: TrackInfo, quality: String): String {
         require(quality in QUALITIES) { "quality $quality" }
@@ -213,13 +246,7 @@ data class DownloadFile(
     val provider: String?,
     /** The extension found this file by the song's ISRC (the exact recording). */
     val isrcMatched: Boolean,
-    /**
-     * Deezer hands out its files encrypted (Blowfish in stripes): the tracker id decrypts it, and
-     * the key the API returned is used when it is there. Null for every other service.
-     */
-    val deezerTrackId: String? = null,
-    /** The file's md5 as Deezer publishes it (`md5Origin`), checked after decryption. */
-    val deezerMd5: String? = null,
+    val transform: FileTransform? = null,
 ) {
     val lossless get() = format == "flac" || format == "dash-flac"
 
@@ -261,6 +288,8 @@ data class DownloadFile(
                 url ?: return null
                 checkUrl("download-source", url)
             }
+            val transform = parseFileTransform(o["transform"])
+            if (transform != null && format == "dash-flac") throw ExtensionException("transform: not for DASH")
             return DownloadFile(
                 url = if (format == "dash-flac") null else url,
                 manifest = if (format == "dash-flac") manifest else null,
@@ -271,8 +300,7 @@ data class DownloadFile(
                 sizeHint = int("sizeHint")?.takeIf { it > 0 },
                 provider = str("provider")?.take(40)?.ifBlank { null },
                 isrcMatched = (o["isrcMatched"] as? JsonPrimitive)?.booleanOrNull ?: false,
-                deezerTrackId = str("deezerTrackId")?.takeIf { it.isNotBlank() }?.take(32),
-                deezerMd5 = str("deezerMd5")?.takeIf { it.isNotBlank() }?.take(32),
+                transform = transform,
             )
         }
     }

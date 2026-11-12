@@ -69,9 +69,20 @@ internal fun SourceOrderList(action: Action, spotifyLast: Boolean, look: SourceL
     val errors by Extensions.errors.collectAsState()
     val statuses by Extensions.statuses.collectAsState()
     val activity by Extensions.activity.state.collectAsState()
-    val line = remember(registry, action) { Extensions.sourceLine(action).filter { spotifyLast || it != SPOTIFY_SOURCE } }
+    // The order the user set: a source picked in the player for this session is only said above it.
+    val line = remember(registry, action) { Extensions.savedSourceLine(action).filter { spotifyLast || it != SPOTIFY_SOURCE } }
+    val lead by Extensions.sessionSource.collectAsState()
     val spotifyAt = line.indexOf(SPOTIFY_SOURCE)
     Column(Modifier.fillMaxWidth()) {
+        lead?.takeIf { action == Action.AUDIO_SOURCE }?.let { id ->
+            val name = if (id == SPOTIFY_SOURCE) stringResource(R.string.sources_spotify) else registry.find(id)?.name ?: id
+            Column(Modifier.fillMaxWidth().then(rowPadding)) {
+                Text(stringResource(R.string.source_pick_active, name), style = look.line.copy(color = look.accent))
+                TextButton(onClick = { Extensions.setSessionSource(null) }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+                    Text(stringResource(R.string.source_pick_reset), color = look.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
         line.forEachIndexed { i, id ->
             val arrows: @Composable () -> Unit = { MoveArrows(action, id, i, line.size, look) }
             val e = registry.find(id)
@@ -136,7 +147,7 @@ private fun SourceRow(
         AnimatedVisibility(open) {
             Column(Modifier.fillMaxWidth().padding(start = 86.dp, end = 20.dp, bottom = 6.dp)) {
                 Text(stringResource(R.string.sources_detail_version, e.version, e.author.ifBlank { "—" }), style = look.line)
-                pkg?.manifest?.declared()?.firstOrNull { it.name == action.key }?.why?.takeIf { it.isNotBlank() }?.let {
+                pkg?.manifest?.let { m -> m.declared().firstOrNull { it.name == action.key }?.let(m::whyShown) }?.takeIf { it.isNotBlank() }?.let {
                     Text(it, style = look.line, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
                 last?.let {
@@ -149,4 +160,18 @@ private fun SourceRow(
             }
         }
     }
+}
+
+/**
+ * The order of the source [action] in one line ("Tidal › Spotify"), for a row that leads to it;
+ * null with no extension in it.
+ */
+@Composable
+internal fun sourceLineSummary(action: Action): String? {
+    val registry by Extensions.registry.collectAsState()
+    val line = remember(registry, action) { Extensions.sourceLine(action) }
+    if (line.none { it != SPOTIFY_SOURCE }) return null
+    val spotify = stringResource(R.string.sources_spotify)
+    val names = line.take(3).map { if (it == SPOTIFY_SOURCE) spotify else registry.find(it)?.name ?: it }
+    return names.joinToString(" › ") + if (line.size > 3) " …" else ""
 }

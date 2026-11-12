@@ -59,6 +59,17 @@ class MirrorRulesTest {
         assertFalse(MirrorRules.eligible(Origin.AUDIO_SOURCE, "not-an-id", on = true, dataSaver = false))
     }
 
+    @Test fun `a download with a Spotify id is mirrored online by its own setting`() {
+        assertTrue(MirrorRules.eligible(Origin.DOWNLOAD, id, on = false, dataSaver = false, downloads = true, online = true))
+        assertFalse(MirrorRules.eligible(Origin.DOWNLOAD, id, on = true, dataSaver = false, downloads = false, online = true))
+        assertFalse(MirrorRules.eligible(Origin.DOWNLOAD, id, on = true, dataSaver = false, downloads = true, online = false))
+        assertFalse(MirrorRules.eligible(Origin.DOWNLOAD, id, on = true, dataSaver = true, downloads = true, online = true))
+        assertFalse(MirrorRules.eligible(Origin.DOWNLOAD, "", on = true, dataSaver = false, downloads = true, online = true))
+        // The downloads' setting changes nothing for an extension's stream or a file of the phone.
+        assertFalse(MirrorRules.eligible(Origin.AUDIO_SOURCE, id, on = false, dataSaver = false, downloads = true, online = true))
+        assertFalse(MirrorRules.eligible(Origin.LOCAL_FILE, id, on = true, dataSaver = false, downloads = true, online = true))
+    }
+
     @Test fun `the setting off or the data saver leave the stream alone`() {
         assertFalse(MirrorRules.eligible(Origin.AUDIO_SOURCE, id, on = false, dataSaver = false))
         assertFalse(MirrorRules.eligible(Origin.AUDIO_SOURCE, id, on = true, dataSaver = true))
@@ -253,7 +264,15 @@ class MirrorRulesTest {
         assertEquals(a, MirrorRules.playContext("", a, emptySet()))
     }
 
-    @Test fun `a play, a resume or a seek of the local player is a move, its clock running on is not`() {
+    @Test fun `a page back after an ad or a reload keeps the list of the local queue (#144)`() {
+        val playlist = "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"
+        // The same context the start used: the song sent again is played in its list, not alone.
+        assertEquals(playlist, MirrorRules.playContext(playlist, a, emptySet()))
+        // A list that put the page on another song stays out of it, as before the reload.
+        assertEquals(a, MirrorRules.playContext(playlist, a, setOf(playlist)))
+    }
+
+    @Test fun `a play, a resume or a seek of the local player is a move,its clock running on is not`() {
         assertTrue(MirrorRules.localMoved(wasPlaying = false, playing = true, expectedMs = 30_000, positionMs = 30_000))
         assertTrue(MirrorRules.localMoved(wasPlaying = true, playing = true, expectedMs = 30_000, positionMs = 90_000))
         assertFalse(MirrorRules.localMoved(wasPlaying = true, playing = true, expectedMs = 30_000, positionMs = 30_400))
@@ -287,5 +306,13 @@ class MirrorRulesTest {
         // A remote next, previous or pick is followed only while this phone has playback.
         assertTrue(MirrorRules.followsRemote(activeElsewhere = false))
         assertFalse(MirrorRules.followsRemote(activeElsewhere = true))
+    }
+
+    @Test fun onlyPicksNextsAndPreviousesMoveTheLocalSong() {
+        assertTrue(MirrorRules.movesSong(MirrorRules.Follow.Play("spotify:track:x", 0)))
+        assertTrue(MirrorRules.movesSong(MirrorRules.Follow.Next))
+        assertTrue(MirrorRules.movesSong(MirrorRules.Follow.Previous))
+        for (f in listOf(MirrorRules.Follow.Pause, MirrorRules.Follow.Resume, MirrorRules.Follow.Nothing, MirrorRules.Follow.Back, MirrorRules.Follow.Retry))
+            assertTrue(!MirrorRules.movesSong(f))
     }
 }

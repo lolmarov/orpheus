@@ -24,8 +24,8 @@ import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.zIndex
-import kotlin.math.roundToInt
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,11 +35,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import com.music.spotui.ui.navigation.isImmersive
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -60,16 +60,13 @@ import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -98,6 +95,13 @@ import com.music.spotui.ui.screens.ExplicitBadge
 
 private val Green: Color get() = com.music.spotui.ui.theme.AppAccent
 private val SheetColor: androidx.compose.ui.graphics.Color get() = tone(0xFF282828)
+
+/**
+ * The ground of a queue row at rest: the sheet's own colour, nothing on the Immersive glass
+ * sheet (an opaque row there is a dark stripe across the glass).
+ */
+private val RowGround: androidx.compose.ui.graphics.Color
+    @Composable get() = if (isImmersive()) androidx.compose.ui.graphics.Color.Transparent else SheetColor
 
 /**
  * Name of the output playing now: the Connect device, else the headphones this phone
@@ -139,11 +143,13 @@ fun playingSourceLabel(): String {
     val uri = SongPlayer.nowPlaying.value.uri
     val answers = com.music.spotui.extensions.ExtensionAudio.answers.intValue
     val downloaded = stringResource(R.string.player_source_downloaded)
+    // A source picked in the quality sheet for this session: said, discreetly, at the line's end.
+    val temporary = com.music.spotui.extensions.Extensions.sessionSource.collectAsState().value?.let { stringResource(R.string.source_pick_tag) }
     if (SongPlayer.routing) return ""
-    if (!com.music.spotui.di.LocalPlayer.active.value) return spotifyQualityLabel(uri)
-    return remember(uri, answers, downloaded) {
+    val label = if (!com.music.spotui.di.LocalPlayer.active.value) spotifyQualityLabel(uri) else remember(uri, answers, downloaded) {
         com.music.spotui.di.LocalPlayer.current()?.let { com.music.spotui.extensions.ExtensionAudio.sourceLabel(it, downloaded) }.orEmpty()
     }
+    return if (temporary == null || label.isBlank() || uri.startsWith("spotify:episode:")) label else "$label · $temporary"
 }
 
 /**
@@ -267,9 +273,11 @@ fun DevicesSheet(onDismiss: () -> Unit) {
                     DeviceRow(deviceIcon(d.type), d.name, null) { SongPlayer.transferTo(d); onDismiss() }
                 }
                 if (list.none { !it.isSelf } && !headphones && remote == null && com.music.spotui.cast.CastDiscovery.devices.isEmpty() &&
-                    com.music.spotui.cast.CastPlayback.device.value == null)
+                    com.music.spotui.connect.LanDiscovery.devices.isEmpty() && com.music.spotui.cast.CastPlayback.device.value == null)
                     Text(stringResource(R.string.no_devices), color = AppText.copy(alpha = 0.7f), modifier = Modifier.padding(20.dp))
             }
+            // Spotify Connect devices of the network that are not logged in to the account yet.
+            com.music.spotui.connect.LanDeviceRows()
             // Cast devices, for Myspoti's own songs (Spotify's go through Spotify Connect above).
             com.music.spotui.cast.CastDeviceRows(onDismiss)
             JamSection(onDismiss)
@@ -302,11 +310,12 @@ private fun DeviceRow(icon: ImageVector, name: String, detail: String?, current:
     }
 }
 
-private fun streamingLabel(q: com.music.spotui.data.preferences.StreamingQuality): Int = when (q) {
+internal fun streamingLabel(q: com.music.spotui.data.preferences.StreamingQuality): Int = when (q) {
     com.music.spotui.data.preferences.StreamingQuality.AUTO -> R.string.quality_streaming_auto
     com.music.spotui.data.preferences.StreamingQuality.LOW -> R.string.quality_streaming_low
     com.music.spotui.data.preferences.StreamingQuality.NORMAL -> R.string.quality_streaming_normal
     com.music.spotui.data.preferences.StreamingQuality.HIGH -> R.string.quality_streaming_high
+    com.music.spotui.data.preferences.StreamingQuality.VERY_HIGH -> R.string.quality_streaming_very_high
 }
 
 /** The sound quality page: what plays now (codec and bitrate, the downloaded file, or what an extension announced), and the setting. */
@@ -314,7 +323,9 @@ private fun streamingLabel(q: com.music.spotui.data.preferences.StreamingQuality
 @Composable
 fun QualitySheet(onDismiss: () -> Unit) {
     val local = com.music.spotui.di.LocalPlayer.active.value
-    val now by androidx.compose.runtime.produceState<String?>(null) {
+    // Read again when another source plays the song (picked below, see SourcePicker).
+    val answers = com.music.spotui.extensions.ExtensionAudio.answers.intValue
+    val now by androidx.compose.runtime.produceState<String?>(null, local, answers) {
         value = if (local) {
             val t = com.music.spotui.di.LocalPlayer.current()
             val file = t?.let { com.music.spotui.data.offline.OfflineStore.byLocalId(it.id) }
@@ -329,7 +340,7 @@ fun QualitySheet(onDismiss: () -> Unit) {
         }
     }
     com.music.spotui.ui.components.LookSheet(onDismissRequest = onDismiss, containerColor = SheetColor) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 16.dp)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
             Text(stringResource(R.string.quality_sheet_title), color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
             val text = now
@@ -350,6 +361,8 @@ fun QualitySheet(onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().clickable { why = true }.padding(horizontal = 20.dp, vertical = 12.dp))
                 if (why) WhySourceSheet(extId, detectedLabel(com.music.spotui.di.LocalPlayer.audioFormat())) { why = false }
             }
+            // Another audio source for this song and the next ones, until the app restarts.
+            SourcePicker(Modifier.padding(top = 12.dp))
             // The level of the network in use now (Wi-Fi and mobile data each keep their own).
             if (!local) StreamingQualityPicker(Modifier.padding(top = 12.dp), cellular = com.music.spotui.data.DataSaver.metered,
                 title = if (com.music.spotui.data.DataSaver.metered) R.string.quality_streaming_cell_title else R.string.quality_streaming_wifi_title)
@@ -357,7 +370,7 @@ fun QualitySheet(onDismiss: () -> Unit) {
     }
 }
 
-private fun codecName(mime: String): String = when {
+internal fun codecName(mime: String): String = when {
     "mp4a" in mime -> "AAC"
     "flac" in mime -> "FLAC"
     "opus" in mime -> "Opus"
@@ -382,6 +395,9 @@ private fun JamSection(onDismiss: () -> Unit) {
         val s = session
         if (s != null) {
             Text(stringResource(R.string.jam_members, s.members.size), color = Green, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+            // A member: where the music plays, as Spotify let this phone in (see JamSession.listensHere).
+            if (!s.isHost) Text(stringResource(if (s.listensHere) R.string.jam_plays_here else R.string.jam_plays_on_host),
+                color = AppMuted, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp, bottom = 4.dp))
             Text(stringResource(R.string.jam_invite), color = AppText, fontSize = 15.sp,
                 modifier = Modifier.fillMaxWidth().clickable {
                     scope.launch {
@@ -400,16 +416,16 @@ private fun JamSection(onDismiss: () -> Unit) {
             modifier = Modifier.fillMaxWidth().clickable {
                 scope.launch { if (runCatching { jam.start() }.isFailure) failed() }
             }.padding(vertical = 10.dp))
+        // Spotify refuses to start a Jam on a free account (FREE_USER_NOT_ALLOWED); joining one works.
+        if (availability == app.myspoti.api.JamAvailability.RESTRICTED && session == null) Text(stringResource(R.string.jam_start_premium),
+            color = AppMuted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 6.dp))
         // Join: scan the QR code another phone shows in its Jam.
         Text(stringResource(R.string.jam_scan), color = Green, fontSize = 15.sp,
             modifier = Modifier.fillMaxWidth().clickable {
                 com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(context).startScan()
                     .addOnSuccessListener { code ->
                         val raw = code.rawValue.orEmpty()
-                        scope.launch {
-                            val token = JamLinks.token(raw)
-                            if (token == null || runCatching { jam.join(token) }.isFailure) failed() else onDismiss()
-                        }
+                        joinJam(context, raw, onDismiss)
                     }
                     // No scanner on this phone (Play services missing or too old): say so.
                     .addOnFailureListener { failed() }
@@ -419,11 +435,29 @@ private fun JamSection(onDismiss: () -> Unit) {
             modifier = Modifier.fillMaxWidth().clickable {
                 val clip = context.getSystemService(android.content.ClipboardManager::class.java)?.primaryClip
                 val raw = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-                scope.launch {
-                    val token = JamLinks.token(raw)
-                    if (token == null || runCatching { jam.join(token) }.isFailure) failed() else onDismiss()
-                }
+                joinJam(context, raw, onDismiss)
             }.padding(vertical = 10.dp))
+    }
+}
+
+/**
+ * Joins the Jam of the invite [raw] (a link, a QR code's text) on the app's scope, not the sheet's.
+ * Reported: "Spotify refused the Jam" while the phone was in it: the sheet closes as soon as the
+ * Jam's device shows up, which cancelled the join still waiting on the page, and that cancellation
+ * was shown as a failure. Only an answer Spotify refused (or a link that is not one) says so now.
+ */
+private fun joinJam(context: android.content.Context, raw: String, onDismiss: () -> Unit) {
+    fun failed() = android.widget.Toast.makeText(context.applicationContext, context.getString(R.string.jam_failed), android.widget.Toast.LENGTH_SHORT).show()
+    onDismiss()
+    app.myspoti.host.android.MyspotiRuntime.scope.launch {
+        // A short link (spotify.link) is followed to its token first.
+        val token = JamLinks.token(raw)
+            ?: return@launch kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { failed() }
+        val error = runCatching { app.myspoti.host.android.MyspotiRuntime.api.jam.join(token) }.exceptionOrNull()
+        if (error != null && error !is kotlinx.coroutines.CancellationException) {
+            app.myspoti.host.android.Logbook.log("jam: join failed: ${error.message}")
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { failed() }
+        }
     }
 }
 
@@ -501,10 +535,6 @@ private val QueueRowHeight = 64.dp
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalGlideComposeApi::class)
 @Composable
 fun QueueSheet(contextName: String, onDismiss: () -> Unit) {
-    DisposableEffect(Unit) {
-        SongPlayer.watchQueue(true)
-        onDispose { SongPlayer.watchQueue(false) }
-    }
     val q by SongPlayer.engineQueue
     val state = Graph.currentSongState
     val playing = state.playingState.value
@@ -569,7 +599,7 @@ fun QueueSheet(contextName: String, onDismiss: () -> Unit) {
                     SongPlayer.setShuffle(!shuffle); state.shuffle.value = !shuffle
                 }
                 val mode = SongPlayer.repeatMode.value
-                QueueAction(if (mode == 2) Icons.Default.RepeatOne else Icons.Default.Repeat, stringResource(R.string.np_content_desc_repeat), mode != 0, Modifier.weight(1f)) {
+                QueueAction(when (mode) { 2 -> Icons.Default.RepeatOne; 3 -> RepeatIcons.once; else -> Icons.Default.Repeat }, stringResource(R.string.np_content_desc_repeat), mode != 0, Modifier.weight(1f)) {
                     SongPlayer.cycleRepeat()
                 }
                 QueueAction(Icons.Outlined.Timer, stringResource(R.string.np_content_desc_sleep_timer), SongPlayer.sleepEndsAt.value != null, Modifier.weight(1f)) {
@@ -594,30 +624,11 @@ private fun PillButton(label: String, onClick: () -> Unit) {
 
 private val QueueHeaderHeight = 48.dp
 
-/** Strip at each end of the list where a drag starts scrolling it. */
-private val QueueEdgeZone = 72.dp
+/** Strip at each end of the list where a held row starts scrolling it. */
+private val QueueEdgeZone = 48.dp
 
-/** Scroll distance per frame at the very edge; it fades to 0 at the zone's inner border. */
-private val QueueEdgeMaxStep = 14.dp
-
-/**
- * Pixels to scroll this frame for a drag whose row centre is at [pointerY] (viewport
- * space): negative near the top edge, positive near the bottom, 0 in the middle. The
- * speed ramps up as the row gets closer to the edge, so a song crosses a long queue fast.
- */
-internal fun queueEdgeScrollStep(
-    pointerY: Float,
-    viewportTop: Float,
-    viewportBottom: Float,
-    edgePx: Float,
-    maxStepPx: Float,
-): Float {
-    if (viewportBottom <= viewportTop || edgePx <= 0f) return 0f
-    val up = ((viewportTop + edgePx) - pointerY) / edgePx
-    if (up > 0f) return -maxStepPx * up.coerceIn(0f, 1f)
-    val down = (pointerY - (viewportBottom - edgePx)) / edgePx
-    return if (down > 0f) maxStepPx * down.coerceIn(0f, 1f) else 0f
-}
+/** Scroll speed at the very edge, a second: about six rows. See [QueueDragMath.edgeSpeed] for the curve. */
+private val QueueEdgeSpeed = 360.dp
 
 /**
  * Top of the queue block in viewport pixels (negative once scrolled past the top).
@@ -676,7 +687,7 @@ private fun QueueList(
     val rowPx = with(density) { QueueRowHeight.toPx() }
     val headerPx = with(density) { QueueHeaderHeight.toPx() }
     val edgePx = with(density) { QueueEdgeZone.toPx() }
-    val maxStepPx = with(density) { QueueEdgeMaxStep.toPx() }
+    val edgeSpeedPx = with(density) { QueueEdgeSpeed.toPx() }
 
     var queued by remember(q.queued) { mutableStateOf(q.queued) }
     var nextUp by remember(q.nextUp) { mutableStateOf(q.nextUp) }
@@ -716,15 +727,13 @@ private fun QueueList(
         )
     }
 
-    /** Pixels to scroll this frame: negative near the top edge, positive near the bottom. */
-    fun edgeScrollStep(pointerY: Float): Float {
+    /** Pixels a second to scroll for the held row's top at [rowTop]: negative near the top edge, positive near the bottom. */
+    fun edgeScrollSpeed(rowTop: Float): Float {
         val info = listState.layoutInfo
-        return queueEdgeScrollStep(
-            pointerY,
-            info.viewportStartOffset.toFloat(),
-            info.viewportEndOffset.toFloat(),
-            edgePx,
-            maxStepPx,
+        return com.music.spotui.ui.immersive.lyrics.QueueDragMath.edgeSpeed(
+            rowTop, rowTop + rowPx,
+            info.viewportStartOffset.toFloat(), info.viewportEndOffset.toFloat(),
+            edgePx, edgeSpeedPx,
         )
     }
 
@@ -737,14 +746,18 @@ private fun QueueList(
         }
     }
 
-    /** Scrolls the list once per frame while the dragged row stays in an edge zone. */
+    /** Scrolls the list, paced by the clock rather than by frames, while the dragged row stays in an edge zone. */
     fun startAutoScroll(itemIndex: Int) {
         autoScrollJob?.cancel()
         autoScrollJob = scope.launch {
+            var previous = withFrameNanos { it }
             while (isActive) {
-                val top = queueBlockTop()
-                val pointerY = top + topOf(itemIndex) + dragOffset + rowPx / 2
-                val step = edgeScrollStep(pointerY)
+                val now = withFrameNanos { it }
+                // A dropped frame paid back in full lands as a lurch, so it is not.
+                val seconds = ((now - previous) / 1_000_000_000f).coerceAtMost(1f / 30f)
+                previous = now
+                val rowTop = queueBlockTop() + topOf(itemIndex) + dragOffset
+                val step = edgeScrollSpeed(rowTop) * seconds
                 if (step != 0f) {
                     val moved = listState.scrollBy(step)
                     if (moved != 0f) {
@@ -755,7 +768,6 @@ private fun QueueList(
                         syncHoveredSlot(itemIndex)
                     }
                 }
-                withFrameNanos { }
             }
         }
     }
@@ -770,12 +782,15 @@ private fun QueueList(
         val nextHeaderMid = if (nextHeaderIndex >= 0) topOf(nextHeaderIndex) + headerPx / 2 else Float.MAX_VALUE
         // Either way across the line: a song moved up into the queue can be taken back down.
         val toQueue = centerY < nextHeaderMid
+        // A queued Spotify song cannot go back into "next from" (Spotify has no such move).
+        if (!toQueue && fromQueued && item.provider != SongPlayer.LOCAL) return
         if (toQueue) {
             val others = queued - item
             if (others.isEmpty()) {
                 if (!fromQueued) {
                     // Empty queue: becomes the first queued track.
                     nextUp = nextUp - item; queued = listOf(item)
+                    SongPlayer.showQueueOrder(queued, nextUp)
                     SongPlayer.moveToQueueFront(item)
                 }
                 return
@@ -786,8 +801,9 @@ private fun QueueList(
             if (newQueued == queued) return
             if (!fromQueued) nextUp = nextUp - item
             queued = newQueued
-            if (slot < others.size) SongPlayer.reorder(item, others[slot], after = false)
-            else SongPlayer.reorder(item, others[slot - 1], after = true)
+            SongPlayer.showQueueOrder(queued, nextUp)
+            val (target, after) = if (slot < others.size) others[slot] to false else others[slot - 1] to true
+            if (fromQueued) SongPlayer.reorder(item, target, after) else SongPlayer.moveIntoQueue(item, target, after)
         } else {
             val others = nextUp - item
             if (others.isEmpty()) return
@@ -797,6 +813,7 @@ private fun QueueList(
             if (newNext == nextUp) return
             if (fromQueued) queued = queued - item
             nextUp = newNext
+            SongPlayer.showQueueOrder(queued, nextUp)
             if (slot < others.size) SongPlayer.reorder(item, others[slot], after = false)
             else SongPlayer.reorder(item, others[slot - 1], after = true)
         }
@@ -844,11 +861,29 @@ private fun QueueList(
                 is QEntry.Row -> {
                     val item = e.item
                     val isDragged = dragging == item
+                    // The gesture below outlives this composition (keyed by the song only): it calls the
+                    // latest of these, so it works on the rows as they are now, not as at its first frame.
+                    val onDragStartNow by androidx.compose.runtime.rememberUpdatedState {
+                        dragging = item; dragOffset = 0f; lastSlot = index
+                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                        startAutoScroll(index)
+                    }
+                    val onDragEndNow by androidx.compose.runtime.rememberUpdatedState {
+                        stopAutoScroll()
+                        val center = topOf(index) + dragOffset + rowPx / 2
+                        drop(item, e.queued, center)
+                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.GestureEnd)
+                        dragging = null; dragOffset = 0f
+                    }
+                    val onDragNow by androidx.compose.runtime.rememberUpdatedState { dy: Float ->
+                        dragOffset += dy
+                        syncHoveredSlot(index)
+                    }
                     Box(
                         modifier = Modifier
                             .graphicsLayer { translationY = if (isDragged) dragOffset else 0f }
                             .zIndex(if (isDragged) 1f else 0f)
-                            .background(if (isDragged) tone(0xFF3A3A3A) else SheetColor)
+                            .background(if (isDragged) tone(0xFF3A3A3A) else RowGround)
                     ) {
                         SwipeLeftToRemove(enabled = !editing && dragging == null, onRemove = {
                             if (e.queued) queued = queued - item else nextUp = nextUp - item
@@ -876,26 +911,15 @@ private fun QueueList(
                                         .size(28.dp)
                                         .pointerInput(item.uid + item.uri) {
                                             detectDragGestures(
-                                                onDragStart = {
-                                                    dragging = item; dragOffset = 0f; lastSlot = index
-                                                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                                    startAutoScroll(index)
-                                                },
-                                                onDragEnd = {
-                                                    stopAutoScroll()
-                                                    val center = topOf(entries.indexOf(e)) + dragOffset + rowPx / 2
-                                                    drop(item, e.queued, center)
-                                                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.GestureEnd)
-                                                    dragging = null; dragOffset = 0f
-                                                },
+                                                onDragStart = { onDragStartNow() },
+                                                onDragEnd = { onDragEndNow() },
                                                 onDragCancel = {
                                                     stopAutoScroll()
                                                     dragging = null; dragOffset = 0f
                                                 },
                                             ) { change, amount ->
                                                 change.consume()
-                                                dragOffset += amount.y
-                                                syncHoveredSlot(index)
+                                                onDragNow(amount.y)
                                             }
                                         },
                                 )
@@ -926,7 +950,8 @@ private fun SwipeLeftToRemove(enabled: Boolean, onRemove: () -> Unit, content: @
         Box(
             modifier = Modifier
                 .graphicsLayer { translationX = offset.value }
-                .background(SheetColor)
+                // Opaque once it slides, to cover the red strip it uncovers.
+                .background(if (offset.value == 0f) RowGround else SheetColor)
                 .pointerInput(enabled) {
                     if (!enabled) return@pointerInput
                     detectHorizontalDragGestures(

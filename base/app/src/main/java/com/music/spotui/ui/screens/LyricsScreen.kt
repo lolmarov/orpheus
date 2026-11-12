@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -56,12 +57,14 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.outlined.Lightbulb
+import androidx.compose.material.icons.rounded.Abc
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -96,12 +99,15 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -109,11 +115,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.music.spotui.data.api.LyricsApi
 import com.music.spotui.data.entity.LyricLine
 import com.music.spotui.data.entity.Lyrics
+import com.music.spotui.data.preferences.LyricsRomanizationPref
 import com.music.spotui.data.preferences.getLyricTranslateLang
 import com.music.spotui.data.preferences.isLyricsExtraSources
 import com.music.spotui.data.preferences.setLyricsExtraSources
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.components.rememberFrameClock
+import com.music.spotui.ui.components.shareLyricLines
 import com.music.spotui.ui.viewmodel.LyricsViewModel
 import app.myspoti.engine.R
 import kotlinx.coroutines.delay
@@ -170,6 +178,12 @@ private fun rememberPosition(running: Boolean): () -> Long {
     }
 }
 
+/**
+ * How early a line turns current and a word lights, the same for both: words lit only when sung,
+ * after their line had turned current early, looked late next to line-timed lyrics (reported).
+ */
+private const val LINE_LEAD_MS = 150L
+
 private fun activeIndexFor(lyrics: Lyrics, positionMs: Long): Int {
     if (!lyrics.synced) return -1
     // Binary search: last line starting at or before the position.
@@ -178,7 +192,7 @@ private fun activeIndexFor(lyrics: Lyrics, positionMs: Long): Int {
     var found = -1
     while (lo <= hi) {
         val mid = (lo + hi) ushr 1
-        if (lyrics.lines[mid].timeMs <= positionMs + 150) { found = mid; lo = mid + 1 } else hi = mid - 1
+        if (lyrics.lines[mid].timeMs <= positionMs + LINE_LEAD_MS) { found = mid; lo = mid + 1 } else hi = mid - 1
     }
     return found
 }
@@ -216,18 +230,34 @@ private fun shareLyrics(context: Context, title: String, artist: String, line: S
 }
 
 @Composable
-internal fun rememberLyricsState(vm: LyricsViewModel, title: String, artist: String): LyricsViewModel.State {
+internal fun rememberLyricsState(vm: LyricsViewModel, title: String, artist: String, hold: Boolean = false): LyricsViewModel.State {
     // currentTrackId is plain data, not Compose state: the playing item's uri re-runs the load on a skip.
     val playingUri = SongPlayer.nowPlaying.value.uri
     // The lyrics extensions changed (one installed, removed…): the song is read again from the new set.
     val sources by com.music.spotui.data.api.LyricsApi.sourcesTick.collectAsState()
     var seen by remember { mutableStateOf(sources) }
-    LaunchedEffect(title, artist, playingUri, SongPlayer.currentTrackId, sources) {
+    LaunchedEffect(title, artist, playingUri, SongPlayer.currentTrackId, sources, hold) {
+        // The first half of a mix: the words of the song going out stay, the new song's load after it.
+        if (hold) return@LaunchedEffect
         val again = seen != sources
         seen = sources
         SongPlayer.currentLyricsTrack()?.let { vm.load(it, force = again) }
     }
     return vm.state.collectAsState().value
+}
+
+/**
+ * The screen stays on while [active] (the lyrics shown and the song playing), unless turned off in
+ * the settings ([com.music.spotui.data.preferences.LyricsKeepAwakePref]). Both looks.
+ */
+@Composable
+internal fun KeepScreenOnForLyrics(active: Boolean) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    val on = active && com.music.spotui.data.preferences.LyricsKeepAwakePref.on
+    DisposableEffect(view, on) {
+        if (on) view.keepScreenOn = true
+        onDispose { if (on) view.keepScreenOn = false }
+    }
 }
 
 /**
@@ -269,8 +299,14 @@ private fun LyricLineText(
     /** Gets the time to play from: the start of the word tapped on a word-synced line. */
     onTap: ((Long) -> Unit)?,
     modifier: Modifier = Modifier,
+    /** The line in Latin letters, shown under it (and under its backing vocals); null when it is off or there is none. */
+    romanization: String? = null,
+    /** The song has two singers: the second one's lines sit at the end of the row. */
+    duet: Boolean = false,
     annotated: Boolean = false,
     onHold: (() -> Unit)? = null,
+    /** Picked to be shared: the line sits on a soft pill. */
+    selected: Boolean = false,
 ) {
     val target = when (state) {
         1 -> palette.text
@@ -281,8 +317,20 @@ private fun LyricLineText(
     var layout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
     var pressAt by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
     val swept = remember(line) { line.toSwept() }
+    val picked by animateFloatAsState(if (selected) 1f else 0f, tween(180), label = "lyricPicked")
+    // Duet: the second voice at the end of the row (right in left-to-right), the first and the
+    // lines sung together at the start. The text fills the row so its wrapped rows align as one block.
+    val align = if (duet && line.voice == 2) TextAlign.End else TextAlign.Start
     val lineModifier = modifier
         .fillMaxWidth()
+        .drawBehind {
+            if (picked > 0f) drawRoundRect(
+                palette.highlight.copy(alpha = 0.2f * picked),
+                Offset(-10.dp.toPx(), -5.dp.toPx()),
+                Size(size.width + 20.dp.toPx(), size.height + 10.dp.toPx()),
+                CornerRadius(12.dp.toPx()),
+            )
+        }
         .then(
             if (onTap != null || onHold != null) Modifier.secondaryClick(onHold)
                 .lastPress { at, _ -> pressAt = at }
@@ -319,8 +367,9 @@ private fun LyricLineText(
                     fontSize = fontSize,
                     lineHeight = fontSize * 1.25f,
                     fontWeight = FontWeight.Bold,
+                    textAlign = align,
                     onTextLayout = { layout = it },
-                    modifier = underline,
+                    modifier = Modifier.fillMaxWidth().then(underline),
                 )
                 Text(
                     text = shown,
@@ -328,10 +377,11 @@ private fun LyricLineText(
                     fontSize = fontSize,
                     lineHeight = fontSize * 1.25f,
                     fontWeight = FontWeight.Bold,
+                    textAlign = align,
                     onTextLayout = { fill = it },
-                    modifier = Modifier.drawWithContent {
+                    modifier = Modifier.fillMaxWidth().drawWithContent {
                         val l = fill ?: return@drawWithContent
-                        val off = sungChars(words, starts, position()).coerceAtMost(shown.length.toFloat())
+                        val off = sungChars(words, starts, position() + LINE_LEAD_MS).coerceAtMost(shown.length.toFloat())
                         if (off <= 0f) return@drawWithContent
                         if (off >= shown.length) { drawContent(); return@drawWithContent }
                         val whole = off.toInt()
@@ -353,8 +403,42 @@ private fun LyricLineText(
                 fontSize = fontSize,
                 lineHeight = fontSize * 1.25f,
                 fontWeight = FontWeight.Bold,
+                textAlign = align,
                 onTextLayout = { layout = it },
-                modifier = underline,
+                modifier = Modifier.fillMaxWidth().then(underline),
+            )
+        }
+        // Under the line, smaller and dimmer: its backing vocals, the romanization, the translation.
+        // They take the line's colour, so they light with it. The romanization is set in italics, as a
+        // transliteration is, and the translation a little apart: one says how the line sounds, the
+        // other what it means.
+        AnimatedVisibility(
+            visible = !line.background.isNullOrBlank(),
+            enter = expandVertically(tween(260)) + fadeIn(tween(260)),
+            exit = shrinkVertically(tween(260)) + fadeOut(tween(260)),
+        ) {
+            Text(
+                text = line.background.orEmpty(),
+                color = color.copy(alpha = color.alpha * 0.6f),
+                fontSize = (fontSize.value * 0.7f).sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = align,
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+            )
+        }
+        AnimatedVisibility(
+            visible = !romanization.isNullOrBlank(),
+            enter = expandVertically(tween(260)) + fadeIn(tween(260)),
+            exit = shrinkVertically(tween(260)) + fadeOut(tween(260)),
+        ) {
+            Text(
+                text = romanization.orEmpty(),
+                color = color.copy(alpha = color.alpha * 0.7f),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Normal,
+                fontStyle = FontStyle.Italic,
+                textAlign = align,
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
             )
         }
         AnimatedVisibility(
@@ -367,7 +451,8 @@ private fun LyricLineText(
                 color = color.copy(alpha = color.alpha * 0.7f),
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Normal,
-                modifier = Modifier.padding(top = 2.dp),
+                textAlign = align,
+                modifier = Modifier.fillMaxWidth().padding(top = if (romanization.isNullOrBlank()) 2.dp else 8.dp),
             )
         }
     }
@@ -409,8 +494,15 @@ fun LyricsScreen(
     val bg by animateColorAsState(palette.background, tween(300), label = "lyricsBg")
     val playing = com.music.spotui.di.Graph.currentSongState.playingState.value
     val position = rememberPosition(playing)
+    KeepScreenOnForLyrics(playing && lyrics != null)
     val targetLanguage = getLyricTranslateLang(context).ifBlank { Locale.getDefault().language.ifBlank { "en" } }
     var menu by remember { mutableStateOf(false) }
+    var sourcesOpen by remember { mutableStateOf(false) }
+    // Lines picked to share: a long press on a line, or "Share lyrics" in the menu, starts it.
+    val selecting by vm.selecting.collectAsState()
+    val picked by vm.picked.collectAsState()
+    androidx.activity.compose.BackHandler(enabled = selecting) { vm.stopSelecting() }
+    DisposableEffect(Unit) { onDispose { vm.stopSelecting() } }
     // What the song means, from Genius: asked once the lyrics are there; the button shows only when it says something.
     // Looked up when the song started (App.kt): here at once, and still here on coming back.
     val lang = com.music.spotui.ui.components.readerLanguage()
@@ -480,9 +572,18 @@ fun LyricsScreen(
                     translating = (state as? LyricsViewModel.State.Loaded)?.showTranslation == true,
                     onTranslate = { vm.toggleTranslation(targetLanguage) },
                     onReload = { SongPlayer.currentLyricsTrack()?.let { vm.load(it, force = true) } },
+                    canShare = state is LyricsViewModel.State.Loaded,
+                    onShare = { vm.startSelecting() },
+                    canRomanize = lyrics?.hasRomanization == true,
+                    romanizing = LyricsRomanizationPref.on,
+                    onRomanize = { LyricsRomanizationPref.set(context, !LyricsRomanizationPref.on) },
+                    canPickSource = state !is LyricsViewModel.State.Loading,
+                    onPickSource = { sourcesOpen = true },
                 )
             }
         }
+
+        if (sourcesOpen) com.music.spotui.ui.components.LyricsSourceSheet(onDismiss = { sourcesOpen = false }, vm = vm)
 
         when (state) {
             is LyricsViewModel.State.Loading ->
@@ -511,12 +612,14 @@ fun LyricsScreen(
                 val active by remember(l) { derivedStateOf { activeIndexFor(l, position()) } }
                 val notes = remember(l, meaning) { meaning?.let { m -> com.music.spotui.ui.components.notesByLine(m, l.lines.map { it.text }) }.orEmpty() }
                 val listState = rememberLazyListState()
+                val duet = l.hasDuet
+                val romanizing = LyricsRomanizationPref.on && l.hasRomanization
                 // Lines near the current one rise in one after the other, the first just
                 // above it; the rest of the screen's lines have no visible entrance.
                 val staggerBase = remember(l) { (active - 4).coerceAtLeast(0) }
                 BoxWithConstraints(Modifier.fillMaxSize()) {
                     val offsetPx = with(LocalDensity.current) { (maxHeight * 0.28f).roundToPx() }
-                    AutoFollow(listState, active, offsetPx, enabled = l.synced)
+                    AutoFollow(listState, active, offsetPx, enabled = l.synced && !selecting)
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
@@ -527,7 +630,7 @@ fun LyricsScreen(
                             Text(
                                 stringResource(R.string.lyrics_meaning_hint),
                                 color = palette.highlight.copy(alpha = 0.8f), fontSize = 13.sp,
-                                modifier = Modifier.padding(bottom = 8.dp),
+                                modifier = Modifier.padding(bottom = 8.dp).revealIn(reveal, 0.35f, 22f),
                             )
                         }
                         if (!l.synced) item {
@@ -535,7 +638,7 @@ fun LyricsScreen(
                                 stringResource(R.string.lyrics_fullscreen_unsynced),
                                 color = palette.highlight.copy(alpha = 0.8f),
                                 fontSize = 13.sp,
-                                modifier = Modifier.padding(bottom = 8.dp),
+                                modifier = Modifier.padding(bottom = 8.dp).revealIn(reveal, 0.35f, 22f),
                             )
                         }
                         itemsIndexed(l.lines, key = { i, _ -> i }) { i, line ->
@@ -546,13 +649,23 @@ fun LyricsScreen(
                                 fontSize = 24.sp,
                                 position = position,
                                 translation = if (state.showTranslation) state.translations?.getOrNull(i) else null,
-                                onTap = if (l.synced) ({ jumpTo(it) }) else null,
+                                romanization = if (romanizing) line.romanization?.trim()?.takeIf { it.isNotEmpty() && !it.equals(line.text.trim(), ignoreCase = true) } else null,
+                                duet = duet,
+                                // Picking lines: a tap selects instead of seeking.
+                                onTap = if (selecting) ({ _ ->
+                                    if (!vm.pick(i)) android.widget.Toast.makeText(context, context.getString(R.string.lyrics_select_max, LyricsViewModel.MAX_SHARED_LINES), android.widget.Toast.LENGTH_SHORT).show()
+                                }) else if (l.synced) ({ jumpTo(it) }) else null,
                                 annotated = i in notes,
-                                onHold = notes[i]?.let { n -> {
+                                // A line Genius explains opens its note; any other starts picking lines to share.
+                                onHold = if (selecting) null else notes[i]?.let { n -> {
                                     haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                                     noteOpen = n
                                     if (!hintSeen) { hintSeen = true; hintPrefs.edit().putBoolean("genius_hold_hint_seen", true).apply() }
-                                } },
+                                } } ?: {
+                                    haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                    vm.startSelecting(i)
+                                },
+                                selected = picked?.let { i in it } == true,
                                 modifier = Modifier.revealIn(reveal, 0.35f + 0.045f * (i - staggerBase).coerceIn(0, 8), 22f),
                             )
                         }
@@ -562,22 +675,30 @@ fun LyricsScreen(
                                     stringResource(R.string.lyrics_credential_note, p),
                                     color = palette.highlight.copy(alpha = 0.8f),
                                     fontSize = 12.sp,
-                                    modifier = Modifier.padding(top = 24.dp),
+                                    // With the lines, in and out: alone it stayed up through the close, then vanished.
+                                    modifier = Modifier.padding(top = 24.dp).revealIn(reveal, 0.71f, 22f),
                                 )
                             }
                         }
                     }
                 }
                 }
-                val sameLanguage = state.sourceLanguage?.substringBefore('-')
-                    ?.equals(targetLanguage.substringBefore('-'), ignoreCase = true) == true
-                LyricsControls(
+                val sameLanguage = LyricsViewModel.sameLanguage(state.sourceLanguage, targetLanguage)
+                if (selecting) LyricsSelectionBar(
+                    palette = palette,
+                    canShare = picked != null,
+                    onCancel = { vm.stopSelecting() },
+                    onShare = { picked?.let { shareLyricLines(context, l, it, title, artist); vm.stopSelecting() } },
+                ) else LyricsControls(
                     palette = palette,
                     position = position,
                     showTranslate = state.translationChecked && !sameLanguage,
                     translationActive = state.showTranslation,
                     translating = state.translating && state.translationRequested,
                     onTranslate = { vm.toggleTranslation(targetLanguage) },
+                    showRomanize = l.hasRomanization,
+                    romanizationActive = LyricsRomanizationPref.on,
+                    onRomanize = { LyricsRomanizationPref.set(context, !LyricsRomanizationPref.on) },
                     onShare = { shareLyrics(context, title, artist, l.lines.getOrNull(active)?.text) },
                     modifier = Modifier.revealIn(reveal, 0.5f, 16f, span = 0.5f),
                 )
@@ -594,6 +715,13 @@ private fun LyricsMenu(
     translating: Boolean,
     onTranslate: () -> Unit,
     onReload: () -> Unit,
+    canShare: Boolean,
+    onShare: () -> Unit,
+    canRomanize: Boolean,
+    romanizing: Boolean,
+    onRomanize: () -> Unit,
+    canPickSource: Boolean,
+    onPickSource: () -> Unit,
 ) {
     val context = LocalContext.current
     var extra by remember { mutableStateOf(isLyricsExtraSources(context)) }
@@ -621,6 +749,17 @@ private fun LyricsMenu(
             text = { Text(stringResource(if (translating) R.string.lyrics_fullscreen_translate_button_enabled_readout_value else R.string.lyrics_fullscreen_context_menu_main_page_translate_lyrics_action)) },
             onClick = { onDismiss(); onTranslate() },
         )
+        // The lines in Latin letters, when the lyrics have them.
+        if (canRomanize) DropdownMenuItem(
+            text = { Text(stringResource(R.string.lyrics_romanization)) },
+            trailingIcon = { if (romanizing) Icon(Icons.Default.Check, contentDescription = null) },
+            onClick = { onDismiss(); onRomanize() },
+        )
+        // Pick lines of the song and send them as text.
+        if (canShare) DropdownMenuItem(
+            text = { Text(stringResource(R.string.lyrics_share)) },
+            onClick = { onDismiss(); onShare() },
+        )
         DropdownMenuItem(
             text = {
                 Column {
@@ -633,16 +772,19 @@ private fun LyricsMenu(
                 extra = !extra
                 setLyricsExtraSources(context, extra)
                 LyricsApi.extraSources = extra
+                // Turned off by hand: Genius is no longer asked even when nothing else has the song.
+                LyricsApi.extraSourcesOff = !extra
                 onDismiss()
                 onReload()
             },
         )
+        if (canPickSource) DropdownMenuItem(text = { Text(stringResource(R.string.lyrics_other_source)) }, onClick = { onDismiss(); onPickSource() })
         DropdownMenuItem(text = { Text(stringResource(R.string.lyrics_reload)) }, onClick = { onDismiss(); onReload() })
     }
 }
 
 @Composable
-private fun LyricsChip(label: String, icon: Int, active: Boolean, loading: Boolean, palette: LyricsPalette, onClick: () -> Unit) {
+private fun LyricsChip(label: String, icon: Painter?, active: Boolean, loading: Boolean, palette: LyricsPalette, onClick: () -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -652,9 +794,24 @@ private fun LyricsChip(label: String, icon: Int, active: Boolean, loading: Boole
             .padding(horizontal = 12.dp, vertical = 7.dp),
     ) {
         if (loading) CircularProgressIndicator(color = palette.highlight, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
-        else Icon(painterResource(icon), contentDescription = null, tint = if (active) palette.background else palette.highlight, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(6.dp))
+        else if (icon != null) Icon(icon, contentDescription = null, tint = if (active) palette.background else palette.highlight, modifier = Modifier.size(16.dp))
+        if (loading || icon != null) Spacer(Modifier.width(6.dp))
         Text(label, color = if (active) palette.background else palette.highlight, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+/** Where the controls are while lines are being picked: what to do, then Cancel and Share. */
+@Composable
+private fun LyricsSelectionBar(palette: LyricsPalette, canShare: Boolean, onCancel: () -> Unit, onShare: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(top = 8.dp, bottom = 16.dp)) {
+        Text(stringResource(R.string.lyrics_select_hint), color = palette.highlight.copy(alpha = 0.8f), fontSize = 13.sp, modifier = Modifier.padding(bottom = 10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LyricsChip(stringResource(R.string.cancel), null, false, false, palette, onCancel)
+            // Nothing picked yet: the chip waits, dimmed.
+            Box(Modifier.graphicsLayer { alpha = if (canShare) 1f else 0.4f }) {
+                LyricsChip(stringResource(R.string.lyrics_fullscreen_chip_label_share), painterResource(R.drawable.ic_share), true, false, palette) { if (canShare) onShare() }
+            }
+        }
     }
 }
 
@@ -666,6 +823,9 @@ private fun LyricsControls(
     translationActive: Boolean,
     translating: Boolean,
     onTranslate: () -> Unit,
+    showRomanize: Boolean,
+    romanizationActive: Boolean,
+    onRomanize: () -> Unit,
     onShare: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -673,8 +833,9 @@ private fun LyricsControls(
     val playing = com.music.spotui.di.Graph.currentSongState.playingState.value
     Column(modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 10.dp)) {
-            LyricsChip(stringResource(R.string.lyrics_fullscreen_chip_label_share), R.drawable.ic_share, false, false, palette, onShare)
-            if (showTranslate) LyricsChip(stringResource(R.string.lyrics_fullscreen_chip_label_translate), R.drawable.ic_translate_lyrics, translationActive, translating, palette, onTranslate)
+            LyricsChip(stringResource(R.string.lyrics_fullscreen_chip_label_share), painterResource(R.drawable.ic_share), false, false, palette, onShare)
+            if (showTranslate) LyricsChip(stringResource(R.string.lyrics_fullscreen_chip_label_translate), painterResource(R.drawable.ic_translate_lyrics), translationActive, translating, palette, onTranslate)
+            if (showRomanize) LyricsChip(stringResource(R.string.lyrics_romanize), rememberVectorPainter(Icons.Rounded.Abc), romanizationActive, false, palette, onRomanize)
         }
         LyricsSeekBar(
             progress = { if (durationMs > 0) (position().toFloat() / durationMs).coerceIn(0f, 1f) else 0f },
@@ -809,6 +970,7 @@ fun InlineLyrics(
                     position = position,
                     translation = null,
                     onTap = null,
+                    duet = l.hasDuet,
                 )
             }
         }
@@ -930,4 +1092,19 @@ fun LyricsOverlay(
             )
         }
     }
+}
+
+/**
+ * The line being sung and the one after it, for the picture-in-picture window ([SongPip]): both
+ * null while the song has no synced lyrics (or none were found).
+ */
+@Composable
+internal fun rememberPipLyricLines(title: String, artist: String): Pair<String?, String?> {
+    val state = rememberLyricsState(viewModel(), title, artist)
+    val l = (state as? LyricsViewModel.State.Loaded)?.lyrics?.takeIf { it.synced } ?: return null to null
+    val position = rememberPosition(com.music.spotui.di.Graph.currentSongState.playingState.value)
+    val active by remember(l) { derivedStateOf { activeIndexFor(l, position()) } }
+    val now = l.lines.getOrNull(active)?.text?.takeIf { it.isNotBlank() }
+    val next = l.lines.drop(active + 1).firstOrNull { it.text.isNotBlank() }?.text
+    return now to next
 }

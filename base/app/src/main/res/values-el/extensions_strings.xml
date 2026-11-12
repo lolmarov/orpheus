@@ -78,7 +78,6 @@
     <string name="extensions_move_up">Μετακίνηση πάνω</string>
     <string name="extensions_move_down">Μετακίνηση κάτω</string>
     <string name="extension_off">Ανενεργή</string>
-    <string name="extension_by">από %1$s</string>
     <string name="extension_changelog">Τι νέο υπάρχει</string>
     <string name="extension_update_from">Διαθέσιμη ενημέρωση: %1$s → %2$s</string>
     <string name="extension_not_listed">Αυτή η επέκταση δεν υπάρχει στα αποθετήριά σου (ή φορτώνουν ακόμη).</string>
@@ -96,6 +95,7 @@
     <string name="action_playback_queue">Επεξεργασία της ουράς</string>
     <string name="action_playback_events">Γνώση του τι ακούς</string>
     <string name="action_lyrics_provide">Παροχή στίχων</string>
+    <string name="action_lyrics_romanize">Λατινοποίηση στίχων</string>
     <string name="action_trackinfo_provide">Προσθήκη λεπτομερειών τραγουδιών</string>
     <string name="action_audio_source">Αναπαραγωγή ήχου από αλλού</string>
     <string name="action_download_source">Παροχή λήψεων</string>
@@ -218,6 +218,10 @@
     <string name="extension_sign_in_later">Όχι τώρα</string>
     <string name="extension_sign_in_needed">%1$s: συνδεθείτε για να συνεχίσετε να χρησιμοποιείτε την πηγή του</string>
     <string name="outcome_bug">σφάλμα επέκτασης</string>
+    <string name="ext_section_settings">Ρυθμίσεις του %1$s</string>
+    <string name="ext_setting_wifi">%1$s · Wi-Fi</string>
+    <string name="ext_setting_cell">%1$s · Δεδομένα κινητής</string>
+    <string name="why_source_ext_quality">Η ρύθμισή της: %1$s (%2$s)</string>
     <string name="outcome_found">βρέθηκε</string>
     <string name="outcome_network">σφάλμα δικτύου ή λήξη χρόνου</string>
     <string name="outcome_not_found">δεν βρέθηκε</string>
@@ -240,4 +244,5 @@
     <string name="why_source_open_ok">Άνοιξε σε %1$d ms</string>
     <string name="why_source_skipped">παραλείφθηκε: %1$s</string>
     <string name="why_source_title">Γιατί αυτή η πηγή;</string>
+    <string name="extensions_guide">Πώς να εγκαταστήσεις επεκτάσεις</string>
 </resources>
