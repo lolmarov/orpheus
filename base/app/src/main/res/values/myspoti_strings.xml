@@ -830,4 +830,38 @@
     <string name="proxy_saved_on">Proxy saved; the page reloads it</string>
     <string name="proxy_saved_off">Proxy off</string>
     <string name="proxy_saved_incomplete">Proxy needs a server and a port</string>
+
+    <!-- Restored from the fork: the UI added before the merge -->
+    <string name="toast_undownload_none">Nothing was downloaded here</string>
+    <string name="offline_track_not_downloaded">This song isn\'t downloaded, and there\'s no connection</string>
+    <string name="offline_skipped_to_downloaded">Not downloaded — playing the nearest downloaded song</string>
+    <string name="setup_ext_download_detail">To listen offline, install a download-source extension. Songs stay encrypted in Myspoti.</string>
+    <string name="setup_ext_later">Later</string>
+    <string name="quality_download_aac320">AAC · 320 kbit/s</string>
+    <string name="quality_download_aac320_detail">About 11 MB a song</string>
+    <string name="source_download_title">Where to download from</string>
+    <string name="source_download_detail">Auto looks in every service. Pick one, and downloads come from it alone.</string>
+    <string name="source_download_auto">Auto</string>
+    <string name="source_download_auto_detail">The best file from any service</string>
+    <string name="source_download_qobuz">Qobuz</string>
+    <string name="source_download_qobuz_detail">FLAC 16 and 24 bit</string>
+    <string name="source_download_tidal">Tidal</string>
+    <string name="source_download_tidal_detail">FLAC and AAC 320</string>
+    <string name="source_download_deezer">Deezer</string>
+    <string name="source_download_deezer_detail">FLAC 16 bit</string>
+    <string name="download_cancel_dialog_title">Stop downloading?</string>
+    <string name="download_cancel_dialog_description">Songs already on the phone stay there. The rest of the list stops; the arrow starts it again where it left off.</string>
+    <string name="download_cancel_dialog_positive">Stop</string>
+    <string name="download_cancel_dialog_done">Download stopped</string>
+    <string name="context_menu_cancel_download">Stop the download</string>
+    <string name="context_menu_downloaded">Downloaded</string>
+    <string name="download_summary_title">Downloads finished</string>
+    <string name="download_summary_all">Saved: %1$d</string>
+    <string name="download_summary_part">Saved: %1$d. Not downloaded: %2$d — no source had them, or the file did not arrive whole.</string>
+    <string name="download_summary_ok">Done</string>
+    <string name="settings_check_update_title">Check for updates now</string>
+    <string name="settings_check_update_detail">Looks for a newer version and offers to install it</string>
+    <string name="settings_update_checking">Checking…</string>
+    <string name="settings_update_check_latest">Myspoti is up to date</string>
+    <string name="cast_spotify_via_connect">Spotify songs play on Cast devices through Spotify Connect</string>
 </resources>

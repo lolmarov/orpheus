@@ -698,8 +698,13 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
         confirmButton = {
             androidx.compose.material3.TextButton(onClick = {
                 askRemoveDownloads = false
-                com.music.spotui.data.offline.OfflineCollections.remove(p.uri)
-                android.widget.Toast.makeText(context, context.getString(R.string.toast_undownload), android.widget.Toast.LENGTH_SHORT).show()
+                // The page's own songs are passed in: the list may have no record at all, and
+                // then the old call returned without touching a file while the toast said it went.
+                val removed = com.music.spotui.data.offline.OfflineCollections.removePage(
+                    p.uri, p.tracks.map { it.spotifyTrackId }.filter { it.isNotBlank() })
+                android.widget.Toast.makeText(context,
+                    context.getString(if (removed > 0) R.string.toast_undownload else R.string.toast_undownload_none),
+                    android.widget.Toast.LENGTH_SHORT).show()
             }) { Text(stringResource(R.string.playlist_entity_remove_download_dialog_positive_button), color = SpotifyGreen) }
         },
         dismissButton = {

@@ -343,13 +343,13 @@ object AutoBrowser {
         // is all downloaded; a lone downloaded song (search) always.
         val store = OfflineStore
         val id = song?.spotifyTrackId?.ifBlank { null } ?: key.removePrefix("spotify:track:")
-        val choice = if (page != null) LocalPlayPlan.choose(
+        val ids = if (page != null) LocalPlayPlan.localIds(
             page.tracks.map { it.spotifyTrackId.ifBlank { it.url } }, id, page.complete,
             offline = !store.isOnline(Graph.app), dataSaver = DataSaver.active, isDownloaded = store::isDownloaded,
-        ) else if (store.isDownloaded(id)) LocalPlayPlan.Choice.FromPhone(listOf(id), id, skipped = false) else LocalPlayPlan.Choice.FromSpotify
-        if (choice is LocalPlayPlan.Choice.FromPhone) {
-            val local = choice.ids.mapNotNull { store.tracks[it] }
-            val at = local.indexOfFirst { it.trackId == choice.startId }
+        ) else if (store.isDownloaded(id)) listOf(id) else null
+        if (ids != null) {
+            val local = ids.mapNotNull { store.tracks[it] }
+            val at = local.indexOfFirst { it.trackId == id }
             if (at >= 0) {
                 onMain { LocalPlayer.play(local.map(store::toLocalTrack), at, shuffle = Graph.currentSongState.shuffle.value, context = page?.name ?: local[at].title, contextUri = page?.uri.orEmpty()) }
                 return

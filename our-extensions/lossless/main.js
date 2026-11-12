@@ -350,15 +350,25 @@ function ytVisitorId() {
   return ytVisitor;
 }
 
-/** How well a file answers the requested quality: exact, then better, then worse. */
+/**
+ * How well a file answers the requested quality: the exact answer first, then BETTER than asked,
+ * then worse. So a 320 request takes a 320 when there is one, a FLAC when there is no 320 (better
+ * is never a wrong answer), and only then a 128 from YouTube. Highest score is tried first.
+ */
 function score(file, want) {
   var lossless = file.format === 'flac';
   var depth = file.bitDepth || 16;
+  var aac320 = !lossless && String(file.provider || '').indexOf('320') >= 0;
   var base;
-  if (want === 'hi-res') base = lossless ? (depth >= 24 ? 100 : 80) : 40;
-  else if (want === 'cd') base = lossless ? (depth >= 24 ? 95 : 100) : 40;
-  else base = lossless ? 60 : (file.provider === 'Tidal 320' ? 100 : 70);
-  if (file.isrcMatched) base += 5;
+  if (want === 'hi-res') {
+    base = lossless ? (depth >= 24 ? 100 : 88) : (aac320 ? 60 : 45);
+  } else if (want === 'cd') {
+    base = lossless ? (depth >= 24 ? 96 : 100) : (aac320 ? 60 : 45);
+  } else {
+    // aac320 or small: the 320 asked for, then anything lossless, then the low-bitrate masters.
+    base = aac320 ? 100 : (lossless ? 90 : 70);
+  }
+  if (file.isrcMatched) base += 2;
   return base;
 }
 

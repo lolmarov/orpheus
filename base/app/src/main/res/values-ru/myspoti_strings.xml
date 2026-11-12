@@ -838,4 +838,38 @@
     <string name="proxy_saved_on">Прокси сохранён, страница подключится к нему</string>
     <string name="proxy_saved_off">Прокси выключен</string>
     <string name="proxy_saved_incomplete">Для прокси нужны сервер и порт</string>
+
+    <!-- Restored from the fork: the UI added before the merge -->
+    <string name="toast_undownload_none">Здесь ничего не было скачано</string>
+    <string name="offline_track_not_downloaded">Этот трек не скачан, а интернета нет</string>
+    <string name="offline_skipped_to_downloaded">Трек не скачан — играет ближайший скачанный</string>
+    <string name="setup_ext_download_detail">Чтобы слушать офлайн, установите расширение для загрузок. Треки хранятся в Myspoti в зашифрованном виде.</string>
+    <string name="setup_ext_later">Позже</string>
+    <string name="quality_download_aac320">AAC · 320 кбит/с</string>
+    <string name="quality_download_aac320_detail">Около 11 МБ на трек</string>
+    <string name="source_download_title">Откуда скачивать</string>
+    <string name="source_download_detail">Авто ищет файл во всех сервисах. Если выбрать один — качается только с него.</string>
+    <string name="source_download_auto">Авто</string>
+    <string name="source_download_auto_detail">Лучший файл из любого сервиса</string>
+    <string name="source_download_qobuz">Qobuz</string>
+    <string name="source_download_qobuz_detail">FLAC 16 и 24 бита</string>
+    <string name="source_download_tidal">Tidal</string>
+    <string name="source_download_tidal_detail">FLAC и AAC 320</string>
+    <string name="source_download_deezer">Deezer</string>
+    <string name="source_download_deezer_detail">FLAC 16 бит</string>
+    <string name="download_cancel_dialog_title">Остановить загрузку?</string>
+    <string name="download_cancel_dialog_description">Уже скачанное останется на телефоне. Остальное остановится; стрелка запустит загрузку с того места, где прервали.</string>
+    <string name="download_cancel_dialog_positive">Остановить</string>
+    <string name="download_cancel_dialog_done">Загрузка остановлена</string>
+    <string name="context_menu_cancel_download">Остановить загрузку</string>
+    <string name="context_menu_downloaded">Скачано</string>
+    <string name="download_summary_title">Загрузка закончена</string>
+    <string name="download_summary_all">Сохранено: %1$d</string>
+    <string name="download_summary_part">Сохранено: %1$d. Не скачано: %2$d — ни один источник не нашёл или файл пришёл битым.</string>
+    <string name="download_summary_ok">Готово</string>
+    <string name="settings_check_update_title">Проверить обновления сейчас</string>
+    <string name="settings_check_update_detail">Ищет новую версию и предлагает её установить</string>
+    <string name="settings_update_checking">Проверка…</string>
+    <string name="settings_update_check_latest">У вас последняя версия Myspoti</string>
+    <string name="cast_spotify_via_connect">Треки Spotify играют на устройствах Cast через Spotify Connect</string>
 </resources>

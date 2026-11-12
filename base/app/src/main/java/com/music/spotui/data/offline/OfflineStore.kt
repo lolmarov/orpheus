@@ -224,9 +224,6 @@ object OfflineStore {
             File(audioDir, t.file).delete()
             if (t.cover.isNotBlank()) File(coverDir, t.cover).delete()
             lyricsFile(trackId)?.delete()
-            // Without this the row keeps its green tick and the song cannot be downloaded again:
-            // the status is what the list reads, the index entry alone is not enough.
-            status.remove(trackId)
             writeIndex()
             deleted(listOf(t))
         }
