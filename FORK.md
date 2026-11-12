@@ -507,3 +507,25 @@ Upstream переименовался в **Orpheon** (`app.orpheon`, betas `app.
 YouTube. Выбрал FLAC → сначала FLAC (24, затем 16), потом 320, потом 128. Это `score()` в `main.js`:
 точное совпадение 100, лучше 90–96, хуже 45–70, плюс 2 за совпадение по ISRC. Хост берёт первый файл,
 который прошёл его проверки, поэтому список из четырёх файлов и есть лестница.
+
+## Сборка на ПК Марка (F:\Build\orpheus) — рабочий рецепт
+
+Сервер после обновления ядра ушёл в ребут прямо на `minifyReleaseWithR8`; ПК собрал то же самое за
+**5 минут 7 секунд** (и 3:26 на пересборку).
+
+- Источники копируются из `E:\Work\Projects\myspoti\base` в `F:\Build\orpheus\base` (robocopy, без
+  `build`/`.gradle`/`.kotlin`): на C: места мало (27 ГБ), а сборка требует ещё ~10 ГБ.
+- Скрипт: `E:\Work\_TEMP\myspoti-build\build_orpheus_pc.ps1`, лог — `E:\Work\_TEMP\pcbuild2.log`.
+- Запускать только через `& "…ps1"` (или `pc -f`): прямой путь в `pc 'C:\…ps1'` не запускается.
+- **Кеш зависимостей должен быть на ПК целиком.** Пустой кеш → `plugins.gradle.org` на этой машине
+  не резолвится (`schannel: CRYPT_E_REVOCATION_OFFLINE`), а Maven Central и dl.google работают.
+  Рабочий ход: `tar -czf - modules-2 | ssh pc "tar -xzf - -C F:/DevTools/gradle-home/caches"` — 2.8 ГБ,
+  ~30 минут по Tailscale, зато потом `--offline` не нужен и всё резолвится.
+- **Ключ подписи один.** Android Studio периодически перегенерирует
+  `C:\Users\lolmy\.android\debug.keystore` (у нас он стал `37:51:62…`, и APK перестал вставать поверх).
+  Перед сборкой сверять: `keytool -list -v … | Select-String SHA256` должен давать
+  `A5:DE:3B:8F:…:AA:39`, иначе скопировать серверный `/root/.android/debug.keystore` и удалить `.lock`.
+- **applicationId форка — `app.myspoti`** (`app.myspoti.stable` у upstream): с чужим id APK встаёт
+  вторым приложением с пустой медиатекой.
+- Собирать `:app:assembleRelease -PoverDev -PappVersionName=…`: выходят три APK, для телефона нужен
+  `app-arm64-v8a-release.apk` (42 МБ), универсальный — 57 МБ.

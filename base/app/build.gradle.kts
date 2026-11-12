@@ -39,7 +39,9 @@ android {
     // "-beta" as in UpdateChecker.isBeta, one predicate for the app id, the label and the log stripping.
     val beta = findProperty("appVersionName") == null || version.contains("-beta")
     defaultConfig {
-        applicationId = if (automixLab) "app.myspoti.automixlab" else if (beta) "app.myspoti" else "app.myspoti.stable"
+        // Orpheus keeps the id the fork has always shipped under: a new id would install as a
+        // second app, with an empty library and every downloaded file left behind.
+        applicationId = if (automixLab) "app.myspoti.automixlab" else "app.myspoti"
         manifestPlaceholders["appLabel"] = if (automixLab) "Orpheus Mix Lab" else if (beta) "Orpheus Beta" else "Orpheus"
         // The adb command line (com.music.spotui.cli): betas and debug builds only.
         manifestPlaceholders["cliEnabled"] = beta.toString()
