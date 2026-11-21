@@ -1,11 +1,11 @@
 {
   "id": "dev.mark.lossless",
   "name": "Lossless sources",
-  "version": "3.1.0",
-  "versionCode": 22,
+  "version": "3.2.0",
+  "versionCode": 23,
   "apiVersion": 1,
   "author": "Mark",
-  "description": "FLAC 16/24 from Monochrome (a whole file, not a stream), plus YouTube Music for what it does not have. One list of files per song, best answer first: the quality asked for, then anything better, then worse — so a 320 request still gets a FLAC, and a FLAC request never falls to 128 while a lossless copy exists. Monochrome is asked last and only while nothing else answered: its stream rate-limits hard. Matching is exact by ISRC, then by title, artist and length. Four requests at a time, links kept for hours, and the journal says what each source answered.",
+  "description": "FLAC 16/24 from Monochrome (a whole file, measured 12 MB and 33 MB, `fLaC` at byte 0), plus YouTube Music for what it does not have. Every song gets a file: the strict match goes first, and when no copy has the exact length a second pass takes the closest one — same title, same artist — and says so in the journal. The ladder answers the quality asked for first, then anything better, then worse, so a 320 request still gets a FLAC. Monochrome is asked once per song: its stream rate-limits hard.",
   "main": "main.js",
   "category": "tools",
   "tags": [
