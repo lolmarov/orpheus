@@ -1,0 +1,17 @@
+// Rebuilt from the sources: gigabytes, and no reason to travel.
+(?d)build
+(?d).gradle
+(?d).kotlin
+(?d).idea
+local.properties
+*.hprof
+*.log
+
+// Release APKs: 200 MB of files that are either rebuilt or already in the chat.
+dist
+
+// Local archive: old builds and source snapshots kept for reference only.
+_archive
+
+// Syncthing's own markers.
+(?d).stfolder
