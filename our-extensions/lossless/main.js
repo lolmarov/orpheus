@@ -83,22 +83,30 @@ function askAll(specs) {
   if (has('http.all')) {
     for (var at = 0; at < specs.length; at += 4) {
       var chunk = specs.slice(at, at + 4);
+      // Only the requests that exist go out: a null in the batch would be handed to the host as
+      // an invalid request, and one invalid entry fails the whole call (the old code did exactly
+      // that whenever a song had no ISRC, and every lane came back empty).
       var batch = [];
+      var slot = [];
       for (i = 0; i < chunk.length; i++) {
         var s = chunk[i];
-        if (!s || down[s.what] || timeLeft() < 4000) { batch.push(null); continue; }
+        if (!s || down[s.what] || timeLeft() < 4000) { slot.push(-1); continue; }
+        slot.push(batch.length);
         batch.push({
           url: s.url, method: s.method || 'GET', headers: s.headers || {},
           body: s.body, timeout: s.timeout || 9000
         });
       }
       var answers = null;
-      try { answers = myspoti.http.all(batch); } catch (e) { answers = null; }
+      if (batch.length) {
+        try { answers = myspoti.http.all(batch); } catch (e) { answers = null; }
+      }
       for (i = 0; i < chunk.length; i++) {
-        var a = answers ? answers[i] : null;
+        if (slot[i] < 0) { out.push(null); continue; }
+        var a = answers ? answers[slot[i]] : null;
         if (a && a.ok) out.push(a);
         else {
-          if (a && !a.status && chunk[i]) down[chunk[i].what] = true;
+          if (chunk[i] && a && !a.status) down[chunk[i].what] = true;
           out.push(null);
         }
       }
