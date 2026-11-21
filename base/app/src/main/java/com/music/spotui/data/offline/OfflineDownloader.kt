@@ -48,10 +48,15 @@ import java.util.concurrent.ConcurrentHashMap
 object OfflineDownloader {
     private const val TAG = "Offline"
     private const val WORKERS = 3
-    /** A file may be this much shorter than the song (seconds): more is a preview or a cut. */
-    private const val SHORTER_MAX = 5
-    /** And this much longer (trailing silence, a longer intro): more is another version. */
-    private const val LONGER_MAX = 15
+    /**
+     * A file may be this much shorter than the song (seconds): more is a preview or a cut. Measured:
+     * the same master runs 284 s on YouTube and 290 s on Spotify, because the trims differ, and one
+     * recording is 304 s on one compilation and 348 s on the soundtrack it came from — a narrow
+     * window refused real copies of the song the user asked for.
+     */
+    private const val SHORTER_MAX = 6
+    /** And this much longer (a longer intro, an outro tag): more is another version. */
+    private const val LONGER_MAX = 45
 
     data class Request(
         val trackId: String,

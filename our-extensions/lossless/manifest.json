@@ -1,20 +1,17 @@
 {
   "id": "dev.mark.lossless",
   "name": "Lossless sources",
-  "version": "3.0.1",
-  "versionCode": 21,
+  "version": "3.1.0",
+  "versionCode": 22,
   "apiVersion": 1,
   "author": "Mark",
-  "description": "FLAC from Qobuz, Deezer and Tidal, a real AAC 320 from Tidal, and YouTube Music for what none of them has. One list of files per song, best answer first: the quality asked for, then anything better, then worse — so a 320 request still gets a 320 when there is one, a FLAC when there is no 320, and a 128 from YouTube only as the last rung. Exact by ISRC, matched by title, artist and length; a karaoke/remix take is never taken for the song. Four requests at a time, links kept for hours, and the journal says what each service answered.",
+  "description": "FLAC 16/24 from Monochrome (a whole file, not a stream), plus YouTube Music for what it does not have. One list of files per song, best answer first: the quality asked for, then anything better, then worse — so a 320 request still gets a FLAC, and a FLAC request never falls to 128 while a lossless copy exists. Monochrome is asked last and only while nothing else answered: its stream rate-limits hard. Matching is exact by ISRC, then by title, artist and length. Four requests at a time, links kept for hours, and the journal says what each source answered.",
   "main": "main.js",
   "category": "tools",
   "tags": [
-    "qobuz",
-    "deezer",
-    "tidal",
+    "monochrome",
     "youtube",
     "flac",
-    "aac320",
     "lossless",
     "download"
   ],
@@ -25,17 +22,13 @@
     },
     {
       "name": "network",
-      "why": "Search songs on Qobuz, Deezer, Tidal and YouTube Music, and get their file links",
+      "why": "Search songs on Monochrome and YouTube Music, and get their files",
       "hosts": [
-        "qobuz.anandserver.cfd",
-        "tidal.anandserver.cfd",
-        "deezer.anandserver.cfd",
-        "api.deezer.com",
+        "tracks.monochrome.st",
         "music.youtube.com",
         "youtubei.googleapis.com",
         "*.googlevideo.com",
-        "*.dzcdn.net",
-        "*.akamaized.net"
+        "api.deezer.com"
       ]
     },
     {
