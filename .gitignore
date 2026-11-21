@@ -20,3 +20,7 @@ docs/RESTE-A-FAIRE.md
 tools/handoff_state.sh
 REDDIT-*.md
 tools/qa-results/
+
+# Local archive: old builds, source snapshots and git bundles kept next to the project for
+# reference. They are 50 MB of material nobody builds from, so they stay out of the history.
+_archive/
