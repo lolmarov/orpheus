@@ -1,11 +1,11 @@
 {
   "id": "dev.mark.lossless",
   "name": "Lossless sources",
-  "version": "3.2.0",
-  "versionCode": 23,
+  "version": "3.2.1",
+  "versionCode": 24,
   "apiVersion": 1,
   "author": "Mark",
-  "description": "FLAC 16/24 from Monochrome (a whole file, measured 12 MB and 33 MB, `fLaC` at byte 0), plus YouTube Music for what it does not have. Every song gets a file: the strict match goes first, and when no copy has the exact length a second pass takes the closest one — same title, same artist — and says so in the journal. The ladder answers the quality asked for first, then anything better, then worse, so a 320 request still gets a FLAC. Monochrome is asked once per song: its stream rate-limits hard.",
+  "description": "FLAC 16/24 from Monochrome (a whole file: `fLaC` at byte 0, 12 to 33 MB), plus YouTube Music for what it does not have. Every song gets a file: the strict match first, then the closest cut of the same title and artist, and the journal says when it took that. The ladder answers the quality asked for first, then anything better, then worse.",
   "main": "main.js",
   "category": "tools",
   "tags": [
@@ -33,7 +33,7 @@
     },
     {
       "name": "storage",
-      "why": "Remembers the direct CDN link of a song, so a second try does not ask the service again"
+      "why": "Keeps a song's direct link, so a second try skips the search"
     },
     {
       "name": "settings.page",
@@ -42,38 +42,18 @@
   ],
   "settings": [
     {
-      "key": "qobuz",
-      "type": "toggle",
-      "label": "Qobuz",
-      "description": "FLAC 16 and 24 bit. The widest catalogue of the two.",
-      "default": true
-    },
-    {
-      "key": "tidal",
-      "type": "toggle",
-      "label": "Tidal",
-      "description": "Has Japanese and game labels Qobuz often misses. Gives AAC 320 for small files.",
-      "default": true
-    },
-    {
-      "key": "deezer",
-      "type": "toggle",
-      "label": "Deezer",
-      "description": "The widest catalogue. Its files arrive encrypted; the app opens them as it saves.",
-      "default": true
-    },
-    {
       "key": "strict_artist",
       "type": "toggle",
       "label": "Only the same artist",
-      "description": "Off: a song may come from another release of the same artist. On: the artist must match too.",
+      "description": "Match the artist exactly. Off: a cover or a different recording may be picked.",
       "default": true
     },
     {
       "key": "check",
       "type": "button",
       "label": "Check the sources now",
-      "description": "Asks every service whether it answers, and says which ones do."
+      "description": "Asks Monochrome and YouTube Music for a test song and says which of them answer."
     }
-  ]
+  ],
+  "changelog": "Fixed the manifest: an action reason was 87 characters, 80 is the limit, and the app refused to install. The Qobuz, Tidal and Deezer toggles are gone with the services they belonged to."
 }
