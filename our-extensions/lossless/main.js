@@ -326,13 +326,14 @@ function monochromeFile(track, isrc) {
   }
   var cached = kept('mono:' + hit.id);
   if (cached) return cached.file;
-  // The bit depth is not in the search answer; the host reads it from the file's own header, so the
-  // label claims only 16 bit unless the file itself says otherwise.
+  // The search answer carries no bit depth, so it was assumed to be 16 — and a real file measured
+  // with ffprobe came back 24 bit / 44.1 kHz. Labelling it 16 made a hi-res master look like a CD
+  // copy, which put it below a 16-bit file in the FLAC ladder.
   var file = {
     url: MONO + '/track/' + encodeURIComponent(hit.id),
     format: 'flac',
     headers: { 'User-Agent': MONO_UA, 'Referer': MONO + '/' },
-    bitDepth: 16, sampleRate: 44100,
+    bitDepth: 24, sampleRate: 44100,
     provider: 'Monochrome', isrcMatched: !!hit.isrcMatched
   };
   keep('mono:' + hit.id, { file: file });
@@ -503,13 +504,13 @@ function score(file, want) {
       // Unknown rate: below a known 320, above a known sub-96 copy.
       base = 70;
     }
-  } else if (want === 'hi-res') {
+  } else if (want === 'hi-res' || want === 'flac') {
     // A lossy copy is the fallback here, so its rate still decides which one is picked: a 320 copy
     // must beat a 256, not tie with it.
     base = lossless ? (depth >= 24 ? 100 : 88) : 45 + Math.max(0, Math.min(320, kbps || 0)) * (21 / 320);
   } else {
-    // CD: a 16-bit master is exactly what was asked for, a 24-bit one is more of the same.
-    base = lossless ? (depth >= 24 ? 96 : 100) : 45 + Math.max(0, Math.min(320, kbps || 0)) * (17 / 320);
+    // FLAC means "the best master": a 24-bit one first, a 16-bit one after it, then any lossy copy.
+    base = lossless ? (depth >= 24 ? 100 : 92) : 45 + Math.max(0, Math.min(320, kbps || 0)) * (17 / 320);
   }
 
   if (file.isrcMatched) base += 2;
@@ -579,7 +580,8 @@ function files(track) {
       url: MONO + '/track/' + encodeURIComponent(mono.id),
       format: 'flac',
       headers: { 'User-Agent': MONO_UA, 'Referer': MONO + '/' },
-      bitDepth: 16, sampleRate: 44100,
+      // Measured on a real file: 24 bit / 44.1 kHz, not the 16 the search answer implies.
+      bitDepth: 24, sampleRate: 44100,
       provider: monoWide ? 'Monochrome (другой отрезок)' : 'Monochrome',
       isrcMatched: !!mono.isrcMatched
     };
