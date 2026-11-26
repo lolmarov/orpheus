@@ -84,11 +84,8 @@ fun DownloadQualityPicker(modifier: Modifier = Modifier) {
         detail = stringResource(R.string.quality_download_detail),
         options = listOf(
             Option(DownloadQuality.OFF, R.string.quality_download_off, R.string.quality_download_off_detail),
-            Option(DownloadQuality.SMALL, R.string.quality_download_small, R.string.quality_download_small_detail),
-            Option(DownloadQuality.AAC320, R.string.quality_download_aac320, R.string.quality_download_aac320_detail),
-            Option(DownloadQuality.CD, R.string.quality_download_cd, R.string.quality_download_cd_detail),
-            Option(DownloadQuality.HI_RES, R.string.quality_download_hires, R.string.quality_download_hires_detail),
-            Option(DownloadQuality.ASK, R.string.quality_download_ask, R.string.quality_download_ask_detail),
+            Option(DownloadQuality.FLAC, R.string.quality_download_flac, R.string.quality_download_flac_detail),
+            Option(DownloadQuality.LOSSY, R.string.quality_download_lossy, R.string.quality_download_lossy_detail),
         ),
         selected = current,
         onSelect = { current = it; setDownloadQuality(ctx, it) },
@@ -165,24 +162,23 @@ private fun <T> QualityGroup(
 }
 
 /**
- * "Ask each time": a download asks its quality first, once for a whole list. The
- * question is drawn by [DownloadAskHost], at the root, so it outlives the menu that
- * started the download.
+ * Where a download starts from: the tap in a menu or on a button. The quality is taken from
+ * Settings, so nothing is asked here; the one thing this still guards is a missing extension, which
+ * gets a pointer to the store instead of a download that cannot run.
  */
 object DownloadAsk {
-    internal var pending by mutableStateOf<((DownloadQuality) -> Unit)?>(null)
     /** No download extension is installed: the pointer to the Extensions store is shown instead of a download that cannot run. */
     internal var needSource by mutableStateOf(false)
     /** Route the pointer's button asks the app to open (taken by [com.music.spotui.App]). */
     val openRoute = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 1)
 
-    /** Runs [start] now with the Settings quality (null), or after the user picked one. */
+    /** Runs [start] with the Settings quality (null means "as set"), after checking an extension exists. */
     fun start(context: android.content.Context, start: (DownloadQuality?) -> Unit) {
         if (com.music.spotui.data.preferences.isDownloadsEnabled(context) && !com.music.spotui.extensions.Extensions.hasDownloadSource()) {
             needSource = true
             return
         }
-        if (getDownloadQuality(context) == DownloadQuality.ASK) pending = { start(it) } else start(null)
+        start(null)
     }
 }
 
@@ -192,41 +188,6 @@ fun DownloadAskHost() {
     val hasSource = com.music.spotui.extensions.Extensions.hasDownloadSource()
     LaunchedEffect(hasSource) { if (hasSource) DownloadAsk.needSource = false }
     if (DownloadAsk.needSource) NeedSourceDialog()
-    val action = DownloadAsk.pending ?: return
-    val choices = listOf(
-        Option(DownloadQuality.SMALL, R.string.quality_download_small, R.string.quality_download_small_detail),
-        Option(DownloadQuality.AAC320, R.string.quality_download_aac320, R.string.quality_download_aac320_detail),
-        Option(DownloadQuality.CD, R.string.quality_download_cd, R.string.quality_download_cd_detail),
-        Option(DownloadQuality.HI_RES, R.string.quality_download_hires, R.string.quality_download_hires_detail),
-    )
-    LookAlertDialog(
-        onDismissRequest = { DownloadAsk.pending = null },
-        containerColor = tone(0xFF282828),
-        title = { Text(stringResource(R.string.quality_download_title), color = AppText) },
-        text = {
-            Column {
-                for (o in choices) {
-                    Column(
-                        Modifier.fillMaxWidth().heightIn(min = 52.dp)
-                            .selectable(selected = false, role = Role.Button, onClick = {
-                                DownloadAsk.pending = null
-                                action(o.value)
-                            })
-                            .padding(vertical = 8.dp),
-                    ) {
-                        Text(stringResource(o.label), color = AppText, fontSize = 16.sp)
-                        Text(stringResource(o.detail), color = AppMuted, fontSize = 12.sp)
-                    }
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            androidx.compose.material3.TextButton(onClick = { DownloadAsk.pending = null }) {
-                Text(stringResource(R.string.add_to_playlist_button_cancel), color = AppText)
-            }
-        },
-    )
 }
 
 /** Downloads come from extensions: say so where the tap happened, and lead to the store. */

@@ -284,10 +284,8 @@
     <string name="quality_download_detail">How songs are saved for offline listening.</string>
     <string name="quality_download_off">Off</string>
     <string name="quality_download_off_detail">No downloads</string>
-    <string name="quality_download_cd">FLAC, CD quality</string>
-    <string name="quality_download_cd_detail">Lossless 16-bit, about 30 MB a song</string>
-    <string name="quality_download_hires">FLAC Hi-Res</string>
-    <string name="quality_download_hires_detail">24-bit when it exists, files about three times bigger</string>
+    <string name="quality_download_flac">FLAC</string>
+    <string name="quality_download_flac_detail">The best master a source has: 24-bit first, then 16-bit; about 30 MB a song</string>
     <string name="setup_quality_title">Sound quality</string>
     <string name="setup_quality_subtitle">Choose how Myspoti plays and saves your music. You can change it later in Settings.</string>
     <string name="setup_look_title">Choose your look</string>
@@ -308,12 +306,10 @@
     <string name="look_demo_section">Made for you</string>
     <string name="downloads_off_toast">Downloads are off. Turn them on in Settings.</string>
     <string name="quality_streaming_high_detail">160 kbit/s</string>
-    <string name="quality_download_small">Smallest</string>
-    <string name="quality_download_small_detail">Small source file, or AAC 96 kbit/s when converted; size varies</string>
+    <string name="quality_download_lossy">AAC · 96–320 kbit/s</string>
+    <string name="quality_download_lossy_detail">The best rate in that range: 320 when a source has it, then lower; about 11 MB a song</string>
     <string name="settings_solid_nav_title">Solid bottom bar</string>
     <string name="settings_solid_nav_detail">Black behind the tabs, instead of a fade over the list</string>
-    <string name="quality_download_ask">Ask each time</string>
-    <string name="quality_download_ask_detail">Choose when a download starts, once for a whole playlist</string>
     <string name="quality_sheet_title">Sound quality</string>
     <string name="quality_now">Playing now: %1$s</string>
     <string name="quality_now_unknown">Not known yet: start a song</string>
@@ -837,8 +833,6 @@
     <string name="offline_skipped_to_downloaded">Not downloaded — playing the nearest downloaded song</string>
     <string name="setup_ext_download_detail">To listen offline, install a download-source extension. Songs stay encrypted in Myspoti.</string>
     <string name="setup_ext_later">Later</string>
-    <string name="quality_download_aac320">AAC · 320 kbit/s</string>
-    <string name="quality_download_aac320_detail">About 11 MB a song</string>
     <string name="source_download_title">Where to download from</string>
     <string name="source_download_detail">Auto looks in every service. Pick one, and downloads come from it alone.</string>
     <string name="source_download_auto">Auto</string>

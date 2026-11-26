@@ -28,17 +28,21 @@ enum class StreamingQuality(val level: String) {
 }
 
 /**
- * How a downloaded song is saved: not at all, small (AAC re-encoded from the checked FLAC),
- * FLAC 16-bit (CD), or FLAC 24-bit when it exists.
+ * How a downloaded song is saved. Two choices, and nothing to ask at the start of a download:
+ *
+ * [FLAC] saves the best lossless master the sources have (24-bit before 16-bit), and falls back to
+ * the best lossy copy of the song when no lossless one exists.
+ *
+ * [LOSSY] saves the best copy in the 96–320 kbit/s range: a real 320 when any source serves one,
+ * then 256, 192, 128, and 96 at the floor. A lossless file is only used there when there is no
+ * lossy copy of the song at all, because someone who picked this range did not ask for 30 MB a song.
  */
 enum class DownloadQuality {
-    OFF, SMALL, AAC320, CD, HI_RES,
-    /** Asked when a download starts (once for a whole playlist or album). */
-    ASK;
+    OFF, FLAC, LOSSY;
 
     companion object {
-        /** A quality a file can be saved in ([ASK] and [OFF] are not); null when unknown. */
-        fun saved(name: String?): DownloadQuality? = entries.firstOrNull { it.name == name }?.takeIf { it != ASK && it != OFF }
+        /** A quality a file can be saved in ([OFF] is not); null when unknown. */
+        fun saved(name: String?): DownloadQuality? = entries.firstOrNull { it.name == name }?.takeIf { it != OFF }
     }
 }
 
@@ -72,19 +76,13 @@ fun setCanvasWifiOnly(c: Context, on: Boolean) = prefs(c).edit().putBoolean(KEY_
 
 fun getDownloadQuality(c: Context): DownloadQuality = when {
     !isDownloadsEnabled(c) -> DownloadQuality.OFF
-    isAskDownloadQuality(c) -> DownloadQuality.ASK
-    isSmallDownloads(c) -> DownloadQuality.SMALL
-    isAac320Downloads(c) -> DownloadQuality.AAC320
-    isHiRes(c) -> DownloadQuality.HI_RES
-    else -> DownloadQuality.CD
+    isLossyDownloads(c) -> DownloadQuality.LOSSY
+    else -> DownloadQuality.FLAC
 }
 
 fun setDownloadQuality(c: Context, q: DownloadQuality) {
     setDownloadsEnabled(c, q != DownloadQuality.OFF)
-    setHiRes(c, q == DownloadQuality.HI_RES)
-    setSmallDownloads(c, q == DownloadQuality.SMALL)
-    setAac320Downloads(c, q == DownloadQuality.AAC320)
-    setAskDownloadQuality(c, q == DownloadQuality.ASK)
+    setLossyDownloads(c, q == DownloadQuality.LOSSY)
 }
 
 /** The quality step of the onboarding was seen (new installs and updates alike). */

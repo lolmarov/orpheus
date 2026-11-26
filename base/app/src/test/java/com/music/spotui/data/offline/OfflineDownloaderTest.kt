@@ -50,10 +50,11 @@ class OfflineDownloaderTest {
         val order = { quality: DownloadQuality ->
             OfflineDownloader.downloadOrder(quality, listOf(first, second)).map { (i, file) -> "$i:${file.format}/${file.bitDepth}/${file.isrcMatched}" }
         }
-        assertEquals(listOf("1:flac/16/true", "1:flac/16/false", "0:flac/24/false", "0:m4a/null/false"), order(DownloadQuality.CD))
-        assertEquals(listOf("0:flac/24/false", "1:flac/16/true", "1:flac/16/false", "0:m4a/null/false"), order(DownloadQuality.HI_RES))
-        assertEquals(listOf("0:m4a/null/false", "1:flac/16/true", "0:flac/24/false", "1:flac/16/false"), order(DownloadQuality.SMALL))
-        assertEquals(OfflineDownloader.BEST_FIT, OfflineDownloader.downloadFit(DownloadQuality.CD, f("flac")))
+        // FLAC: the best master first — 24-bit, then 16-bit, then any lossy copy.
+        assertEquals(listOf("0:flac/24/false", "1:flac/16/true", "1:flac/16/false", "0:m4a/null/false"), order(DownloadQuality.FLAC))
+        // LOSSY: any lossy copy before a FLAC, which this setting did not ask for.
+        assertEquals(listOf("0:m4a/null/false", "1:flac/16/true", "0:flac/24/false", "1:flac/16/false"), order(DownloadQuality.LOSSY))
+        assertEquals(OfflineDownloader.BEST_FIT, OfflineDownloader.downloadFit(DownloadQuality.FLAC, f("flac", 24)))
     }
 
     @Test fun malformedAndTruncatedFlacHeadersAreRefused() {

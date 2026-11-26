@@ -88,10 +88,8 @@ private val StreamingChoices = listOf(
 
 private val DownloadChoices = listOf(
     Triple(DownloadQuality.OFF, R.string.quality_download_off, R.string.quality_download_off_detail),
-    Triple(DownloadQuality.SMALL, R.string.quality_download_small, R.string.quality_download_small_detail),
-    Triple(DownloadQuality.CD, R.string.quality_download_cd, R.string.quality_download_cd_detail),
-    Triple(DownloadQuality.HI_RES, R.string.quality_download_hires, R.string.quality_download_hires_detail),
-    Triple(DownloadQuality.ASK, R.string.quality_download_ask, R.string.quality_download_ask_detail),
+    Triple(DownloadQuality.FLAC, R.string.quality_download_flac, R.string.quality_download_flac_detail),
+    Triple(DownloadQuality.LOSSY, R.string.quality_download_lossy, R.string.quality_download_lossy_detail),
 )
 
 /**

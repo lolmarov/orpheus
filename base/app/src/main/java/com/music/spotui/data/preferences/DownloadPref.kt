@@ -8,43 +8,42 @@ import android.content.Context
 
 // The stored file keeps its first name: renaming it would reset everyone's settings.
 private const val PREF = "LosslessPref"
-private const val KEY_HI_RES = "hires_24bit"
 private const val KEY_ENABLED = "enabled"
-private const val KEY_SMALL = "small_aac"
-private const val KEY_ASK = "ask_each_time"
-private const val KEY_AAC320 = "aac_320"
 private const val KEY_SOURCE = "download_source"
 
 /**
- * Hi-res downloads (24-bit when the source has it: bigger files, ~3× a CD-quality FLAC).
- * Default off: CD quality is asked for.
+ * 96–320 kbit/s instead of FLAC. One key for one choice: the four old keys (hi-res, small, 320,
+ * ask-each-time) are read once so an existing install lands on the right side of the new pair
+ * instead of silently resetting to FLAC.
  */
-fun isHiRes(context: Context): Boolean = ProfilePrefs.getBoolean(prefs(context), KEY_HI_RES, false)
+private const val KEY_LOSSY = "lossy_range"
 
-fun setHiRes(context: Context, on: Boolean) = prefs(context).edit().putBoolean(ProfilePrefs.key(KEY_HI_RES), on).apply()
+// Old keys, kept only to read what the previous version stored.
+private const val KEY_HI_RES = "hires_24bit"
+private const val KEY_SMALL = "small_aac"
+private const val KEY_AAC320 = "aac_320"
+private const val KEY_ASK = "ask_each_time"
 
 /** Downloads on. Off: no downloads at all, "Downloaded" becomes Local Files only. */
 fun isDownloadsEnabled(context: Context): Boolean = ProfilePrefs.getBoolean(prefs(context), KEY_ENABLED, true)
 
 fun setDownloadsEnabled(context: Context, on: Boolean) = prefs(context).edit().putBoolean(ProfilePrefs.key(KEY_ENABLED), on).apply()
 
-/** Downloads kept small: the checked FLAC re-encoded to AAC on the phone. */
-fun isSmallDownloads(context: Context): Boolean = ProfilePrefs.getBoolean(prefs(context), KEY_SMALL, false)
+/** The 96–320 kbit/s setting. */
+fun isLossyDownloads(context: Context): Boolean {
+    val p = prefs(context)
+    val key = ProfilePrefs.key(KEY_LOSSY)
+    if (p.contains(key)) return ProfilePrefs.getBoolean(p, KEY_LOSSY, false)
+    // First run after the update: whichever of the old settings was on decides.
+    val lossy = ProfilePrefs.getBoolean(p, KEY_SMALL, false) ||
+        ProfilePrefs.getBoolean(p, KEY_AAC320, false) ||
+        ProfilePrefs.getBoolean(p, KEY_ASK, false)
+    p.edit().putBoolean(key, lossy).apply()
+    return lossy
+}
 
-fun setSmallDownloads(context: Context, on: Boolean) = prefs(context).edit().putBoolean(ProfilePrefs.key(KEY_SMALL), on).apply()
-
-/** The quality is asked at each download (once for a whole list). */
-fun isAskDownloadQuality(context: Context): Boolean = ProfilePrefs.getBoolean(prefs(context), KEY_ASK, false)
-
-fun setAskDownloadQuality(context: Context, on: Boolean) = prefs(context).edit().putBoolean(ProfilePrefs.key(KEY_ASK), on).apply()
-
-/**
- * AAC 320 kbit/s: a real 320 from the source when it serves one, else the checked FLAC encoded
- * at 320 on the phone. Bigger than the 96 kbit/s "smallest", a fraction of a FLAC.
- */
-fun isAac320Downloads(context: Context): Boolean = prefs(context).getBoolean(KEY_AAC320, false)
-
-fun setAac320Downloads(context: Context, on: Boolean) = prefs(context).edit().putBoolean(KEY_AAC320, on).apply()
+fun setLossyDownloads(context: Context, on: Boolean) =
+    prefs(context).edit().putBoolean(ProfilePrefs.key(KEY_LOSSY), on).apply()
 
 /**
  * Where a download is fetched from. [AUTO] lets the extension try its own order (the best file

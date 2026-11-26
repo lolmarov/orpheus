@@ -87,9 +87,6 @@ object OfflineDownloader {
 
     private class Unavailable(message: String) : Exception(message)
 
-    /** Two AAC encodes at once at most: the CPU stays free for the rest of the app. */
-    private val encodeSlots = kotlinx.coroutines.sync.Semaphore(2)
-
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     /** Songs queued, downloading, or whose download did not succeed (for the Downloaded list). */
     val requests: SnapshotStateMap<String, Request> = mutableStateMapOf()
@@ -318,20 +315,9 @@ object OfflineDownloader {
 
             val out: File
             if (file.lossy != null) {
-                // A small file as the source served it (M4A, MP3): kept as it is.
+                // A lossy file as the source served it (M4A, MP3): kept as it is.
                 out = File(OfflineStore.audioDir, "${r.trackId}.${file.lossy}")
                 if (!audioTmp.renameTo(out)) throw IOException("could not move the file")
-            } else if (quality == com.music.spotui.data.preferences.DownloadQuality.SMALL) {
-                // "Smallest": the checked FLAC becomes AAC, encoded on the phone.
-                out = File(OfflineStore.audioDir, "${r.trackId}.m4a")
-                val aacTmp = File(OfflineStore.tmpDir, "${r.trackId}.m4apart")
-                try {
-                    // Encoding is long: a few at a time, the other downloads go on meanwhile.
-                    encodeSlots.withPermit { runInterruptible(Dispatchers.Default) { AacTranscoder.transcode(audioTmp, aacTmp) } }
-                    if (aacTmp.length() < 10_000 || !aacTmp.renameTo(out)) throw IOException("could not encode the small file")
-                } finally {
-                    aacTmp.delete()
-                }
             } else {
                 out = File(OfflineStore.audioDir, "${r.trackId}.flac")
                 if (!audioTmp.renameTo(out)) throw IOException("could not move the file")
@@ -349,8 +335,7 @@ object OfflineDownloader {
                     trackId = r.trackId, title = meta.title, artist = meta.artist, album = meta.album,
                     albumId = meta.albumId, durationMs = meta.durationMs, coverUrl = meta.coverUrl,
                     file = out.name, cover = cover,
-                    source = if (quality == com.music.spotui.data.preferences.DownloadQuality.SMALL && file.lossy == null)
-                        "${providerWithoutQuality(file.providerName)} AAC ${AacTranscoder.BITRATE / 1000} kbit/s" else file.provider,
+                    source = file.provider,
                     verified = file.isrcMatched,
                     bytes = out.length(), addedAt = System.currentTimeMillis(), providerId = file.extensionId,
                     extensionQuality = com.music.spotui.extensions.Extensions.qualityLine(file.extensionId, app.myspoti.extensions.SettingSection.DOWNLOADS),
@@ -372,17 +357,16 @@ object OfflineDownloader {
         val providerName: String = provider,
     )
 
-    /** This download's quality: the one chosen when it started, else Settings (CD when Settings says "ask"). */
+    /** This download's quality: the one chosen when it started, else the one in Settings (FLAC). */
     private fun qualityOf(r: Request): com.music.spotui.data.preferences.DownloadQuality =
         com.music.spotui.data.preferences.DownloadQuality.saved(r.quality)
             ?: com.music.spotui.data.preferences.DownloadQuality.saved(com.music.spotui.data.preferences.getDownloadQuality(Graph.app).name)
-            ?: com.music.spotui.data.preferences.DownloadQuality.CD
+            ?: com.music.spotui.data.preferences.DownloadQuality.FLAC
 
     /** The quality as a download-source extension is asked for it. */
     internal fun queryQuality(q: com.music.spotui.data.preferences.DownloadQuality): String = when (q) {
-        com.music.spotui.data.preferences.DownloadQuality.HI_RES -> "hi-res"
-        com.music.spotui.data.preferences.DownloadQuality.SMALL -> "small"
-        else -> "cd"
+        com.music.spotui.data.preferences.DownloadQuality.LOSSY -> "lossy"
+        else -> "flac"
     }
 
     /**
@@ -719,21 +703,22 @@ object OfflineDownloader {
     private const val GRACE_MS = 8_000L
 
     /**
-     * How well [file] fits [quality], up to [BEST_FIT]: hi-res wants more than 16-bit or 48 kHz,
-     * CD a 16-bit FLAC (a bigger one next), small a file kept as served (a FLAC is encoded to AAC
-     * on the phone). A lossy file for CD or hi-res comes last, but is still kept as served.
+     * How well [file] fits [quality], up to [BEST_FIT]. Mirrors the extension's own ladder, because
+     * this ordering is applied after the files arrive and can otherwise overrule what was asked for:
+     *
+     * FLAC wants the best master — 24-bit before 16-bit, a lossy copy last but still kept.
+     * LOSSY wants the best rate inside 96–320: the higher the rate the better, and a FLAC only when
+     * no lossy copy of the song exists at all (it is last, since this setting did not ask for it).
      */
     internal fun downloadFit(quality: com.music.spotui.data.preferences.DownloadQuality, file: app.myspoti.extensions.DownloadFile): Int = when (quality) {
-        com.music.spotui.data.preferences.DownloadQuality.SMALL -> if (file.lossless) 2 else 3
-        com.music.spotui.data.preferences.DownloadQuality.HI_RES -> when {
-            !file.lossless -> 1
-            (file.bitDepth ?: 0) > 16 || (file.sampleRate ?: 0) > 48_000 -> 3
-            else -> 2
+        com.music.spotui.data.preferences.DownloadQuality.LOSSY -> when {
+            !file.lossless -> 3
+            else -> 1
         }
         else -> when {
             !file.lossless -> 1
-            (file.bitDepth ?: 16) > 16 -> 2
-            else -> 3
+            (file.bitDepth ?: 16) > 16 -> 3
+            else -> 2
         }
     }
 
