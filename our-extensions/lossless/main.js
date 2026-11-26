@@ -458,25 +458,60 @@ function youTubeFile(track) {
  * How well a file answers the quality asked for: the exact answer first, then anything better,
  * then worse. Highest score is handed over first; the host keeps the first file it can use.
  */
+/**
+ * Two settings, two ladders.
+ *
+ * FLAC (want `cd` / `hi-res` / `flac`): a lossless master first — 16-bit before 24-bit for CD, the
+ * other way round for hi-res — then the best lossy copy there is, down to the worst.
+ *
+ * Lossy (`aac320` / `lossy`, the "96 to 320 kbit/s" setting): the *best* rate inside that range —
+ * a 320 first, then 256, then 192, then 128, and 96 is the floor. That is what "pick the best of the
+ * range" means, so streaming 128 is preferred over nothing at all but never over a real 320.
+ *
+ * A lossless file is not part of the lossy range: someone who chose 96–320 did not ask for 30 MB a
+ * song. Only when no lossy copy of the song exists at all does a FLAC get used there, and it still
+ * loses to any in-range copy and beats a sub-96 one.
+ *
+ * The rate is read from the file itself. Matching on the provider's name was wrong: YouTube's rows
+ * are called "YouTube Music", so no name ever contained 320, and a 128 kbps stream scored the same
+ * as a real 320 one.
+ */
 function score(file, want) {
   var lossless = file.format === 'flac';
   var depth = file.bitDepth || 16;
-  // The rate is read from the file itself. Matching on the provider's name was wrong: YouTube's
-  // rows are called "YouTube Music", so no name ever contained 320 — and a 128 kbps stream scored
-  // the same as a real 320 one.
   var kbps = Number(file.bitrate || 0) / 1000;
-  var highAac = !lossless && kbps >= 200;
-  var lowAac = !lossless && !highAac;
+  var lossyWanted = (want === 'aac320' || want === 'lossy' || want === 'small');
   var base;
-  if (want === 'hi-res') {
-    base = lossless ? (depth >= 24 ? 100 : 88) : (highAac ? 66 : 45);
-  } else if (want === 'cd') {
-    // CD first, then a 24-bit master, then a good AAC, then the rest.
-    base = lossless ? (depth >= 24 ? 96 : 100) : (highAac ? 62 : 45);
+
+  if (lossyWanted) {
+    if (want === 'small') {
+      // The smallest setting wants the smallest copy, not the best one: 96 first, then smaller,
+      // and a big file only when there is nothing else.
+      if (lossless) base = 10;
+      else if (!kbps) base = 50;
+      else if (kbps <= 96) base = 100 - Math.max(0, 96 - kbps) * 0.2;
+      else base = 60 - Math.min(40, (kbps - 96) * 0.15);
+    } else if (lossless) {
+      // Not what this setting asked for, but better than a sub-96 copy and worse than any in-range one.
+      base = 50;
+    } else if (kbps) {
+      // Continuous inside the range: 96 is the floor, 320 the top, so 320 always beats 256 and 256
+      // always beats 192 — no ties that would let an arbitrary order decide.
+      var r = Math.max(96, Math.min(320, kbps));
+      base = 60 + (r - 96) * (40 / 224);
+    } else {
+      // Unknown rate: below a known 320, above a known sub-96 copy.
+      base = 70;
+    }
+  } else if (want === 'hi-res') {
+    // A lossy copy is the fallback here, so its rate still decides which one is picked: a 320 copy
+    // must beat a 256, not tie with it.
+    base = lossless ? (depth >= 24 ? 100 : 88) : 45 + Math.max(0, Math.min(320, kbps || 0)) * (21 / 320);
   } else {
-    // 320 asked for: a real 320 first, then lossless, then whatever low-rate copy exists.
-    base = highAac ? 100 : (lossless ? 92 : 60);
+    // CD: a 16-bit master is exactly what was asked for, a 24-bit one is more of the same.
+    base = lossless ? (depth >= 24 ? 96 : 100) : 45 + Math.max(0, Math.min(320, kbps || 0)) * (17 / 320);
   }
+
   if (file.isrcMatched) base += 2;
   return base;
 }
