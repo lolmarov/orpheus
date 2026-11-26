@@ -443,6 +443,7 @@ function youTubeFile(track) {
     url: best.url, format: 'm4a', headers: { 'User-Agent': UA },
     bitDepth: 16, sampleRate: 48000,
     sizeHint: best.contentLength ? Number(best.contentLength) : null,
+    bitrate: best.bitrate ? Number(best.bitrate) : null,
     provider: 'YouTube Music', isrcMatched: false
   };
   keep('yt:' + ids[0], { file: file });
@@ -460,15 +461,21 @@ function youTubeFile(track) {
 function score(file, want) {
   var lossless = file.format === 'flac';
   var depth = file.bitDepth || 16;
-  var aac320 = !lossless && String(file.provider || '').indexOf('320') >= 0;
+  // The rate is read from the file itself. Matching on the provider's name was wrong: YouTube's
+  // rows are called "YouTube Music", so no name ever contained 320 — and a 128 kbps stream scored
+  // the same as a real 320 one.
+  var kbps = Number(file.bitrate || 0) / 1000;
+  var highAac = !lossless && kbps >= 200;
+  var lowAac = !lossless && !highAac;
   var base;
   if (want === 'hi-res') {
-    base = lossless ? (depth >= 24 ? 100 : 88) : (aac320 ? 60 : 45);
+    base = lossless ? (depth >= 24 ? 100 : 88) : (highAac ? 66 : 45);
   } else if (want === 'cd') {
-    base = lossless ? (depth >= 24 ? 96 : 100) : (aac320 ? 60 : 45);
+    // CD first, then a 24-bit master, then a good AAC, then the rest.
+    base = lossless ? (depth >= 24 ? 96 : 100) : (highAac ? 62 : 45);
   } else {
-    // aac320 or small: the 320 asked for, then anything lossless, then the low-bitrate masters.
-    base = aac320 ? 100 : (lossless ? 90 : 70);
+    // 320 asked for: a real 320 first, then lossless, then whatever low-rate copy exists.
+    base = highAac ? 100 : (lossless ? 92 : 60);
   }
   if (file.isrcMatched) base += 2;
   return base;
@@ -595,6 +602,7 @@ function files(track) {
           url: best.url, format: 'm4a', headers: { 'User-Agent': UA },
           bitDepth: 16, sampleRate: 48000,
           sizeHint: best.contentLength ? Number(best.contentLength) : null,
+          bitrate: best.bitrate ? Number(best.bitrate) : null,
           provider: ytWide ? 'YouTube (другой отрезок)' : 'YouTube Music', isrcMatched: false
         };
         keep('yt:' + (ytWide ? ytWide.id : ytIds[0]), { file: ytFile });
