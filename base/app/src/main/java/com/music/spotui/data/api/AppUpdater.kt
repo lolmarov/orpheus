@@ -30,7 +30,7 @@ object AppUpdater {
         data class Downloading(val progress: Float) : State
         /** Handed to the system installer, waiting for the user's confirmation. */
         data object Installing : State
-        /** Android needs "Install unknown apps" allowed for Myspoti first. */
+        /** Android needs "Install unknown apps" allowed for Orpheus first. */
         data object NeedsPermission : State
         data class Failed(val message: String) : State
     }
@@ -46,7 +46,7 @@ object AppUpdater {
     /** Android lets this app install packages (the "Install unknown apps" switch). */
     fun canInstall(context: Context): Boolean = context.packageManager.canRequestPackageInstalls()
 
-    /** The system page with Myspoti's "Install unknown apps" switch. */
+    /** The system page with Orpheus's "Install unknown apps" switch. */
     fun openInstallSettings(context: Context) {
         context.startActivity(
             Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))

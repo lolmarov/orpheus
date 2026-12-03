@@ -34,7 +34,7 @@ object Logbook {
 
     /**
      * Records [line] and mirrors it to Logcat with the same message, so the exported report
-     * and `adb logcat -s Myspoti` show the same thing. Safe from any thread.
+     * and `adb logcat -s Orpheus` show the same thing. Safe from any thread.
      */
     fun log(raw: String) {
         // Secrets are hidden and a huge line cut here, once, for every caller (see LogMask).
@@ -221,7 +221,7 @@ object Logbook {
         val summary = app.myspoti.spotify.report.Refusal402.summary(facts["account"], installAge)
         // Masked and cut down (DiagnosticDigest): small enough to paste, nothing that opens an account.
         return buildString {
-            appendLine("Myspoti diagnostic report")
+            appendLine("Orpheus diagnostic report")
             // The 402 questions answered in one screen (Refusal402), before anything else.
             appendLine("--- 402 summary ---")
             summary.forEach { (k, v) -> appendLine("${k.padEnd(12)}: ${app.myspoti.spotify.report.DiagnosticDigest.mask(v)}") }

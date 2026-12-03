@@ -15,8 +15,8 @@ import java.util.concurrent.TimeUnit
  * Automatic checks at most once an hour (launch/resume) and every 6 h while open. The release's
  * APK is downloaded and installed in the app ([AppUpdater]).
  *
- * The same answer also gives the newest release of Orpheon, the app that replaces Myspoti, for
- * this build's channel ([orpheon]): a new app, offered once Myspoti itself is up to date.
+ * The same answer also gives the newest release of Orpheon, the app that replaces Orpheus, for
+ * this build's channel ([orpheon]): a new app, offered once Orpheus itself is up to date.
  */
 object UpdateChecker {
     /** [apkUrl]: the release's signed APK; blank when the release has none (then its page opens). */
@@ -95,7 +95,7 @@ object UpdateChecker {
 
     private fun fetch(repo: String, force: Boolean): Fetch = try {
         // Both channels read the list (stable builds used to follow "latest"): the repository also
-        // carries Orpheon's releases, and one request answers for Myspoti and Orpheon alike.
+        // carries Orpheon's releases, and one request answers for Orpheus and Orpheon alike.
         val bust = if (force) "&_=${System.currentTimeMillis()}" else ""
         val url = "https://api.github.com/repos/$repo/releases?per_page=30$bust"
         val request = Request.Builder().url(url).header("Accept", "application/vnd.github+json")
@@ -108,27 +108,27 @@ object UpdateChecker {
     } catch (e: Exception) { Fetch.Err(false) }
 
     /**
-     * The newest Myspoti release of this build's channel in [releases] (GitHub's list). Betas and
+     * The newest Orpheus release of this build's channel in [releases] (GitHub's list). Betas and
      * releases are two apps (different package names, one cannot update the other): each one is
-     * offered its own channel only. Orpheon's releases (1.x, below Myspoti's numbers today) are
-     * never a Myspoti update, whatever their number.
+     * offered its own channel only. Orpheon's releases (1.x, below Orpheus's numbers today) are
+     * never a Orpheus update, whatever their number.
      */
     internal fun newest(releases: List<JSONObject>, beta: Boolean = isBeta, abis: List<String> = deviceAbis): Release? =
         releases.filter { !it.optBoolean("draft") && it.optBoolean("prerelease") == beta && !isOrpheon(it) }
             .map { Release(it.getString("tag_name").removePrefix("v"), it.getString("html_url"), cleanNotes(it.optString("body")), apkAsset(it, beta, abis)) }
             .reduceOrNull { best, next -> if (isNewer(next.version, best.version)) next else best }
 
-    /** Orpheon's package names: the betas and the releases are two apps, as Myspoti's. */
+    /** Orpheon's package names: the betas and the releases are two apps, as Orpheus's. */
     const val ORPHEON_PACKAGE = "app.orpheon"
     const val ORPHEON_BETA_PACKAGE = "app.orpheon.beta"
 
-    /** The Orpheon app offered to this build: the beta to a Myspoti beta, the release to a release. */
+    /** The Orpheon app offered to this build: the beta to a Orpheus beta, the release to a release. */
     fun orpheonPackage(beta: Boolean = isBeta): String = if (beta) ORPHEON_BETA_PACKAGE else ORPHEON_PACKAGE
 
     /** "Later" on the Orpheon window: the automatic check offers it again a day later at the soonest. */
     const val ORPHEON_LATER_MS = 24 * 3_600_000L
 
-    /** A release of Orpheon, not of Myspoti: it carries an Orpheon APK (its tag, 1.x, says nothing). */
+    /** A release of Orpheon, not of Orpheus: it carries an Orpheon APK (its tag, 1.x, says nothing). */
     internal fun isOrpheon(release: JSONObject): Boolean {
         val assets = release.optJSONArray("assets") ?: return false
         return (0 until assets.length()).any { i ->
@@ -137,8 +137,8 @@ object UpdateChecker {
     }
 
     /**
-     * The newest Orpheon release for this build's channel and this phone in [releases]: a Myspoti
-     * beta takes a pre-release carrying `Orpheon-Beta-<version>-<ARMv8|ARMv7>.apk`, a Myspoti
+     * The newest Orpheon release for this build's channel and this phone in [releases]: a Orpheus
+     * beta takes a pre-release carrying `Orpheon-Beta-<version>-<ARMv8|ARMv7>.apk`, a Orpheus
      * release a release carrying `Orpheon-<version>-<ABI>.apk`. None of those (no Orpheon release
      * yet on this channel, or none for this phone's ABIs): nothing is offered.
      */
@@ -147,7 +147,7 @@ object UpdateChecker {
             .map { Release(it.getString("tag_name").removePrefix("v"), it.getString("html_url"), cleanNotes(it.optString("body")), orpheonApk(it, pre, abis)) }
             .filter { it.apkUrl.isNotEmpty() }
             .reduceOrNull { best, next -> if (isNewer(next.version, best.version)) next else best }
-        // A stable Myspoti is offered Orpheon's beta while Orpheon has no release yet.
+        // A stable Orpheus is offered Orpheon's beta while Orpheon has no release yet.
         return newestOf(beta) ?: if (!beta) newestOf(true) else null
     }
 
@@ -165,7 +165,7 @@ object UpdateChecker {
 
     /**
      * The Orpheon release to offer, from the last check (no request). The automatic check
-     * ([manual] false) stays quiet while a Myspoti update waits (it comes first, one window at a
+     * ([manual] false) stays quiet while a Orpheus update waits (it comes first, one window at a
      * time) and for [ORPHEON_LATER_MS] after "Later"; Settings > About ([manual]) always has it.
      */
     fun orpheon(context: Context, manual: Boolean = false, now: Long = System.currentTimeMillis()): Release? {
@@ -200,8 +200,8 @@ object UpdateChecker {
 
     /**
      * The release's APK download link for this app's channel and this phone. A release carries
-     * `Myspoti-<version>-ARMv8.apk`, `-ARMv7.apk`, `-universal.apk` and `-TV.apk` (betas:
-     * `Myspoti-Beta-<version>-...`), and the first of [abis] (the phone's, most preferred first)
+     * `Orpheus-<version>-ARMv8.apk`, `-ARMv7.apk`, `-universal.apk` and `-TV.apk` (betas:
+     * `Orpheus-Beta-<version>-...`), and the first of [abis] (the phone's, most preferred first)
      * that has one wins, so a 64-bit phone that also runs armeabi-v7a takes ARMv8. The names of
      * 2.3.x and before come next (older releases): `myspoti-<beta|stable>-<version>-<abi>.apk`, then one APK without an ABI, `myspoti-<beta|stable>-<version>.apk`
      * or `myspoti-<version>.apk`. Only this channel's APK: a release carrying both must not hand a
@@ -211,7 +211,7 @@ object UpdateChecker {
     internal fun apkAsset(release: JSONObject, beta: Boolean = isBeta, abis: List<String> = deviceAbis): String {
         val assets = release.optJSONArray("assets") ?: return ""
         val version = release.optString("tag_name").removePrefix("v")
-        val named = "${if (beta) "Myspoti-Beta" else "Myspoti"}-$version"
+        val named = "${if (beta) "Orpheus-Beta" else "Orpheus"}-$version"
         val channel = "myspoti-${if (beta) "beta" else "stable"}-$version"
         val byName = (0 until assets.length()).map { assets.getJSONObject(it) }.associateBy { it.optString("name") }
         val ours = abis.filter { it in RELEASE_ABIS }

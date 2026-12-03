@@ -9,7 +9,7 @@ import android.os.PowerManager
 import android.provider.Settings
 
 /**
- * Battery optimization off for Myspoti: without it, Android may put the app to sleep in
+ * Battery optimization off for Orpheus: without it, Android may put the app to sleep in
  * the background (music stopping, a Connect device no longer followed with the screen off).
  */
 object BatteryExemption {

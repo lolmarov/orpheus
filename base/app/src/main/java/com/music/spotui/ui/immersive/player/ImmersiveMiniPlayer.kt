@@ -1,7 +1,7 @@
 /*
  * Adapted from BitChord (https://github.com/kushagrasinghx/BitChord), GPL-3.0-or-later,
  * app/src/main/java/com/music/bitchord/ui/components/MiniPlayer.kt at edc1e6f.
- * Modified for Myspoti, 2026-10.
+ * Modified for Orpheus, 2026-10.
  *
  * Changes: the 56dp capsule (radius 28) with cover, credits, play/pause and next, a swipe along
  * it to change track and a pull up to open the player. The dock and the

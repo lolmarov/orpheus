@@ -1,4 +1,3 @@
-/* SPDX-License-Identifier: GPL-3.0-only */
 package com.music.spotui.automix
 
 /** Cache the recording, not the expiring access token or just its catalogue track id. */

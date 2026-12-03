@@ -2,9 +2,7 @@ package com.music.spotui.data.api
 
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -13,21 +11,11 @@ import com.music.spotui.data.preferences.Look
 import com.music.spotui.data.preferences.LookPref
 
 /**
- * Donations and their thank-yous. Reminders: a day after first use, then every 8 to 12 days
- * (drawn per person and per reminder, never weekly);
- * for someone who said they gave once, every 3 months with a thank-you; never for a
- * monthly supporter. "I've supported" is taken on trust (nothing is checked, nothing is
- * sold): it unlocks cosmetic thank-yous only (accent colour, app icon, badge).
+ * The accent colour and the app icon. It also still carries the old donation reminder
+ * timings; nothing opens them any more.
  */
 object SupportReminder {
-    const val URL = "https://ko-fi.com/myspoti"
-    /** GitHub Sponsors, the other way to give (monthly or once). */
-    const val SPONSORS_URL = "https://github.com/sponsors/kota-zo"
     const val FIRST_AFTER_MS = 24L * 3_600_000
-    /**
-     * Supporter perks ("I've supported", accent, icon, badge) are off until supports can
-     * be checked: everyone is treated as a non-supporter and their entry points are hidden.
-     */
     const val PERKS_ENABLED = false
     const val EVERY_MS = 8L * 24 * 3_600_000
     /** Up to this much more after [EVERY_MS], so reminders do not come on the same day for everyone. */
@@ -146,12 +134,4 @@ object SupportReminder {
     }
 
     private fun aliasOf(a: Accent) = "app.myspoti.engine.ui.Launcher" + a.key.replaceFirstChar { it.uppercase() }
-
-    fun open(context: Context) {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(URL)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }
-
-    fun openSponsors(context: Context) {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SPONSORS_URL)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }
 }

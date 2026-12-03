@@ -28,7 +28,7 @@ class StalledFlagTest {
         @Volatile var moving = false
         @Volatile var readyState = 2
         override suspend fun evaluate(script: String) {
-            val m = Regex("""Myspoti\.call\((\d+), "([^"]+)", (.*)\)\.catch""", RegexOption.DOT_MATCHES_ALL).find(script) ?: return
+            val m = Regex("""Orpheus\.call\((\d+), "([^"]+)", (.*)\)\.catch""", RegexOption.DOT_MATCHES_ALL).find(script) ?: return
             val value = when (m.groupValues[2]) {
                 "media.state" -> {
                     if (moving) time += 2.0

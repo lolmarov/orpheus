@@ -32,8 +32,8 @@ android {
     compileSdk = 37
 
     // Two channels that install side by side: betas ("2.0.0-beta.3") stay "app.myspoti",
-    // signed with the first key, as "Myspoti Beta"; releases are "app.myspoti.stable",
-    // signed with their own key, as "Myspoti".
+    // signed with the first key, as "Orpheus Beta"; releases are "app.myspoti.stable",
+    // signed with their own key, as "Orpheus".
     // Local builds (no version given) are on the beta side, like the phone test builds.
     val version = (findProperty("appVersionName") as String?) ?: "2.4.1"
     // "-beta" as in UpdateChecker.isBeta, one predicate for the app id, the label and the log stripping.
@@ -92,7 +92,7 @@ android {
         debug {
             // Installs next to the release apps (own data, own sign-in).
             if (!automixLab) applicationIdSuffix = ".dev"
-            manifestPlaceholders["appLabel"] = if (automixLab) "Orpheus Mix Lab" else "Orpheus dev"
+            manifestPlaceholders["appLabel"] = if (automixLab) "Orpheus Mix Lab" else "Orpheus"
             manifestPlaceholders["cliEnabled"] = "true"
         }
         release {
@@ -103,7 +103,7 @@ android {
             // beta on the test phone without replacing the signed beta installed there.
             if (findProperty("overDev") != null && !automixLab) {
                 applicationIdSuffix = ".dev"
-                manifestPlaceholders["appLabel"] = "Orpheus dev"
+                manifestPlaceholders["appLabel"] = "Orpheus"
             }
             isMinifyEnabled = true
             isShrinkResources = true
@@ -116,7 +116,7 @@ android {
         }
     }
     // One build, every APK a release carries (named by collectApks below): one per ABI, and the
-    // universal one (both ABIs). x86 is left out: no phone or TV Myspoti targets runs it.
+    // universal one (both ABIs). x86 is left out: no phone or TV Orpheus targets runs it.
     splits {
         abi {
             isEnable = findProperty("abis") == null
@@ -143,7 +143,7 @@ dependencies {
     implementation("sh.calvin.reorderable:reorderable:3.1.0")
     // Jam: scan the invite QR code (Google code scanner, no camera permission).
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
-    // Myspoti TV: the support links as QR codes (Apache-2.0), the encoder alone.
+    // Orpheus TV: the support links as QR codes (Apache-2.0), the encoder alone.
     implementation("com.google.zxing:core:3.5.3")
     testImplementation("junit:junit:4.13.2")
     // The real org.json in unit tests (android.jar only has stubs).
@@ -215,16 +215,16 @@ dependencies {
 }
 /**
  * `./gradlew :app:collectApks` after assembleRelease: the APKs under clear names in
- * build/release-apks/: Myspoti-2.4.0-ARMv8.apk (64-bit phones, almost all of them),
- * Myspoti-2.4.0-ARMv7.apk (32-bit), Myspoti-2.4.0-universal.apk (both) and Myspoti-2.4.0-TV.apk
+ * build/release-apks/: Orpheus-2.4.0-ARMv8.apk (64-bit phones, almost all of them),
+ * Orpheus-2.4.0-ARMv7.apk (32-bit), Orpheus-2.4.0-universal.apk (both) and Orpheus-2.4.0-TV.apk
  * (Android TV: the universal APK, since many TVs run 32-bit apps on a 64-bit chip). Betas are
- * Myspoti-Beta-..., the optimised dev builds Myspoti-dev-...
+ * Orpheus-Beta-..., the optimised dev builds Orpheus-dev-...
  */
 tasks.register("collectApks") {
     mustRunAfter("assembleRelease")
     val version = (findProperty("appVersionName") as String?) ?: "2.4.1"
     val beta = findProperty("appVersionName") == null || version.contains("-beta")
-    val app = when { findProperty("overDev") != null -> "Myspoti-dev"; beta -> "Myspoti-Beta"; else -> "Myspoti" }
+    val app = when { findProperty("overDev") != null -> "Orpheus-dev"; beta -> "Orpheus-Beta"; else -> "Orpheus" }
     // Copies: the configuration cache cannot keep a reference to the script's own values.
     val abis = RELEASE_ABIS.toList()
     val abiNames = ABI_NAMES.toMap()

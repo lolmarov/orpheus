@@ -204,6 +204,7 @@ object LocalPlayer {
             // A song to play again that the player went past by itself: put back, never followed.
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && wentPastRepeat(p, p.previousMediaItemIndex)) return
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) startsAtZero(p)
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && OfflineSwitchController.onLocalAutoAdvanced(spotifyId(current()))) return
             if (skipHidden(p, reason)) return
             prefetchNext(p); continueIfLast(p)
         }
@@ -488,6 +489,7 @@ object LocalPlayer {
         CastPlayback.stop(back = false)
         endFade()
         active.value = false
+        OfflineSwitchController.onLocalStopped()
         com.music.spotui.automix.AutoMix.cancelRequests()
         // A page left muted by an extension's mirror must not stay silent once Spotify plays again.
         SongPlayer.unmuteMirror()
@@ -1471,7 +1473,15 @@ object LocalPlayer {
         endFade()
         cancelOnce("next")
         exo?.let {
-            if (it.hasNextMediaItem()) { com.music.spotui.extensions.Extensions.skipAsked("forward"); it.seekToNextMediaItem() }
+            val curId = spotifyId(current())
+            val nextId = neighbourIds().second
+            if (OfflineSwitchController.onLocalNext(curId, nextId)) {
+                com.music.spotui.extensions.Extensions.skipAsked("forward")
+                return
+            }
+            if (it.hasNextMediaItem()) {
+                com.music.spotui.extensions.Extensions.skipAsked("forward"); it.seekToNextMediaItem()
+            }
             // A queue of one song repeated (see LocalRepeat): Next plays it again, as the queue's wrap would.
             else if (repeat == LocalRepeat.ALL) { com.music.spotui.extensions.Extensions.skipAsked("forward"); it.seekTo(0, 0L) }
             else if (atEnd(it)) com.music.spotui.extensions.Extensions.skipAsked("forward")
@@ -1481,15 +1491,32 @@ object LocalPlayer {
         endFade()
         cancelOnce("previous")
         exo?.let {
-            if (position() > 3000 || !it.hasPreviousMediaItem()) seekTo(0)
-            else { com.music.spotui.extensions.Extensions.skipAsked("backward"); it.seekToPreviousMediaItem() }
+            if (position() > 3000) seekTo(0)
+            else {
+                val curId = spotifyId(current())
+                val prevId = neighbourIds().first
+                if (OfflineSwitchController.onLocalPrevious(curId, prevId)) {
+                    com.music.spotui.extensions.Extensions.skipAsked("backward")
+                    return
+                }
+                if (!it.hasPreviousMediaItem()) seekTo(0)
+                else { com.music.spotui.extensions.Extensions.skipAsked("backward"); it.seekToPreviousMediaItem() }
+            }
         }
     }
     /** Back to the song before the current one, wherever this one is (a previous asked on another device). */
     fun previousItem() {
         endFade()
         cancelOnce("previous")
-        exo?.let { if (it.hasPreviousMediaItem()) { com.music.spotui.extensions.Extensions.skipAsked("backward"); it.seekToPreviousMediaItem() } }
+        exo?.let {
+            val curId = spotifyId(current())
+            val prevId = neighbourIds().first
+            if (OfflineSwitchController.onLocalPrevious(curId, prevId)) {
+                com.music.spotui.extensions.Extensions.skipAsked("backward")
+                return
+            }
+            if (it.hasPreviousMediaItem()) { com.music.spotui.extensions.Extensions.skipAsked("backward"); it.seekToPreviousMediaItem() }
+        }
     }
 
     /** The Spotify ids of the songs before and after the current one ("" when none or no id). */
@@ -1558,6 +1585,10 @@ object LocalPlayer {
         if (index !in tracks.indices) return
         endFade()
         if (index != p.currentMediaItemIndex) cancelOnce("another song picked in the queue")
+        val pickedId = spotifyId(tracks[index])
+        if (index != p.currentMediaItemIndex && pickedId.isNotBlank() && OfflineSwitchController.onLocalTrackSelected(pickedId)) {
+            return
+        }
         val (order, at) = LocalQueueOrder.skip(tracks.toList(), p.currentMediaItemIndex, index, isQueued)
         if (order != tracks) arrange(order)
         p.seekTo(at, 0L); p.play()
@@ -1728,6 +1759,7 @@ object LocalPlayer {
      * comes, or Spotify goes on when it had none. False: the queue just ends (see AudioRoute.continues).
      */
     private fun atEnd(p: ExoPlayer): Boolean {
+        if (OfflineSwitchController.onLocalFinished(spotifyId(current()))) return true
         continueIfLast(p)
         if (radioOf == null || radioOf != spotifyId(current())) return false
         if (radioEmpty) spotifyContinues() else moveOnWhenReady = true

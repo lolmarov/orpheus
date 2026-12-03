@@ -75,7 +75,7 @@ object MyspotiRuntime {
         // And while the phone is offline (airplane mode): a stalled song got a seek, a skip, then
         // a reload whose page could not load, so the music on screen was thrown away for nothing.
         // Downloads and extension audio play outside the page and never ask this.
-        spotify.player.recoveryHeld = { host.licenseLimited() || host.loginRequired.value || !host.online.value }
+        spotify.player.recoveryHeld = { host.licenseLimited() || host.loginRequired.value || !host.online.value || host.externalOffline() }
         spotify.player.playbackHeld = { host.licenseLimited() }
         // Spotify limiting this client: stop asking (a paused player requests no licence).
         scope.launch {

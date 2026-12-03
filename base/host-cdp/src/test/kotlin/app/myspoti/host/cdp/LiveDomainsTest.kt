@@ -125,15 +125,15 @@ class LiveDomainsTest {
 
     @Test
     fun `folders and playlists are created, edited and removed`() = live {
-        val folder = api.library.createFolder("Myspoti test folder")
-        api.library.renameFolder(folder, "Myspoti test folder 2")
-        step("folder renamed") { api.library.items().items.firstOrNull { it.uri == folder && it.name == "Myspoti test folder 2" } }
+        val folder = api.library.createFolder("Orpheus test folder")
+        api.library.renameFolder(folder, "Orpheus test folder 2")
+        step("folder renamed") { api.library.items().items.firstOrNull { it.uri == folder && it.name == "Orpheus test folder 2" } }
 
-        val pl = api.playlists.create("Myspoti test playlist")
+        val pl = api.playlists.create("Orpheus test playlist")
         step("playlist created") { api.playlists.mine().firstOrNull { it.uri == pl } }
-        api.playlists.rename(pl, "Myspoti test playlist 2")
+        api.playlists.rename(pl, "Orpheus test playlist 2")
         api.playlists.setDescription(pl, "made by the live tests")
-        step("playlist edited") { api.playlists.playlist(pl).takeIf { it.name == "Myspoti test playlist 2" && it.description == "made by the live tests" } }
+        step("playlist edited") { api.playlists.playlist(pl).takeIf { it.name == "Orpheus test playlist 2" && it.description == "made by the live tests" } }
 
         val songs = api.playlists.tracks(LiveApiTest.TOP_HITS, 0, 3).items.map { it.uri }
         api.playlists.addTracks(pl, songs)
@@ -221,7 +221,7 @@ class LiveDomainsTest {
         api.extras.setExcludedFromTaste(track, false)
         step("included again") { api.extras.isExcludedFromTaste(listOf(track)).single().takeIf { !it } }
 
-        val pl = api.playlists.create("Myspoti test suggestions")
+        val pl = api.playlists.create("Orpheus test suggestions")
         api.playlists.addTracks(pl, listOf(track))
         assertTrue(step("editable") { api.playlists.editable().firstOrNull { it.uri == pl } } != null)
         val recommended = api.playlists.recommended(pl, 5)

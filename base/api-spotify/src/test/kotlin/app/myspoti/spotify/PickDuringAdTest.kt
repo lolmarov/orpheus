@@ -27,7 +27,7 @@ class PickDuringAdTest {
         /** Every call the player made: method to its arguments (json text). */
         val calls = CopyOnWriteArrayList<Pair<String, String>>()
         override suspend fun evaluate(script: String) {
-            val m = Regex("""Myspoti\.call\((\d+), "([^"]+)", (.*)\)\.catch""", RegexOption.DOT_MATCHES_ALL).find(script) ?: return
+            val m = Regex("""Orpheus\.call\((\d+), "([^"]+)", (.*)\)\.catch""", RegexOption.DOT_MATCHES_ALL).find(script) ?: return
             calls += m.groupValues[2] to m.groupValues[3]
             messages.emit("""{"type":"result","id":${m.groupValues[1]},"ok":true,"value":null}""")
         }

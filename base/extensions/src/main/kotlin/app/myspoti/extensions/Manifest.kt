@@ -5,7 +5,7 @@ import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 
-/** The version of the extension API this build of Myspoti speaks. An extension asks for one. */
+/** The version of the extension API this build of Orpheus speaks. An extension asks for one. */
 const val API_VERSION = 1
 
 internal val ExtJson = Json { ignoreUnknownKeys = true; encodeDefaults = false; explicitNulls = false }
@@ -57,8 +57,8 @@ data class Manifest(
     /** Words the store's search also finds: 8 at most, lower case. */
     val tags: List<String> = emptyList(),
     /**
-     * The oldest Myspoti it works on ("2.0.2", compared as [AppVersion]); an older app shows
-     * "Requires Myspoti 2.0.2 or newer" and does not install it.
+     * The oldest Orpheus it works on ("2.0.2", compared as [AppVersion]); an older app shows
+     * "Requires Orpheus 2.0.2 or newer" and does not install it.
      */
     val minAppVersion: String? = null,
     /** What changed in this version, in a few lines: shown on the store page and before an update. */
@@ -71,7 +71,7 @@ data class Manifest(
     val conflictsWith: List<String> = emptyList(),
     /**
      * `ui`: the look it gives the app ([UiStyle]), applied with the `ui.style` action. Ignored
-     * without it (and by an older Myspoti).
+     * without it (and by an older Orpheus).
      */
     val ui: UiStyle? = null,
     /**
@@ -108,7 +108,7 @@ data class Manifest(
         return out.values.toList()
     }
 
-    /** The [Action]s declared that this Myspoti knows. */
+    /** The [Action]s declared that this Orpheus knows. */
     fun actionSet(): Set<Action> = declared().mapNotNull { Action.of(it.name) }.toSet()
 
     fun declares(a: Action): Boolean = declared().any { it.name == a.key }
@@ -192,7 +192,7 @@ data class Manifest(
         if (name.isBlank() || name.length > 40) add("name: 1 to 40 characters")
         if (version.isBlank() || version.length > 20) add("version: 1 to 20 characters")
         if (versionCode < 1) add("versionCode: 1 or more")
-        if (apiVersion < 1 || apiVersion > API_VERSION) add("apiVersion $apiVersion: this Myspoti speaks $API_VERSION")
+        if (apiVersion < 1 || apiVersion > API_VERSION) add("apiVersion $apiVersion: this Orpheus speaks $API_VERSION")
         if (author.isBlank() || author.length > 60) add("author: 1 to 60 characters")
         if (description.length > 500) add("description: 500 characters at most")
         if (!main.endsWith(".js") || main.contains("/") || main.contains("\\")) add("main \"$main\": a .js file at the root of the package")
@@ -334,7 +334,7 @@ data class Manifest(
         }
     }
 
-    /** Values of `section` and `role` this Myspoti does not know, and a section the extension can never lead: told, not refused. */
+    /** Values of `section` and `role` this Orpheus does not know, and a section the extension can never lead: told, not refused. */
     fun settingFieldWarnings(): List<String> = buildList {
         settings.forEach { s ->
             if (s.section != null && s.sectionOf == null) add("setting \"${s.key}\": section \"${s.section}\" unknown (known: ${SettingSection.entries.joinToString { it.key }}), shown on the extension's page only")
@@ -446,7 +446,7 @@ data class Setting(
     /** What the user sees for option [value] of a choice. */
     fun optionLabel(value: String): String = optionLabels.getOrNull(options.indexOf(value))?.takeIf { it.isNotBlank() } ?: value
 
-    /** The section of Settings it is also shown in, or null (none, or one this Myspoti does not know). */
+    /** The section of Settings it is also shown in, or null (none, or one this Orpheus does not know). */
     val sectionOf: SettingSection? get() = SettingSection.of(section)
 
     /** It is the extension's quality for its section: `role: quality` on a choice. */
@@ -510,7 +510,7 @@ enum class Hook(val key: String, val action: Action?) {
     LYRICS("lyrics", Action.LYRICS_PROVIDE),
     /** Romanizations of the lines of a song's lyrics written in another script than Latin ([Romanize]). */
     LYRICS_ROMANIZE("lyrics-romanize", Action.LYRICS_ROMANIZE),
-    /** Where a song's audio comes from; it then plays in Myspoti's own player, like a download. */
+    /** Where a song's audio comes from; it then plays in Orpheus's own player, like a download. */
     AUDIO_SOURCE("audio-source", Action.AUDIO_SOURCE),
     /** The files a song can be downloaded from: the app downloads, checks, encrypts and keeps them. */
     DOWNLOAD_SOURCE("download-source", Action.DOWNLOAD_SOURCE),

@@ -29,7 +29,7 @@ class SpotifyPlayerCharacterizationTest {
         /** Every call the player made: method, its arguments (json text) and when it was sent. */
         val calls = CopyOnWriteArrayList<Triple<String, String, Long>>()
         override suspend fun evaluate(script: String) {
-            val m = Regex("""Myspoti\.call\((\d+), "([^"]+)", (.*)\)\.catch""", RegexOption.DOT_MATCHES_ALL).find(script) ?: return
+            val m = Regex("""Orpheus\.call\((\d+), "([^"]+)", (.*)\)\.catch""", RegexOption.DOT_MATCHES_ALL).find(script) ?: return
             calls += Triple(m.groupValues[2], m.groupValues[3], System.currentTimeMillis())
             messages.emit("""{"type":"result","id":${m.groupValues[1]},"ok":true,"value":null}""")
         }

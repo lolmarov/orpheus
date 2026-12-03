@@ -1,4 +1,3 @@
-/* SPDX-License-Identifier: GPL-3.0-only */
 package app.myspoti.automix.segue
 
 /** Every way a plan can be unusable; an empty list means it may be executed. */

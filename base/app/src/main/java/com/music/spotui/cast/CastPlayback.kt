@@ -14,7 +14,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * Myspoti's own player on a Cast device: the songs [LocalPlayer] plays (extension streams,
+ * Orpheus's own player on a Cast device: the songs [LocalPlayer] plays (extension streams,
  * downloads, the phone's files) go to the Default Media Receiver of the chosen device, fetched
  * from the phone's [CastServer]. Spotify's songs are not cast here: Spotify Connect does that.
  *
@@ -83,7 +83,7 @@ object CastPlayback {
 
     // ── Calls from the app (main thread) ──
 
-    /** Sends the songs to [d] (only Myspoti's own player: [LocalPlayer] must be playing). */
+    /** Sends the songs to [d] (only Orpheus's own player: [LocalPlayer] must be playing). */
     fun start(d: CastDevice) {
         if (!LocalPlayer.active.value) { log("not cast: a Spotify song plays (Spotify Connect casts those)"); return }
         if (device.value?.id == d.id) return

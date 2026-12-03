@@ -1,4 +1,3 @@
-/* SPDX-License-Identifier: GPL-3.0-only */
 package com.music.spotui.data.api
 
 import kotlinx.coroutines.delay

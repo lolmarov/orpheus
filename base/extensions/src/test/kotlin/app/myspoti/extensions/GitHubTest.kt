@@ -219,7 +219,7 @@ class GitHubTest {
         assertNotNull(blocked.flags("io.github.e.f"))
         val empty = BlockList.parse("""{ "blocked": [], "flagged": [] }""")
         assertTrue(empty.blocked.isEmpty() && empty.flagged.isEmpty())
-        val index = Catalog.parse("""{ "format": 1, "name": "Myspoti verified extensions", "extensions": [] }""")
+        val index = Catalog.parse("""{ "format": 1, "name": "Orpheus verified extensions", "extensions": [] }""")
         assertTrue(index.extensions.isEmpty())
         val verified = Catalog.parse("""{ "format": 1, "name": "v", "extensions": [ { "id": "io.github.someone.name", "name": "Name", "version": "1.0.0", "versionCode": 1, "author": "Someone", "description": "d", "actions": [ { "name": "lyrics.provide", "why": "Synced lyrics" } ], "repo": "someone/name", "url": "https://github.com/someone/name/releases/latest/download/extension.zip", "sha256": "" } ] }""")
         assertEquals("someone/name", verified.extensions.single().repo)

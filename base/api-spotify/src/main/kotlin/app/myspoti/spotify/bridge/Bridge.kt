@@ -192,7 +192,7 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope) {
             val started = System.currentTimeMillis()
             if (!quiet) logger?.invoke("call #$id $method${label?.let { " ($it)" }.orEmpty()} ${LogMask.shown(args.toString())}")
             // Run only by the page it was made for (the generation set by inject), which says so.
-            val script = "(window.Myspoti && window.__mspPage === $page) ? (window.Myspoti.call($id, ${json.encodeToString(JsonElement.serializer(), kotlinx.serialization.json.JsonPrimitive(method))}, $args).catch(() => {}), true) : false"
+            val script = "(window.Orpheus && window.__mspPage === $page) ? (window.Orpheus.call($id, ${json.encodeToString(JsonElement.serializer(), kotlinx.serialization.json.JsonPrimitive(method))}, $args).catch(() => {}), true) : false"
             return try {
                 // withTimeoutOrNull, not withTimeout: a timeout must surface as a
                 // BridgeException, not as a CancellationException — callers in plain

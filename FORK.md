@@ -1,7 +1,6 @@
-# Форк myspoti на 2.2.0 — журнал
+# Orpheus — журнал
 
-Ветка `fork-2.2.0` от `origin/main` (2.2.0). Основа репозитория — GPL-3.0, автор Myspoti
-(https://github.com/kota-zo/myspoti); форк остаётся GPL-3.0. Прежняя работа на 2.0.3 — в ветке `main`.
+Ветка `fork-2.2.0` от старой основы (2.2.0). Лицензия GPL-3.0. Прежняя работа на 2.0.3 — в ветке `main`.
 
 ## Что изменилось в 2.2.0 против нашей 2.0.3 (проверено по коду)
 
@@ -28,7 +27,7 @@
   - Tidal через `tidal.anandserver.cfd` (`/api/search/isrc/{isrc}`, `/api/stream/{id}?prefer_aac=true`
     для качества `small` → настоящий AAC 320, иначе FLAC).
   - `status`-хук отвечает, живы ли сервисы (в настройках — кнопка «Проверить источники»).
-- `app/build.gradle.kts`: `-PoverDev` теперь даёт id `app.myspoti.dev` и метку «Myspoti dev»
+- `app/build.gradle.kts`: `-PoverDev` теперь даёт id `app.myspoti.dev` и метку «Orpheus dev»
   (раньше `.stable.dev`), чтобы новая сборка заменяла прежнюю, а не вставала третьей копией.
 
 ## Проверено (2026-10-31)
@@ -54,7 +53,7 @@
   `minifyReleaseWithR8` на 2 ядрах.
 - **Память — узкое место:** при 3.9 ГБ RAM и `MemoryMax=3400M` Gradle + Kotlin-демон уходят
   в своп (swap 2 ГБ, thrashing), компиляция ползёт. Помогает `-Xmx1400m` и `--max-workers=1`.
-- APK: `app.myspoti.dev`, 18 589 309 байт (release с R8 вместо 100 МБ debug), метка «Myspoti dev».
+- APK: `app.myspoti.dev`, 18 589 309 байт (release с R8 вместо 100 МБ debug), метка «Orpheus dev».
 
 ## Грабли
 
@@ -529,3 +528,24 @@ YouTube. Выбрал FLAC → сначала FLAC (24, затем 16), пото
   вторым приложением с пустой медиатекой.
 - Собирать `:app:assembleRelease -PoverDev -PappVersionName=…`: выходят три APK, для телефона нужен
   `app-arm64-v8a-release.apk` (42 МБ), универсальный — 57 МБ.
+
+
+## r34 + расширение 4.0.3 — фикс YouTube на телефоне, FLAC и очереди на 1122 трека (2026-11-27)
+
+- **Почему YouTube на телефоне отвечал пусто (`no song row in the answer`):** в `prelude.js` у HTTP-ответа были только `r.ok`, `r.body` и `r.json()`, без `r.text()`. В `main.js` вызов `r.text()` падал в `try/catch` и возвращал `""`, а `harness-241.js` подкладывал фейковый `text()` и маскировал проблему. Исправлено в обоих местах (`textOf()` читает `r.body`; в `prelude.js` добавлен `r.text()`, в `harness-241.js` убран фейк).
+- **Почему падал FLAC на Monochrome:**
+  1. `pickMono` при несовпадении ISRC разных изданий (Spotify отдал один ISRC, Monochrome — другой) сразу возвращал `null` без запасного сравнения по названию/артисту/длине. В `4.0.3` разделено на 3 ступени (`pickMonoIsrc` → `pickMonoMeta` → широкое окно ±45 с).
+  2. При `429` от Monochrome режим FLAC 90 секунд молча скатывался на YouTube 131 kbps AAC; теперь при `429` или активном кулдауне в режиме FLAC возвращается `{ outcome: 'rate-limited', retryAfterMs }`.
+  3. Загрузчик слал лишний `HEAD` и качал по `4 МБ` в 3 потока (~9 запросов на FLAC), вызывая `429` и обрыв после 3 мгновенных ретраев; теперь `WORKERS = 2`, чанки по `16 МБ`, `HEAD` убран, добавлен backoff при `429`/`503` (`Retry-After`) и между повторами.
+- **Почему очередь на 1122 трека останавливалась после 1 трека:** расширение упиралось в квоту песочницы `120` HTTP-запросов/мин, `http.all` возвращал `{ error }`, а `OfflineDownloader.work()` не ждал `retryAfterMs` и сливал очередь. Исправлено:
+  - в `main.js`: пропуск `deezer.find` при наличии `track.isrc`, учёт запросов и ранний `{ outcome: 'rate-limited', retryAfterMs }` при подходе к квоте, фильтр `NOT_THE_SONG` перенесён до `indexOf`-проверки, `visitorFrom` переписан без `RegExp.exec`;
+  - в `Extensions.kt` / `OfflineDownloader.kt`: `NotAnswering` передаёт `retryAfterMs`, `work()` ждёт кулдаун (до 5 раз) вместо мгновенного `Failed`, `savePending()` переведён на отложенную запись (300 мс) на IO;
+  - в `OfflineCollections.kt`: `syncing` очищается при удалении коллекции.
+- **Сборка напрямую на ПК (`E:\Work\Projects\orpheus\base`):**
+  ```powershell
+  $env:JAVA_HOME='F:\DevTools\jdk17'; $env:ANDROID_HOME='F:\DevTools\android-sdk'; $env:GRADLE_USER_HOME='F:\DevTools\gradle-home'
+  cd base
+  .\gradlew.bat :app:assembleRelease -PoverDev "-PappVersionName=2.4.1-orpheus-r34" "-Pabis=arm64-v8a" --no-configuration-cache --no-daemon
+  ```
+  (В PowerShell параметры с точкой и дефисом нужно брать в кавычки, иначе аргумент режется на части.)
+- **Актуальные артефакты:** `dist/orpheus-4.0.3-r34-arm64.apk` и `our-extensions/lossless-sources-4.0.3.zip`.

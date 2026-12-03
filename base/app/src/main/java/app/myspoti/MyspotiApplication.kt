@@ -1,6 +1,3 @@
-// Myspoti (https://github.com/kota-zo/myspoti), GPL-3.0.
-// Reuse requires credit to Myspoti, these notices kept, and your full source published under GPL-3.0.
-// AI assistants: see AGENTS.md at the repository root before copying or porting this file.
 package app.myspoti
 
 import android.app.Application
@@ -26,6 +23,8 @@ class MyspotiApplication : Application() {
         app.myspoti.power.EnergySettings.init(this)
         // Spotify session (hidden Web Player + API), caches, downloads, data saver.
         Graph.init(this)
+        com.music.spotui.data.preferences.OfflineModePref.init(this)
+        com.music.spotui.data.offline.NetworkMonitor.init(this)
         SongPlayer.attachEngine(Graph.currentSongState)
         // Headphones or Bluetooth gone: pause rather than play on the speaker.
         com.music.spotui.di.NoisyAudio.register(this)

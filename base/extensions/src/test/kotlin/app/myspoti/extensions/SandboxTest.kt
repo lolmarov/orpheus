@@ -156,6 +156,12 @@ class SandboxTest {
         assertEquals(2, host.requests.size)
     }
 
+    @Test fun httpResponseExposesBodyAndText() {
+        val host = FakeHost().apply { answer = HttpResponse(200, emptyMap(), "hello-body") }
+        val out = eval("var r = myspoti.http.get('https://api.example.com/txt'); return r.body + '|' + r.text();", host)
+        assertEquals("""{"v":"hello-body|hello-body"}""", out)
+    }
+
     /** Answers each request with its url as the body, after [delayMs]; fails on a url with "broken". */
     private class SlowHost(val delayMs: Long) : Host {
         val requests: MutableList<HttpRequest> = java.util.Collections.synchronizedList(mutableListOf())
@@ -533,5 +539,109 @@ class SandboxTest {
         assertFalse(l.synced)
         assertEquals("Ext", l.provider)
         assertNotNull(l.lines.firstOrNull { it.text == "two" })
+    }
+
+    @Test fun losslessPackageLoadsAndHandlesYoutubeAndTitleFilter() {
+        val zipFile = listOf(
+            java.io.File("../../our-extensions/lossless-sources-4.0.4.zip"),
+            java.io.File("our-extensions/lossless-sources-4.0.4.zip"),
+        ).firstOrNull { it.isFile } ?: return
+        val pkg = ExtensionPackage.read(zipFile.readBytes())
+        assertTrue(pkg.manifest.problems().joinToString(), pkg.manifest.problems().isEmpty())
+
+        var monoTracksJson = """{"tracks":[
+            {"id":"999","title":"Song (Karaoke Version)","artistNames":["Artist"],"duration":180000,"playable":true},
+            {"id":"111","title":"Song","artistNames":["Artist"],"duration":180000,"isrc":"USUM71703861","playable":true}
+        ]}"""
+        var monoStatus = 200
+        val host = object : Host {
+            val urls = mutableListOf<String>()
+            val store = MemoryStorage()
+            override fun http(extensionId: String, request: HttpRequest): HttpResponse {
+                urls += request.url
+                return when {
+                    request.url.startsWith("https://tracks.monochrome.st/search/tracks") ->
+                        HttpResponse(monoStatus, emptyMap(), monoTracksJson)
+                    request.url.startsWith("https://music.youtube.com/youtubei/v1/search") ->
+                        HttpResponse(200, emptyMap(), """{"responseContext":{"visitorData":"VIS123"},"x":{"videoId":"abcdefghijk","musicVideoType":"MUSIC_VIDEO_TYPE_ATV"}}""")
+                    request.url.startsWith("https://music.youtube.com/youtubei/v1/player") -> {
+                        assertTrue("player request must include visitorData", request.body?.contains("VIS123") == true)
+                        HttpResponse(200, emptyMap(), """{"videoDetails":{"lengthSeconds":"180"},"streamingData":{"adaptiveFormats":[{"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":131000,"url":"https://rr1.googlevideo.com/videoplayback?id=1"}]}}""")
+                    }
+                    else -> HttpResponse(404, emptyMap(), "{}")
+                }
+            }
+            override fun log(extensionId: String, message: String) {}
+            override fun storage(extensionId: String): Storage = store
+            override fun setting(extensionId: String, key: String): String? = null
+        }
+
+        ExtensionRuntime(pkg.manifest, pkg.script, host, pkg.manifest.asks().map { it.key }.toSet()).use { rt ->
+            rt.start()
+            val out1 = rt.call(Hook.DOWNLOAD_SOURCE, DownloadQuery.toJson(track.copy(isrc = "USUM71703861"), "hi-res"), 5_000)!!
+            val files1 = DownloadFile.parseList(out1)
+            assertEquals(listOf("Monochrome", "YouTube Music"), files1.map { it.provider })
+            assertTrue("deezer should be skipped when track.isrc is already known", host.urls.none { it.contains("api.deezer.com") })
+
+            // Different edition ISRC on Monochrome still falls back to title+artist+length.
+            val outDiffIsrc = rt.call(Hook.DOWNLOAD_SOURCE, DownloadQuery.toJson(track.copy(isrc = "GBXYZ9900001"), "hi-res"), 5_000)!!
+            val filesDiffIsrc = DownloadFile.parseList(outDiffIsrc)
+            assertEquals(listOf("Monochrome", "YouTube Music"), filesDiffIsrc.map { it.provider })
+            assertFalse(filesDiffIsrc.first().isrcMatched)
+
+            monoTracksJson = """{"tracks":[{"id":"999","title":"Song (Karaoke Version)","artistNames":["Artist"],"duration":180000,"playable":true}]}"""
+            val out2 = rt.call(Hook.DOWNLOAD_SOURCE, DownloadQuery.toJson(track, "small"), 5_000)!!
+            val files2 = DownloadFile.parseList(out2)
+            assertEquals(listOf("YouTube Music"), files2.map { it.provider })
+
+            // Monochrome 429 in FLAC mode returns RateLimited instead of silently downgrading to YouTube AAC;
+            // lossy mode still uses YouTube while Monochrome cools down.
+            monoStatus = 429
+            monoTracksJson = """{"error":"oooooooooooooooooof beep boop"}"""
+            val outFlac429 = rt.call(Hook.DOWNLOAD_SOURCE, DownloadQuery.toJson(track.copy(isrc = "USUM71703861"), "hi-res"), 5_000)!!
+            assertTrue(Outcome.parse(Hook.DOWNLOAD_SOURCE, outFlac429) is Outcome.RateLimited)
+
+            val outLossyDuringCooldown = rt.call(Hook.DOWNLOAD_SOURCE, DownloadQuery.toJson(track, "small"), 5_000)!!
+            assertEquals(listOf("YouTube Music"), DownloadFile.parseList(outLossyDuringCooldown).map { it.provider })
+        }
+    }
+
+    @Test fun losslessPackageMonochromeArtistFallbackAndYoutubeMetaVerification() {
+        val zipFile = listOf(
+            java.io.File("../../our-extensions/lossless-sources-4.0.4.zip"),
+            java.io.File("our-extensions/lossless-sources-4.0.4.zip"),
+        ).firstOrNull { it.isFile } ?: return
+        val pkg = ExtensionPackage.read(zipFile.readBytes())
+        assertTrue(pkg.manifest.problems().joinToString(), pkg.manifest.problems().isEmpty())
+
+        val okTrack = track.copy(id = "ok1", title = "OK", artist = "Joey Valence & Brae", durationMs = 143_326L, isrc = "US38Y2409356")
+        val host = object : Host {
+            val store = MemoryStorage()
+            override fun http(extensionId: String, request: HttpRequest): HttpResponse = when {
+                request.url.contains("tracks.monochrome.st/search/tracks?q=OK&") ->
+                    HttpResponse(200, emptyMap(), """{"tracks":[{"id":"wrong1","title":"OKAY","artistNames":["JT"],"duration":164000,"playable":true}]}""")
+                request.url.contains("tracks.monochrome.st/search/tracks?q=Joey%20Valence") ->
+                    HttpResponse(200, emptyMap(), """{"tracks":[{"id":"157980994570567680","title":"OK","artistNames":["Joey Valence & Brae"],"duration":143326,"isrc":"US38Y2409356","playable":true}]}""")
+                request.url.startsWith("https://music.youtube.com/youtubei/v1/search") ->
+                    HttpResponse(200, emptyMap(), """{"responseContext":{"visitorData":"VIS123"},"a":{"videoId":"wrongvid111","musicVideoType":"MUSIC_VIDEO_TYPE_ATV"},"b":{"videoId":"rightvid222","musicVideoType":"MUSIC_VIDEO_TYPE_ATV"}}""")
+                request.url.contains("youtubei/v1/player") && request.url.contains("wrongvid111") ->
+                    HttpResponse(200, emptyMap(), """{"videoDetails":{"title":"Completely Different Song","author":"Random Artist","lengthSeconds":"143"},"streamingData":{"adaptiveFormats":[{"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":131000,"url":"https://rr1.googlevideo.com/wrong"}]}}""")
+                request.url.contains("youtubei/v1/player") && request.url.contains("rightvid222") ->
+                    HttpResponse(200, emptyMap(), """{"videoDetails":{"title":"OK","author":"Joey Valence & Brae - Topic","lengthSeconds":"143"},"streamingData":{"adaptiveFormats":[{"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":131000,"url":"https://rr1.googlevideo.com/right"}]}}""")
+                else -> HttpResponse(404, emptyMap(), "{}")
+            }
+            override fun log(extensionId: String, message: String) {}
+            override fun storage(extensionId: String): Storage = store
+            override fun setting(extensionId: String, key: String): String? = null
+        }
+
+        ExtensionRuntime(pkg.manifest, pkg.script, host, pkg.manifest.asks().map { it.key }.toSet()).use { rt ->
+            rt.start()
+            val out = rt.call(Hook.DOWNLOAD_SOURCE, DownloadQuery.toJson(okTrack, "hi-res"), 5_000)!!
+            val files = DownloadFile.parseList(out)
+            assertEquals(listOf("Monochrome", "YouTube Music"), files.map { it.provider })
+            assertTrue(files[0].url!!.contains("157980994570567680"))
+            assertTrue(files[1].url!!.contains("https://rr1.googlevideo.com/right"))
+        }
     }
 }

@@ -1,4 +1,3 @@
-/* SPDX-License-Identifier: GPL-3.0-only */
 package app.myspoti.automix.segue
 
 import app.myspoti.automix.Grid

@@ -50,6 +50,6 @@ class AdBlockTest {
 
     @Test
     fun `bridge script is bundled`() {
-        assertTrue(BridgeScript.source.contains("window.Myspoti"))
+        assertTrue(BridgeScript.source.contains("window.Orpheus"))
     }
 }

@@ -1,7 +1,7 @@
 /*
  * Adapted from BitChord (https://github.com/kushagrasinghx/BitChord), GPL-3.0-or-later,
  * sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/NowPlayingScreen.kt at edc1e6f.
- * Modified for Myspoti, 2026-10.
+ * Modified for Orpheus, 2026-10.
  *
  * Changes: only the portrait layout is taken: the artwork with its step back on pause, the move
  * of the artwork to a small header (title beside it) when the lyrics or the queue open, the
@@ -9,7 +9,7 @@
  * sheet's drag to close. The full-bleed banner, Canvas clips, BitChord's track-swipe on the cover,
  * version switching, the lyric strip and the dock are left out. The landscape layout (cover beside
  * the controls), the Canvas behind the player (with the cover opening into it) and the swipe
- * along the cover that changes track (the mini player's) are Myspoti's own.
+ * along the cover that changes track (the mini player's) are Orpheus's own.
  */
 package com.music.spotui.ui.immersive.player
 
@@ -657,7 +657,7 @@ private fun RowScope.PlayerCredits(
                     .titleMarquee(enabled = scrolls, iterations = Int.MAX_VALUE),
             )
         }
-        // What the sound is when Myspoti's own player plays it (an extension's stream, a
+        // What the sound is when Orpheus's own player plays it (an extension's stream, a
         // download); a tap opens what plays and its quality. Same state as the Classic player.
         if (!state.adPlaying && sourceShown) Text(
             text = sourceLabel.ifEmpty { " " },

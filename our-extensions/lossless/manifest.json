@@ -1,15 +1,16 @@
 {
   "id": "dev.mark.lossless",
   "name": "Lossless sources",
-  "version": "3.2.1",
-  "versionCode": 24,
+  "version": "4.1.1",
+  "versionCode": 38,
   "apiVersion": 1,
   "author": "Mark",
-  "description": "FLAC 16/24 from Monochrome (a whole file: `fLaC` at byte 0, 12 to 33 MB), plus YouTube Music for what it does not have. Every song gets a file: the strict match first, then the closest cut of the same title and artist, and the journal says when it took that. The ladder answers the quality asked for first, then anything better, then worse.",
+  "description": "FLAC from Monochrome (24-bit) and Tidal via Rhythmax (16-bit DASH-FLAC), with YouTube Music AAC fallback — free, no account required. Matches by ISRC or Spotify track link, else by title, artist and length.",
   "main": "main.js",
   "category": "tools",
   "tags": [
     "monochrome",
+    "tidal",
     "youtube",
     "flac",
     "lossless",
@@ -22,9 +23,13 @@
     },
     {
       "name": "network",
-      "why": "Search songs on Monochrome and YouTube Music, and get their files",
+      "why": "Search and fetch FLAC from Monochrome/Tidal (Rhythmax) and AAC from YouTube",
       "hosts": [
         "tracks.monochrome.st",
+        "hifi.odskyler.com",
+        "auth.odskyler.workers.dev",
+        "*.tidal.com",
+        "song.link",
         "music.youtube.com",
         "youtubei.googleapis.com",
         "*.googlevideo.com",
@@ -55,5 +60,5 @@
       "description": "Asks Monochrome and YouTube Music for a test song and says which of them answer."
     }
   ],
-  "changelog": "Fixed the manifest: an action reason was 87 characters, 80 is the limit, and the app refused to install. The Qobuz, Tidal and Deezer toggles are gone with the services they belonged to."
+  "changelog": "Retry transient Rhythmax HTTP 500 once and require 3 consecutive errors before cooling down (prevents a single 500 from dropping Tidal FLAC to YouTube for 60s), and limit YouTube backup checks to 1 candidate when FLAC is already found."
 }

@@ -2,7 +2,7 @@ package app.myspoti.extensions
 
 /**
  * The host's rules for `player.setLocalMute` ([Action.PLAYBACK_MIRROR]), kept apart from the
- * script: it may keep Spotify playing unheard only while Myspoti's own local / extension player
+ * script: it may keep Spotify playing unheard only while Orpheus's own local / extension player
  * plays a track, for one extension at a time, and the mute ends by itself (track change, local
  * stop or pause, extension off, local track's duration). Pure logic: the app feeds it the local
  * player's state and clears the page's mute when it says so.
@@ -23,7 +23,7 @@ class MirrorGuard(private val clock: () -> Long = System::currentTimeMillis) {
     @Synchronized
     fun enable(id: String, localPlaying: Boolean, trackUri: String?, durationMs: Long): String? {
         val now = clock()
-        if (!localPlaying || trackUri.isNullOrBlank()) return "setLocalMute: Myspoti's own player is not playing"
+        if (!localPlaying || trackUri.isNullOrBlank()) return "setLocalMute: Orpheus's own player is not playing"
         active?.let { if (it.extensionId != id && now < it.untilMs) return "setLocalMute: another extension (${it.extensionId}) is mirroring" }
         val last = lastEnable[id]
         if (last != null && now - last < MIN_INTERVAL_MS) return "setLocalMute: too often (once per ${MIN_INTERVAL_MS / 1000} s)"

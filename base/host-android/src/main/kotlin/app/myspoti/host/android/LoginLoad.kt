@@ -54,6 +54,14 @@ enum class LoginLoad {
         /** Spotify's own account pages: the one whose failure is the sign-in's failure. */
         fun isSpotifyAccounts(url: String?): Boolean = hostOf(url) == "accounts.spotify.com"
 
+        /** Spotify's geo-block redirect target (`www.spotify.com/.../why-not-available/`). */
+        fun isRegionBlockedUrl(url: String?): Boolean {
+            val uri = runCatching { java.net.URI((url ?: return false).substringBefore('#').substringBefore('?')) }.getOrNull() ?: return false
+            val host = uri.host?.lowercase() ?: return false
+            if (host != "spotify.com" && !host.endsWith(".spotify.com")) return false
+            return uri.path?.lowercase()?.contains("/why-not-available") == true
+        }
+
         /**
          * A page of the sign-in: Spotify's account and challenge pages, a `/login` path anywhere,
          * and the "Continue with Google / Facebook / Apple" pages. Judged on the host and the path,

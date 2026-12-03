@@ -1,4 +1,4 @@
-// `myspoti-ext`: build, check and try Myspoti extensions on a computer. With --cdp it also
+// `myspoti-ext`: build, check and try Orpheus extensions on a computer. With --cdp it also
 // reaches a real Spotify account through a desktop Chrome (:host-cdp), which :extensions itself
 // never depends on.
 //   ./gradlew :extensions-cli:run --args="run path/to/extension lyrics ..."

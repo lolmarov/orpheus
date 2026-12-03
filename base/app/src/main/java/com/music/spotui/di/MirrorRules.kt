@@ -24,10 +24,10 @@ object MirrorRules {
      * its own setting [downloads] while the phone is [online] (offline, its file plays alone, as
      * before). Files of the device never are: Spotify has no song for them.
      */
-    fun eligible(origin: Origin, spotifyId: String, on: Boolean, dataSaver: Boolean, downloads: Boolean = false, online: Boolean = true): Boolean =
+    fun eligible(origin: Origin, spotifyId: String, on: Boolean, dataSaver: Boolean, downloads: Boolean = false, online: Boolean = true, preferOffline: Boolean = false): Boolean =
         !dataSaver && SPOTIFY_ID.matches(spotifyId) && when (origin) {
             Origin.AUDIO_SOURCE -> on
-            Origin.DOWNLOAD -> downloads && online
+            Origin.DOWNLOAD -> downloads && online && !preferOffline
             Origin.LOCAL_FILE -> false
         }
 
@@ -180,7 +180,7 @@ object MirrorRules {
     /**
      * Whether a song the engine plays heard on this phone goes back to the extensions (and so to the
      * mirror): Connect playback came back here after the mirror had handed it away ([handedAway]), or
-     * another device moved the engine here (a resume, a skip, a pick: [moved]) without Myspoti having
+     * another device moved the engine here (a resume, a skip, a pick: [moved]) without Orpheus having
      * asked for it ([intended]). Only while it plays here ([playingHere]) with the setting [on], and
      * never while the device list says another device is the active one ([activeElsewhere]): the
      * page then shows that device's song as playing (another install of the app that resumed it),

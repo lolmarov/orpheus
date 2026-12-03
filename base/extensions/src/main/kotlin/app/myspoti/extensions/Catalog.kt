@@ -4,12 +4,12 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /**
- * A repository's `index.json`: the extensions it offers, and the ones it asks every Myspoti to
+ * A repository's `index.json`: the extensions it offers, and the ones it asks every Orpheus to
  * turn off. The official repository is reviewed (each extension is added by a pull request);
  * another one is added by the user, at their own risk.
  *
  * An entry's store fields (`icon_url`, `updated_at`, `category`, `tags`, `min_app_version`,
- * `changelog`) are optional: an index without them is read as before, and an older Myspoti
+ * `changelog`) are optional: an index without them is read as before, and an older Orpheus
  * ignores them. Relative addresses (`url`, `icon_url`) are resolved against the index's own.
  */
 @Serializable
@@ -49,7 +49,7 @@ data class Catalog(
         /** A [Category] key; absent, derived from [actions]. */
         val category: String? = null,
         val tags: List<String> = emptyList(),
-        /** The oldest Myspoti this version works on: see [Manifest.minAppVersion]. */
+        /** The oldest Orpheus this version works on: see [Manifest.minAppVersion]. */
         @SerialName("min_app_version") val minAppVersion: String? = null,
         /** What changed in this version. */
         val changelog: String = "",
@@ -75,11 +75,11 @@ data class Catalog(
 
         fun category(): Category = Category.of(category, preview().actionSet())
 
-        /** Whether this Myspoti ([appVersion]) can install it: its API and its minimum version. */
+        /** Whether this Orpheus ([appVersion]) can install it: its API and its minimum version. */
         fun compatible(appVersion: String): Boolean = apiVersion <= API_VERSION && AppVersion.atLeast(appVersion, minAppVersion)
     }
 
-    /** An extension every Myspoti turns off: all of its versions, or the packages listed. */
+    /** An extension every Orpheus turns off: all of its versions, or the packages listed. */
     @Serializable
     data class Block(val id: String, val sha256: List<String> = emptyList(), val reason: String = "")
 
@@ -89,7 +89,7 @@ data class Catalog(
     companion object {
         fun parse(text: String): Catalog {
             val c = ExtJson.decodeFromString(serializer(), text)
-            if (c.format != 1) throw ExtensionException("index format ${c.format}: this Myspoti reads format 1")
+            if (c.format != 1) throw ExtensionException("index format ${c.format}: this Orpheus reads format 1")
             return c
         }
 

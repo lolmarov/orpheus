@@ -26,6 +26,10 @@ class FingerprintTest {
     @Test fun `the user agent is reduced, the full version stays in the hints`() {
         val f = Fingerprint(141, 7390, 122, "6.8.0")
         assertEquals("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36", f.userAgent)
+        assertEquals(
+            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36",
+            f.androidLoginUserAgent,
+        )
         assertEquals("141.0.7390.122", f.fullVersion)
         assertTrue(f.brands.filter { it.name != "Chromium" && it.name != "Google Chrome" }.all { it.fullVersion.endsWith(".0.0.0") })
     }

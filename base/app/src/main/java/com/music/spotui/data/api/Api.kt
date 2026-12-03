@@ -149,9 +149,13 @@ class Api constructor(
         }
     }
 
-    /** True once the Web Player is signed in and ready (waits up to 30 s at startup). */
-    private suspend fun ready(): Boolean =
-        withTimeoutOrNull(30_000) { api.ready.first { it } } != null
+    /** True once the Web Player is signed in and ready (waits up to 30 s at startup; instant false when offline). */
+    private suspend fun ready(): Boolean {
+        if (!api.ready.value && com.music.spotui.data.offline.NetworkMonitor.isInitialized && !com.music.spotui.data.offline.NetworkMonitor.online.value) {
+            return false
+        }
+        return withTimeoutOrNull(30_000) { api.ready.first { it } } != null
+    }
 
     private suspend fun diskHome(): HomeFeedModel? =
         withContext(Dispatchers.IO) { ScreenCache.home.read() }?.also { HomeCache.home = it }
@@ -952,9 +956,15 @@ class Api constructor(
      * ([invalidatePlaylist]); [force] (a reload) reads everything.
      */
     suspend fun getPlaylistPage(playlistId: String, force: Boolean = false): Flow<Response<ContextPageModel>> = flow {
-        emit(Response.Loading())
-        if (!ready()) { emit(Response.Error(notSignedIn())); return@flow }
         val uri = "spotify:playlist:$playlistId"
+        val diskCached = if (force) null else withContext(Dispatchers.IO) {
+            com.music.spotui.data.offline.OfflineCollections.offlinePage(uri) ?: ScreenCache.page(playlistId).read()
+        }
+        if (diskCached != null) emit(Response.Success(diskCached)) else emit(Response.Loading())
+        if (!ready()) {
+            if (diskCached == null) emit(Response.Error(notSignedIn()))
+            return@flow
+        }
         val fresh = if (force) null else PlaylistFresh.get(uri)
         // The first songs are asked for together with the playlist's details, not after them.
         val flowScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.currentCoroutineContext())
@@ -1003,7 +1013,12 @@ class Api constructor(
             val meta = listOf(saves, durationAndCount).filter { it.isNotBlank() }.joinToString(" • ")
             // A playlist without a cover of its own shows the mosaic of its songs' albums, as in the official app.
             val cover = header.coverUri.ifBlank { com.music.spotui.ui.components.mosaicCoverFor(songs.take(200).map { it.coverUri }) }
-            return Response.Success(header.copy(coverUri = cover, metaLine = meta, tracks = songs.toList(), complete = done))
+            val model = header.copy(coverUri = cover, metaLine = meta, tracks = songs.toList(), complete = done)
+            if (done && !failed && songs.size <= 500) {
+                ScreenCache.page(playlistId).write(model)
+                ScreenCache.prunePages(30)
+            }
+            return Response.Success(model)
         }
         if (firstPage == null) {
             songs += fresh!!
@@ -1100,22 +1115,41 @@ class Api constructor(
         )
     }
 
-    /** The looping Canvas video for a track, cached per track (also when there is none). */
+    /** The looping Canvas video for a track, cached per track and persisted on disk when found. */
     suspend fun getCanvasUrl(trackId: String): String? {
         if (trackId.isBlank()) return null
+        CanvasCache.ensureLoaded()
         CanvasCache.map[trackId]?.let { return it.value }
         if (!ready()) return null
-        val url = runCatching { api.extras.canvas("spotify:track:$trackId")?.videoUrl }.getOrNull()
+        val res = runCatching { api.extras.canvas("spotify:track:$trackId") }
+        // Do not poison CanvasCache with null when the network/VPN is down.
+        if (res.isFailure) return null
+        val url = res.getOrNull()?.videoUrl
         CanvasCache.map[trackId] = CanvasCache.Entry(url)
+        if (!url.isNullOrBlank()) ScreenCache.saveCanvasUrl(trackId, url)
         return url
     }
 
     /** The Canvas already looked up for [trackId]: null when never asked, else its url (or none). */
     fun knownCanvas(trackId: String): Result<String?>? = CanvasCache.map[trackId]?.let { Result.success(it.value) }
 
+    internal fun warmCanvasCacheFromDisk() = CanvasCache.ensureLoaded()
+
     private object CanvasCache {
         class Entry(val value: String?)
         val map = java.util.concurrent.ConcurrentHashMap<String, Entry>()
+        @Volatile private var loaded = false
+
+        fun ensureLoaded() {
+            if (loaded) return
+            synchronized(this) {
+                if (loaded) return
+                ScreenCache.readCanvasUrls().forEach { (id, url) ->
+                    map.putIfAbsent(id, Entry(url))
+                }
+                loaded = true
+            }
+        }
     }
 
     /** The signed-in account (name, avatar, plan). Spotify does not give the e-mail to the Web Player. */

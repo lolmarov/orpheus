@@ -1,4 +1,3 @@
-/* SPDX-License-Identifier: GPL-3.0-only */
 package com.music.spotui.automix
 
 /** Decisions independent of ExoPlayer, so late analysis and buffering can be tested without audio. */

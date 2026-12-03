@@ -44,6 +44,9 @@ data class OfflineTrack(
      * ("Quality: FLAC", manifest `role: quality`), for Stats for nerds; null without one.
      */
     val extensionQuality: String? = null,
+    val bitDepth: Int? = null,
+    val sampleRate: Int? = null,
+    val bitrateKbps: Int? = null,
 ) {
     val isEpisode: Boolean get() = kind == KIND_PODCAST
 
@@ -54,6 +57,9 @@ data class OfflineTrack(
         .put("bytes", bytes).put("added", addedAt).put("kind", kind)
         .apply { providerId?.let { put("providerId", it) } }
         .apply { extensionQuality?.let { put("extQuality", it) } }
+        .apply { bitDepth?.let { put("bitDepth", it) } }
+        .apply { sampleRate?.let { put("sampleRate", it) } }
+        .apply { bitrateKbps?.let { put("bitrateKbps", it) } }
 
     companion object {
         const val KIND_MUSIC = "MUSIC"
@@ -70,6 +76,9 @@ data class OfflineTrack(
             // Absent in an index written before it was kept: unknown.
             providerId = o.optString("providerId").ifBlank { null },
             extensionQuality = o.optString("extQuality").ifBlank { null },
+            bitDepth = o.optInt("bitDepth", 0).takeIf { it > 0 },
+            sampleRate = o.optInt("sampleRate", 0).takeIf { it > 0 },
+            bitrateKbps = o.optInt("bitrateKbps", 0).takeIf { it > 0 },
         )
     }
 }
@@ -88,7 +97,7 @@ sealed interface OfflineStatus {
 
 /**
  * Downloaded songs. Files live in the app's private storage (filesDir/offline), so
- * only Myspoti plays them: they are not in the phone's Music folder or MediaStore.
+ * only Orpheus plays them: they are not in the phone's Music folder or MediaStore.
  */
 object OfflineStore {
     private lateinit var root: File
@@ -254,15 +263,13 @@ object OfflineStore {
 
     fun totalBytes(): Long = tracks.values.sumOf { it.bytes }
 
-    /** A working internet connection (else downloaded songs play from the phone). */
+    /** A working internet connection reaching Spotify (else downloaded songs play from the phone). */
     fun isOnline(context: Context): Boolean {
         // The data saver on mobile data: the app behaves as offline.
         if (com.music.spotui.data.DataSaver.active) return false
+        if (NetworkMonitor.isInitialized && !NetworkMonitor.online.value) return false
         val cm = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return true
         val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) } ?: return false
-        // Not "validated" is not offline: some VPNs, private DNS and Wi-Fi networks never pass
-        // Android's check, and treating them as offline played only the downloaded songs of a
-        // list, skipping all the others (issue #10).
         return caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 

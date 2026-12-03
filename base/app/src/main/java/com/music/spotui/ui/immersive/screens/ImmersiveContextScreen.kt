@@ -1,6 +1,6 @@
 /*
  * Adapted from BitChord (https://github.com/kushagrasinghx/BitChord), GPL-3.0-or-later,
- * app/src/main/java/com/music/bitchord/ui/screens/DetailScreen.kt at edc1e6f. Modified for Myspoti, 2026-10.
+ * app/src/main/java/com/music/bitchord/ui/screens/DetailScreen.kt at edc1e6f. Modified for Orpheus, 2026-10.
  */
 package com.music.spotui.ui.immersive.screens
 
@@ -98,6 +98,7 @@ import com.music.spotui.data.entity.ContextPageModel
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.local.LocalPlaylists
 import com.music.spotui.data.offline.OfflineCollections
+import com.music.spotui.data.offline.OfflineDownloader
 import com.music.spotui.data.offline.OfflineStatus
 import com.music.spotui.data.offline.OfflineStore
 import com.music.spotui.di.LocalPlayer
@@ -831,14 +832,21 @@ private fun ContextHeader(
                 }
                 val listKept = OfflineCollections.isDownloaded(p.uri)
                 LaunchedEffect(listKept, p.complete, p.tracks.size) { if (listKept && p.complete) OfflineCollections.sync(p) }
-                DownloadCircle(downloadedCount, ids.size, busy, listKept) {
-                    if (listKept) onAskRemoveDownloads()
-                    else DownloadAsk.start(context) { q ->
-                        com.music.spotui.di.Haptics.confirm()
-                        OfflineCollections.download(p, q)
-                        Toast.makeText(context, context.getString(R.string.download_notification_downloading), Toast.LENGTH_SHORT).show()
+                // Two controls: the arrow downloads or cancels, the bin removes. Same split as the
+                // classic screen; one button that changed meaning made "stop" delete everything.
+                DownloadCircle(downloadedCount, ids.size, busy) {
+                    if (busy) {
+                        OfflineDownloader.cancelMany(ids)
+                        Toast.makeText(context, context.getString(R.string.download_cancelled), Toast.LENGTH_SHORT).show()
+                    } else {
+                        DownloadAsk.start(context) { q ->
+                            com.music.spotui.di.Haptics.confirm()
+                            OfflineCollections.download(p, q)
+                            Toast.makeText(context, context.getString(R.string.download_notification_downloading), Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
+                if (downloadedCount > 0) DeleteCircle { onAskRemoveDownloads() }
                 if (SmartShuffle.canPlay(p.uri)) ImmersiveCircleButton(
                     icon = Icons.Rounded.AutoAwesome,
                     contentDescription = stringResource(R.string.smart_shuffle_title),
@@ -871,13 +879,11 @@ private fun LikedSleeve(modifier: Modifier) {
 }
 
 /**
- * The download button of an album / playlist: an arrow, a progress ring while songs download, then
- * a bin once all of them are on the phone (tap = remove the downloads). The Classic button's
- * states in a round 44 dp button.
+ * The list's download control: an arrow, or a progress ring while songs are arriving (a tap then
+ * cancels). It never removes anything — [DeleteCircle] does that, as its own button.
  */
 @Composable
-private fun DownloadCircle(downloaded: Int, total: Int, busy: Boolean, kept: Boolean, onClick: () -> Unit) {
-    val all = kept && !busy
+private fun DownloadCircle(downloaded: Int, total: Int, busy: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .immersiveClickable(onClick = onClick)
@@ -886,21 +892,36 @@ private fun DownloadCircle(downloaded: Int, total: Int, busy: Boolean, kept: Boo
             .background(Immersive.Raised),
         contentAlignment = Alignment.Center,
     ) {
-        when {
-            all -> Icon(
-                Icons.Rounded.DeleteOutline, stringResource(R.string.context_menu_undownload),
-                tint = Immersive.Accent, modifier = Modifier.size(22.dp),
-            )
-            busy -> if (total > 0) CircularProgressIndicator(
+        if (busy) {
+            if (total > 0) CircularProgressIndicator(
                 progress = { downloaded.toFloat() / total },
                 color = Immersive.Accent, trackColor = Immersive.Separator,
                 strokeWidth = 2.dp, modifier = Modifier.size(22.dp),
             ) else CircularProgressIndicator(color = Immersive.Accent, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
-            else -> Icon(
+        } else {
+            Icon(
                 Icons.Rounded.Download, stringResource(R.string.context_menu_download),
                 tint = Immersive.Text, modifier = Modifier.size(22.dp),
             )
         }
+    }
+}
+
+/** The bin, next to [DownloadCircle]: removes what is already downloaded, and nothing else. */
+@Composable
+private fun DeleteCircle(onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .immersiveClickable(onClick = onClick)
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(Immersive.Raised),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            Icons.Rounded.DeleteOutline, stringResource(R.string.context_menu_undownload),
+            tint = Immersive.Accent, modifier = Modifier.size(22.dp),
+        )
     }
 }
 

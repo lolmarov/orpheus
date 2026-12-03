@@ -1,10 +1,10 @@
 /*
  * Adapted from BitChord (https://github.com/kushagrasinghx/BitChord), GPL-3.0-or-later,
  * sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/PlayerLyrics.kt at edc1e6f.
- * Modified for Myspoti, 2026-10.
+ * Modified for Orpheus, 2026-10.
  *
  * Changes: LyricsPanel's list, PanelVoice, the gap dots, the loading skeleton and the
- * scroll lead / stagger, fed by Myspoti's LyricsViewModel. Myspoti's lyrics are mostly
+ * scroll lead / stagger, fed by Orpheus's LyricsViewModel. Orpheus's lyrics are mostly
  * line-synced, so a line lights whole (BitChord's line-level path) and the word sweep runs
  * only where a line has words. Particles and the player-controls hand-off are left out for now.
  * A line's backing vocals, romanization and translation (the Classic look's, from the same

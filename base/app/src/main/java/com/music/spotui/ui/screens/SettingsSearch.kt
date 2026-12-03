@@ -116,7 +116,6 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_tab_appearance, 0, "4"),
         SettingsEntry(R.string.settings_section_display, 0, "4"),
         SettingsEntry(R.string.supporter_accent, 0, "4"),
-        SettingsEntry(R.string.settings_look_title, 0, "4"),
         SettingsEntry(R.string.settings_rotation_title, 0, "4"),
         SettingsEntry(R.string.settings_item_app_language_title, 0, "4"),
         SettingsEntry(R.string.settings_tab_about, 0, "5"),

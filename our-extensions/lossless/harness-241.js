@@ -47,7 +47,6 @@ function request(spec) {
   return {
     status, ok: status >= 200 && status < 300, url: spec.url, body, ms,
     headers: {},
-    text: () => body,
     json: () => { try { return JSON.parse(body); } catch (e) { return null; } },
   };
 }
@@ -112,7 +111,8 @@ for (const item of TRACKS) {
   }
   const ms = Date.now() - started;
   const files = (answer && answer.files) || (Array.isArray(answer) ? answer : []);
-  const tag = files.length ? (files.length > 1 ? 'OK' : 'ONE') : 'NONE';
+  const outcome = answer && answer.outcome ? `outcome=${answer.outcome}${answer.detail ? ' (' + answer.detail + ')' : ''}` : '';
+  const tag = outcome || (files.length ? (files.length > 1 ? 'OK' : 'ONE') : 'NONE');
   if (files.length > 1) ok++; else if (files.length === 1) partial++; else none++;
   rows.push({ item, files, ms, requests, tag });
   console.log(`\n=== ${item.title} / ${item.artist} [${item.quality}] → ${tag}, ${files.length} файл(ов), ${ms} мс, ${requests} запросов`);

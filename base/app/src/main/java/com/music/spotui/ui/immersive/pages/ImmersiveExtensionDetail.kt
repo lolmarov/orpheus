@@ -373,7 +373,7 @@ fun ImmersiveExtensionScreen(navController: NavController, id: String) {
                         val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                             as android.content.ClipboardManager
                         cm.setPrimaryClip(android.content.ClipData.newPlainText(
-                            "Myspoti ${e.name} ${e.version}", lines.joinToString("\n")))
+                            "Orpheus ${e.name} ${e.version}", lines.joinToString("\n")))
                     })
                 }
                 row { ImmersiveGroupRow(stringResource(R.string.extension_log_clear), onClick = { Extensions.clearLog(id) }) }

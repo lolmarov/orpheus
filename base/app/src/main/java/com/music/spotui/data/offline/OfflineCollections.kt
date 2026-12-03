@@ -47,6 +47,15 @@ object OfflineCollections {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> Log.w(TAG, "refresh failed: ${e.javaClass.simpleName}: ${e.message}") })
 
     val collections: SnapshotStateMap<String, OfflineCollection> = mutableStateMapOf()
+
+    /**
+     * Lists whose catch-up pass is running: opening the screen again must not start a second one.
+     * The auto-download bug was `sync` re-queueing the whole list on every visit.
+     */
+    private val syncing = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    /** A catch-up pass queues at most this many new songs; more means the list is not on the phone. */
+    private const val NEW_SONGS_MAX = 20
     /** Songs downloaded on their own, kept whatever the lists do. */
     private val singles = HashSet<String>()
 
@@ -128,6 +137,7 @@ object OfflineCollections {
 
     /** Stop keeping a list: its songs go, unless another reason keeps them. */
     fun remove(uri: String) {
+        syncing.remove(uri)
         val c = collections.remove(uri) ?: return
         save()
         com.music.spotui.data.api.ScreenCache.dropOfflinePage(uri.substringAfterLast(':'))
@@ -143,6 +153,7 @@ object OfflineCollections {
      * A song another downloaded list still holds stays. Returns how many files were really there.
      */
     fun removePage(uri: String, trackIds: Collection<String>): Int {
+        syncing.remove(uri)
         val c = collections.remove(uri)
         val ids = (c?.trackIds.orEmpty() + trackIds).filter { it.isNotBlank() }.toSet()
         if (ids.isEmpty() && c == null) {
@@ -167,6 +178,7 @@ object OfflineCollections {
     }
 
     fun removeAll() {
+        syncing.clear()
         collections.clear()
         synchronized(lock) { singles.clear() }
         save()
@@ -176,9 +188,19 @@ object OfflineCollections {
      * The list's current songs (from a complete page): new ones are downloaded, those
      * that left it are deleted unless something else keeps them.
      */
+    /**
+     * Brings a downloaded list back in step with the catalogue: songs added to it are queued, songs
+     * taken out are removed.
+     *
+     * Only for a list the user asked to keep — and only when a pass is not already running for it.
+     * Opening the list must not start downloads by itself: a list that had been downloaded once and
+     * then lost its files (a wipe, a reinstall, a cancel) would otherwise re-queue the whole thing
+     * every single time the screen opens, which is exactly what happened.
+     */
     fun sync(page: ContextPageModel) {
         val c = collections[page.uri] ?: return
         if (!page.complete) return
+        if (syncing.contains(page.uri)) return
         // Episodes are never part of a downloaded list: they have their own queue and their
         // downloaded copies are kept by their own key, not by the list that shows them.
         val songs = page.tracks.filter { it.spotifyTrackId.isNotBlank() && !isEpisodeKey(it.spotifyTrackId) }
@@ -187,10 +209,20 @@ object OfflineCollections {
         collections[page.uri] = c.copy(name = page.name, trackIds = ids, syncedAt = System.currentTimeMillis())
         save()
         keepPage(page)
+        // Nothing is queued from here: a pass runs only when the user asks for one, or when the whole
+        // list is already on the phone and a new song joined it.
         val missing = songs.filter { !OfflineStore.isDownloaded(it.spotifyTrackId) && OfflineStore.status[it.spotifyTrackId] == null }
-        if (missing.isNotEmpty()) OfflineDownloader.enqueue(missing, com.music.spotui.data.preferences.DownloadQuality.saved(c.quality), auto = true)
+        val started = missing.isNotEmpty() && OfflineStore.tracks.size >= c.trackIds.size - missing.size && missing.size <= NEW_SONGS_MAX
+        if (started) {
+            syncing += page.uri
+            OfflineDownloader.enqueue(missing, com.music.spotui.data.preferences.DownloadQuality.saved(c.quality), auto = true)
+            Log.i(TAG, "${page.name}: +${missing.size} new song(s) queued")
+        } else if (missing.isNotEmpty()) {
+            // The list is not on the phone as a whole: say so, do not silently download it.
+            Log.i(TAG, "${page.name}: ${missing.size} song(s) not downloaded, waited for the user")
+        }
         gone.filterNot { isKept(it) || isEpisodeKey(it) }.forEach { OfflineDownloader.remove(it) }
-        if (missing.isNotEmpty() || gone.isNotEmpty()) Log.i(TAG, "${page.name}: +${missing.size} -${gone.size}")
+        if (gone.isNotEmpty()) Log.i(TAG, "${page.name}: -${gone.size} gone")
     }
 
     /** The list's page as it is now, for opening it offline ([offlinePage]). */

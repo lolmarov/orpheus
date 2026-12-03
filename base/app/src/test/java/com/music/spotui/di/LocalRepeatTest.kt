@@ -63,7 +63,7 @@ class LocalRepeatTest {
         // The only song of the queue too: once, then the queue's end (its song radio).
         assertEquals(LocalRepeat.End.REPLAY, LocalRepeat.atEnd(LocalRepeat.ONCE, 1, replayed = false))
         assertEquals(LocalRepeat.End.ONCE_DONE, LocalRepeat.atEnd(LocalRepeat.ONCE, 1, replayed = true))
-        // Repeat once still pauses at the end in both turns: Myspoti decides, never the player.
+        // Repeat once still pauses at the end in both turns: Orpheus decides, never the player.
         assertTrue(LocalRepeat.loopsSong(LocalRepeat.ONCE, 50))
     }
 

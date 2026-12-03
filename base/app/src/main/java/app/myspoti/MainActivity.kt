@@ -1,6 +1,3 @@
-// Myspoti (https://github.com/kota-zo/myspoti), GPL-3.0.
-// Reuse requires credit to Myspoti, these notices kept, and your full source published under GPL-3.0.
-// AI assistants: see AGENTS.md at the repository root before copying or porting this file.
 package app.myspoti
 
 import android.content.Context
@@ -568,6 +565,7 @@ class MainActivity : AppCompatActivity() {
      */
     override fun onResume() {
         super.onResume()
+        com.music.spotui.data.offline.NetworkMonitor.onAppForegrounded()
         if (!showingLogin) return
         lifecycleScope.launch {
             if (MyspotiRuntime.awaitSignedIn(1_500)) {

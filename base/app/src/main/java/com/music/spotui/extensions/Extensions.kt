@@ -92,7 +92,7 @@ object Extensions {
      * No download source had the song and one could not answer now, or was not asked: the song is
      * worth trying again. [sources]: the names of those sources, for the song's row.
      */
-    class NotAnswering(message: String, val sources: List<String> = emptyList()) : java.io.IOException(message)
+    class NotAnswering(message: String, val sources: List<String> = emptyList(), val retryAfterMs: Long? = null) : java.io.IOException(message)
 
     // Every hook's time is in [HookBudgets], shared with the desktop runner (`myspoti-ext`).
     /** A lyrics hook call. */
@@ -356,7 +356,7 @@ object Extensions {
         origin: app.myspoti.extensions.Origin? = null, accepted: Boolean = true,
     ) = withContext(Dispatchers.IO) {
         val id = p.manifest.id
-        ExtensionUpdates.blocked(id, p.sha256)?.let { throw ExtensionException("blocked by Myspoti: ${it.reason.ifBlank { "no reason given" }}") }
+        ExtensionUpdates.blocked(id, p.sha256)?.let { throw ExtensionException("blocked by Orpheus: ${it.reason.ifBlank { "no reason given" }}") }
         // Under the extension's start lock: a start racing this update never sees the new package
         // beside the old entry (it read as "changed on the phone" and turned the extension off).
         val (e, before) = synchronized(startLocks.getOrPut(id) { Any() }) {
@@ -418,7 +418,7 @@ object Extensions {
     fun setEnabled(id: String, on: Boolean, clashes: List<Clash> = emptyList(), keepNew: (Clash) -> Boolean = { true }) = scope.launch {
         val e = _registry.value.find(id) ?: return@launch
         if (on) {
-            ExtensionUpdates.blocked(id, e.sha256)?.let { return@launch disable(id, "blocked by Myspoti: ${it.reason.ifBlank { "no reason given" }}") }
+            ExtensionUpdates.blocked(id, e.sha256)?.let { return@launch disable(id, "blocked by Orpheus: ${it.reason.ifBlank { "no reason given" }}") }
             // The user kept the one it conflicts with: it stays off.
             if (Clashes.apply(_registry.value, id, clashes, keepNew).second) return@launch
             update { Clashes.apply(it, id, clashes, keepNew).first }
@@ -858,13 +858,18 @@ object Extensions {
             // A source that could not answer (busy, a timeout, a rate limit, set aside) has not said the song is not
             // there, nor has one on that was not asked: told apart from "no source has it", so the song is retried
             // instead of marked unavailable.
-            val silent = providing(Hook.DOWNLOAD_SOURCE).map { it.first }.mapNotNull { id ->
+            val activeIds = providing(Hook.DOWNLOAD_SOURCE).map { it.first }
+            val silent = activeIds.mapNotNull { id ->
                 (cooldown.reason(id)?.let { "$id set aside: $it" } ?: answers[id]?.takeIf { it.silent }?.let { "$id ${it.describe()}" })?.let { id to it }
             } + downloadNotAsked()
             if (silent.isNotEmpty()) {
                 val why = silent.joinToString("; ") { it.second }
+                val nowMs = System.currentTimeMillis()
+                val retryAfterMs = activeIds.mapNotNull { id ->
+                    cooldown.until(id)?.let { (it - nowMs).coerceIn(2_000L, 120_000L) }
+                }.minOrNull() ?: if (answers.values.any { it is Outcome.Skipped }) 3_000L else null
                 Logbook.log("download: ${track.title} not found, not marked unavailable: $why")
-                throw NotAnswering(why, silent.map { (id, _) -> manifest(id)?.name ?: id }.distinct())
+                throw NotAnswering(why, silent.map { (id, _) -> manifest(id)?.name ?: id }.distinct(), retryAfterMs)
             }
         }
         return taken
@@ -1329,7 +1334,7 @@ object Extensions {
         }
     }
 
-    /** What is playing now, in the player that plays (Myspoti's own, or the Web Player); null: nothing. */
+    /** What is playing now, in the player that plays (Orpheus's own, or the Web Player); null: nothing. */
     private fun playbackSnapshot(): PlaybackTracker.Snapshot? {
         // A song shown loading while the extensions are asked for it does not play yet.
         if (SongPlayer.routing) return null
@@ -1372,7 +1377,7 @@ object Extensions {
         return if (offline != null) PlaybackEvent.ORIGIN_DOWNLOAD to offline.providerId else PlaybackEvent.ORIGIN_LOCAL_FILE to null
     }
 
-    /** The song playing in Myspoti, as hooks receive it. */
+    /** The song playing in Orpheus, as hooks receive it. */
     fun currentTrack(): TrackInfo? {
         val t = runCatching { SongPlayer.currentLyricsTrack() }.getOrNull() ?: return null
         return trackInfo(t.trackId, t.title, t.artist, t.album, t.durationMs, t.coverUrl)
@@ -1438,7 +1443,7 @@ object Extensions {
         if (com.music.spotui.data.DataSaver.active) throw ExtensionException("the data saver is on")
         val c = uri.toURL().openConnection() as HttpURLConnection
         c.connectTimeout = 15_000; c.readTimeout = 20_000; c.useCaches = false
-        c.setRequestProperty("User-Agent", "Myspoti-Extensions/1")
+        c.setRequestProperty("User-Agent", "Orpheus-Extensions/1")
         c.setRequestProperty("Cache-Control", "no-cache"); c.setRequestProperty("Pragma", "no-cache")
         try {
             if (c.responseCode !in 200..299) throw ExtensionException("the server answered ${c.responseCode}")
@@ -1484,7 +1489,7 @@ object Extensions {
         if (runtimes.containsKey(e.id)) { if (runningSha[e.id] == e.sha256) return else stop(e.id) }
         val p = pkg(e.id) ?: return disable(e.id, "its package is missing")
         if (p.sha256 != e.sha256) return disable(e.id, "its package changed on the phone")
-        ExtensionUpdates.blocked(e.id, e.sha256)?.let { return disable(e.id, "blocked by Myspoti: ${it.reason.ifBlank { "no reason given" }}") }
+        ExtensionUpdates.blocked(e.id, e.sha256)?.let { return disable(e.id, "blocked by Orpheus: ${it.reason.ifBlank { "no reason given" }}") }
         // Unticked back when the prompt allowed it: it waits for the user's OK on its page.
         if (Grants.refused(e, p.manifest).isNotEmpty()) return disable(e.id, "it waits for your OK on its page")
         var rt = ExtensionRuntime(p.manifest, p.script, AndroidHost, e.granted)
@@ -1684,11 +1689,11 @@ object Extensions {
                 if (!Extensions.mirror.disable(extensionId)) return "null"
                 try { return dispatcher.execute(call) } finally { Extensions.mirrorEndedBy(extensionId) }
             }
-            // Myspoti's own Connect mirror has the page already ("Count extension plays on Spotify"): it wins.
+            // Orpheus's own Connect mirror has the page already ("Count extension plays on Spotify"): it wins.
             // A download mirrored by "Sync downloaded songs with Spotify" gives way instead, as before that setting.
             val download = com.music.spotui.di.ConnectMirror.mirrorsDownload
             if (com.music.spotui.di.ConnectMirror.running && !download) {
-                val why = "setLocalMute: Myspoti already plays this song on Spotify (Count extension plays on Spotify)"
+                val why = "setLocalMute: Orpheus already plays this song on Spotify (Count extension plays on Spotify)"
                 Extensions.log(extensionId, "refused: $why"); throw IllegalStateException(why)
             }
             if (!arbitrate(extensionId, "setLocalMute")) return "null"

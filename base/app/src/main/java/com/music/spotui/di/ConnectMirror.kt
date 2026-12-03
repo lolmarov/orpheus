@@ -23,7 +23,7 @@ import kotlinx.coroutines.sync.withLock
 /**
  * "Count extension plays on Spotify": while the local player plays a song an extension streams, the
  * Web Player plays the same Spotify song at the same place, unheard and at its lowest quality. The
- * phone stays one Spotify Connect device whatever makes the sound: Spotify's apps (and Myspoti on
+ * phone stays one Spotify Connect device whatever makes the sound: Spotify's apps (and Orpheus on
  * another phone) see the song and command it. Their pause, seek or skip reach the page, whose state
  * the local player follows here; the phone's own controls drive the local player as before, and the
  * page follows it. The play is the page's own, counted by Spotify as any other: the app reports
@@ -51,8 +51,8 @@ object ConnectMirror {
     /** After the echo window, before the state hidden by it is judged again. */
     private const val RECHECK_SLACK_MS = 100L
     /** A song the mirror asked the page to play this recently: a state on it is a late answer, not a remote command. */
-    private const val RECENT_MS = 15_000L
-    private const val MAX_RECENT = 4
+    private const val RECENT_MS = 120_000L
+    private const val MAX_RECENT = 12
     /** How often the asked song is sent again after late answers to earlier plays (then it is a play not taken). */
     private const val MAX_RESENDS = 2
     /** Songs the local player starts closer than this are sent to the page as one play (fast skips). */
@@ -174,8 +174,9 @@ object ConnectMirror {
         localWasPlaying = playing; localAtMs = positionMs; localAtTime = now
         localOrigin = origin
         val download = origin == MirrorRules.Origin.DOWNLOAD
-        // A download is mirrored by its own setting, only online (offline, the page cannot stream).
+        // A download is mirrored by its own setting, only online and not in Offline mode (the page cannot/should not stream).
         val online = !download || com.music.spotui.data.offline.OfflineStore.isOnline(com.music.spotui.di.Graph.app)
+        val preferOffline = download && com.music.spotui.data.preferences.OfflineModePref.isPreferOffline(LocalPlayer.contextUri)
         // An extension that mirrors the download itself (playback.mirror) keeps the page, as before that setting.
         val extensionHolds = download && (yieldedUri == uri || com.music.spotui.extensions.Extensions.mirror.active != null)
         // Played off 1× (the equalizer's speed): Spotify's page plays music at 1× only, it would
@@ -184,8 +185,12 @@ object ConnectMirror {
             if (running) stop("the song plays at ${LocalPlayer.rate()}×, Spotify plays at 1× only")
             return
         }
-        if (extensionHolds || !MirrorRules.eligible(origin, id, ConnectMirrorPref.on, com.music.spotui.data.DataSaver.active, DownloadSyncPref.on, online)) {
-            if (running) stop(if (origin == MirrorRules.Origin.AUDIO_SOURCE) "not mirrored: ${t.title}" else "a download or a file of the phone plays")
+        if (extensionHolds || !MirrorRules.eligible(origin, id, ConnectMirrorPref.on, com.music.spotui.data.DataSaver.active, DownloadSyncPref.on, online, preferOffline)) {
+            if (running) stop(when {
+                preferOffline -> "offline mode is on for this list"
+                origin == MirrorRules.Origin.AUDIO_SOURCE -> "not mirrored: ${t.title}"
+                else -> "a download or a file of the phone plays"
+            })
             return
         }
         if (running) trackStall(playing)
@@ -231,6 +236,12 @@ object ConnectMirror {
     fun onWeb(s: PlayerState) {
         val w = want ?: return
         val item = s.item ?: return
+        if (localOrigin == MirrorRules.Origin.DOWNLOAD &&
+            (!com.music.spotui.data.offline.OfflineStore.isOnline(com.music.spotui.di.Graph.app) ||
+                com.music.spotui.data.preferences.OfflineModePref.isPreferOffline(LocalPlayer.contextUri))) {
+            stop("offline: local download plays alone", pausePage = false)
+            return
+        }
         val now = System.currentTimeMillis()
         // An ad, a song still loading, Spotify limiting plays: nothing to judge on. The page's clock
         // after it lies between where it stood then and where its last state puts it: both are kept
@@ -391,7 +402,7 @@ object ConnectMirror {
             running = true
             firstPlay = true
             // An extension's own mirror (playback.mirror) gives way: two would fight over the page.
-            com.music.spotui.extensions.Extensions.mirrorReset("Myspoti plays the song on Spotify itself")
+            com.music.spotui.extensions.Extensions.mirrorReset("Orpheus plays the song on Spotify itself")
             // The page asks Android for the audio focus as it plays: the local player must not yield it.
             LocalPlayer.setMirrorFocus(true)
             startDriftCheck()
@@ -515,7 +526,7 @@ object ConnectMirror {
     /** Playback was handed to another device and has not come back to play here yet (see [onEngine]). */
     val waitsBack: Boolean get() = handedAway
 
-    /** Myspoti moves playback to another device: the mirror ends there (the transfer moves the song). */
+    /** Orpheus moves playback to another device: the mirror ends there (the transfer moves the song). */
     fun leaving(device: String) {
         if (stop("playback moved to $device", pausePage = false)) handedAway = true
     }
@@ -577,7 +588,7 @@ object ConnectMirror {
 
     /**
      * A state of the engine while no local player plays (SongPlayer.applyState). [moved]: it started
-     * or changed song; [intended]: Myspoti asked for it. Playback back on this phone, or moved here
+     * or changed song; [intended]: Orpheus asked for it. Playback back on this phone, or moved here
      * by another device, goes back through the extensions (the mirror starts with the local player).
      */
     fun onEngine(s: PlayerState, moved: Boolean, intended: Boolean) {

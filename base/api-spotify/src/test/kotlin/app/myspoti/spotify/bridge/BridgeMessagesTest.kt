@@ -15,11 +15,11 @@ import org.junit.jupiter.api.Test
 
 /** Messages the bridge did not write must be dropped, never end the message loop. */
 class BridgeMessagesTest {
-    /** Answers each `Myspoti.call(id, …)` with [reply] for that id. */
+    /** Answers each `Orpheus.call(id, …)` with [reply] for that id. */
     private class FakeHost(val reply: (Int) -> String) : BridgeHost {
         override val messages = MutableSharedFlow<String>(extraBufferCapacity = 64)
         override suspend fun evaluate(script: String) {
-            val id = Regex("""Myspoti\.call\((\d+),""").find(script)?.groupValues?.get(1)?.toInt() ?: return
+            val id = Regex("""Orpheus\.call\((\d+),""").find(script)?.groupValues?.get(1)?.toInt() ?: return
             messages.emit(reply(id))
         }
     }

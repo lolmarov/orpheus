@@ -134,10 +134,19 @@ fun activeDeviceIcon(): ImageVector {
 }
 
 /**
- * Where the sound comes from while Myspoti's own player plays a song (an extension's stream: its
+ * Where the sound comes from while Orpheus's own player plays a song (an extension's stream: its
  * name and the quality it announced; a download; Spotify's codec and bitrate), shown under the
  * output device; "" while a song is being asked for or on another device.
  */
+@Composable
+fun isPlayingDownloaded(): Boolean {
+    val active = com.music.spotui.di.LocalPlayer.active.value
+    val uri = SongPlayer.nowPlaying.value.uri
+    if (!active) return false
+    val current = com.music.spotui.di.LocalPlayer.current() ?: return false
+    return current.uri.scheme == "file" && com.music.spotui.data.offline.OfflineStore.byLocalId(current.id) != null
+}
+
 @Composable
 fun playingSourceLabel(): String {
     val uri = SongPlayer.nowPlaying.value.uri
@@ -153,9 +162,7 @@ fun playingSourceLabel(): String {
 }
 
 /**
- * What Spotify streams while its own player plays here: "Spotify · AAC · 160 kbit/s", read from the
- * page once the song has loaded (it reports the stream a moment after the start); "" on another
- * device or while it is not known. Same line, same tap (the quality sheet) as an extension's source.
+ * Compact label for Spotify playback while its own player plays here: `SP · AAC 160 kbit/s`.
  */
 /** How many times (every 2 s, about half a minute) the page is asked for the stream it plays. */
 private const val QUALITY_TRIES = 15
@@ -165,15 +172,13 @@ private fun spotifyQualityLabel(uri: String): String {
     if (SongPlayer.activeDevice.value != null || uri.isBlank()) return ""
     val label by androidx.compose.runtime.produceState("", uri) {
         value = ""
-        // The Immersive player is composed from the song's start, before the page has loaded the
-        // stream (later still after a pause or a slow start): asked again until it is known.
         repeat(QUALITY_TRIES) { i ->
             kotlinx.coroutines.delay(if (i == 0) 1500L else 2000L)
             val (bitrate, mime) = app.myspoti.host.android.MyspotiRuntime.spotify.player.audioInfo()
-            if (bitrate > 0) { value = "${codecName(mime)} · ${bitrate / 1000} kbit/s"; return@produceState }
+            if (bitrate > 0) { value = "SP · ${codecName(mime)} ${bitrate / 1000} kbit/s"; return@produceState }
         }
     }
-    return if (label.isBlank()) "" else stringResource(R.string.player_source_spotify, label)
+    return label
 }
 
 /** The name of the extension streaming the song playing, for the mini player; null otherwise (see [playingSourceLabel]). */
@@ -278,7 +283,7 @@ fun DevicesSheet(onDismiss: () -> Unit) {
             }
             // Spotify Connect devices of the network that are not logged in to the account yet.
             com.music.spotui.connect.LanDeviceRows()
-            // Cast devices, for Myspoti's own songs (Spotify's go through Spotify Connect above).
+            // Cast devices, for Orpheus's own songs (Spotify's go through Spotify Connect above).
             com.music.spotui.cast.CastDeviceRows(onDismiss)
             JamSection(onDismiss)
             // Bluetooth: pair or pick headphones and speakers in the system settings.

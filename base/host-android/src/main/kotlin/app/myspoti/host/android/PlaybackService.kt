@@ -128,7 +128,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
     override fun onCreate() {
         super.onCreate()
         instance = this
-        session = MediaSessionCompat(this, "Myspoti").apply {
+        session = MediaSessionCompat(this, "Orpheus").apply {
             setCallback(callback)
             setSessionActivity(launchIntent())
             // Android Auto binds on a cold start, before the app has pushed any state: a
@@ -220,7 +220,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
         Logbook.log("media session: $name")
         if (wake) ensureStarted()
         val c = controls
-        if (c == null) android.util.Log.w("Myspoti", "media session: $name dropped, the player is not attached yet") else c.run()
+        if (c == null) android.util.Log.w("Orpheus", "media session: $name dropped, the player is not attached yet") else c.run()
     }
 
     /** A transport command from the system: on a podcast episode the earbuds skip 15 s (see [HeadsetButtons]). */
@@ -305,7 +305,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
             }
             .build())
         runCatching { session.setMetadata(metadata(true)) }.onFailure {
-            android.util.Log.w("Myspoti", "session art rejected, metadata without it: $it")
+            android.util.Log.w("Orpheus", "session art rejected, metadata without it: $it")
             session.setMetadata(metadata(false))
         }
         val state = when {
@@ -362,13 +362,13 @@ class PlaybackService : MediaBrowserServiceCompat() {
                         cover = bitmap
                         current?.let { apply(it); show(it) }
                         val art = session.controller.metadata?.getBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART)
-                        android.util.Log.d("Myspoti", "cover $url -> ${bitmap.width}x${bitmap.height}, session art ${art?.width}x${art?.height}")
+                        android.util.Log.d("Orpheus", "cover $url -> ${bitmap.width}x${bitmap.height}, session art ${art?.width}x${art?.height}")
                     }
                     return@launch
                 }
                 delay(COVER_RETRY_MS.getOrNull(attempt++) ?: break)
             }
-            android.util.Log.w("Myspoti", "cover not loaded: $url")
+            android.util.Log.w("Orpheus", "cover not loaded: $url")
         }
     }
 
@@ -390,10 +390,10 @@ class PlaybackService : MediaBrowserServiceCompat() {
             val bytes = runCatching {
                 if (candidate.startsWith("http")) {
                     http.newCall(Request.Builder().url(candidate).build()).execute().use { r ->
-                        if (r.isSuccessful) r.body.bytes() else null.also { android.util.Log.w("Myspoti", "cover http ${r.code} $candidate") }
+                        if (r.isSuccessful) r.body.bytes() else null.also { android.util.Log.w("Orpheus", "cover http ${r.code} $candidate") }
                     }
                 } else contentResolver.openInputStream(Uri.parse(candidate))?.use { it.readBytes() }
-            }.onFailure { android.util.Log.w("Myspoti", "cover $candidate: $it") }.getOrNull() ?: continue
+            }.onFailure { android.util.Log.w("Orpheus", "cover $candidate: $it") }.getOrNull() ?: continue
             decode(bytes)?.let { return it }
         }
         return null
@@ -442,12 +442,12 @@ class PlaybackService : MediaBrowserServiceCompat() {
         runCatching {
             if (on) {
                 val cpu = cpuLock ?: getSystemService(android.os.PowerManager::class.java)
-                    .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "Myspoti:playback")
+                    .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "Orpheus:playback")
                     .apply { setReferenceCounted(false) }.also { cpuLock = it }
                 cpu.acquire(LOCK_TIMEOUT_MS)
                 ScreenWatch.start(this)
                 val wifi = wifiLock ?: applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
-                    .createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "Myspoti:playback")
+                    .createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "Orpheus:playback")
                     .apply { setReferenceCounted(false) }.also { wifiLock = it }
                 if (!wifi.isHeld) wifi.acquire()
             } else {
@@ -565,7 +565,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
         if (clientPackageName != packageName && clientPackageName !in packages) return null
         if (clientPackageName != packageName) Logbook.log("media browser connected: $clientPackageName (browse: ${if (mayBrowse(clientPackageName)) "yes" else "no"})")
         if (!mayBrowse(clientPackageName)) {
-            android.util.Log.w("Myspoti", "media browser: empty root for $clientPackageName")
+            android.util.Log.w("Orpheus", "media browser: empty root for $clientPackageName")
             return BrowserRoot(EMPTY_ROOT_ID, null)
         }
         // Media resumption (Android Auto on a new connection, the system's resume card): the system asks
@@ -598,7 +598,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
                 // up. MediaBrowserCompat has no error reply on API 26+ (sendError throws), so
                 // an empty list is the only answer: the log names the cause of a cold start
                 // that failed (#41), and the folder loads on the next browse.
-                android.util.Log.w("Myspoti", "browse $parentId: ${outcome.exceptionOrNull()?.message}")
+                android.util.Log.w("Orpheus", "browse $parentId: ${outcome.exceptionOrNull()?.message}")
             }
             result.sendResult(items ?: mutableListOf())
         }
@@ -611,7 +611,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
         scope.launch {
             val outcome = runCatching { lib.search(query).toMutableList() }
             val items = outcome.getOrNull()
-            if (items == null) android.util.Log.w("Myspoti", "search: ${outcome.exceptionOrNull()?.message}")
+            if (items == null) android.util.Log.w("Orpheus", "search: ${outcome.exceptionOrNull()?.message}")
             result.sendResult(items ?: mutableListOf())
         }
     }

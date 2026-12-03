@@ -52,7 +52,7 @@ enum class Category(val key: String) {
 }
 
 /**
- * Myspoti's version names, compared like semantic versions: `2.0.2` > `2.0.2-beta.4-dev` >
+ * Orpheus's version names, compared like semantic versions: `2.0.2` > `2.0.2-beta.4-dev` >
  * `2.0.2-beta.4` > `2.0.1`. Missing parts count as 0 (`2.1` = `2.1.0`).
  */
 object AppVersion {
@@ -100,7 +100,7 @@ enum class StoreAction { INSTALL, UPDATE, INSTALLED, INCOMPATIBLE }
 object Store {
     /**
      * The button for [entry] when [installedVersionCode] is on the phone (null: not installed),
-     * in a Myspoti named [appVersion]. A version this app cannot run is [StoreAction.INCOMPATIBLE]
+     * in a Orpheus named [appVersion]. A version this app cannot run is [StoreAction.INCOMPATIBLE]
      * (as an update too); what is installed and not older stays [StoreAction.INSTALLED].
      */
     fun action(entry: Catalog.Entry, installedVersionCode: Int?, appVersion: String): StoreAction = when {

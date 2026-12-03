@@ -37,7 +37,7 @@ import com.music.spotui.ui.theme.AppMuted
 import com.music.spotui.ui.theme.AppText
 
 /**
- * The Cast devices of the network in the device picker, under the Spotify Connect devices: Myspoti's
+ * The Cast devices of the network in the device picker, under the Spotify Connect devices: Orpheus's
  * own songs (extensions, downloads, the phone's files) are cast to them. While a Spotify song
  * plays, a tap wakes the device's Spotify receiver ([CastSpotify]) and the song moves to it as a
  * Spotify Connect device; one already listed above under the same name is not repeated. While

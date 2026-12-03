@@ -287,7 +287,7 @@ object Ranking {
 /**
  * Rating with 👍 / 👎 needs a GitHub account: the app signs in with GitHub's device flow (the
  * user types a short code on github.com, no password in the app) and reacts on the ratings
- * issue. The tokens of the Myspoti Extensions OAuth app expire (8 hours): a reaction answered
+ * issue. The tokens of the Orpheus Extensions OAuth app expire (8 hours): a reaction answered
  * 401 simply runs the device flow again. While [GITHUB_CLIENT_ID] is empty the rate buttons
  * are hidden; reading the counts never needs an account.
  */

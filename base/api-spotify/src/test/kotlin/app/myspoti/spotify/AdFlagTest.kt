@@ -25,7 +25,7 @@ class AdFlagTest {
         /** What the page answers to "player.state": the song it really plays. */
         @Volatile var pageState = "null"
         override suspend fun evaluate(script: String) {
-            val m = Regex("""Myspoti\.call\((\d+), "([^"]+)", (.*)\)\.catch""", RegexOption.DOT_MATCHES_ALL).find(script) ?: return
+            val m = Regex("""Orpheus\.call\((\d+), "([^"]+)", (.*)\)\.catch""", RegexOption.DOT_MATCHES_ALL).find(script) ?: return
             val value = if (m.groupValues[2] == "player.state") pageState else "null"
             messages.emit("""{"type":"result","id":${m.groupValues[1]},"ok":true,"value":$value}""")
         }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Announce a GitHub release of Myspoti on Discord (webhook), as one tidy embed.
+"""Announce a GitHub release of Orpheus on Discord (webhook), as one tidy embed.
 
 usage: tools/discord_release.py TAG [--dry-run]
 env:   DISCORD_WEBHOOK_URL (required unless --dry-run), GITHUB_TOKEN (optional, API rate limit),
@@ -56,12 +56,12 @@ def payload(release):
         fields.append({"name": "Download", "value": f"[{apk['name']}]({apk['browser_download_url']}) ({size:.1f} MB)", "inline": True})
     fields.append({"name": "Release", "value": f"[{tag} on GitHub]({url})", "inline": True})
     return {
-        "username": "Myspoti",
+        "username": "Orpheus",
         "avatar_url": LOGO,
-        "content": f"**Myspoti {version}** is out.",
+        "content": f"**Orpheus {version}** is out.",
         "allowed_mentions": {"parse": []},
         "embeds": [{
-            "title": f"Myspoti {version}",
+            "title": f"Orpheus {version}",
             "url": url,
             "description": shorten(notes, url),
             "color": GREEN,

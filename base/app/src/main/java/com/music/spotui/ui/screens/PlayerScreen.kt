@@ -1407,26 +1407,40 @@ fun PlayerConnectRow(
                     maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
-                // What the sound is when Myspoti's own player plays it (an extension's stream, a
+                // What the sound is when Orpheus's own player plays it (an extension's stream, a
                 // download); a tap opens what plays and its quality.
                 val source = com.music.spotui.ui.components.playingSourceLabel()
+                val isDownloadedSource = com.music.spotui.ui.components.isPlayingDownloaded()
                 var quality by remember { mutableStateOf(false) }
                 var nerd by remember { mutableStateOf(false) }
                 if (quality) com.music.spotui.ui.components.QualitySheet { quality = false }
                 if (nerd) com.music.spotui.ui.components.StatsForNerdsSheet { nerd = false }
-                if (source.isNotBlank() && com.music.spotui.data.preferences.PlayerSourceLinePref.shown) Text(
-                    text = source,
-                    color = com.music.spotui.ui.theme.AppMuted,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    // A tap: what plays and its quality; a long press: the stats for nerds.
-                    modifier = Modifier.combinedClickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onLongClick = { nerd = true },
-                    ) { quality = true },
-                )
+                if (source.isNotBlank() && com.music.spotui.data.preferences.PlayerSourceLinePref.shown) Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .widthIn(max = 220.dp)
+                        // A tap: what plays and its quality; a long press: the stats for nerds.
+                        .combinedClickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onLongClick = { nerd = true },
+                        ) { quality = true },
+                ) {
+                    if (isDownloadedSource) {
+                        com.music.spotui.ui.components.DownloadBadge(
+                            status = com.music.spotui.data.offline.OfflineStatus.Done,
+                            size = 12.dp,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Text(
+                        text = source,
+                        color = com.music.spotui.ui.theme.AppMuted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {

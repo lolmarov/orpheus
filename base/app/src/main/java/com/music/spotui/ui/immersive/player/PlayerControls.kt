@@ -2,7 +2,7 @@
  * Adapted from BitChord (https://github.com/kushagrasinghx/BitChord), GPL-3.0-or-later,
  * sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/PlayerControls.kt and
  * sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/theme/ArtworkPalette.kt at edc1e6f.
- * Modified for Myspoti, 2026-10.
+ * Modified for Orpheus, 2026-10.
  *
  * Changes: the scrubber, transport, volume row, round glyph discs and the bottom row. Quality
  * badges, Automix, lossless, the output/party capsule and the autoplay toggle are left out;

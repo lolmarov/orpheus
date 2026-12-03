@@ -63,6 +63,7 @@ class MirrorRulesTest {
         assertTrue(MirrorRules.eligible(Origin.DOWNLOAD, id, on = false, dataSaver = false, downloads = true, online = true))
         assertFalse(MirrorRules.eligible(Origin.DOWNLOAD, id, on = true, dataSaver = false, downloads = false, online = true))
         assertFalse(MirrorRules.eligible(Origin.DOWNLOAD, id, on = true, dataSaver = false, downloads = true, online = false))
+        assertFalse(MirrorRules.eligible(Origin.DOWNLOAD, id, on = true, dataSaver = false, downloads = true, online = true, preferOffline = true))
         assertFalse(MirrorRules.eligible(Origin.DOWNLOAD, id, on = true, dataSaver = true, downloads = true, online = true))
         assertFalse(MirrorRules.eligible(Origin.DOWNLOAD, "", on = true, dataSaver = false, downloads = true, online = true))
         // The downloads' setting changes nothing for an extension's stream or a file of the phone.
@@ -240,7 +241,7 @@ class MirrorRulesTest {
         assertTrue(MirrorRules.backHere(playingHere = true, handedAway = true, moved = false, intended = false, on = true))
         // Resumed or skipped from another device while the engine plays here.
         assertTrue(MirrorRules.backHere(playingHere = true, handedAway = false, moved = true, intended = false, on = true))
-        // Myspoti's own play, nothing moved, or the setting off: the engine plays on.
+        // Orpheus's own play, nothing moved, or the setting off: the engine plays on.
         assertFalse(MirrorRules.backHere(playingHere = true, handedAway = true, moved = true, intended = true, on = true))
         assertFalse(MirrorRules.backHere(playingHere = true, handedAway = false, moved = false, intended = false, on = true))
         assertFalse(MirrorRules.backHere(playingHere = true, handedAway = true, moved = true, intended = false, on = false))

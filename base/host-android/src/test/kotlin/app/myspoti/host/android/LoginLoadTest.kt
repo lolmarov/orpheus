@@ -102,4 +102,13 @@ class LoginLoadTest {
         assertEquals(SessionWait.MAX_TURN_MS, w.elapsedMs)
         assertFalse(w.expired)
     }
+
+    @Test fun `why-not-available region block pages on spotify are detected`() {
+        assertTrue(LoginLoad.isRegionBlockedUrl("https://www.spotify.com/int/why-not-available/"))
+        assertTrue(LoginLoad.isRegionBlockedUrl("https://www.spotify.com/ru-ru/why-not-available/?foo=1"))
+        assertFalse(LoginLoad.isRegionBlockedUrl("https://accounts.spotify.com/login"))
+        assertFalse(LoginLoad.isRegionBlockedUrl("https://open.spotify.com/"))
+        assertFalse(LoginLoad.isRegionBlockedUrl("https://evilspotify.com/int/why-not-available/"))
+        assertFalse(LoginLoad.isRegionBlockedUrl(null))
+    }
 }

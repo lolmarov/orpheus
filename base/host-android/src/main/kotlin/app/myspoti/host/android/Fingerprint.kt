@@ -10,7 +10,7 @@ import kotlin.random.Random
  *
  * Every install used to announce the very same user agent and client hints — the same Chrome build,
  * the same Linux version. That is a **group** signature: one rule on Spotify's side would have
- * covered every Myspoti at once, and blocking one profile would have blocked them all. Each install
+ * covered every Orpheus at once, and blocking one profile would have blocked them all. Each install
  * draws its own values once and keeps them; within a run nothing changes (no browser changes its own
  * version between two requests).
  *
@@ -29,6 +29,15 @@ internal data class Fingerprint(val major: Int, val build: Int, val patch: Int, 
     val userAgent: String
         get() = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " +
             "Chrome/$major.0.0.0 Safari/537.36"
+
+    /**
+     * Reduced Android Chrome user agent used strictly during sign-in (`accounts.spotify.com`)
+     * so reCAPTCHA sees a mobile Android identity consistent with the real phone hardware.
+     * The Web Player (`open.spotify.com`) continues to use the desktop Linux [userAgent].
+     */
+    val androidLoginUserAgent: String
+        get() = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/$major.0.0.0 Mobile Safari/537.36"
 
     /** What the client hints announce as this browser's full version. */
     val fullVersion: String get() = "$major.0.$build.$patch"

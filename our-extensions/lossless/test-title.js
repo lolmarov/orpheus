@@ -48,6 +48,13 @@ const CASES = [
   ['Deliverance', 'Deliverance', true, 'live внутри deliverance'],
   ['Discovery', 'Discovery', true, 'cover внутри discovery'],
   ['Alive', 'Alive', true, 'live внутри alive'],
+  ['M@GICAL CURE! LOVE SHOT! (feat. Hatsune Miku)', 'M@GICAL☆CURE! LOVE SHOT! (feat. Hatsune Miku)', true, 'декоративные юникод-символы'],
+  ['M@GICAL CURE! LOVE SHOT! (feat. Hatsune Miku)', 'Miku', false, 'одиночное слово feat не должно матчить весь трек'],
+  ['Purple Lamborghini (with Rick Ross)', 'Purple Lamborghini', true, 'убирает (with ...) в скобках'],
+  ['Purple Lamborghini (with Rick Ross)', 'Lamborghini', false, 'не матчит обрубок названия при (with ...)'],
+  ['Purple Lamborghini (with Rick Ross)', 'Sucker for Pain (with Logic, Ty Dolla $ign & X Ambassadors)', false, 'другая песня с (with ...)'],
+  ['Dance With Me', 'Dance', false, 'with без скобок остаётся частью названия'],
+  ['Song [with Guest] (Remix)', 'Song (Remix)', true, 'квадратные скобки [with ...] и сохранение (Remix)'],
 ];
 
 let ok = 0, bad = 0;

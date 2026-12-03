@@ -24,7 +24,7 @@ import kotlinx.coroutines.withContext
  *
  * What an ad muter does with a desktop client is done here with the device's volume, through
  * the same Connect volume command as the player's volume bar: set to 0 when an ad comes on the
- * device picked in Myspoti, and the level it had set back once the break is over. Nothing is
+ * device picked in Orpheus, and the level it had set back once the break is over. Nothing is
  * skipped and no event is sent: the ad plays to its end, unheard.
  *
  * Guards: the user's own volume change during the break ends the mute (their level stands); a
@@ -43,7 +43,7 @@ object RemoteAdMute {
     internal object Rules {
         /**
          * Whether the ad now on is muted: an [ad] on the device that plays ([elsewhere], [activeId]),
-         * which is the one picked in Myspoti ([chosenId]), with a [level] above 0 (a device with a
+         * which is the one picked in Orpheus ([chosenId]), with a [level] above 0 (a device with a
          * fixed volume reports none, or a negative one), outside a Jam joined as a member, and not
          * a device whose muted ad never ended ([setAside]).
          */

@@ -1,4 +1,3 @@
-/* SPDX-License-Identifier: GPL-3.0-only */
 package com.music.spotui.data.api
 
 import android.app.Application
@@ -22,8 +21,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
- * The last Myspoti update offers Orpheon, the app that replaces it: which release of the shared
- * list is Orpheon's for this channel and phone, Myspoti's own update first, "Later" for a day,
+ * The last Orpheus update offers Orpheon, the app that replaces it: which release of the shared
+ * list is Orpheon's for this channel and phone, Orpheus's own update first, "Later" for a day,
  * and an Orpheon already installed opened instead of installed again.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -46,12 +45,12 @@ class OrpheonOfferTest {
         put("assets", org.json.JSONArray(apks.map { JSONObject().put("name", it).put("browser_download_url", "https://example.invalid/$tag/$it") }))
     }
 
-    // GitHub's list, newest first: Myspoti's betas and releases next to Orpheon's.
+    // GitHub's list, newest first: Orpheus's betas and releases next to Orpheon's.
     private val list = listOf(
-        release("v2.4.1-beta.1", true, "Myspoti-Beta-2.4.1-beta.1-ARMv8.apk", "Myspoti-Beta-2.4.1-beta.1-ARMv7.apk"),
+        release("v2.4.1-beta.1", true, "Orpheus-Beta-2.4.1-beta.1-ARMv8.apk", "Orpheus-Beta-2.4.1-beta.1-ARMv7.apk"),
         release("v1.0.0-beta.2", true, "Orpheon-Beta-1.0.0-beta.2-ARMv8.apk", "Orpheon-Beta-1.0.0-beta.2-universal.apk"),
         release("v1.0.0-beta.1", true, "Orpheon-Beta-1.0.0-beta.1-ARMv8.apk", "Orpheon-Beta-1.0.0-beta.1-ARMv7.apk"),
-        release("v2.4.0", false, "Myspoti-2.4.0-ARMv8.apk", "Myspoti-2.4.0-ARMv7.apk"),
+        release("v2.4.0", false, "Orpheus-2.4.0-ARMv8.apk", "Orpheus-2.4.0-ARMv7.apk"),
     )
 
     @Test fun aBetaTakesTheNewestOrpheonPreReleaseForItsAbi() {
@@ -85,7 +84,7 @@ class OrpheonOfferTest {
 
     @Test fun myspotiReleasesDraftsAndReleasesWithoutAnOrpheonApkAreNotOrpheon() {
         val noApk = listOf(
-            release("v2.4.1-beta.1", true, "Myspoti-Beta-2.4.1-beta.1-ARMv8.apk"),
+            release("v2.4.1-beta.1", true, "Orpheus-Beta-2.4.1-beta.1-ARMv8.apk"),
             release("v1.0.0-beta.3", true, "checksums.txt"),
             release("v1.0.0-beta.4", true, "Orpheon-Beta-1.0.0-beta.4-ARMv8.apk", draft = true),
             release("v1.0.0-beta.5", true),
@@ -98,7 +97,7 @@ class OrpheonOfferTest {
     @Test fun orpheonReleasesAreNeverAMyspotiUpdate() {
         assertEquals("2.4.1-beta.1", UpdateChecker.newest(list, beta = true, abis = arm64)!!.version)
         assertEquals("2.4.0", UpdateChecker.newest(list, beta = false, abis = arm64)!!.version)
-        // Even numbered above Myspoti, an Orpheon release stays Orpheon's.
+        // Even numbered above Orpheus, an Orpheon release stays Orpheon's.
         val later = listOf(release("v3.0.0-beta.1", true, "Orpheon-Beta-3.0.0-beta.1-ARMv8.apk")) + list
         assertEquals("2.4.1-beta.1", UpdateChecker.newest(later, beta = true, abis = arm64)!!.version)
     }
@@ -117,7 +116,7 @@ class OrpheonOfferTest {
         assertNull(UpdateChecker.orpheon(context))
         // Settings > About still has it.
         assertEquals("1.0.0-beta.1", UpdateChecker.orpheon(context, manual = true)!!.version)
-        // The Myspoti update put aside with "Later": Orpheon's turn.
+        // The Orpheus update put aside with "Later": Orpheon's turn.
         UpdateChecker.dismiss(context, UpdateChecker.known(context)!!)
         assertEquals("1.0.0-beta.1", UpdateChecker.orpheon(context)!!.version)
     }

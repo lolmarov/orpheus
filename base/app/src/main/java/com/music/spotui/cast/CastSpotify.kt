@@ -24,7 +24,7 @@ import java.io.IOException
  * Spotify plays it itself (DRM): nothing goes through the phone, and a free account is refused
  * by Spotify at the transfer, as for any Connect device.
  *
- * The idea is that of the Home Assistant integration Spotcast (Apache-2.0); the code is Myspoti's.
+ * The idea is that of the Home Assistant integration Spotcast (Apache-2.0); the code is Orpheus's.
  */
 object CastSpotify {
     /** The device being woken (the picker shows it connecting). Main thread. */

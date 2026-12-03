@@ -1105,7 +1105,7 @@ private fun AppPage(navController: NavController, back: () -> Unit) {
                     },
                 )
             }
-            // Orpheon, the app that replaces Myspoti: its card on tap, "Later" or not.
+            // Orpheon, the app that replaces Orpheus: its card on tap, "Later" or not.
             if (orpheon != null) row {
                 ImmersiveGroupRow(
                     stringResource(R.string.orpheon_available, orpheon.version),

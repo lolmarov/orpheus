@@ -110,7 +110,7 @@ import kotlinx.coroutines.withContext
 /** The colour of a critical action: the user reads it before ticking that they accept the risk. */
 internal val Warning = Color(0xFFFFA42B)
 
-/** This Myspoti's version name, compared with an extension's `minAppVersion`. */
+/** This Orpheus's version name, compared with an extension's `minAppVersion`. */
 internal val appVersion: String get() = app.myspoti.engine.BuildConfig.VERSION_NAME
 
 /** A package read and waiting for the user's answer in the install prompt; [origin]: its GitHub source. */
@@ -251,7 +251,7 @@ internal fun InstallPrompt() {
 }
 
 /**
- * "Third-party extension, not reviewed by Myspoti, under its author's responsibility", and the one
+ * "Third-party extension, not reviewed by Orpheus, under its author's responsibility", and the one
  * tick: "I understand this extension is made by a third party and I install it at my own risk".
  * Also on the cards that wait for the user's OK on an installed extension.
  */

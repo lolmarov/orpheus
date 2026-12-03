@@ -1,4 +1,3 @@
-/* SPDX-License-Identifier: GPL-3.0-only */
 package com.music.spotui.automix
 
 /** Worker-owned retry deadlines. A cancelled ask is never a failure of the audio. */

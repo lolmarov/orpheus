@@ -276,9 +276,17 @@ class ContextViewModel(
             // A list downloaded as a whole opens offline: its kept page, the network refreshing it behind.
             val offlineUri = when (type) { "album", "playlist" -> "spotify:$type:$id"; "liked" -> "spotify:collection:tracks"; else -> null }
             if (_page.value !is Response.Success && offlineUri != null)
-                com.music.spotui.data.offline.OfflineCollections.offlinePage(offlineUri)?.let { fromDisk = true; _page.value = Response.Success(it) }
+                com.music.spotui.data.offline.OfflineCollections.offlinePage(offlineUri)?.let {
+                    fromDisk = true
+                    _page.value = Response.Success(it)
+                    com.music.spotui.di.OfflineSwitchController.registerContextTracks(it.uri, it.tracks)
+                }
             if (_page.value !is Response.Success && type == "playlist")
-                com.music.spotui.data.api.ScreenCache.page(id).read()?.let { fromDisk = true; _page.value = Response.Success(it) }
+                com.music.spotui.data.api.ScreenCache.page(id).read()?.let {
+                    fromDisk = true
+                    _page.value = Response.Success(it)
+                    com.music.spotui.di.OfflineSwitchController.registerContextTracks(it.uri, it.tracks)
+                }
             val force = fresh.also { fresh = false }
             val flow = when (type) {
                 "album" -> api.getAlbumPage(id)
@@ -328,6 +336,7 @@ class ContextViewModel(
                 if (r is Response.Success) {
                     recent[key!!] = r
                     val p = r.data
+                    com.music.spotui.di.OfflineSwitchController.registerContextTracks(p.uri, p.tracks)
                     // Its first songs are made ready, so a tap plays at once (an audio-source extension).
                     if (warmedFor != p.uri) { warmedFor = p.uri; viewModelScope.launch { runCatching { com.music.spotui.extensions.ExtensionAudio.warm(p.tracks) } } }
                     if (type == "playlist" && p.complete) com.music.spotui.data.api.PagePrefetch.refreshed(id, p)
@@ -520,29 +529,47 @@ class ContextViewModel(
         // from its file when the whole list is downloaded (it used to stream anyway).
         val app = Graph.app
         val store = com.music.spotui.data.offline.OfflineStore
-        val limited = com.music.spotui.data.DataSaver.active || !store.isOnline(app)
-        val ids = com.music.spotui.data.offline.LocalPlayPlan.localIds(
-            sort.apply(p.tracks).map { it.spotifyTrackId }, song.spotifyTrackId, p.complete,
-            offline = !store.isOnline(app), dataSaver = com.music.spotui.data.DataSaver.active, isDownloaded = store::isDownloaded,
-        )
-        if (ids != null) {
-            val local = ids.mapNotNull { store.tracks[it] }
-            val at = local.indexOfFirst { it.trackId == song.spotifyTrackId }.coerceAtLeast(0)
-            if (limited && local.size < p.tracks.size)
-                android.widget.Toast.makeText(app, app.getString(R.string.offline_only_downloaded, local.size, p.tracks.size), android.widget.Toast.LENGTH_SHORT).show()
-            com.music.spotui.di.LocalPlayer.play(local.map(store::toLocalTrack), at, shuffle = state.shuffle.value, context = p.name, contextUri = p.uri)
-            return
-        }
-        // An extension that gives songs' audio (audio-source): the list plays in the local
-        // player from there, like downloads; it has nothing for the picked song, Spotify plays.
-        if (!limited && com.music.spotui.extensions.Extensions.hasAudioSource()) {
-            val shuffle = state.shuffle.value
-            SongPlayer.playThroughExtensions(song.spotifyTrackId, song, p.name, { playOnSpotify(p, song, sort) }) { isLatest, _ ->
-                com.music.spotui.extensions.ExtensionAudio.playList(sort.apply(p.tracks), song, p.name, shuffle, p.uri, isLatest)
+        val ordered = sort.apply(p.tracks)
+        SongPlayer.registerContextName(p.uri, p.name)
+        com.music.spotui.di.OfflineSwitchController.registerContextTracks(p.uri, ordered)
+        val offline = !store.isOnline(app)
+        val dataSaver = com.music.spotui.data.DataSaver.active
+        val preferOffline = com.music.spotui.data.preferences.OfflineModePref.isPreferOffline(p.uri)
+        when (val outcome = com.music.spotui.data.offline.LocalPlayPlan.planForToggle(
+            ordered = ordered.map { it.spotifyTrackId },
+            picked = song.spotifyTrackId,
+            offline = offline,
+            dataSaver = dataSaver,
+            preferOffline = preferOffline,
+            isDownloaded = store::isDownloaded,
+        )) {
+            com.music.spotui.data.offline.LocalPlayPlan.ToggleOutcome.UnavailableOffline -> {
+                android.widget.Toast.makeText(app, app.getString(R.string.offline_track_not_downloaded), android.widget.Toast.LENGTH_SHORT).show()
+                return
             }
-            return
+            is com.music.spotui.data.offline.LocalPlayPlan.ToggleOutcome.OfflineOnly -> {
+                val local = outcome.downloadedIds.mapNotNull { store.tracks[it] }
+                val at = local.indexOfFirst { it.trackId == song.spotifyTrackId }.coerceAtLeast(0)
+                com.music.spotui.di.OfflineSwitchController.markAutoOffline()
+                com.music.spotui.di.LocalPlayer.play(local.map(store::toLocalTrack), at, shuffle = state.shuffle.value, context = p.name, contextUri = p.uri)
+                return
+            }
+            com.music.spotui.data.offline.LocalPlayPlan.ToggleOutcome.HybridOfflinePreferred -> {
+                com.music.spotui.di.OfflineSwitchController.startHybridPlaylist(ordered, song, p.name, p.uri, shuffle = state.shuffle.value)
+                return
+            }
+            com.music.spotui.data.offline.LocalPlayPlan.ToggleOutcome.OnlineStream -> {
+                val limited = dataSaver || offline
+                if (!limited && com.music.spotui.extensions.Extensions.hasAudioSource()) {
+                    val shuffle = state.shuffle.value
+                    SongPlayer.playThroughExtensions(song.spotifyTrackId, song, p.name, { playOnSpotify(p, song, sort) }) { isLatest, _ ->
+                        com.music.spotui.extensions.ExtensionAudio.playList(ordered, song, p.name, shuffle, p.uri, isLatest)
+                    }
+                    return
+                }
+                playOnSpotify(p, song, sort)
+            }
         }
-        playOnSpotify(p, song, sort)
     }
 
     private fun playOnSpotify(p: ContextPageModel, song: SongsModel, sort: TrackOrder) {
@@ -554,7 +581,7 @@ class ContextViewModel(
         // Sorted by the user: Spotify plays the list in that order, not the playlist's. An
         // artist's liked songs are a part of Liked Songs: always given, so only they play.
         val order = if (sort.isCustom && p.type != "liked-artist") null else sort.apply(p.tracks).filter { it.spotifyTrackId.isNotBlank() }.map { "spotify:track:${it.spotifyTrackId}" }
-        // Myspoti's shuffle (an option): with shuffle on, every song of the list once, in an order of its own.
+        // Orpheus's shuffle (an option): with shuffle on, every song of the list once, in an order of its own.
         if (com.music.spotui.di.AppShuffle.play(p, song, order)) {
             state.updateSongState(song.coverUri, song.title, song.singer, true, song.id, 0, song.album)
             return
@@ -948,15 +975,25 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                     // A list downloaded as a whole stays in step with Spotify (new songs in, gone songs out).
                     val listKept = com.music.spotui.data.offline.OfflineCollections.isDownloaded(p.uri)
                     LaunchedEffect(listKept, p.complete, p.tracks.size) { if (listKept && p.complete) com.music.spotui.data.offline.OfflineCollections.sync(p) }
-                    com.music.spotui.ui.components.DownloadListButton(downloadedCount, ids.size, busy, kept = listKept) {
-                        if (listKept) askRemoveDownloads = true
-                        else {
+                    // Two buttons, two meanings, and neither does the other's job:
+                    // the arrow downloads (or cancels while songs arrive), the bin removes what is
+                    // already on the phone. The bin is drawn only when there is something to remove.
+                    com.music.spotui.ui.components.DownloadToggleButton(busy, downloadedCount, ids.size) {
+                        if (busy) {
+                            com.music.spotui.data.offline.OfflineDownloader.cancelMany(ids)
+                            android.widget.Toast.makeText(context, context.getString(R.string.download_cancelled),
+                                android.widget.Toast.LENGTH_SHORT).show()
+                        } else {
                             com.music.spotui.ui.components.DownloadAsk.start(context) { q ->
                                 com.music.spotui.di.Haptics.confirm()
                                 com.music.spotui.data.offline.OfflineCollections.download(p, q)
                                 android.widget.Toast.makeText(context, context.getString(R.string.download_notification_downloading), android.widget.Toast.LENGTH_SHORT).show()
                             }
                         }
+                    }
+                    if (downloadedCount > 0) {
+                        Spacer(Modifier.width(12.dp))
+                        com.music.spotui.ui.components.DeleteDownloadsButton { askRemoveDownloads = true }
                     }
                     if (p.type == "playlist" || p.type == "album" || p.type == "liked" || p.type == "liked-artist") {
                         Spacer(Modifier.width(16.dp))
@@ -1048,6 +1085,25 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                         )
                     }
                 }
+                if (p.type == "playlist" || p.type == "album" || p.type == "liked" || p.type == "liked-artist") {
+                    val preferOffline = com.music.spotui.data.preferences.OfflineModePref.isPreferOffline(p.uri)
+                    val onlineAvailable = com.music.spotui.data.offline.NetworkMonitor.online.value && !com.music.spotui.data.DataSaver.active
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 10.dp),
+                    ) {
+                        com.music.spotui.ui.components.PlaylistModePill(
+                            preferOffline = preferOffline,
+                            onlineAvailable = onlineAvailable,
+                        ) { nextOffline ->
+                            com.music.spotui.di.Haptics.click()
+                            com.music.spotui.data.preferences.OfflineModePref.setPreferOffline(p.uri, nextOffline)
+                            com.music.spotui.di.OfflineSwitchController.onPlaylistModeToggled(p.uri, p.name, sort.apply(p.tracks), nextOffline)
+                        }
+                    }
+                }
             }
         }
         // Liked Songs: a track unliked anywhere leaves the list right away.
@@ -1088,7 +1144,9 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
         }
         // While a song is moved: the rows in the order under the finger.
         val (listed, keys) = drag.order?.takeIf { reordering }?.let { o -> o to o.map(PlaylistReorder::key) } ?: shown
+        val onlineAvailable = com.music.spotui.data.offline.NetworkMonitor.online.value && !com.music.spotui.data.DataSaver.active
         itemsIndexed(listed, key = { i, _ -> keys[i] }) { _, song ->
+            val dimOffline = !onlineAvailable && song.spotifyTrackId.isNotBlank() && !com.music.spotui.data.offline.OfflineStore.isDownloaded(song.spotifyTrackId)
             com.music.spotui.ui.components.SwipeToQueue(song, if (reordering) movableRow(drag, song, tone(0xFF2A2A2A)) else animatedRow()) { TrackRow(
                 song = song,
                 showCover = p.type != "album",
@@ -1100,6 +1158,7 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                 onMore = { menuSong = song },
                 onSaved = { savedInSong = song },
                 handle = if (reordering) drag.handle(song.rowUid) else null,
+                dimOffline = dimOffline,
             ) }
         }
         // "Recommended songs", as under an own playlist in the official apps (an empty one too).
@@ -1362,6 +1421,7 @@ private fun TrackRow(
     addedBy: app.myspoti.api.PlaylistMember? = null,
     /** The song can be moved: a drag on this handle carries it. */
     handle: Modifier? = null,
+    dimOffline: Boolean = false,
 ) {
     // A greyed row is still tried (see the click): the tap is followed by a check, not a refusal.
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -1371,8 +1431,8 @@ private fun TrackRow(
         horizontalArrangement = Arrangement.Start,
         modifier = Modifier
             .fillMaxWidth()
-            // A song marked "Not interested" is dimmed too (lists skip it; a tap still plays it).
-            .then(if (song.playable && !com.music.spotui.data.preferences.HiddenSongs.isHidden(song.spotifyTrackId)) Modifier else Modifier.alpha(0.4f))
+            // A song marked "Not interested" or unavailable offline is dimmed cleanly.
+            .then(if (song.playable && !com.music.spotui.data.preferences.HiddenSongs.isHidden(song.spotifyTrackId) && !dimOffline) Modifier else Modifier.alpha(0.4f))
             .clickable {
                 onClick()
                 // Spotify's playability flag is per market and can be wrong (testers heard greyed

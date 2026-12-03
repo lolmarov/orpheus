@@ -27,7 +27,7 @@ class ReloadTest {
         /** Every call the player made: method and when it was sent. */
         val calls = CopyOnWriteArrayList<Pair<String, Long>>()
         override suspend fun evaluate(script: String) {
-            val m = Regex("""Myspoti\.call\((\d+), "([^"]+)", (.*)\)\.catch""", RegexOption.DOT_MATCHES_ALL).find(script) ?: return
+            val m = Regex("""Orpheus\.call\((\d+), "([^"]+)", (.*)\)\.catch""", RegexOption.DOT_MATCHES_ALL).find(script) ?: return
             calls += m.groupValues[2] to System.currentTimeMillis()
             messages.emit("""{"type":"result","id":${m.groupValues[1]},"ok":true,"value":null}""")
         }

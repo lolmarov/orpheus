@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Проверка manifest.json расширения по правилам установщика Myspoti.
+"""Проверка manifest.json расширения по правилам установщика Orpheus.
 
 Правила взяты из base/extensions/src/main/kotlin/app/myspoti/extensions/Manifest.kt
 (problems() и actionProblems()) на 2.2.0 — чтобы ошибку ловить здесь, а не на телефоне.
@@ -40,7 +40,7 @@ def problems(m: dict) -> list:
     if m.get("versionCode", 1) < 1:
         out.append("versionCode: 1 or more")
     if not (1 <= m.get("apiVersion", 1) <= API_VERSION):
-        out.append("apiVersion: this Myspoti speaks %d" % API_VERSION)
+        out.append("apiVersion: this Orpheus speaks %d" % API_VERSION)
     if not m.get("author") or len(m["author"]) > 60:
         out.append("author: 1 to 60 characters")
     if len(m.get("description", "")) > 500:

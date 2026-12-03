@@ -25,4 +25,24 @@ class LocalPlayPlanTest {
     @Test fun offlinePickedSongNotDownloadedIsLeftToTheCaller() = assertNull(plan(listOf("a", "x"), "x", offline = true))
 
     @Test fun blankIdsAreIgnored() = assertEquals(listOf("a"), plan(listOf("a", ""), "a"))
+
+    @Test fun toggleOnlineWhileOnlineStreams() = assertEquals(
+        LocalPlayPlan.ToggleOutcome.OnlineStream,
+        LocalPlayPlan.planForToggle(listOf("a", "b", "x"), "a", offline = false, dataSaver = false, preferOffline = false) { it in have },
+    )
+
+    @Test fun toggleOfflineWhileOnlineUsesHybrid() = assertEquals(
+        LocalPlayPlan.ToggleOutcome.HybridOfflinePreferred,
+        LocalPlayPlan.planForToggle(listOf("a", "x", "b"), "a", offline = false, dataSaver = false, preferOffline = true) { it in have },
+    )
+
+    @Test fun offlineOverridesOnlineToggleForDownloaded() = assertEquals(
+        LocalPlayPlan.ToggleOutcome.OfflineOnly(listOf("a", "b")),
+        LocalPlayPlan.planForToggle(listOf("a", "x", "b"), "a", offline = true, dataSaver = false, preferOffline = false) { it in have },
+    )
+
+    @Test fun offlineUnavailableForUndownloadedTrack() = assertEquals(
+        LocalPlayPlan.ToggleOutcome.UnavailableOffline,
+        LocalPlayPlan.planForToggle(listOf("a", "x", "b"), "x", offline = true, dataSaver = false, preferOffline = false) { it in have },
+    )
 }

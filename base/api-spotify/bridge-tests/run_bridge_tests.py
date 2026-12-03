@@ -6,7 +6,7 @@ and Playwright (`pip install playwright`). Sign in once in that window, then run
     python run_bridge_tests.py [--cdp http://localhost:9222]
 
 The host side mirrors Android: page -> host messages go through one binding
-(`__mspHostPost`), host -> page commands through `Myspoti.call`.
+(`__mspHostPost`), host -> page commands through `Orpheus.call`.
 Every test restores what it changes (volume, queue, likes, pause state).
 """
 import argparse, asyncio, itertools, json, sys, time

@@ -23,4 +23,7 @@
     <string name="account_page_detail">Подписка, конфиденциальность и устройства, на spotify.com</string>
     <string name="player_source_downloaded">Скачано</string>
     <string name="extension_change_write">Теперь также может отправлять данные в Spotify: %1$s</string>
+    <string name="download_channel_name">Загрузки</string>
+    <string name="download_notif_title">Скачивание треков (осталось %1$d)</string>
+    <string name="download_notif_stop">Остановить</string>
 </resources>

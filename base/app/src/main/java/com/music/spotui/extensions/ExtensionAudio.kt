@@ -16,7 +16,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * The `audio-source` hook: a list's songs play in Myspoti's own player, like downloads, from
+ * The `audio-source` hook: a list's songs play in Orpheus's own player, like downloads, from
  * where an extension says their audio is (docs/extensions/API.md §3). Each song is a
  * `myspoti-ext://track/<id>?…` item; the player's data source ([resolve]) asks the extensions
  * when it opens it, on its loading thread. A song no extension has audio for is played by Spotify.
@@ -59,14 +59,142 @@ object ExtensionAudio {
      * "Downloaded · <FLAC, MP3…> · <source> · <extension>" for a download; "" for the phone's own files and while
      * the stream's answer is not known yet.
      */
+    /**
+     * Compact quality & source label shown under the active output device in the player:
+     * - Downloaded FLAC: `MC · FLAC 24/44.1` / `MC · FLAC 16/44.1`
+     * - Downloaded lossy: `YM · 131 kbit/s`
+     * - Extension stream: `MC · FLAC 24/44.1` / `YM · 128 kbit/s`
+     */
+    @Suppress("UNUSED_PARAMETER")
     fun sourceLabel(t: LocalTrack, downloaded: String): String {
+        val fmt = LocalPlayer.audioFormat()
+        val exoRate = fmt?.sampleRate?.takeIf { it > 0 }
+        val exoBitrateKbps = fmt?.let { f ->
+            (f.averageBitrate.takeIf { it > 0 } ?: f.bitrate.takeIf { it > 0 })?.div(1000)
+        }
+        val exoDepth = fmt?.pcmEncoding?.let { enc ->
+            when (enc) {
+                androidx.media3.common.C.ENCODING_PCM_16BIT -> 16
+                androidx.media3.common.C.ENCODING_PCM_24BIT, androidx.media3.common.C.ENCODING_PCM_24BIT_BIG_ENDIAN -> 24
+                androidx.media3.common.C.ENCODING_PCM_32BIT, androidx.media3.common.C.ENCODING_PCM_FLOAT -> 32
+                else -> null
+            }
+        }
         OfflineStore.byLocalId(t.id)?.takeIf { t.uri.scheme == "file" }?.let { o ->
-            return listOfNotNull(downloaded, o.file.substringAfterLast('.', "").uppercase().ifBlank { null }, o.source.ifBlank { null }, extensionName(o.providerId)).distinct().joinToString(" · ")
+            return compactDownloadedLabel(
+                file = o.file,
+                source = o.source,
+                extName = extensionName(o.providerId) ?: o.providerId,
+                bitDepth = o.bitDepth ?: exoDepth,
+                sampleRateHz = o.sampleRate ?: exoRate,
+                bitrateKbps = o.bitrateKbps ?: exoBitrateKbps,
+                bytes = o.bytes,
+                durationMs = o.durationMs,
+            )
         }
         if (t.uri.scheme != SCHEME) return ""
         val s = known[t.uri.lastPathSegment.orEmpty()]?.stream ?: return ""
-        return listOfNotNull(extensionName(s.providerId), s.qualityLabel()).joinToString(" · ")
+        return compactStreamLabel(
+            providerName = extensionName(s.providerId) ?: s.providerId,
+            qualityLabel = s.qualityLabel(),
+            exoBitDepth = exoDepth,
+            exoSampleRateHz = exoRate,
+            exoBitrateKbps = exoBitrateKbps,
+        )
     }
+
+    internal fun providerAbbr(raw: String?): String? {
+        val s = raw?.trim().orEmpty()
+        if (s.isBlank()) return null
+        val lower = s.lowercase()
+        return when {
+            "monochrome" in lower -> "MC"
+            "youtube" in lower || lower.startsWith("yt") -> "YM"
+            "spotify" in lower -> "SP"
+            "soundcloud" in lower -> "SC"
+            "deezer" in lower -> "DZ"
+            "qobuz" in lower -> "QB"
+            "tidal" in lower -> "TD"
+            "podcast" in lower -> "POD"
+            else -> {
+                val words = s.split(Regex("[\\s._-]+")).filter { it.isNotBlank() && it[0].isLetter() }
+                when {
+                    words.size >= 2 -> words.take(3).joinToString("") { it.first().uppercaseChar().toString() }
+                    else -> s.filter { it.isLetterOrDigit() }.take(3).uppercase().ifBlank { null }
+                }
+            }
+        }
+    }
+
+    internal fun formatSampleRateKhz(sampleRateHz: Int): String =
+        if (sampleRateHz % 1000 == 0) (sampleRateHz / 1000).toString()
+        else "%.1f".format(java.util.Locale.ROOT, sampleRateHz / 1000.0)
+
+    internal fun compactDownloadedLabel(
+        file: String,
+        source: String,
+        extName: String? = null,
+        bitDepth: Int? = null,
+        sampleRateHz: Int? = null,
+        bitrateKbps: Int? = null,
+        bytes: Long = 0L,
+        durationMs: Long = 0L,
+    ): String {
+        val abbr = providerAbbr(source) ?: providerAbbr(extName)
+        val ext = file.substringAfterLast('.', "").uppercase()
+        val parsedDepth = bitDepth ?: Regex("(\\d{1,2})\\s*-?\\s*bit", RegexOption.IGNORE_CASE).find(source)?.groupValues?.get(1)?.toIntOrNull()
+        val parsedRateText = sampleRateHz?.takeIf { it > 0 }?.let(::formatSampleRateKhz)
+            ?: Regex("(\\d+(?:\\.\\d+)?)\\s*kHz", RegexOption.IGNORE_CASE).find(source)?.groupValues?.get(1)
+        val parsedKbps = bitrateKbps?.takeIf { it > 0 }
+            ?: Regex("(\\d{2,4})\\s*(?:kbit/s|kbps)", RegexOption.IGNORE_CASE).find(source)?.groupValues?.get(1)?.toIntOrNull()
+            ?: if (ext != "FLAC" && bytes > 10_000L && durationMs > 1_000L) ((bytes * 8L) / durationMs).toInt().takeIf { it in 32..640 } else null
+
+        val quality = when {
+            ext == "FLAC" -> when {
+                parsedDepth != null && parsedRateText != null -> "FLAC $parsedDepth/$parsedRateText"
+                parsedDepth != null -> "FLAC ${parsedDepth}-bit"
+                parsedRateText != null -> "FLAC $parsedRateText"
+                else -> "FLAC"
+            }
+            parsedKbps != null -> "$parsedKbps kbit/s"
+            ext.isNotBlank() -> ext
+            else -> ""
+        }
+        return listOfNotNull(abbr, quality.ifBlank { null }).joinToString(" · ")
+    }
+
+    internal fun compactStreamLabel(
+        providerName: String?,
+        qualityLabel: String?,
+        exoBitDepth: Int? = null,
+        exoSampleRateHz: Int? = null,
+        exoBitrateKbps: Int? = null,
+    ): String {
+        val abbr = providerAbbr(providerName)
+        val raw = qualityLabel.orEmpty()
+        val isFlac = raw.contains("FLAC", ignoreCase = true)
+        val depth = exoDepthFromText(raw) ?: exoBitDepth
+        val rateText = exoRateFromText(raw) ?: exoSampleRateHz?.takeIf { it > 0 }?.let(::formatSampleRateKhz)
+        val kbps = Regex("(\\d{2,4})\\s*(?:kbit/s|kbps)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.toIntOrNull()
+            ?: exoBitrateKbps?.takeIf { it > 0 }
+        val quality = when {
+            isFlac -> when {
+                depth != null && rateText != null -> "FLAC $depth/$rateText"
+                depth != null -> "FLAC ${depth}-bit"
+                else -> "FLAC"
+            }
+            kbps != null -> "$kbps kbit/s"
+            raw.isNotBlank() -> raw
+            else -> ""
+        }
+        return listOfNotNull(abbr, quality.ifBlank { null }).joinToString(" · ")
+    }
+
+    private fun exoDepthFromText(raw: String): Int? =
+        Regex("(\\d{1,2})\\s*-?\\s*bit", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.toIntOrNull()
+
+    private fun exoRateFromText(raw: String): String? =
+        Regex("(\\d+(?:\\.\\d+)?)\\s*kHz", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)
 
     /** The name (from its manifest) of the extension streaming [t], or null (a file, not answered yet). */
     fun streamedBy(t: LocalTrack): String? =

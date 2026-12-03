@@ -25,7 +25,7 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Downloaded songs are kept encrypted (AES-CTR), so they only play in Myspoti on this
+ * Downloaded songs are kept encrypted (AES-CTR), so they only play in Orpheus on this
  * phone: copied out of the app, a file is noise.
  *
  * The file key is random, and stored wrapped by a key of the Android Keystore that

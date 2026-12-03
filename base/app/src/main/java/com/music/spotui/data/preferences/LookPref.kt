@@ -19,28 +19,15 @@ enum class Look {
 }
 
 object LookPref {
-    private const val PREF = "settings_prefs"
-    private const val KEY = "look"
-    private const val KEY_CHOSEN = "look_chosen"
-    private const val KEY_OFFERED = "look_offered"
+    /** Classic look is the only interface used. */
+    val look: Look = Look.CLASSIC
 
-    /** The chosen look, as Compose state: everything reading it redraws when it changes. */
-    var look by mutableStateOf(Look.of(prefs(com.music.spotui.di.Graph.app).getString(KEY, null)))
-        private set
+    fun set(c: Context, value: Look) = Unit
 
-    fun set(c: Context, value: Look) {
-        look = value
-        prefs(c).edit().putString(KEY, value.name).apply()
-    }
+    fun isChosen(c: Context): Boolean = true
+    fun setChosen(c: Context) = Unit
 
-    /** The look step of the onboarding was seen (new installs and updates alike). */
-    fun isChosen(c: Context): Boolean = prefs(c).getBoolean(KEY_CHOSEN, false)
-    fun setChosen(c: Context) = prefs(c).edit().putBoolean(KEY_CHOSEN, true).putBoolean(KEY_OFFERED, true).apply()
-
-    /** The new-look popup was shown to an existing user (or the onboarding look step covered it). */
-    fun isOffered(c: Context): Boolean = prefs(c).getBoolean(KEY_OFFERED, false)
-    fun setOffered(c: Context) = prefs(c).edit().putBoolean(KEY_OFFERED, true).apply()
-    fun clearOffered(c: Context) = prefs(c).edit().remove(KEY_OFFERED).apply()
-
-    private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+    fun isOffered(c: Context): Boolean = true
+    fun setOffered(c: Context) = Unit
+    fun clearOffered(c: Context) = Unit
 }

@@ -29,4 +29,38 @@ object LocalPlayPlan {
         if (offline || dataSaver) return downloaded
         return if (complete && downloaded.size == ids.size) downloaded else null
     }
+
+    /** Outcome of resolving how a tapped track in a playlist should start. */
+    sealed interface ToggleOutcome {
+        /** Play only [downloadedIds] locally (network lost or Data Saver active). */
+        data class OfflineOnly(val downloadedIds: List<String>) : ToggleOutcome
+
+        /** Requested track is not downloaded and device has no connectivity. */
+        data object UnavailableOffline : ToggleOutcome
+
+        /**
+         * Playlist is set to Offline while online: downloaded tracks play locally via hybrid
+         * ordering, and non-downloaded tracks play online seamlessly.
+         */
+        data object HybridOfflinePreferred : ToggleOutcome
+
+        /** Playlist is set to Online while online: play via standard online path. */
+        data object OnlineStream : ToggleOutcome
+    }
+
+    fun planForToggle(
+        ordered: List<String>,
+        picked: String,
+        offline: Boolean,
+        dataSaver: Boolean,
+        preferOffline: Boolean,
+        isDownloaded: (String) -> Boolean,
+    ): ToggleOutcome {
+        if (offline || dataSaver) {
+            if (!isDownloaded(picked)) return ToggleOutcome.UnavailableOffline
+            val downloaded = ordered.filter { it.isNotBlank() }.distinct().filter(isDownloaded)
+            return if (downloaded.isEmpty()) ToggleOutcome.UnavailableOffline else ToggleOutcome.OfflineOnly(downloaded)
+        }
+        return if (preferOffline) ToggleOutcome.HybridOfflinePreferred else ToggleOutcome.OnlineStream
+    }
 }

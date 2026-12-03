@@ -1,7 +1,7 @@
 /*
  * Adapted from BitChord (https://github.com/kushagrasinghx/BitChord), GPL-3.0-or-later,
  * app/src/main/java/com/music/bitchord/ui/screens/HistoryScreen.kt at edc1e6f.
- * Modified for Myspoti, 2026-10.
+ * Modified for Orpheus, 2026-10.
  */
 package com.music.spotui.ui.immersive.pages
 

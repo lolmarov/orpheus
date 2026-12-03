@@ -109,4 +109,13 @@ class OfflineDownloaderTest {
             assertTrue(OfflineStore.localIdOf(id) < 0)
         }
     }
+
+    @Test fun stopAllAndStopOnNetworkLossLeaveCleanIdleState() {
+        OfflineDownloader.stopAll()
+        OfflineDownloader.stopOnNetworkLoss()
+        OfflineDownloader.pauseOnNetworkLoss()
+        PodcastDownloader.stopAll()
+        assertTrue(!OfflineDownloader.hasActiveDownloads())
+        assertEquals(0, OfflineDownloader.activeSummary().remaining)
+    }
 }

@@ -347,7 +347,7 @@ fun ExtensionScreen(navController: NavController, id: String) {
                 val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                     as android.content.ClipboardManager
                 cm.setPrimaryClip(android.content.ClipData.newPlainText(
-                    "Myspoti ${e.name} ${e.version}", lines.joinToString("\n")))
+                    "Orpheus ${e.name} ${e.version}", lines.joinToString("\n")))
             }, modifier = Modifier.padding(start = 12.dp)) {
                 Text(stringResource(R.string.extension_log_copy), color = AppAccent)
             }

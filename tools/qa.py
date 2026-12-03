@@ -43,7 +43,7 @@ def adb(*a):
 
 
 def licence_429():
-    return sum(1 for l in adb("logcat", "-d", "-s", "Myspoti:*").splitlines() if "http 429" in l and "widevine" in l)
+    return sum(1 for l in adb("logcat", "-d", "-s", "Orpheus:*").splitlines() if "http 429" in l and "widevine" in l)
 
 
 def step_build(out):

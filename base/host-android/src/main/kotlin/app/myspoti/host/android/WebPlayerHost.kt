@@ -107,6 +107,12 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     /** Fires when a Web Player page load starts: the old page and its bridge are gone. */
     var onPageStarting: (() -> Unit)? = null
 
+    /** Fired when a WebView request to Spotify/CDN fails with a network error (e.g. Wi-Fi dropped under VPN). */
+    @Volatile var onSpotifyNetworkError: ((host: String, errorDesc: String) -> Unit)? = null
+
+    /** True when the app considers Spotify unreachable (holds WebView reload/skip repairs). */
+    @Volatile var externalOffline: () -> Boolean = { false }
+
     /** Debug builds: extra logging (a proxy that fails, a device name rewritten…) — and CDP. */
     private val debuggable = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
 
@@ -147,6 +153,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                     if (was == null || was == network) return
                     Logbook.log("network changed: the relay's and the API's idle connections dropped")
                     ControlRelay.resetConnections()
+                    LoginTransport.resetConnections()
                     MyspotiRuntime.resetApiConnections()
                 }
 
@@ -182,6 +189,26 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         Logbook.log(if (now) "network back: repairs resume" else "network lost: repairs held until it is back")
         if (now) main.post {
             if (!mainFrameFailed || !loadAsked || _loginRequired.value) return@post
+            pageFailures = 0
+            main.removeCallbacks(retryPlayerPage)
+            retryPlayerPage.run()
+        }
+    }
+
+    /**
+     * Called off the main thread when NetworkMonitor detects recovered internet/Spotify reachability
+     * (including when Wi-Fi reconnects underneath an active VPN tunnel with the same Network handle).
+     */
+    fun onNetworkRestored() {
+        Logbook.log("network restored: evicting idle relay/API connections")
+        ControlRelay.resetConnections()
+        LoginTransport.resetConnections()
+        MyspotiRuntime.resetApiConnections()
+        main.post {
+            setOnline(true)
+            val needsReload = mainFrameFailed || LoginLoad.isRegionBlockedUrl(_url.value)
+            if (!needsReload || !loadAsked || _loginRequired.value) return@post
+            purgeRegionBlockCache()
             pageFailures = 0
             main.removeCallbacks(retryPlayerPage)
             retryPlayerPage.run()
@@ -244,15 +271,16 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
             javaScriptEnabled = true
             domStorageEnabled = true
             mediaPlaybackRequiresUserGesture = false
-            userAgentString = fingerprint.userAgent
             cacheMode = WebSettings.LOAD_DEFAULT
             loadWithOverviewMode = true
             useWideViewPort = true
+            javaScriptCanOpenWindowsAutomatically = true
+            setSupportMultipleWindows(true)
         }
         // The WebView stamps every request the page makes with "X-Requested-With: <our package>".
         // No browser does that, and it is measured on the wire ([tools/cdp.py] --trace --headers):
         // it rode on the audio files themselves and on Spotify's telemetry, so a single rule on
-        // Spotify's side would flag every Myspoti install. The androidx API was made to allow that
+        // Spotify's side would flag every Orpheus install. The androidx API was made to allow that
         // header for a few origins; an empty allowlist is what suppresses it everywhere.
         if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
             androidx.webkit.WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
@@ -260,24 +288,10 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         } else {
             Logbook.log("x-requested-with: cannot be turned off on this WebView")
         }
-        // Client hints must agree with the desktop user agent: by default the WebView announces
-        // "Android WebView" / mobile in Sec-CH-UA headers and navigator.userAgentData.
         if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.USER_AGENT_METADATA)) {
-            val brands = fingerprint.brands.map {
-                androidx.webkit.UserAgentMetadata.BrandVersion.Builder().setBrand(it.name).setMajorVersion(it.major).setFullVersion(it.fullVersion).build()
-            }
-            androidx.webkit.WebSettingsCompat.setUserAgentMetadata(settings, androidx.webkit.UserAgentMetadata.Builder()
-                .setBrandVersionList(brands)
-                .setFullVersion(fingerprint.fullVersion)
-                .setPlatform("Linux")
-                .setPlatformVersion(fingerprint.kernel)
-                .setArchitecture("x86")
-                .setBitness(64)
-                .setMobile(false)
-                .setModel("")
-                .setWow64(false)
-                .build())
+            nativeMobileMetadata = runCatching { androidx.webkit.WebSettingsCompat.getUserAgentMetadata(settings) }.getOrNull()
         }
+        applyPlayerIdentity(settings)
         // The page plays the audio: its renderer keeps its priority when the screen is off.
         setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         // Playback control requests leave from the app, without the WebView's X-Requested-With.
@@ -285,6 +299,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
             it.onDeviceRegistered = { drmAsked = true; main.removeCallbacks(drmWatch) }
             it.install()
         }
+        LoginTransport(this, fingerprint) { cookies() }.install()
         val webView = this
         cookies().apply {
             setAcceptCookie(true)
@@ -308,6 +323,38 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                 if (PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID in request.resources) { drmAsked = true; main.removeCallbacks(drmWatch) }
                 val allowed = request.resources.filter { it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID }
                 if (allowed.isNotEmpty()) request.grant(allowed.toTypedArray()) else request.deny()
+            }
+
+            override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message): Boolean {
+                if (!isLoginActive()) return false
+                val probe = WebView(view.context)
+                useProfile(probe)
+                probe.webViewClient = object : WebViewClient() {
+                    private var taken = false
+                    private fun take(url: String) {
+                        if (taken) return
+                        taken = true
+                        probe.stopLoading()
+                        val uri = runCatching { android.net.Uri.parse(url) }.getOrNull()
+                        val host = uri?.host.orEmpty()
+                        val allowed = listOf("spotify.com", "spotify.net", "scdn.co", "google.com", "facebook.com", "apple.com")
+                            .any { host == it || host.endsWith(".$it") }
+                        val secure = uri?.scheme == "https"
+                        Logbook.log("login popup -> ${Logbook.noQuery(url).take(120)} allowed=${allowed && secure}")
+                        if (allowed && secure) this@WebPlayerHost.view.loadUrl(url)
+                        probe.post { probe.destroy() }
+                    }
+                    override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
+                        take(request.url.toString())
+                        return true
+                    }
+                    override fun onPageStarted(v: WebView, url: String, favicon: Bitmap?) {
+                        if (url != "about:blank") take(url)
+                    }
+                }
+                (resultMsg.obj as? WebView.WebViewTransport)?.webView = probe
+                resultMsg.sendToTarget()
+                return true
             }
         }
         webViewClient = object : WebViewClient() {
@@ -340,9 +387,19 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                 // The sign-in flow lives on accounts.spotify.com: logging its steps is what turns
                 // "the login is stuck" into the exact request that failed (with the status from
                 // onReceivedHttpError below). Reported as B37 and unprovable without this trail.
-                if (url.startsWith("https://accounts.spotify.com/")) {
+                val loginActive = isLoginActive()
+                val reqHost = request.url.host.orEmpty()
+                if (reqHost == "accounts.spotify.com" || reqHost == "challenge.spotify.com") {
                     loginSteps++
-                    Logbook.log("login step #$loginSteps ${request.method} ${url.substringAfter("accounts.spotify.com").substringBefore('?').take(90)}")
+                    val hdrs = request.requestHeaders
+                    fun hdr(name: String) = hdrs.entries.firstOrNull { it.key.equals(name, true) }?.value ?: "-"
+                    Logbook.log("login step #$loginSteps ${request.method} $reqHost${request.url.path.orEmpty().take(80)} xrw=${hdr("X-Requested-With")} ch=${hdr("Sec-CH-UA-Mobile")}/${hdr("Sec-CH-UA-Platform")} orig=${hdr("Origin")}")
+                } else if (loginActive && (reqHost.endsWith("google.com") || reqHost.endsWith("gstatic.com") || reqHost.endsWith("recaptcha.net")) &&
+                    (url.contains("recaptcha") || request.method == "POST") && loginDiagCount < 15) {
+                    loginDiagCount++
+                    val hdrs = request.requestHeaders
+                    val xrw = hdrs.entries.firstOrNull { it.key.equals("X-Requested-With", true) }?.value ?: "-"
+                    Logbook.log("login captcha #$loginDiagCount ${request.method} $reqHost${request.url.path.orEmpty().take(60)} xrw=$xrw")
                 }
                 // The music itself: fetched here, so the WebView's own package-name header never
                 // travels with it (see MediaProxy).
@@ -368,6 +425,23 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                 main.removeCallbacks(loadTimeout)
                 if (android.net.Uri.parse(url).host == PLAYER_HOST) main.postDelayed(loadTimeout, PAGE_LOAD_TIMEOUT_MS)
                 pageStarts++
+                if (LoginLoad.isRegionBlockedUrl(url)) {
+                    purgeRegionBlockCache()
+                    if (_loginLoad.value != LoginLoad.NONE) {
+                        _url.value = url
+                        _loginRequired.value = false
+                        loginFailed("region unavailable (why-not-available)")
+                        return
+                    }
+                    if (loadAsked) mainFrameFailed = true
+                }
+                if (usingLoginIdentity && url.startsWith(PLAYER_URL) && !isLoginPage(url)) {
+                    applyPlayerIdentity(view.settings)
+                    Logbook.log("sign-in complete (redirect): reloading player with desktop identity")
+                    view.stopLoading()
+                    view.loadUrl(url)
+                    return
+                }
                 // The sign-in page was asked for and Spotify sent us elsewhere (the sign-in is done, or the
                 // session was still good: the player): there is no sign-in page left to wait for. Before the
                 // address is published, so whoever hides the page for the player does it after this.
@@ -379,23 +453,48 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
-                if (request.url.host?.contains("spotify") == true)
-                    Logbook.log("load error ${error.errorCode} ${error.description} ${Logbook.noQuery(request.url.toString()).take(120)}")
+                val reqUrl = request.url.toString()
+                val reqHost = request.url.host.orEmpty()
+                val errDesc = error.description.toString()
+                if (reqHost.contains("spotify") || isLoginActive())
+                    Logbook.log("load error ${error.errorCode} $errDesc ${Logbook.noQuery(reqUrl).take(120)}")
+                if ((reqHost.contains("spotify.com") || reqHost.contains("spotifycdn.com")) && "ERR_ABORTED" !in errDesc) {
+                    onSpotifyNetworkError?.invoke(reqHost, errDesc)
+                }
                 // ERR_ABORTED: a load this app stopped itself (a timeout, a newer load) — not a failure.
-                if (request.isForMainFrame && request.url.host == PLAYER_HOST && "ERR_ABORTED" !in error.description.toString())
+                if (request.isForMainFrame && reqHost == PLAYER_HOST && "ERR_ABORTED" !in errDesc)
                     playerPageFailed("load error ${error.errorCode}")
                 // The sign-in page itself: the WebView's own error page is not something to leave a user on.
-                if (request.isForMainFrame && _loginLoad.value != LoginLoad.NONE && LoginLoad.isSpotifyAccounts(request.url.toString()) &&
-                    "ERR_ABORTED" !in error.description.toString())
+                if (request.isForMainFrame && _loginLoad.value != LoginLoad.NONE &&
+                    (LoginLoad.isSpotifyAccounts(reqUrl) || LoginLoad.isRegionBlockedUrl(reqUrl)) &&
+                    "ERR_ABORTED" !in errDesc) {
+                    purgeRegionBlockCache()
                     loginFailed("load error ${error.errorCode}")
+                }
             }
 
             override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                val reqUrl = request.url.toString()
+                val reqHost = request.url.host.orEmpty()
+                val reqPath = request.url.path.orEmpty()
                 // Licence answers are counted in the 402 summary and their first ones logged below
                 // with their headers; the same 429 three times per song was the bulk of some reports.
-                if (request.url.host?.contains("spotify") == true && request.url.path?.contains("widevine-license") != true)
-                    Logbook.logEvery("http ${response.statusCode} ${request.url.host}${request.url.path}", 60_000,
-                        "http ${response.statusCode} ${request.method} ${request.url.toString().substringBefore('?').take(120)}")
+                if (isLoginActive() &&
+                    (reqHost.contains("spotify") || reqHost.contains("google") || reqHost.contains("gstatic") || reqHost.contains("recaptcha")) &&
+                    !reqPath.contains("widevine-license")) {
+                    val diag = response.responseHeaders.entries.mapNotNull { (k, v) ->
+                        val low = k.lowercase()
+                        when {
+                            low in LOGIN_DIAG_HEADERS -> "$low=${v.take(60)}"
+                            low == "set-cookie" -> "set-cookie=${v.substringBefore(';').substringBefore('=').trim()}"
+                            else -> null
+                        }
+                    }.joinToString(", ")
+                    Logbook.log("login http ${response.statusCode} ${request.method} ${Logbook.noQuery(reqUrl).take(120)} [$diag]")
+                } else if (reqHost.contains("spotify") && !reqPath.contains("widevine-license")) {
+                    Logbook.logEvery("http ${response.statusCode} $reqHost$reqPath", 60_000,
+                        "http ${response.statusCode} ${request.method} ${reqUrl.substringBefore('?').take(120)}")
+                }
                 // The page's own requests answered 401: its token went stale (see PageAuth). A licence or
                 // its address (melody license_url) so answered leaves the next song silent: at once.
                 if (response.statusCode == 401 && request.url.host?.endsWith("spotify.com") == true && !isLoginPage(_url.value))
@@ -403,8 +502,12 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                         licence = request.url.path?.let { it.contains("widevine-license") || it.endsWith("/license_url") } == true)
                 if (request.isForMainFrame && request.url.host == PLAYER_HOST && (response.statusCode >= 500 || response.statusCode == 429))
                     playerPageFailed("http ${response.statusCode}")
-                if (request.isForMainFrame && _loginLoad.value != LoginLoad.NONE && LoginLoad.isSpotifyAccounts(request.url.toString()) && response.statusCode >= 500)
+                if (request.isForMainFrame && _loginLoad.value != LoginLoad.NONE &&
+                    ((LoginLoad.isSpotifyAccounts(reqUrl) && response.statusCode >= 500) ||
+                        (LoginLoad.isRegionBlockedUrl(reqUrl) && response.statusCode >= 400))) {
+                    purgeRegionBlockCache()
                     loginFailed("http ${response.statusCode}")
+                }
                 if (request.url.path?.contains("widevine-license") == true) {
                     if (response.statusCode == 429) onLicenseLimited()
                     else if (response.statusCode in 400..499) licenceRefusedAt = android.os.SystemClock.elapsedRealtime()
@@ -451,8 +554,18 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                 // The page's own loads (loadUrl, about:blank) do not come through here.
                 val secure = request.url.scheme == "https"
                 // A sign-in step that goes nowhere looks like a page that does nothing: say which host was refused.
-                if (!allowed || !secure) Logbook.log("navigation refused: ${host.ifEmpty { request.url.scheme.orEmpty() }}${if (allowed && !secure) " (${request.url.scheme}, not https)" else ""}")
-                return !(allowed && secure)
+                if (!allowed || !secure) {
+                    Logbook.log("navigation refused: ${host.ifEmpty { request.url.scheme.orEmpty() }}${if (allowed && !secure) " (${request.url.scheme}, not https)" else ""}")
+                    return true
+                }
+                val reqUrl = request.url.toString()
+                if (usingLoginIdentity && request.isForMainFrame && host == PLAYER_HOST && !isLoginPage(reqUrl)) {
+                    applyPlayerIdentity(view.settings)
+                    Logbook.log("sign-in complete: switching back to desktop player identity")
+                    view.loadUrl(reqUrl)
+                    return true
+                }
+                return false
             }
 
             /**
@@ -506,7 +619,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         if (then != null) { then(); return@post }
         // The new view's first navigation can be lost while the browser side still settles after
         // the kill (seen: no page start for 4 s): the watchdog looks again after 1.5 s, not 4 s.
-        if (wasLogin) { loadAsked = wasLoaded; beginLoginLoad(); view.loadUrl(LOGIN_URL) }
+        if (wasLogin) { loadAsked = wasLoaded; beginLoginLoad(); loadLoginFresh() }
         else if (wasLoaded) load(firstWatchMs = REBUILD_WATCH_MS) else view.loadUrl("about:blank")
     }
 
@@ -518,6 +631,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     private fun load(firstWatchMs: Long) = main.post {
         pageStarts = 0
         loadAsked = true
+        if (usingLoginIdentity) applyPlayerIdentity(view.settings)
         view.loadUrl(playerRoot())
         watchLoad(playerRoot(), attempt = 1, firstWatchMs)
     }
@@ -569,6 +683,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
 
     /** The player's own URL, not the page's current one: the bridge parks the page on an empty route. */
     fun reload() = main.post {
+        if (usingLoginIdentity) applyPlayerIdentity(view.settings)
         // A page whose player never started is not helped by loading it again in the same renderer.
         if (pageStarts > 0 && !drmAsked && _url.value.startsWith(PLAYER_URL) && newViewAllowed()) {
             Logbook.log("reload: the player never started on this page (no DRM request): new WebView instead")
@@ -645,8 +760,10 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         // A player retry or load timeout still pending would replace the sign-in page just asked for.
         main.removeCallbacks(retryPlayerPage)
         main.removeCallbacks(loadTimeout)
+        runCatching { view.stopLoading() }
+        loginDiagCount = 0
         beginLoginLoad()
-        view.loadUrl(LOGIN_URL)
+        if (signedInSince == 0L) cleanSlate { loadLoginFresh() } else loadLoginFresh()
     }
 
     /** Signs out of Spotify in this WebView, then shows the login page. */
@@ -654,8 +771,9 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         roots.edit().remove(SIGNED_IN_KEY).apply()
         // The profile stays, with no account in it: the next sign-in on it is read as whoever it is.
         accounts.update { it.signedOut(profile) }
+        loginDiagCount = 0
         beginLoginLoad()
-        cleanSlate { view.loadUrl(LOGIN_URL) }
+        cleanSlate { loadLoginFresh() }
     }
 
     /**
@@ -663,7 +781,85 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
      * a sign-in behind (the cookies and storage of a flow that never finished), and Spotify's page
      * answers "Oops! Something went wrong" to a flow it cannot match with its own state.
      */
-    fun retryLogin() = main.post { beginLoginLoad(); cleanSlate { view.loadUrl(LOGIN_URL) } }
+    fun retryLogin() = main.post { loginDiagCount = 0; beginLoginLoad(); cleanSlate { loadLoginFresh() } }
+
+    /**
+     * Clears Chromium disk cache and Spotify's geo-block landing cookie (`sp_landing`), because
+     * `accounts.spotify.com/login` issues an uncache-controlled `301 Moved Permanently` to
+     * `why-not-available/` from blocked IPs that WebView would otherwise replay after VPN switches.
+     */
+    private fun purgeRegionBlockCache() {
+        runCatching { view.clearCache(true) }
+        runCatching {
+            cookies().setCookie(
+                "https://www.spotify.com",
+                "sp_landing=; Max-Age=0; Path=/; Domain=.spotify.com; Secure",
+            )
+        }
+    }
+
+    @Volatile private var usingLoginIdentity = false
+    @Volatile private var nativeMobileMetadata: androidx.webkit.UserAgentMetadata? = null
+    @Volatile private var loginDiagCount = 0
+
+    private fun isLoginActive(): Boolean =
+        usingLoginIdentity || _loginLoad.value != LoginLoad.NONE || _loginRequired.value
+
+    private fun applyPlayerIdentity(settings: WebSettings) {
+        settings.loadWithOverviewMode = true
+        settings.userAgentString = fingerprint.userAgent
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.USER_AGENT_METADATA)) {
+            val brands = fingerprint.brands.map {
+                androidx.webkit.UserAgentMetadata.BrandVersion.Builder().setBrand(it.name).setMajorVersion(it.major).setFullVersion(it.fullVersion).build()
+            }
+            androidx.webkit.WebSettingsCompat.setUserAgentMetadata(settings, androidx.webkit.UserAgentMetadata.Builder()
+                .setBrandVersionList(brands)
+                .setFullVersion(fingerprint.fullVersion)
+                .setPlatform("Linux")
+                .setPlatformVersion(fingerprint.kernel)
+                .setArchitecture("x86")
+                .setBitness(64)
+                .setMobile(false)
+                .setModel("")
+                .setWow64(false)
+                .build())
+        }
+        usingLoginIdentity = false
+    }
+
+    private fun applyLoginIdentity(settings: WebSettings) {
+        settings.loadWithOverviewMode = false
+        settings.userAgentString = fingerprint.androidLoginUserAgent
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.USER_AGENT_METADATA)) {
+            val native = nativeMobileMetadata
+            val brands = fingerprint.brands.map {
+                androidx.webkit.UserAgentMetadata.BrandVersion.Builder().setBrand(it.name).setMajorVersion(it.major).setFullVersion(it.fullVersion).build()
+            }
+            val platVer = native?.platformVersion?.takeIf { it.isNotBlank() } ?: "${android.os.Build.VERSION.RELEASE}.0.0"
+            val arch = native?.architecture.orEmpty()
+            val bits = (native?.bitness ?: 0).let { if (it > 0) it else 64 }
+            val model = native?.model?.takeIf { it.isNotBlank() } ?: android.os.Build.MODEL
+            androidx.webkit.WebSettingsCompat.setUserAgentMetadata(settings, androidx.webkit.UserAgentMetadata.Builder()
+                .setBrandVersionList(brands)
+                .setFullVersion(fingerprint.fullVersion)
+                .setPlatform("Android")
+                .setPlatformVersion(platVer)
+                .setArchitecture(arch)
+                .setBitness(bits)
+                .setMobile(true)
+                .setModel(model)
+                .setWow64(false)
+                .build())
+        }
+        usingLoginIdentity = true
+    }
+
+    private fun loadLoginFresh() {
+        purgeRegionBlockCache()
+        applyLoginIdentity(view.settings)
+        Logbook.log("sign-in identity: mobile Android Chrome/${fingerprint.major} model=${android.os.Build.MODEL}")
+        view.loadUrl(LOGIN_URL)
+    }
 
     /**
      * Before a report sent from the sign-in: what the page shows right now (its path, title, the
@@ -741,7 +937,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         if (!multiProfile) return
         var name = ""
         accounts.update { list -> list.adding(System.currentTimeMillis()).also { name = it.second }.first }
-        moveTo(name) { loadAsked = true; beginLoginLoad(); view.loadUrl(LOGIN_URL) }
+        moveTo(name) { loadAsked = true; beginLoginLoad(); loadLoginFresh() }
     }
 
     /**
@@ -846,7 +1042,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                     Logbook.log("sign-in page: finished but blank, loading it again")
                     loginReloaded = true
                     loginProbes = 0
-                    view.loadUrl(LOGIN_URL)
+                    loadLoginFresh()
                 }
                 LoginLoad.Blank.FAIL -> loginFailed("blank after a second load")
             }
@@ -954,8 +1150,8 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     fun unload() = main.post { loadAsked = false; view.loadUrl("about:blank") }
 
     companion object {
-        /** Logcat tag of the engine: `adb logcat -s Myspoti`. */
-        const val LOG = "Myspoti"
+        /** Logcat tag of the engine: `adb logcat -s Orpheus`. */
+        const val LOG = "Orpheus"
         const val PLAYER_URL = "https://open.spotify.com/"
         private val PLAYER_ROOT = Regex("""https://open\.spotify\.com/intl-[a-z]{2,3}(?:-[a-zA-Z]{2,4})?/""")
         private const val ROOT_KEY = "player_root"
@@ -969,6 +1165,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         private const val LICENSE_ANSWERS_LOGGED = 6
         private val CONSOLE_NOISE = listOf(Regex("^The resource .* was preloaded"), Regex("^requestStorageAccess: Permission denied"))
         private val LICENSE_HEADERS = setOf("retry-after", "content-type", "server", "via", "x-ratelimit-remaining", "x-ratelimit-reset", "cf-ray", "x-envoy-upstream-service-time")
+        private val LOGIN_DIAG_HEADERS = setOf("content-type", "retry-after", "grpc-status", "grpc-message", "www-authenticate", "cf-ray", "via", "x-envoy-upstream-service-time")
         private const val LIMIT_COUNT = 6
         private const val LIMIT_WINDOW_MS = 10_000L
         private const val LIMIT_HOLD_MS = 60_000L

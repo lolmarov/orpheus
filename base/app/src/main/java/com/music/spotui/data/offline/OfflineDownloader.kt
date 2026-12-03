@@ -34,7 +34,7 @@ import java.util.concurrent.ConcurrentHashMap
  * Downloads songs for offline listening. Spotify only gives the track (title, artist,
  * duration, ISRC); where the audio file is, and that it is the right recording, is the job
  * of a `download-source` extension (docs/extensions/API.md §3), which answers the files it
- * has, best first. Myspoti then:
+ * has, best first. Orpheus then:
  *
  * 1. fetches the first file that works (a FLAC, a DASH manifest of FLAC frames joined
  *    into one FLAC, or an M4A / MP3);
@@ -47,7 +47,9 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object OfflineDownloader {
     private const val TAG = "Offline"
-    private const val WORKERS = 3
+    private const val WORKERS = 2
+    private const val MAX_COOLDOWN_WAITS = 5
+    private const val RECENT_NET_FAIL_WINDOW_MS = 6_000L
     /**
      * A file may be this much shorter than the song (seconds): more is a preview or a cut. Measured:
      * the same master runs 284 s on YouTube and 290 s on Spotify, because the trims differ, and one
@@ -94,7 +96,24 @@ object OfflineDownloader {
     /** Requests not finished yet, in order (persisted: a restart resumes them). */
     private val pending = LinkedHashMap<String, Request>()
     private val running = ConcurrentHashMap<String, Job>()
+    private val recentNetworkFailures = ConcurrentHashMap<String, Long>()
     @Volatile private var started = false
+
+    private fun isOnlineNow(): Boolean = runCatching { OfflineStore.isOnline(Graph.app) }.getOrDefault(true)
+
+    data class ActiveSummary(val remaining: Int, val currentTitle: String?)
+
+    internal fun hasActiveDownloads(): Boolean = synchronized(pending) { pending.isNotEmpty() } || running.isNotEmpty()
+
+    fun activeSummary(): ActiveSummary = synchronized(pending) {
+        val current = running.keys.firstNotNullOfOrNull { pending[it]?.title }
+            ?: pending.values.firstOrNull()?.title
+        ActiveSummary(pending.size, current)
+    }
+
+    private fun syncService() {
+        runCatching { OfflineDownloadService.sync(Graph.app) }
+    }
 
     private fun start() {
         if (started) return
@@ -109,6 +128,7 @@ object OfflineDownloader {
     fun resumePending() {
         // Read off the main thread (the app is already drawing): the queue fills a moment later.
         scope.launch {
+            if (!isOnlineNow()) return@launch
             val saved = runCatching {
                 val a = JSONArray(OfflineStore.pendingFile.readText())
                 (0 until a.length()).map { Request.fromJson(a.getJSONObject(it)) }
@@ -127,6 +147,7 @@ object OfflineDownloader {
      * get one, for a download the user asked for). A list is only marked downloaded when this holds.
      */
     fun ready(auto: Boolean = false): Boolean {
+        if (!auto && !isOnlineNow()) return false
         if (!isDownloadsEnabled(Graph.app)) {
             scope.launch(Dispatchers.Main) {
                 android.widget.Toast.makeText(Graph.app, app.myspoti.engine.R.string.downloads_off_toast, android.widget.Toast.LENGTH_LONG).show()
@@ -170,7 +191,7 @@ object OfflineDownloader {
                 // Last guard before the track download path, whatever the caller (resume, retry, list).
                 !isEpisodeKey(r.trackId) &&
                     !OfflineStore.isDownloaded(r.trackId) && pending.putIfAbsent(r.trackId, r) == null
-            }.also { if (it.isNotEmpty()) savePending() }
+            }.also { if (it.isNotEmpty()) scheduleSavePending() }
         }
         if (added.isEmpty()) return
         scope.launch(Dispatchers.Main) {
@@ -178,6 +199,7 @@ object OfflineDownloader {
         }
         start()
         added.forEach { queue.trySend(it) }
+        syncService()
     }
 
     /**
@@ -186,20 +208,23 @@ object OfflineDownloader {
      * stop, waited for a moment so none finishes into the next account's folder.
      */
     internal suspend fun forgetSession() {
+        synchronized(saveLock) { saveJob?.cancel(); saveJob = null }
         synchronized(pending) { pending.clear() }
         val jobs = running.values.toList()
         running.clear()
         jobs.forEach { it.cancel() }
         kotlinx.coroutines.withTimeoutOrNull(5_000) { jobs.forEach { it.join() } }
         withContext(Dispatchers.Main) { requests.clear() }
+        syncService()
     }
 
     /** Stops a queued or running download (and forgets a failed one). */
     fun cancel(trackId: String) {
-        synchronized(pending) { if (pending.remove(trackId) != null) savePending() }
+        synchronized(pending) { if (pending.remove(trackId) != null) scheduleSavePending() }
         running.remove(trackId)?.cancel()
         OfflineStore.status.remove(trackId)
         requests.remove(trackId)
+        syncService()
     }
 
     /**
@@ -210,13 +235,109 @@ object OfflineDownloader {
     fun stopAll() {
         // The queue survives a restart through pending.json: clearing it here is what makes the
         // stop stick, instead of the downloads resuming at the next launch.
-        val ids = synchronized(pending) { pending.keys.toList().also { pending.clear(); savePending() } }
+        val pendingIds = synchronized(pending) { pending.keys.toList().also { pending.clear(); flushPending(emptyList()) } }
         // Running jobs may not all be in `pending` any more; cancel them by their own handle.
+        val runningIds = running.keys.toList()
+        val ids = (pendingIds + runningIds).distinct()
         running.values.forEach { it.cancel() }
         running.clear()
+        if (ids.isEmpty()) {
+            syncService()
+            return
+        }
         // Snapshot state: the badges and the list are read from the UI, so write them there.
         scope.launch(Dispatchers.Main) {
-            ids.forEach { OfflineStore.status.remove(it); requests.remove(it) }
+            ids.forEach {
+                OfflineStore.status.remove(it)
+                OfflineStore.notAnswering.remove(it)
+                requests.remove(it)
+            }
+        }
+        syncService()
+    }
+
+    /**
+     * Pauses active downloads when connectivity drops without wiping the pending queue:
+     * recently failed tracks are put back into `pending`, workers are cancelled so sockets
+     * don't hang, and items remain `Queued` so [resumeOnNetworkRestored] can continue them.
+     */
+    fun pauseOnNetworkLoss() {
+        val cutoff = (System.nanoTime() / 1_000_000L) - RECENT_NET_FAIL_WINDOW_MS
+        val recentIds = ArrayList<String>()
+        val it = recentNetworkFailures.entries.iterator()
+        while (it.hasNext()) {
+            val e = it.next()
+            if (e.value >= cutoff) recentIds += e.key
+            it.remove()
+        }
+        var requeued = false
+        val pendingIds = synchronized(pending) {
+            recentIds.forEach { id ->
+                if (!OfflineStore.isDownloaded(id) && !pending.containsKey(id)) {
+                    requests[id]?.let { req ->
+                        pending[id] = req
+                        requeued = true
+                    }
+                }
+            }
+            if (requeued) scheduleSavePending()
+            pending.keys.toList()
+        }
+        while (queue.tryReceive().isSuccess) {}
+        val jobs = running.values.toList()
+        running.clear()
+        jobs.forEach { it.cancel() }
+        if (pendingIds.isNotEmpty()) {
+            runCatching { app.myspoti.host.android.Logbook.log("offline: network lost -> paused ${pendingIds.size} download(s)") }
+            scope.launch(Dispatchers.Main) {
+                pendingIds.forEach { id ->
+                    OfflineStore.notAnswering.remove(id)
+                    OfflineStore.status[id] = OfflineStatus.Queued
+                }
+            }
+        }
+        syncService()
+    }
+
+    /** Resumes pending downloads left paused by [pauseOnNetworkLoss] once connectivity returns. */
+    fun resumeOnNetworkRestored() {
+        if (!isOnlineNow()) return
+        val toRun = synchronized(pending) {
+            pending.values.filter { !OfflineStore.isDownloaded(it.trackId) && !running.containsKey(it.trackId) }
+        }
+        if (toRun.isEmpty()) return
+        runCatching { app.myspoti.host.android.Logbook.log("offline: network restored -> resuming ${toRun.size} download(s)") }
+        start()
+        syncService()
+        toRun.forEach { queue.trySend(it) }
+    }
+
+    /**
+     * Stops every queued and running download permanently when internet connectivity drops
+     * (never paused to auto-resume later), and cleans up transient network-error badges
+     * recorded immediately before disconnect was detected.
+     */
+    fun stopOnNetworkLoss() {
+        val cutoff = (System.nanoTime() / 1_000_000L) - RECENT_NET_FAIL_WINDOW_MS
+        val recentIds = ArrayList<String>()
+        val it = recentNetworkFailures.entries.iterator()
+        while (it.hasNext()) {
+            val e = it.next()
+            if (e.value >= cutoff) recentIds += e.key
+            it.remove()
+        }
+        val active = hasActiveDownloads()
+        if (!active && recentIds.isEmpty()) return
+        runCatching { app.myspoti.host.android.Logbook.log("offline: network lost -> stopping downloads") }
+        stopAll()
+        if (recentIds.isNotEmpty()) {
+            scope.launch(Dispatchers.Main) {
+                recentIds.forEach { id ->
+                    OfflineStore.status.remove(id)
+                    OfflineStore.notAnswering.remove(id)
+                    requests.remove(id)
+                }
+            }
         }
     }
 
@@ -224,6 +345,28 @@ object OfflineDownloader {
     fun retry(trackId: String) {
         val r = requests[trackId] ?: return
         enqueueAll(listOf(r))
+    }
+
+    /**
+     * Stops the downloads of [trackIds] that are queued or running, and nothing else: songs already
+     * downloaded stay on disk. This is what the list's button does while a list is arriving, so that
+     * stopping does not throw away what is already there.
+     */
+    fun cancelMany(trackIds: Collection<String>) {
+        val stopped = synchronized(pending) {
+            val hit = trackIds.filter { pending.remove(it) != null }
+            if (hit.isNotEmpty()) scheduleSavePending()
+            hit
+        }
+        trackIds.forEach { running.remove(it)?.cancel() }
+        // Snapshot state, so the badges and the list redraw on the UI thread.
+        scope.launch(Dispatchers.Main) {
+            trackIds.forEach {
+                OfflineStore.status.remove(it)
+                requests.remove(it)
+            }
+        }
+        syncService()
     }
 
     /** Removes the song: the file if downloaded, else its download. */
@@ -234,24 +377,52 @@ object OfflineDownloader {
     }
 
     fun removeAll() {
-        val ids = synchronized(pending) { pending.keys.toList().also { pending.clear(); savePending() } }
+        val ids = synchronized(pending) { pending.keys.toList().also { pending.clear(); flushPending(emptyList()) } }
         ids.forEach { running.remove(it)?.cancel() }
         running.values.forEach { it.cancel() }
         requests.clear()
+        syncService()
         // Deleting a large library can take a while: IO scope, not the caller.
         scope.launch { OfflineCollections.removeAll(); OfflineStore.removeAll() }
     }
 
-    private fun savePending() {
-        runCatching {
-            val a = JSONArray()
-            pending.values.forEach { a.put(it.toJson()) }
-            com.music.spotui.data.writeTextSafely(OfflineStore.pendingFile, a.toString())
+    private val saveLock = Any()
+    private val pendingWriteLock = Any()
+    private var saveJob: Job? = null
+
+    private fun scheduleSavePending() {
+        synchronized(saveLock) {
+            saveJob?.cancel()
+            saveJob = scope.launch {
+                delay(300)
+                val snapshot = synchronized(pending) { pending.values.toList() }
+                writePendingNow(snapshot)
+            }
+        }
+    }
+
+    private fun flushPending(snapshot: List<Request>) {
+        synchronized(saveLock) {
+            saveJob?.cancel()
+            saveJob = scope.launch { writePendingNow(snapshot) }
+        }
+    }
+
+    private fun writePendingNow(snapshot: List<Request>) {
+        synchronized(pendingWriteLock) {
+            runCatching {
+                val a = JSONArray()
+                snapshot.forEach { a.put(it.toJson()) }
+                com.music.spotui.data.writeTextSafely(OfflineStore.pendingFile, a.toString())
+            }
         }
     }
 
     /** [by]: the download sources a failure waits for (Extensions.NotAnswering), shown on its row. */
     private suspend fun setStatus(id: String, s: OfflineStatus?, by: List<String> = emptyList()) = withContext(Dispatchers.Main) {
+        if ((s == OfflineStatus.Queued || s is OfflineStatus.Downloading) && synchronized(pending) { !pending.containsKey(id) }) {
+            return@withContext
+        }
         if (by.isEmpty()) OfflineStore.notAnswering.remove(id) else OfflineStore.notAnswering[id] = by.joinToString(", ")
         if (s == null) OfflineStore.status.remove(id) else OfflineStore.status[id] = s
     }
@@ -259,44 +430,132 @@ object OfflineDownloader {
     private suspend fun work(r: Request) {
         // Cancelled while it waited in the queue.
         if (synchronized(pending) { !pending.containsKey(r.trackId) }) return
+        if (!isOnlineNow()) {
+            pauseOnNetworkLoss()
+            return
+        }
         // Data saver on mobile data: downloads wait for Wi-Fi.
         while (com.music.spotui.data.DataSaver.active) {
             kotlinx.coroutines.delay(5_000)
             if (synchronized(pending) { !pending.containsKey(r.trackId) }) return
-        }
-        val job = scope.launch {
-            var by = emptyList<String>()
-            val outcome: OfflineStatus? = try {
-                setStatus(r.trackId, OfflineStatus.Downloading(-1f))
-                val t = download(r)
-                // Already on the IO scope: the index rewrite stays off the main thread.
-                OfflineStore.add(t)
-                withContext(Dispatchers.Main) { requests.remove(r.trackId) }
-                // Its lyrics kept with it, for playing offline (looked up behind, one song at a time).
-                if (com.music.spotui.data.preferences.LyricsOfflinePref.on) com.music.spotui.data.api.LyricsApi.keepForOffline(
-                    com.music.spotui.data.api.LyricsApi.Track(r.trackId, r.title, r.artist, r.album, r.durationMs, r.coverUrl))
-                null
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Unavailable) {
-                Log.i(TAG, "${r.title}: ${e.message}")
-                OfflineStatus.Unavailable
-            } catch (e: com.music.spotui.extensions.Extensions.NotAnswering) {
-                // Failed, not unavailable: a source could not answer or was not asked (inactive, still starting),
-                // so a tap on the song tries it again.
-                Log.i(TAG, "${r.title}: download source not answering: ${e.message}")
-                by = e.sources
-                OfflineStatus.Failed
-            } catch (t: Throwable) {
-                Log.w(TAG, "${r.title} failed", t)
-                OfflineStatus.Failed
+            if (!isOnlineNow()) {
+                pauseOnNetworkLoss()
+                return
             }
-            synchronized(pending) { pending.remove(r.trackId); savePending() }
+        }
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            var by = emptyList<String>()
+            var waits = 0
+            var cancelledWhileWaiting = false
+            var outcome: OfflineStatus? = null
+            while (true) {
+                outcome = try {
+                    if (!isOnlineNow()) {
+                        pauseOnNetworkLoss()
+                        cancelledWhileWaiting = true
+                        null
+                    } else {
+                        setStatus(r.trackId, OfflineStatus.Downloading(-1f))
+                        syncService()
+                        val t = download(r)
+                        // Already on the IO scope: the index rewrite stays off the main thread.
+                        OfflineStore.add(t)
+                        withContext(Dispatchers.Main) { requests.remove(r.trackId) }
+                        // Its lyrics kept with it, for playing offline (looked up behind, one song at a time).
+                        if (com.music.spotui.data.preferences.LyricsOfflinePref.on) com.music.spotui.data.api.LyricsApi.keepForOffline(
+                            com.music.spotui.data.api.LyricsApi.Track(r.trackId, r.title, r.artist, r.album, r.durationMs, r.coverUrl))
+                        val energy = app.myspoti.power.EnergySettings.state.value
+                        if (energy.canvasEnabled && !com.music.spotui.data.DataSaver.active &&
+                            !(com.music.spotui.data.DataSaver.metered && com.music.spotui.data.preferences.isCanvasWifiOnly(Graph.app))) {
+                            scope.launch {
+                                runCatching {
+                                    val url = com.music.spotui.di.Graph.api.getCanvasUrl(r.trackId)
+                                    if (!url.isNullOrBlank()) com.music.spotui.ui.components.CanvasPlayer.warm(Graph.app, url)
+                                }
+                            }
+                        }
+                        null
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Unavailable) {
+                    Log.i(TAG, "${r.title}: ${e.message}")
+                    OfflineStatus.Unavailable
+                } catch (e: com.music.spotui.extensions.Extensions.NotAnswering) {
+                    if (!isOnlineNow()) {
+                        pauseOnNetworkLoss()
+                        cancelledWhileWaiting = true
+                        null
+                    } else {
+                        val waitMs = e.retryAfterMs
+                        if (waitMs != null && waitMs > 0 && waits < MAX_COOLDOWN_WAITS) {
+                            waits++
+                            Log.i(TAG, "${r.title}: waiting ${waitMs / 1000}s (${e.message})")
+                            setStatus(r.trackId, OfflineStatus.Queued)
+                            delay(waitMs)
+                            if (synchronized(pending) { !pending.containsKey(r.trackId) }) {
+                                cancelledWhileWaiting = true
+                                break
+                            }
+                            if (!isOnlineNow()) {
+                                pauseOnNetworkLoss()
+                                cancelledWhileWaiting = true
+                                break
+                            }
+                            continue
+                        }
+                        if (waitMs == null) {
+                            recentNetworkFailures[r.trackId] = System.nanoTime() / 1_000_000L
+                            NetworkMonitor.probeSpotifyNow(force = true)
+                        }
+                        // Failed, not unavailable: a source could not answer or was not asked (inactive, still starting),
+                        // so a tap on the song tries it again.
+                        Log.i(TAG, "${r.title}: download source not answering: ${e.message}")
+                        by = e.sources
+                        OfflineStatus.Failed
+                    }
+                } catch (t: Throwable) {
+                    if (!isOnlineNow()) {
+                        pauseOnNetworkLoss()
+                        cancelledWhileWaiting = true
+                        null
+                    } else {
+                        if (t is IOException) {
+                            recentNetworkFailures[r.trackId] = System.nanoTime() / 1_000_000L
+                            NetworkMonitor.probeSpotifyNow(force = true)
+                        }
+                        Log.w(TAG, "${r.title} failed", t)
+                        OfflineStatus.Failed
+                    }
+                }
+                break
+            }
+            if (cancelledWhileWaiting) return@launch
+            val stillPending = synchronized(pending) {
+                val had = pending.remove(r.trackId) != null
+                if (had) scheduleSavePending()
+                had
+            }
+            if (!stillPending) return@launch
             if (outcome != null) setStatus(r.trackId, outcome, by)
         }
-        running[r.trackId] = job
-        job.join()
-        running.remove(r.trackId, job)
+        if (running.putIfAbsent(r.trackId, job) != null) {
+            job.cancel()
+            return
+        }
+        if (synchronized(pending) { !pending.containsKey(r.trackId) }) {
+            running.remove(r.trackId, job)
+            job.cancel()
+            syncService()
+            return
+        }
+        try {
+            job.start()
+            job.join()
+        } finally {
+            running.remove(r.trackId, job)
+            syncService()
+        }
     }
 
     private suspend fun download(r: Request): OfflineTrack {
@@ -325,7 +584,7 @@ object OfflineDownloader {
             // The audio is complete on disk from here on: "stop all" must not interrupt this last
             // part, or the file would stay out of the index and be swept as a stray at startup.
             return withContext(NonCancellable) {
-                // Kept encrypted: the file only plays in Myspoti, on this phone.
+                // Kept encrypted: the file only plays in Orpheus, on this phone.
                 runInterruptible(Dispatchers.IO) { OfflineCrypto.encryptInPlace(Graph.app, out) }
                 val cover = runCatching {
                     val c = File(OfflineStore.coverDir, "${r.trackId}.jpg")
@@ -339,6 +598,9 @@ object OfflineDownloader {
                     verified = file.isrcMatched,
                     bytes = out.length(), addedAt = System.currentTimeMillis(), providerId = file.extensionId,
                     extensionQuality = com.music.spotui.extensions.Extensions.qualityLine(file.extensionId, app.myspoti.extensions.SettingSection.DOWNLOADS),
+                    bitDepth = file.bitDepth,
+                    sampleRate = file.sampleRate,
+                    bitrateKbps = file.bitrateKbps,
                 )
             }
         } finally {
@@ -355,6 +617,9 @@ object OfflineDownloader {
         val lossy: String? = null,
         /** Source name before the measured quality is appended (encoding may change it). */
         val providerName: String = provider,
+        val bitDepth: Int? = null,
+        val sampleRate: Int? = null,
+        val bitrateKbps: Int? = null,
     )
 
     /** This download's quality: the one chosen when it started, else the one in Settings (FLAC). */
@@ -363,10 +628,17 @@ object OfflineDownloader {
             ?: com.music.spotui.data.preferences.DownloadQuality.saved(com.music.spotui.data.preferences.getDownloadQuality(Graph.app).name)
             ?: com.music.spotui.data.preferences.DownloadQuality.FLAC
 
-    /** The quality as a download-source extension is asked for it. */
+    /**
+     * The quality as a download-source extension is asked for it. Only the three values the
+     * protocol defines are sent — `hi-res`, `cd`, `small` — because `DownloadQuery` refuses anything
+     * else with "quality X" and the whole download fails before the extension is even called.
+     *
+     * FLAC asks for `hi-res`: the best master a source has, which is what the setting promises.
+     * The 96–320 setting asks for `small`, the only lossy one the protocol knows.
+     */
     internal fun queryQuality(q: com.music.spotui.data.preferences.DownloadQuality): String = when (q) {
-        com.music.spotui.data.preferences.DownloadQuality.LOSSY -> "lossy"
-        else -> "flac"
+        com.music.spotui.data.preferences.DownloadQuality.LOSSY -> "small"
+        else -> "hi-res"
     }
 
     /**
@@ -446,22 +718,35 @@ object OfflineDownloader {
             false
         }
         if (!ok) return null
+        var flacInfo: FlacStreamInfo? = null
+        var lossyInfo: LossyAudioInfo? = null
         val refused = runCatching {
             if (file.lossless) {
                 val actual = checkFlacHeader(out, meta)
+                flacInfo = actual
                 label = downloadSourceLabel(provider, actual)
                 if (file.bitDepth != null && file.bitDepth != actual.bitDepth)
                     Log.i(TAG, "${meta.title}: source labelled ${file.bitDepth}-bit, file is ${actual.bitDepth}-bit")
-            } else checkAudio(out, meta)
+            } else {
+                lossyInfo = checkAudio(out, meta)
+            }
         }.exceptionOrNull()
         if (refused != null) { Log.i(TAG, "${meta.title}: $label: ${refused.message}"); return null }
         if (!file.lossless) {
             Log.i(TAG, "${meta.title}: saved $label ${file.format}")
-            return Fetched(label, file.isrcMatched, extensionId, lossy = file.format)
+            return Fetched(
+                label, file.isrcMatched, extensionId, lossy = file.format,
+                sampleRate = lossyInfo?.sampleRate, bitrateKbps = lossyInfo?.bitrateKbps,
+            )
         }
         Log.i(TAG, "${meta.title}: saved FLAC from $label")
-        return Fetched(label, file.isrcMatched, extensionId, providerName = provider)
+        return Fetched(
+            label, file.isrcMatched, extensionId, providerName = provider,
+            bitDepth = flacInfo?.bitDepth, sampleRate = flacInfo?.sampleRate,
+        )
     }
+
+    private data class LossyAudioInfo(val sampleRate: Int? = null, val bitrateKbps: Int? = null)
 
     /**
      * A STREAMINFO read on the saved file: anything that is not a FLAC file (an encrypted or
@@ -482,13 +767,21 @@ object OfflineDownloader {
     }
 
     /** An M4A / MP3 as served: the phone's own extractor must find an audio track of the song's length. */
-    private fun checkAudio(file: File, meta: Meta) {
+    private fun checkAudio(file: File, meta: Meta): LossyAudioInfo {
         val extractor = android.media.MediaExtractor()
+        var extractedRate: Int? = null
+        var extractedBitrateKbps: Int? = null
         val seconds = try {
             extractor.setDataSource(file.path)
             val format = (0 until extractor.trackCount).map { extractor.getTrackFormat(it) }
                 .firstOrNull { it.getString(android.media.MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
                 ?: throw Unavailable("the source did not send an audio file")
+            if (format.containsKey(android.media.MediaFormat.KEY_SAMPLE_RATE)) {
+                extractedRate = format.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE).takeIf { it > 0 }
+            }
+            if (format.containsKey(android.media.MediaFormat.KEY_BIT_RATE)) {
+                extractedBitrateKbps = (format.getInteger(android.media.MediaFormat.KEY_BIT_RATE) / 1000).takeIf { it > 0 }
+            }
             if (format.containsKey(android.media.MediaFormat.KEY_DURATION)) format.getLong(android.media.MediaFormat.KEY_DURATION) / 1_000_000 else -1L
         } catch (e: IOException) {
             throw Unavailable("the file could not be read: ${e.message}")
@@ -500,12 +793,20 @@ object OfflineDownloader {
             android.media.MediaMetadataRetriever().let { r ->
                 try {
                     r.setDataSource(file.path)
+                    if (extractedBitrateKbps == null) {
+                        extractedBitrateKbps = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_BITRATE)
+                            ?.toIntOrNull()?.div(1000)?.takeIf { it > 0 }
+                    }
                     r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.div(1000)
                 } finally { r.release() }
             }
         }.getOrNull()?.takeIf { it > 0 }
         if (known != null) checkLength(known, meta)
         else Log.w(TAG, "${meta.title}: length of the file unknown, not compared with the song's")
+        val resolvedKbps = extractedBitrateKbps ?: known?.takeIf { it > 0 }?.let { sec ->
+            ((file.length() * 8) / (sec * 1000L)).toInt().takeIf { it in 16..2000 }
+        }
+        return LossyAudioInfo(sampleRate = extractedRate, bitrateKbps = resolvedKbps)
     }
 
     private fun checkLength(seconds: Long, meta: Meta) {
@@ -549,19 +850,21 @@ object OfflineDownloader {
      * extension's headers, retried per chunk on resets.
      */
     private suspend fun fetchWithProgress(trackId: String, url: String, out: File, headers: Map<String, String> = emptyMap()): Boolean {
-        // A quick HEAD for the size: the progress bar needs it (-1 when the server says nothing).
-        val total = runInterruptible(Dispatchers.IO) { contentLength(url, headers) }
-        val watcher = if (total > 0) scope.launch {
+        val total = java.util.concurrent.atomic.AtomicLong(-1L)
+        val watcher = scope.launch {
             while (isActive) {
-                setStatus(trackId, OfflineStatus.Downloading((out.length().toFloat() / total).coerceIn(0f, 1f)))
+                val t = total.get()
+                if (t > 0) setStatus(trackId, OfflineStatus.Downloading((out.length().toFloat() / t).coerceIn(0f, 1f)))
                 delay(400)
             }
-        } else null
+        }
         try {
-            return runInterruptible(Dispatchers.IO) { rangedDownload(url, out, total, headers) }
+            return runInterruptible(Dispatchers.IO) { rangedDownload(url, out, -1L, headers) { total.set(it) } }
         } finally {
-            watcher?.cancel()
-            setStatus(trackId, OfflineStatus.Downloading(-1f))
+            watcher.cancel()
+            if (currentCoroutineContext().isActive) {
+                setStatus(trackId, OfflineStatus.Downloading(-1f))
+            }
         }
     }
 
@@ -570,9 +873,16 @@ object OfflineDownloader {
      * same way (follows the 302s to podtrac/radiofrance/simplecast, restarts from zero when a
      * server ignores Range, retries each chunk three times).
      */
-    internal fun rangedDownload(url: String, out: File, knownTotal: Long, headers: Map<String, String> = emptyMap()): Boolean {
-        val chunk = 4L * 1024 * 1024 // 4 MB: the stream gets its turn between two chunks
+    internal fun rangedDownload(
+        url: String,
+        out: File,
+        knownTotal: Long,
+        headers: Map<String, String> = emptyMap(),
+        onTotal: ((Long) -> Unit)? = null,
+    ): Boolean {
+        val chunk = 16L * 1024 * 1024 // 16 MB: fewer Range requests for large FLAC files
         var total = knownTotal
+        if (total > 0) onTotal?.invoke(total)
         java.io.RandomAccessFile(out, "rw").use { output ->
             output.setLength(0)
             while (true) {
@@ -584,23 +894,41 @@ object OfflineDownloader {
                 while (true) {
                     attempt++
                     val position = output.length()
+                    var retryDelayMs = 1_000L * attempt
                     // The safe client (see MediaHttp): redirects followed by hand and re-checked, the headers kept on their own host only.
                     try {
                         MediaHttp.open(url, headers = headers, fixed = mapOf("User-Agent" to DownloadUa, "Range" to "bytes=$position-$end"), timeoutMs = 60_000).use { conn ->
                             val code = conn.response.code
                             // Asked past the end of a file whose size was unknown: it is complete.
                             if (code == 416 && total <= 0 && position > 0) { done = true; return@use }
+                            if (code == 429 || code == 503) {
+                                val retryAfter = conn.response.header("Retry-After")?.trim()?.toLongOrNull()
+                                retryDelayMs = retryAfter?.let { (it * 1_000L).coerceIn(2_000L, 15_000L) } ?: (3_000L * attempt)
+                                throw IOException("stream HTTP $code")
+                            }
                             if (code !in 200..299) throw IOException("stream HTTP $code")
                             val full = code != 206 // server ignored Range → the whole body, from byte 0
-                            if (full) output.setLength(0)
-                            // A part must be the one asked for: bytes from elsewhere in the file would be
-                            // written at the wrong place and make a file that plays wrong.
-                            if (!full) {
+                            if (full) {
+                                output.setLength(0)
+                                if (total <= 0) {
+                                    conn.response.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0 }?.let {
+                                        total = it
+                                        onTotal?.invoke(total)
+                                    }
+                                }
+                            } else {
+                                // A part must be the one asked for: bytes from elsewhere in the file would be
+                                // written at the wrong place and make a file that plays wrong.
                                 val span = contentRangeSpan(conn.response.header("Content-Range"))
                                 if (span == null || span.first != position || span.last > end)
                                     throw IOException("stream sent ${conn.response.header("Content-Range") ?: "no Content-Range"} for bytes $position-$end")
+                                if (total <= 0) {
+                                    contentRangeTotal(conn.response.header("Content-Range"))?.let {
+                                        total = it
+                                        onTotal?.invoke(total)
+                                    }
+                                }
                             }
-                            if (total <= 0) total = contentRangeTotal(conn.response.header("Content-Range")) ?: -1L
                             output.seek(output.length())
                             val expected = if (full) -1L else end - position + 1
                             var got = 0L
@@ -622,8 +950,15 @@ object OfflineDownloader {
                         }
                         break
                     } catch (e: IOException) {
-                        if (attempt >= 3 || e is app.myspoti.extensions.ExtensionMediaHttp.Refused || app.myspoti.extensions.SafeNet.isRefusal(e)) throw e
+                        if (attempt >= 3 || !isOnlineNow() || e is app.myspoti.extensions.ExtensionMediaHttp.Refused || app.myspoti.extensions.SafeNet.isRefusal(e)) throw e
+                        if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("cancelled")
                         Log.w(TAG, "chunk at ${output.length()} failed (attempt $attempt): ${e.message}")
+                        try {
+                            Thread.sleep(retryDelayMs)
+                        } catch (ie: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            throw java.io.InterruptedIOException("cancelled")
+                        }
                     }
                 }
                 if (done) break
@@ -648,13 +983,6 @@ object OfflineDownloader {
         com.music.spotui.di.SongPlayer.isPlaying() && com.music.spotui.di.SongPlayer.isBuffering &&
             com.music.spotui.di.SongPlayer.activeDevice.value == null && !com.music.spotui.di.LocalPlayer.active.value
     }.getOrDefault(false)
-
-    private fun contentLength(url: String, headers: Map<String, String> = emptyMap()): Long =
-        runCatching {
-            MediaHttp.open(url, "HEAD", headers, mapOf("User-Agent" to DownloadUa)).use { conn ->
-                conn.response.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0 } ?: -1L
-            }
-        }.getOrDefault(-1L)
 
     // ── Pure helpers (unit-tested) ──
 

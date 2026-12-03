@@ -42,7 +42,7 @@ import java.util.Locale
 /**
  * "Stats for nerds": what the app knows of the sound that plays, read again every second while the
  * sheet is open (and not at all otherwise: the reading lives in the sheet's composition). For
- * Myspoti's own player: the source, the format the decoder reports, the bit rate, the buffer, the
+ * Orpheus's own player: the source, the format the decoder reports, the bit rate, the buffer, the
  * output and the processing. For Spotify: what the page announces and the mirror; the stream itself
  * is encrypted in the page, so nothing more is claimed. The sources asked and the quality announced
  * are told in full by "Why this source?" ([WhySourceSheet]), opened from the player's source line.

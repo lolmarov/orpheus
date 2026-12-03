@@ -669,7 +669,13 @@ object MusicVideoController {
         com.music.spotui.di.Haptics.click()
         wantVideo = value
         on.value = value
-        if (!value) { fullscreen.value = false; stop(); return }
+        if (!value) {
+            fullscreen.value = false
+            stop()
+            com.music.spotui.di.OfflineSwitchController.returnFromVideo()
+            return
+        }
+        com.music.spotui.di.OfflineSwitchController.switchToOnlineForVideo()
         start(s as State.Ready)
     }
 

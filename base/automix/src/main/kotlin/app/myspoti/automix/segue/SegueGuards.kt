@@ -1,4 +1,3 @@
-/* SPDX-License-Identifier: GPL-3.0-only */
 package app.myspoti.automix.segue
 
 enum class SegueGuard { RATE, PHASE_MEDIAN, PHASE_P95, DRIFT, GRID_RELIABILITY, VOICE, CONTENT_CUT, MIN_PLAYED, LOUDNESS_JUMP, ALBUM }

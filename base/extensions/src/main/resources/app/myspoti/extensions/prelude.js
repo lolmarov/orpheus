@@ -10,6 +10,7 @@
 
   function response(r) {
     r.ok = r.status >= 200 && r.status < 300;
+    r.text = function () { return r.body; };
     r.json = function () { return JSON.parse(r.body); };
     return r;
   }
@@ -147,7 +148,7 @@
 
     /**
      * A signing key of its own in the phone's hardware keystore (attest), so its server can tell its
-     * requests come from a genuine Myspoti install. No key exists before enroll(challenge), which
+     * requests come from a genuine Orpheus install. No key exists before enroll(challenge), which
      * returns { publicKey, certChain } (base64; the Android key attestation chain, the challenge
      * inside). publicKey() is that key or null, sign(text) a base64 DER ECDSA-SHA256 signature of
      * the UTF-8 text (it throws before enroll), reset() deletes the key.

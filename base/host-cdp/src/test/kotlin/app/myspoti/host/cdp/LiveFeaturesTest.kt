@@ -75,7 +75,7 @@ class LiveFeaturesTest {
     }
 
     @Test fun playlistAccessAndCover() = live {
-        val uri = api.playlists.create("Myspoti test ${System.currentTimeMillis() % 100000}")
+        val uri = api.playlists.create("Orpheus test ${System.currentTimeMillis() % 100000}")
         try {
             api.playlists.setAccess(uri, app.myspoti.api.PlaylistAccess.PRIVATE)
             assertEquals(app.myspoti.api.PlaylistAccess.PRIVATE, api.playlists.access(uri))

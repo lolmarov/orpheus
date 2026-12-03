@@ -114,6 +114,7 @@ fun DownloadsScreen(navController: NavController) {
     }
     fun play(index: Int, shuffle: Boolean = false) {
         if (tracks.isEmpty()) return
+        com.music.spotui.di.OfflineSwitchController.clearHybridState()
         LocalPlayer.play(tracks.map(OfflineStore::toLocalTrack), index, shuffle = shuffle, context = title)
     }
 

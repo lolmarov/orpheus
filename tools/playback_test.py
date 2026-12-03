@@ -5,7 +5,7 @@ usage: tools/playback_test.py [--serial S] [--only name,name] [--skip name,name]
 
 Drives the app as a user would: media keys (notification, headset path) and the debug-only
 test receiver (TestControlReceiver: the app's own play / seek commands). Reads the page through
-CDP (tools/cdp.py) and the app's log (adb logcat -s Myspoti MspPlayer).
+CDP (tools/cdp.py) and the app's log (adb logcat -s Orpheus MspPlayer).
 
 After each step: the expected song is current, not paused, its position advances (page state
 and the page's media element), the page volume is above 0 and the media element is not muted.
@@ -153,11 +153,11 @@ class Log:
     def __init__(self):
         adb("logcat", "-c")
         self.lines = []
-        # This app's lines only: the other Myspoti builds on the phone (beta, stable, side builds)
+        # This app's lines only: the other Orpheus builds on the phone (beta, stable, side builds)
         # log under the same tags, and a frozen one in the background failed every scenario here.
         uid = re.search(r"uid:(\d+)", adb("shell", "pm", "list", "packages", "-U", PKG, check=False))
         cmd = [ADB] + (["-s", SERIAL] if SERIAL else []) + ["logcat", "-v", "time"] + \
-              ([f"--uid={uid.group(1)}"] if uid else []) + ["-s", "Myspoti:*", "MspPlayer:*", "AndroidRuntime:E"]
+              ([f"--uid={uid.group(1)}"] if uid else []) + ["-s", "Orpheus:*", "MspPlayer:*", "AndroidRuntime:E"]
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, errors="replace")
         threading.Thread(target=self._read, daemon=True).start()
 

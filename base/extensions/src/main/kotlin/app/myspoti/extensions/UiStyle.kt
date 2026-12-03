@@ -46,7 +46,7 @@ data class UiStyle(
         }
     }
 
-    /** What this Myspoti does not know and leaves aside: told to the author, never a reason to refuse. */
+    /** What this Orpheus does not know and leaves aside: told to the author, never a reason to refuse. */
     fun warnings(): List<String> = buildList {
         (colors.keys - COLORS).forEach { add("ui.colors.$it: unknown (known: ${COLORS.joinToString()}), ignored") }
         hide.filter { UiPart.of(it) == null }.forEach { add("ui.hide \"$it\": unknown (known: ${UiPart.entries.joinToString { p -> p.key }}), ignored") }

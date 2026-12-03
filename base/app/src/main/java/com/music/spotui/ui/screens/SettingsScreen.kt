@@ -436,7 +436,6 @@ fun SettingsScreen(navController: NavController) {
                 checked = com.music.spotui.data.preferences.AppFontPref.system,
                 onChecked = { com.music.spotui.data.preferences.AppFontPref.set(ctx, it) },
             )
-            LookRow()
             OrientationRow()
             LanguageRow()
             }
@@ -559,32 +558,6 @@ internal fun Section(title: Int) {
 
 @Composable
 private fun Divider() = HorizontalDivider(color = tone(0xFF2A2A2A), modifier = Modifier.padding(top = 8.dp))
-
-/** Classic or Immersive: the choice made in the onboarding, changeable here. */
-@Composable
-private fun LookRow() {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    val current = com.music.spotui.data.preferences.LookPref.look
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
-        Text(stringResource(R.string.settings_look_title), color = AppText, fontSize = 16.sp)
-        for (l in com.music.spotui.data.preferences.Look.entries) {
-            val classic = l == com.music.spotui.data.preferences.Look.CLASSIC
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-                    .semantics { role = Role.RadioButton }
-                    .clickable { com.music.spotui.data.preferences.LookPref.set(ctx, l) }
-                    .padding(vertical = 8.dp),
-            ) {
-                androidx.compose.material3.RadioButton(selected = current == l, onClick = null)
-                Column(Modifier.padding(start = 12.dp)) {
-                    Text(stringResource(if (classic) R.string.look_classic else R.string.look_immersive), color = AppText, fontSize = 15.sp)
-                    Text(stringResource(if (classic) R.string.look_classic_detail else R.string.look_immersive_detail), color = AppMuted, fontSize = 12.sp)
-                }
-            }
-        }
-    }
-}
 
 /** The accent colour of one look, for everyone (the same palette the supporter sheet uses). */
 @Composable
@@ -1066,26 +1039,6 @@ private fun AboutRow() {
             }
         }
     }
-    OrpheonRow(check.checking)
-}
-
-/**
- * Orpheon, the app that replaces Myspoti, once a release of it is known for this channel: the
- * "Myspoti is becoming Orpheon" card on tap, whether its "Later" was used or not.
- */
-@Composable
-private fun OrpheonRow(checking: Boolean) {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    // Read again when the card closes or a manual check ends (it may bring the first Orpheon).
-    val open = com.music.spotui.orpheonRelease.value
-    val known = remember(open, checking) { com.music.spotui.data.api.UpdateChecker.orpheon(ctx, manual = true) } ?: return
-    Column(
-        Modifier.fillMaxWidth().clickable { com.music.spotui.orpheonRelease.value = known }
-            .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 6.dp),
-    ) {
-        Text(stringResource(R.string.orpheon_available, known.version), color = com.music.spotui.ui.theme.AppAccent, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-        Text(stringResource(R.string.orpheon_title), color = AppMuted, fontSize = 12.sp)
-    }
 }
 
 /**
@@ -1096,7 +1049,7 @@ private fun OrpheonRow(checking: Boolean) {
 internal fun shareDiagnosticReport(context: android.content.Context, file: java.io.File) {
     val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
         type = "text/plain"
-        putExtra(android.content.Intent.EXTRA_SUBJECT, "Myspoti diagnostic report")
+        putExtra(android.content.Intent.EXTRA_SUBJECT, "Orpheus diagnostic report")
     }
     val uri = runCatching {
         androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
@@ -1106,7 +1059,7 @@ internal fun shareDiagnosticReport(context: android.content.Context, file: java.
         send.putExtra(android.content.Intent.EXTRA_STREAM, uri)
         send.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
     } else {
-        send.putExtra(android.content.Intent.EXTRA_TEXT, "Myspoti diagnostic report: ${file.absolutePath}")
+        send.putExtra(android.content.Intent.EXTRA_TEXT, "Orpheus diagnostic report: ${file.absolutePath}")
     }
     context.startActivity(android.content.Intent.createChooser(send, null).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
 }

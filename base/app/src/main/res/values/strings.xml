@@ -23,4 +23,7 @@
     <string name="account_page_detail">Plan, privacy and devices, on spotify.com</string>
     <string name="player_source_downloaded">Downloaded</string>
     <string name="extension_change_write">Now also allowed to send to Spotify: %1$s</string>
+    <string name="download_channel_name">Downloads</string>
+    <string name="download_notif_title">Downloading tracks (%1$d left)</string>
+    <string name="download_notif_stop">Stop</string>
 </resources>

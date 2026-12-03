@@ -98,6 +98,40 @@ object ScreenCache {
         }
     }
 
+    /** Persisted map of trackId -> Spotify Canvas videoUrl for offline/cold-start playback. */
+    fun readCanvasUrls(): Map<String, String> = runCatching {
+        val f = AtomicFile(File(dir, "canvas_urls.json"))
+        if (!f.baseFile.exists()) return emptyMap()
+        val obj = org.json.JSONObject(f.readFully().decodeToString())
+        buildMap {
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optString(k)
+                if (k.isNotBlank() && v.isNotBlank()) put(k, v)
+            }
+        }
+    }.getOrDefault(emptyMap())
+
+    fun saveCanvasUrl(trackId: String, url: String) {
+        if (trackId.isBlank() || url.isBlank()) return
+        io.launch {
+            runCatching {
+                val f = AtomicFile(File(dir, "canvas_urls.json"))
+                val obj = if (f.baseFile.exists()) {
+                    runCatching { org.json.JSONObject(f.readFully().decodeToString()) }.getOrElse { org.json.JSONObject() }
+                } else org.json.JSONObject()
+                if (obj.optString(trackId) == url) return@launch
+                obj.put(trackId, url)
+                val out = f.startWrite()
+                try {
+                    out.write(obj.toString().encodeToByteArray())
+                    f.finishWrite(out)
+                } catch (t: Throwable) { f.failWrite(out); throw t }
+            }.onFailure { Log.w(TAG, "could not save canvas url: ${it.javaClass.simpleName}") }
+        }
+    }
+
     /** Logout / account switch. */
     fun clear() { io.launch { dir.listFiles()?.forEach { it.delete() } } }
 }

@@ -30,7 +30,7 @@ class ConnectVolumeTest {
         val sets = java.util.concurrent.CopyOnWriteArrayList<String>()
         @Volatile var time = 10.0
         override suspend fun evaluate(script: String) {
-            val m = Regex("""Myspoti\.call\((\d+), "([^"]+)", (.*)\)\.catch""", RegexOption.DOT_MATCHES_ALL).find(script) ?: return
+            val m = Regex("""Orpheus\.call\((\d+), "([^"]+)", (.*)\)\.catch""", RegexOption.DOT_MATCHES_ALL).find(script) ?: return
             val value = when (m.groupValues[2]) {
                 // Right after a transfer: the element has not stopped yet, the volume read is the speaker's.
                 "media.state" -> {

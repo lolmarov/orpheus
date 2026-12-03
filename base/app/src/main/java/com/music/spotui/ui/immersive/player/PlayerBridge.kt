@@ -1,10 +1,10 @@
 /*
  * Adapted from BitChord (https://github.com/kushagrasinghx/BitChord), GPL-3.0-or-later,
  * sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/PlayerHost.kt and PlayerState.kt at edc1e6f.
- * Modified for Myspoti, 2026-10.
+ * Modified for Orpheus, 2026-10.
  *
  * Changes: only the shape is kept (a player screen that is given plain state and a set of
- * actions, and knows nothing about the engine). The state is filled from Myspoti's
+ * actions, and knows nothing about the engine). The state is filled from Orpheus's
  * CurrentSongState, SongPlayer and PlayerViewModel, read-only, and every action does what the
  * Classic player's does.
  */
@@ -114,7 +114,7 @@ class ImmersivePlayerActions(
 data class ImmersivePlayerBridge(val state: ImmersivePlayerState, val actions: ImmersivePlayerActions)
 
 /**
- * Fills the player's state from Myspoti's playback (read-only) and wires its actions to the
+ * Fills the player's state from Orpheus's playback (read-only) and wires its actions to the
  * same calls the Classic player makes. Needs the [navController] for the artist and album pages.
  */
 @Composable

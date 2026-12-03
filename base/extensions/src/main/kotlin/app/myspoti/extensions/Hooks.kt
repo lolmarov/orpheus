@@ -308,7 +308,7 @@ data class DownloadFile(
 
 /**
  * One `playback` event (docs/extensions/API.md §3): what happened to the song playing, in
- * Myspoti's own player (`source = "local"`: downloads, local files, extensions' audio) or the
+ * Orpheus's own player (`source = "local"`: downloads, local files, extensions' audio) or the
  * Spotify Web Player (`"spotify"`).
  */
 @Serializable

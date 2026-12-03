@@ -1,4 +1,3 @@
-/* SPDX-License-Identifier: GPL-3.0-only */
 package app.myspoti.spotify.gql
 
 import app.myspoti.spotify.bridge.Bridge
@@ -23,7 +22,7 @@ class ClientTokenStoreTest {
     private class TokenHost(val clientId: String) : BridgeHost {
         override val messages = MutableSharedFlow<String>(extraBufferCapacity = 64)
         override suspend fun evaluate(script: String) {
-            val m = Regex("""Myspoti\.call\((\d+), "([^"]+)", (.*)\)\.catch""").find(script) ?: return
+            val m = Regex("""Orpheus\.call\((\d+), "([^"]+)", (.*)\)\.catch""").find(script) ?: return
             val value = """{"accessToken":"web","expiresAtMs":${System.currentTimeMillis() + 3_600_000},"clientId":"$clientId","appVersion":"1.0","isAnonymous":false}"""
             messages.emit("""{"type":"result","id":${m.groupValues[1]},"ok":true,"value":$value}""")
         }
