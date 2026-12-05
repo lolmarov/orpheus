@@ -20,6 +20,9 @@ object SessionActions {
      */
     val switching: StateFlow<Boolean> = _switching
 
+    @Volatile var addingAccount: Boolean = false
+        private set
+
     /**
      * Signs out and drops everything tied to the account, so the next account on
      * this phone starts clean: prefs and in-memory caches, the saved screens,
@@ -35,6 +38,7 @@ object SessionActions {
             return
         }
         leaveAccount(context.applicationContext, forget = true)
+        addingAccount = false
         _signedOut.value = true
         host.logout()
     }
@@ -55,6 +59,7 @@ object SessionActions {
         }
         app.getSharedPreferences("myspoti_prefs", android.content.Context.MODE_PRIVATE)
             .edit().putBoolean("LoggedIn", false).remove("CurrentAccountName").apply()
+        com.music.spotui.data.repository.AccountRepository.onSpotifyDisconnected()
         // Nothing of the account keeps playing or showing: local songs, the clip, the notification.
         LocalPlayer.stop()
         com.music.spotui.data.preferences.OfflineModePref.clearAll()
@@ -107,6 +112,7 @@ object SessionActions {
         if (!host.multiProfile) { logout(context); return }
         Logbook.log("account: adding an account")
         leaveAccount(context.applicationContext, forget = false)
+        addingAccount = true
         _signedOut.value = true
         host.addProfile()
     }
@@ -167,8 +173,14 @@ object SessionActions {
         Logbook.log("session lost without a sign-out: the account is read again at the next session")
         com.music.spotui.data.api.ProfileCache.clearSession()
         com.music.spotui.data.LibraryOutbox.signedOut()
+        com.music.spotui.data.repository.AccountRepository.onSpotifyDisconnected()
     }
 
     /** The new account is signed in. */
-    fun signedIn() { _signedOut.value = false; _switching.value = false }
+    fun signedIn() {
+        addingAccount = false
+        _signedOut.value = false
+        _switching.value = false
+        com.music.spotui.data.repository.AccountRepository.onSpotifyConnected()
+    }
 }

@@ -843,4 +843,20 @@
     <string name="settings_update_checking">Checking…</string>
     <string name="settings_update_check_latest">Orpheus is up to date</string>
     <string name="cast_spotify_via_connect">Spotify songs play on Cast devices through Spotify Connect</string>
+
+    <!-- Screen 06: Mandatory Welcome & Dual-Service Auth -->
+    <string name="welcome_subtitle">Spotify and YouTube Music in one place</string>
+    <string name="welcome_spotify_subtitle">Playlists, Canvas, Discover</string>
+    <string name="welcome_ytm_subtitle">Supermix, remixes, music videos</string>
+    <string name="welcome_connected">Connected</string>
+    <string name="welcome_connected_user">Connected · %1$s</string>
+    <string name="welcome_sign_in_action">Sign in</string>
+    <string name="welcome_continue">Continue to Orpheus</string>
+    <string name="welcome_requirement_hint">Sign in to at least one service to continue</string>
+    <string name="ytm_sign_in_title">YouTube Music sign-in</string>
+    <string name="ytm_sign_in_close">Close</string>
+    <string name="ytm_account_title">YouTube Music</string>
+    <string name="ytm_account_connected">Connected to YouTube Music</string>
+    <string name="ytm_account_signed_out">Not signed in · tap to connect</string>
+    <string name="ytm_account_sign_out">Sign out of YouTube Music</string>
 </resources>

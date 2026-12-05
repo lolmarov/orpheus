@@ -28,20 +28,33 @@ class AccountBrowser : ComponentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        web = WebView(this).apply {
-            // The active account's WebView profile, before anything else: its sign-in is the one shared.
-            val host = app.myspoti.host.android.MyspotiRuntime.host
-            host.useProfile(this)
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            host.cookies().setAcceptThirdPartyCookies(this, true)
-            webViewClient = WebViewClient()
-        }
-        val url = intent.getStringExtra(EXTRA_URL) ?: ACCOUNT_URL
-        val language = com.music.spotui.data.AppLanguage.current(this).ifEmpty { null }
-            ?.let { java.util.Locale.forLanguageTag(it).language } ?: resources.configuration.locales[0].language
-        lifecycleScope.launch {
-            web.loadUrl(withContext(Dispatchers.IO) { runCatching { localized(url, language) }.getOrNull() } ?: url)
+        val mode = intent.getStringExtra(EXTRA_MODE)
+        if (mode == MODE_YTM_SIGN_IN) {
+            web = com.music.spotui.di.YtmSessionManager.host.signInView(
+                activity = this,
+                signInUrl = app.myspoti.ytmusic.Ytm.SIGN_IN_URL,
+                finished = app.myspoti.ytmusic.Ytm::signInDone,
+                signedIn = app.myspoti.ytmusic.Ytm::signedIn,
+            ) { ok ->
+                com.music.spotui.di.YtmSessionManager.onSignInFinished(ok)
+                finish()
+            }
+        } else {
+            web = WebView(this).apply {
+                // The active account's WebView profile, before anything else: its sign-in is the one shared.
+                val host = app.myspoti.host.android.MyspotiRuntime.host
+                host.useProfile(this)
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                host.cookies().setAcceptThirdPartyCookies(this, true)
+                webViewClient = WebViewClient()
+            }
+            val url = intent.getStringExtra(EXTRA_URL) ?: ACCOUNT_URL
+            val language = com.music.spotui.data.AppLanguage.current(this).ifEmpty { null }
+                ?.let { java.util.Locale.forLanguageTag(it).language } ?: resources.configuration.locales[0].language
+            lifecycleScope.launch {
+                web.loadUrl(withContext(Dispatchers.IO) { runCatching { localized(url, language) }.getOrNull() } ?: url)
+            }
         }
         // Android draws apps edge to edge: the page sits in a frame kept out from under the
         // status and navigation bars (a WebView's own padding does not move its content).
@@ -92,10 +105,18 @@ class AccountBrowser : ComponentActivity() {
 
         const val ACCOUNT_URL = "https://www.spotify.com/account/overview/"
         private const val EXTRA_URL = "url"
+        private const val EXTRA_MODE = "mode"
+        private const val MODE_YTM_SIGN_IN = "ytm_sign_in"
 
         fun open(context: Context, url: String) {
             context.startActivity(Intent(context, AccountBrowser::class.java)
                 .putExtra(EXTRA_URL, url)
+                .apply { if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
+        }
+
+        fun openYtmSignIn(context: Context) {
+            context.startActivity(Intent(context, AccountBrowser::class.java)
+                .putExtra(EXTRA_MODE, MODE_YTM_SIGN_IN)
                 .apply { if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
         }
     }

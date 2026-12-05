@@ -78,7 +78,8 @@ internal fun sessionCheck(answer: Result<Boolean>): SessionCheck = answer.fold(
  */
 class MainActivity : AppCompatActivity() {
     private lateinit var root: FrameLayout
-    private var signedIn by mutableStateOf(false)
+    private var spotifySignedIn by mutableStateOf(false)
+    private var enteredApp by mutableStateOf(false)
     private var showingLogin by mutableStateOf(false)
     /** Back from Spotify's login, waiting for the session: a native loading screen, not the web page. */
     private var connecting by mutableStateOf(false)
@@ -108,7 +109,9 @@ class MainActivity : AppCompatActivity() {
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
         // The user's rotation choice (portrait by default); changes are applied from the UI below.
         requestedOrientation = orientationFor(resources.configuration)
-        signedIn = prefs.getBoolean("LoggedIn", false)
+        val initialAccountStatus = com.music.spotui.data.repository.AccountRepository.status.value
+        spotifySignedIn = initialAccountStatus.spotifyConnected
+        enteredApp = initialAccountStatus.hasAnyAccount
         setupNeeded = com.music.spotui.ui.screens.Setup.needed(this)
         // A TV has no setup to go through (no battery or file prompts there).
         if (tv) { setupNeeded = false }
@@ -117,6 +120,14 @@ class MainActivity : AppCompatActivity() {
             setContent {
                 SpotuiTheme { com.music.spotui.ui.components.ProvideWindowSize {
                     val orientation = com.music.spotui.data.preferences.OrientationPref.mode
+                    val accountStatus by com.music.spotui.data.repository.AccountRepository.status.collectAsState()
+                    var showingYtmLogin by androidx.compose.runtime.remember { mutableStateOf(false) }
+                    androidx.compose.runtime.LaunchedEffect(accountStatus.spotifyConnected, accountStatus.hasAnyAccount) {
+                        spotifySignedIn = accountStatus.spotifyConnected
+                        if (!accountStatus.hasAnyAccount) {
+                            enteredApp = false
+                        }
+                    }
                     // Re-checked when the window changes (unfolded, moved to DeX, split screen).
                     val config = androidx.compose.ui.platform.LocalConfiguration.current
                     androidx.compose.runtime.LaunchedEffect(orientation, config.smallestScreenWidthDp, config.screenLayout) {
@@ -124,12 +135,26 @@ class MainActivity : AppCompatActivity() {
                     }
                     androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()) {
                         when {
-                            signedIn && setupNeeded -> com.music.spotui.ui.screens.SetupScreen(
+                            enteredApp && setupNeeded -> com.music.spotui.ui.screens.SetupScreen(
                                 onDone = { setupNeeded = false },
                             )
-                            signedIn -> if (tv) com.music.spotui.ui.tv.TvApp() else App()
+                            enteredApp -> if (tv) com.music.spotui.ui.tv.TvApp() else App()
                             connecting -> ConnectingScreen()
-                            else -> WelcomeScreen(onLogin = { showLogin() })
+                            else -> WelcomeScreen(
+                                status = accountStatus,
+                                onSpotifyLogin = { showLogin() },
+                                onYtmLogin = { showingYtmLogin = true },
+                                onContinue = {
+                                    if (accountStatus.hasAnyAccount) {
+                                        enteredApp = true
+                                    }
+                                },
+                            )
+                        }
+                        if (showingYtmLogin) {
+                            com.music.spotui.ui.components.YtmSignInDialog(
+                                onDismiss = { showingYtmLogin = false },
+                            )
                         }
                         // The sign-in page opening (the app's own screen, never a white page) or not coming (an
                         // error with Try again, never a page that stays blank): over whatever is under it.
@@ -171,10 +196,10 @@ class MainActivity : AppCompatActivity() {
         // Debug builds: `am start ... --ez showPlayer true` shows the Web Player page full screen.
         val debuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         MyspotiRuntime.host.attach(root, visible = debuggable && intent.getBooleanExtra("showPlayer", false))
+        com.music.spotui.di.YtmSessionManager.attach(root)
         // A new activity while the sign-in page is open (the system let the old one go while the user
-        // read the e-mail code): the page is still there and is put back in front as it was left. It
-        // used to stay hidden behind the welcome screen, and "Log in" started the flow over.
-        if (!signedIn && MyspotiRuntime.loginRequired.value) {
+        // read the e-mail code): the page is still there and is put back in front as it was left.
+        if (!spotifySignedIn && savedInstanceState?.getBoolean("showingLogin") == true && MyspotiRuntime.loginRequired.value) {
             showingLogin = true
             MyspotiRuntime.host.attach(root, visible = true)
         }
@@ -229,14 +254,19 @@ class MainActivity : AppCompatActivity() {
      * (a text field takes its own space, a focused button its own Enter). Space plays or pauses,
      * media keys drive the player, Ctrl + arrows (and plain arrows nothing else took) seek 10 s.
      */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("showingLogin", showingLogin)
+    }
+
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
-        if (signedIn && !inPip && handleShortcut(keyCode, event)) return true
+        if (enteredApp && !inPip && handleShortcut(keyCode, event)) return true
         return super.onKeyDown(keyCode, event)
     }
 
     // Ctrl + arrows before the pages: plain arrows move the keyboard focus there.
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
-        if (event.action == android.view.KeyEvent.ACTION_DOWN && event.isCtrlPressed && signedIn && !inPip &&
+        if (event.action == android.view.KeyEvent.ACTION_DOWN && event.isCtrlPressed && enteredApp && !inPip &&
             (event.keyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
             && handleShortcut(event.keyCode, event)) return true
         return super.dispatchKeyEvent(event)
@@ -268,7 +298,7 @@ class MainActivity : AppCompatActivity() {
         if (!com.music.spotui.data.preferences.MusicVideoPref.on || !mv.on.value || mv.player == null) {
             // No clip: the song itself, when the Picture-in-picture setting is on.
             // Not on a TV: the app there is a full-screen player already.
-            if (tv || !signedIn || !com.music.spotui.ui.components.SongPip.wanted()) return
+            if (tv || !enteredApp || !com.music.spotui.ui.components.SongPip.wanted()) return
             pipSong = true
             if (!runCatching { enterPictureInPictureMode(com.music.spotui.ui.components.SongPip.params(this)) }.getOrDefault(false)) pipSong = false
             return
@@ -339,6 +369,7 @@ class MainActivity : AppCompatActivity() {
         // detach it, or view.parent -> root keeps the destroyed activity (and its
         // whole view tree) alive for the rest of the playback session.
         MyspotiRuntime.host.detach(root)
+        com.music.spotui.di.YtmSessionManager.detach(root)
         super.onDestroy()
     }
 
@@ -369,39 +400,57 @@ class MainActivity : AppCompatActivity() {
         if (com.music.spotui.di.SessionActions.signedOut.value || com.music.spotui.di.SessionActions.switching.value) {
             // Signed in again after a logout or an account switch, maybe as someone else: start the
             // screens over (a new activity also drops their view models).
+            val wasAdding = com.music.spotui.di.SessionActions.addingAccount
+            val wasSwitching = com.music.spotui.di.SessionActions.switching.value
+            val alreadyEntered = enteredApp
             com.music.spotui.di.SessionActions.signedIn()
             prefs.edit().putBoolean("LoggedIn", true).apply()
+            spotifySignedIn = true
+            com.music.spotui.data.api.ProfileCache.ensure(applicationContext)
             MyspotiRuntime.host.flushCookies()
             MyspotiRuntime.host.attach(root, visible = false)
-            startActivity(Intent(this, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
-            finish()
+            if (wasAdding || wasSwitching || alreadyEntered) {
+                startActivity(Intent(this, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+                finish()
+                return
+            }
+            connecting = false
+            if (showingLogin) hideLogin()
             return
         }
         // Whose session this is, read now when not known (a session lost before may have been
         // another account's): the likes kept for later and the downloads go by it.
         com.music.spotui.data.api.ProfileCache.ensure(applicationContext)
         // The player reports ready on every page load: only a change is a session being established.
-        if (!signedIn || showingLogin || connecting) {
+        if (!spotifySignedIn || showingLogin || connecting) {
             Logbook.log("session established: player shown")
             MyspotiRuntime.host.flushCookies()
         }
-        if (!signedIn) {
+        if (!spotifySignedIn) {
             prefs.edit().putBoolean("LoggedIn", true).apply()
-            signedIn = true
+            spotifySignedIn = true
         }
+        com.music.spotui.data.repository.AccountRepository.onSpotifyConnected()
         connecting = false
         if (showingLogin) hideLogin()
     }
 
-    /** Logout: leave the app's screens for Spotify's login page. */
+    /** Logout: return to WelcomeScreen (06) or open Spotify login when adding an account. */
     private fun watchLogout() {
         lifecycleScope.launch {
             com.music.spotui.di.SessionActions.signedOut.collect { out ->
-                if (out && signedIn) {
-                    signedIn = false
-                    showingLogin = true
-                    MyspotiRuntime.host.attach(root, visible = true)
+                if (out) {
+                    spotifySignedIn = false
+                    if (com.music.spotui.di.SessionActions.addingAccount) {
+                        enteredApp = false
+                        showingLogin = true
+                        MyspotiRuntime.host.attach(root, visible = true)
+                    } else if (!com.music.spotui.data.repository.AccountRepository.status.value.hasAnyAccount) {
+                        enteredApp = false
+                        showingLogin = false
+                        MyspotiRuntime.host.attach(root, visible = false)
+                    }
                 }
             }
         }
@@ -417,7 +466,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             com.music.spotui.di.SessionActions.switching.collect { on ->
                 if (!on) return@collect
-                signedIn = false
+                spotifySignedIn = false
                 showingLogin = false
                 loginProblem = false
                 connecting = true
@@ -551,10 +600,14 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             combine(api.ready, MyspotiRuntime.loginRequired) { ready, login -> ready to login }.collect { (ready, login) ->
                 when {
-                    login && !showingLogin && signedIn -> {
+                    login && !showingLogin && spotifySignedIn -> {
                         // The session expired: whoever signs in on that page may be another account.
+                        spotifySignedIn = false
                         com.music.spotui.di.SessionActions.sessionLost()
-                        showLogin()
+                        if (!com.music.spotui.data.repository.AccountRepository.status.value.hasAnyAccount) {
+                            enteredApp = false
+                            showLogin()
+                        }
                     }
                     ready && !login -> {
                         val answer = runCatching { MyspotiRuntime.isSignedIn() }
@@ -562,17 +615,18 @@ class MainActivity : AppCompatActivity() {
                             SessionCheck.SIGNED_IN -> sessionConfirmed()
                             // The session is kept as it is: the next page load asks again.
                             SessionCheck.UNKNOWN -> Logbook.log("session check failed (${answer.exceptionOrNull()?.message}): session kept")
-                            SessionCheck.SIGNED_OUT -> if (signedIn) {
+                            SessionCheck.SIGNED_OUT -> if (spotifySignedIn) {
                                 // The pref said "signed in", the token says anonymous: only the token
-                                // counts. This is what left the app on its full UI (or on Spotify's
-                                // anonymous page) with nothing playable — reported after leaving the app
-                                // to read the sign-in e-mail, where the session never completed.
+                                // counts.
                                 Logbook.log("anonymous token while the app thought it was signed in: back to the sign-in page")
                                 prefs.edit().putBoolean("LoggedIn", false).apply()
-                                signedIn = false
+                                spotifySignedIn = false
                                 connecting = false
                                 com.music.spotui.di.SessionActions.sessionLost()
-                                showLogin()
+                                if (!com.music.spotui.data.repository.AccountRepository.status.value.hasAnyAccount) {
+                                    enteredApp = false
+                                    showLogin()
+                                }
                             }
                         }
                     }

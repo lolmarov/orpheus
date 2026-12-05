@@ -134,6 +134,7 @@ android {
 
 dependencies {
     implementation(project(":host-android"))
+    implementation(project(":api-ytmusic"))
     // AutoMix: song analysis and transition planning (pure Kotlin), Beat This on ONNX Runtime.
     implementation(project(":automix"))
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")

@@ -500,6 +500,37 @@ fun SettingsScreen(navController: NavController) {
             Section(R.string.accounts_title)
             com.music.spotui.ui.components.AccountsList()
             Divider()
+            val accountStatus by com.music.spotui.data.repository.AccountRepository.status.collectAsStateWithLifecycle()
+            var ytmSignInOpen by remember { mutableStateOf(false) }
+            Column(
+                Modifier.fillMaxWidth()
+                    .clickable {
+                        if (accountStatus.ytmConnected) com.music.spotui.di.YtmSessionManager.signOut()
+                        else ytmSignInOpen = true
+                    }
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+            ) {
+                Text(
+                    stringResource(if (accountStatus.ytmConnected) R.string.ytm_account_sign_out else R.string.ytm_account_title),
+                    color = AppText,
+                    fontSize = 16.sp,
+                )
+                Text(
+                    if (accountStatus.ytmConnected) {
+                        accountStatus.ytmUser?.takeIf { it.isNotBlank() }
+                            ?.let { stringResource(R.string.welcome_connected_user, it) }
+                            ?: stringResource(R.string.ytm_account_connected)
+                    } else {
+                        stringResource(R.string.ytm_account_signed_out)
+                    },
+                    color = AppMuted,
+                    fontSize = 12.sp,
+                )
+            }
+            if (ytmSignInOpen) {
+                com.music.spotui.ui.components.YtmSignInDialog(onDismiss = { ytmSignInOpen = false })
+            }
+            Divider()
             Text(
                 stringResource(R.string.connect_device_menu_logout), color = AppText, fontSize = 16.sp,
                 modifier = Modifier.fillMaxWidth().clickable { com.music.spotui.di.SessionActions.logout(com.music.spotui.di.Graph.app) }

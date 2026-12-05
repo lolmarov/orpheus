@@ -851,4 +851,20 @@
     <string name="settings_update_checking">Проверка…</string>
     <string name="settings_update_check_latest">У вас последняя версия Orpheus</string>
     <string name="cast_spotify_via_connect">Треки Spotify играют на устройствах Cast через Spotify Connect</string>
+
+    <!-- Экран 06: Обязательный вход в Spotify и YouTube Music -->
+    <string name="welcome_subtitle">Spotify и YouTube Music в одном месте</string>
+    <string name="welcome_spotify_subtitle">Плейлисты, Canvas, Открытия</string>
+    <string name="welcome_ytm_subtitle">Супермикс, ремиксы, клипы</string>
+    <string name="welcome_connected">Подключено</string>
+    <string name="welcome_connected_user">Подключено · %1$s</string>
+    <string name="welcome_sign_in_action">Войти</string>
+    <string name="welcome_continue">Продолжить в Orpheus</string>
+    <string name="welcome_requirement_hint">Нужен вход хотя бы в один сервис</string>
+    <string name="ytm_sign_in_title">Вход в YouTube Music</string>
+    <string name="ytm_sign_in_close">Закрыть</string>
+    <string name="ytm_account_title">YouTube Music</string>
+    <string name="ytm_account_connected">Подключено к YouTube Music</string>
+    <string name="ytm_account_signed_out">Не подключено · нажмите, чтобы войти</string>
+    <string name="ytm_account_sign_out">Выйти из YouTube Music</string>
 </resources>
