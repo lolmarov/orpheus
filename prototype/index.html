@@ -413,7 +413,7 @@
     }
     .canvas-backdrop {
       position: absolute; top: 0; left: 0; right: 0; height: 500px; z-index: 0; overflow: hidden;
-      pointer-events: none;
+      pointer-events: none; transition: height .35s var(--spring);
     }
     .canvas-backdrop::after {
       content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 220px;
@@ -421,8 +421,22 @@
     }
     .canvas-filigree {
       position: absolute; left: 50%; top: 158px; transform: translateX(-50%);
-      opacity: 0.22; pointer-events: none;
+      opacity: 0.22; pointer-events: none; transition: top .35s var(--spring), opacity .25s ease;
     }
+    #player-overlay.canvas-clean .canvas-backdrop { height: 100%; }
+    #player-overlay.canvas-clean .canvas-filigree { top: 280px; opacity: 0.26; }
+    #player-overlay.is-canvas .pl-chrome { transition: opacity .25s ease, transform .25s ease; }
+    #player-overlay.canvas-clean .pl-chrome { opacity: 0 !important; pointer-events: none !important; }
+    .canvas-tap-hint {
+      position: absolute; top: 52px; left: 50%; transform: translateX(-50%); z-index: 5;
+      background: rgba(13,16,24,0.68); border: 1px solid #2D344A; border-radius: 13px;
+      padding: 5px 14px; font-size: 10.5px; font-weight: 500; color: #C7D0E6;
+      opacity: 0; pointer-events: none; transition: opacity .25s ease; backdrop-filter: blur(8px);
+    }
+    #player-overlay.canvas-clean .canvas-tap-hint { opacity: 1; }
+    #player-overlay.is-canvas #pl-meta-row { transition: transform .35s var(--spring); }
+    #player-overlay.canvas-clean #pl-meta-row { transform: translateY(254px); }
+    #player-overlay.canvas-clean #pl-heart-wrap { opacity: 0; pointer-events: none; }
     #player-overlay.is-canvas .pl-icon-btn {
       background: rgba(13,16,24,0.84); border-color: #31394F; backdrop-filter: blur(8px);
     }
@@ -474,7 +488,7 @@
     .heart-hold-wrap:active { transform: scale(0.92); }
     .utility-dock {
       margin-top: 22px; height: 54px; border-radius: 18px; background: #131620;
-      border: 1px solid #22293D; display: grid; grid-template-columns: 1fr 1fr 1fr; align-items: center;
+      border: 1px solid #22293D; display: grid; grid-template-columns: 1fr 1fr; align-items: center;
     }
     .utility-btn {
       background: none; border: none; color: #B4BDD0; font-size: 12.5px; font-weight: 600;
@@ -738,17 +752,18 @@
     </div>
 
     <!-- ==================== FULL PLAYER / AI DJ OVERLAY ==================== -->
-    <div class="overlay" id="player-overlay">
+    <div class="overlay" id="player-overlay" onclick="onOverlayTap(event)">
       <div class="canvas-backdrop hidden" id="pl-canvas-backdrop">
         <div class="canvas-anim"></div>
         <svg class="canvas-filigree" width="210" height="128" viewBox="0 0 210 128" fill="none">
           <path d="M14 14C4 76 44 120 105 120C166 120 206 76 196 14M52 90V36M78 102V20M105 110V8M132 102V20M158 90V36" stroke="#F2F4F8" stroke-width="2.2" stroke-linecap="round"/>
         </svg>
       </div>
+      <div class="canvas-tap-hint" id="pl-canvas-hint">Тап — показать кнопки</div>
       <div class="statusbar" style="position:relative; z-index:2;"><span>14:57</span><div class="battery"><div class="battery-fill"></div></div></div>
       <div style="padding: 4px 20px 18px; flex:1; display:flex; flex-direction:column; overflow-y:auto; position:relative; z-index:2;">
-        <div style="display:flex; align-items:center; justify-content:space-between; height:40px;">
-          <button class="pl-icon-btn" onclick="closePlayer()" title="Свернуть">
+        <div id="pl-top-bar" class="pl-chrome" style="display:flex; align-items:center; justify-content:space-between; height:40px;">
+          <button class="pl-icon-btn" onclick="event.stopPropagation(); closePlayer()" title="Свернуть">
             <svg width="14" height="9" viewBox="0 0 14 9" fill="none"><path d="M1 1.5L7 7.5L13 1.5" stroke="#F2F4F8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
           <div style="text-align:center; min-width:0;">
@@ -758,7 +773,7 @@
             </div>
             <div id="pl-session-title" style="font-size:13px; font-weight:600; color:#F2F4F8; margin-top:2px;">Ночная сессия</div>
           </div>
-          <button class="pl-icon-btn" onclick="openAddToPlaylistForCurrent()" title="Добавить в плейлист">
+          <button class="pl-icon-btn" onclick="event.stopPropagation(); openAddToPlaylistForCurrent()" title="Добавить в плейлист">
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M7 1V13M1 7H13" stroke="#F2F4F8" stroke-width="1.9" stroke-linecap="round"/></svg>
           </button>
         </div>
@@ -767,7 +782,7 @@
           <div class="art-sheen"></div>
           <div id="pl-art-tag" style="position:absolute; top:18px; left:18px; font-size:10px; font-weight:700; letter-spacing:0.1em; color:rgba(242,244,248,0.48); text-transform:uppercase; z-index:2;">CYBERPUNK 2077 · OST</div>
           <div id="pl-video-tag" class="hidden" style="position:absolute; top:14px; left:14px; background:rgba(13,16,24,0.86); padding:4px 9px; border-radius:8px; font-size:10.5px; font-weight:700; color:#DCE2F0; z-index:2;">1080p</div>
-          <div class="art-media-pill" id="media-mode-pills">
+          <div class="art-media-pill pl-chrome" id="media-mode-pills" onclick="event.stopPropagation()">
             <button class="art-media-btn active" id="mm-audio" onclick="setMediaView('audio')">Аудио</button>
             <button class="art-media-btn" id="mm-video" onclick="setMediaView('video')">Клип</button>
           </div>
@@ -780,29 +795,29 @@
             </div>
             <div style="font-size:11.5px;font-weight:600;background:rgba(10,12,18,0.78);padding:4px 10px;border-radius:8px;">Клип · 16:9</div>
           </div>
-          <button id="pl-fs-btn" class="hidden" onclick="openLandscapeClip()" title="Во весь экран" style="position:absolute; right:12px; bottom:12px; z-index:4; width:32px; height:32px; border-radius:10px; background:rgba(13,16,24,0.88); border:1px solid #343C54; display:flex; align-items:center; justify-content:center; cursor:pointer;">
+          <button id="pl-fs-btn" class="hidden" onclick="event.stopPropagation(); openLandscapeClip()" title="Во весь экран" style="position:absolute; right:12px; bottom:12px; z-index:4; width:32px; height:32px; border-radius:10px; background:rgba(13,16,24,0.88); border:1px solid #343C54; display:flex; align-items:center; justify-content:center; cursor:pointer;">
             <svg width="13" height="13" viewBox="0 0 14 14" fill="none"><path d="M1 5V1H5M9 1H13V5M13 9V13H9M5 13H1V9" stroke="#F2F4F8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
           <div class="svc-badge" id="pl-svc-badge"></div>
         </div>
 
-        <div id="pl-clip-meta-row" class="hidden" style="display:flex; align-items:center; justify-content:space-between; margin:0 2px 14px;">
+        <div id="pl-clip-meta-row" class="hidden pl-chrome" style="display:flex; align-items:center; justify-content:space-between; margin:0 2px 14px;">
           <span style="font-size:11px; color:#8C95AA;">Режим «Клип» сохранён</span>
-          <button onclick="openLandscapeClip()" style="background:#171B28; border:1px solid #2B334B; border-radius:10px; padding:5px 11px; color:#DCE2F0; font-size:11px; font-weight:600; cursor:pointer; font-family:inherit;">Во весь экран ↗</button>
+          <button onclick="event.stopPropagation(); openLandscapeClip()" style="background:#171B28; border:1px solid #2B334B; border-radius:10px; padding:5px 11px; color:#DCE2F0; font-size:11px; font-weight:600; cursor:pointer; font-family:inherit;">Во весь экран ↗</button>
         </div>
 
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+        <div id="pl-meta-row" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
           <div style="min-width:0; flex:1;">
             <div id="pl-title" style="font-size:19px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">I Really Want to Stay at Your House</div>
             <div id="pl-artist" style="font-size:13px; color:#8C95AA; margin-top:3px;">Rosa Walton · Cyberpunk 2077</div>
           </div>
-          <button class="heart-hold-wrap" id="pl-heart-wrap" onclick="quickLikeCurrent()" title="Нравится">
+          <button class="heart-hold-wrap" id="pl-heart-wrap" onclick="event.stopPropagation(); quickLikeCurrent()" title="Нравится">
             <svg width="18" height="17" viewBox="0 0 18 17"><path id="pl-heart-path" d="M9 16.5C9 16.5 1.5 11.4 1.5 6.2C1.5 3.3 3.7 1.5 6.2 1.5C7.8 1.5 9 2.4 9.5 3.6C10 2.4 11.2 1.5 12.8 1.5C15.3 1.5 17.5 3.3 17.5 6.2C17.5 11.4 9 16.5 9 16.5Z" fill="#E6536D"/></svg>
           </button>
         </div>
 
         <!-- Orpheus Acoustic Waveform Scrubber -->
-        <div style="margin-top:16px;">
+        <div id="pl-wave-wrap" class="pl-chrome" style="margin-top:16px;" onclick="event.stopPropagation()">
           <div class="wave-scrubber" id="pl-waveform" onclick="seekDummy(event)"></div>
           <div style="display:flex; justify-content:space-between; font-size:11px; font-weight:600; margin-top:4px;">
             <span id="pl-t-cur" style="color:#E6536D;">1:42</span>
@@ -810,8 +825,8 @@
           </div>
         </div>
 
-        <!-- Clean Primary Transport (NO duplicate DJ button) -->
-        <div style="display:flex; align-items:center; justify-content:space-between; margin-top:14px; padding:0 4px;">
+        <!-- Clean Primary Transport -->
+        <div id="pl-transport-row" class="pl-chrome" style="display:flex; align-items:center; justify-content:space-between; margin-top:14px; padding:0 4px;" onclick="event.stopPropagation()">
           <button onclick="showToast('Умное перемешивание')" title="Перемешать" style="background:none;border:none;color:#6C758C;cursor:pointer;padding:8px;">
             <svg width="18" height="15" viewBox="0 0 18 15" fill="none"><path d="M1 3H5L12 11H16M14 1L17 3L14 5M1 11H5L12 3H16M14 9L17 11L14 13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
@@ -824,13 +839,13 @@
           <button class="btn-transport-sq" onclick="nextTrack()" title="Дальше">
             <svg width="16" height="14" viewBox="0 0 16 14"><path d="M2 1L11 7L2 13Z M14 1V13" fill="#F2F4F8" stroke="#F2F4F8" stroke-width="1.4" stroke-linejoin="round"/></svg>
           </button>
-          <button onclick="showToast('Открыта общая очередь (Spotify + YT Music)')" title="Очередь" style="background:none;border:none;color:#8C95AA;cursor:pointer;padding:8px;">
+          <button onclick="openQueueOverlay()" title="Очередь" style="background:none;border:none;color:#8C95AA;cursor:pointer;padding:8px;">
             <svg width="18" height="14" viewBox="0 0 18 14" fill="none"><path d="M1 2H17M1 7H17M1 12H11" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
           </button>
         </div>
 
         <!-- Single Unified AI DJ Dock -->
-        <div id="pl-dj-dock" class="dj-dock">
+        <div id="pl-dj-dock" class="dj-dock pl-chrome" onclick="event.stopPropagation()">
           <div style="display:flex; align-items:flex-start; gap:10px;">
             <div style="width:26px; height:26px; border-radius:8px; background:#261622; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
               <svg width="13" height="13" viewBox="0 0 14 14" fill="none"><path d="M1 10V4M5 13V1M9 11V3M13 9V5" stroke="#E6536D" stroke-width="2" stroke-linecap="round"/></svg>
@@ -852,25 +867,24 @@
           </div>
         </div>
 
-        <!-- Clean Utility Dock when playing standard track -->
-        <div id="pl-utility-dock" class="utility-dock hidden">
-          <button class="utility-btn" onclick="showToast('Текст трека + перевод')">Текст</button>
-          <button class="utility-btn" onclick="showToast('Spotify Connect и Cast')">Устройства</button>
-          <button class="utility-btn" onclick="showToast('Общая очередь воспроизведения')">Очередь</button>
-        </div>
-
-        <!-- Next Clips in Portrait Clip Mode -->
-        <div id="pl-video-queue" class="hidden" style="margin-top:14px; background:#131620; border:1px solid #232A3E; border-radius:20px; padding:14px 16px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-            <span style="font-size:12.5px; font-weight:700;">Далее клипы в очереди</span>
-            <span style="font-size:11px; color:#8C95AA;">Автопереход 16:9</span>
-          </div>
-          <div style="display:flex; align-items:center; gap:12px; padding:6px 0; cursor:pointer;" onclick="playTrack(4,false)">
-            <div style="width:54px; height:34px; border-radius:8px; background:#2B1A22;"></div>
-            <div><div style="font-size:12.5px; font-weight:600;">The Rebel Path (Live)</div><div style="font-size:11px; color:#8C95AA;">P.T. Adamczyk · YT Music</div></div>
-          </div>
+        <!-- Clean 2-btn Utility Dock (Lyrics & Queue) when playing standard track -->
+        <div id="pl-utility-dock" class="utility-dock pl-chrome hidden" onclick="event.stopPropagation()">
+          <button class="utility-btn" onclick="openLyricsOverlay()">Текст</button>
+          <button class="utility-btn" onclick="openQueueOverlay()">Очередь</button>
         </div>
       </div>
+    </div>
+
+    <!-- ==================== LYRICS OVERLAY (15) ==================== -->
+    <div class="overlay" id="lyrics-overlay">
+      <div class="statusbar"><span>14:57</span><div class="battery"><div class="battery-fill"></div></div></div>
+      <div id="lyrics-body" style="padding:4px 20px 18px; flex:1; display:flex; flex-direction:column; overflow:hidden;"></div>
+    </div>
+
+    <!-- ==================== QUEUE OVERLAY (16) ==================== -->
+    <div class="overlay" id="queue-overlay">
+      <div class="statusbar"><span>14:57</span><div class="battery"><div class="battery-fill"></div></div></div>
+      <div id="queue-body" style="padding:4px 20px 18px; flex:1; display:flex; flex-direction:column; overflow:hidden;"></div>
     </div>
 
     <!-- ==================== SETTINGS OVERLAY (08 & 09) ==================== -->
@@ -1011,17 +1025,21 @@
     },
     playing: true,
     isDjSession: false,
+    canvasClean: false,
+    lyricsTr: true,
+    lyricsBig: false,
+    activeLyricIdx: 2,
     mediaView: (localStorage.getItem('orpheus_media_view') === 'video' ? 'video' : 'audio'),
     currentTrackIdx: 0,
     djWaveIdx: 0,
     djNote: 'Ночной кодинг: Cyberpunk OST, дальше плавно перейду в NieR',
     tracks: [
-      { id: 't1', title: 'Borderline', artist: 'Tame Impala · The Slow Rush', svc: 'spotify', dur: '3:57', color: '#332138', liked: true, hasCanvas: false },
-      { id: 't2', title: 'I Really Want to Stay at Your House', artist: 'Rosa Walton · Cyberpunk 2077', svc: 'spotify', dur: '4:06', color: '#2B1822', liked: true, hasCanvas: true },
-      { id: 't3', title: 'Weight of the World (Instrumental)', artist: 'Keiichi Okabe · NieR · только YT', svc: 'ytm', dur: '5:44', color: '#20222E', liked: false, hasCanvas: false },
-      { id: 't4', title: 'Let It Happen (Soulwax Remix)', artist: 'Tame Impala · Ремикс', svc: 'ytm', dur: '9:17', color: '#1A213B', liked: true, hasCanvas: false },
-      { id: 't5', title: 'The Rebel Path (Cello Version)', artist: 'P.T. Adamczyk · Cyberpunk OST', svc: 'ytm', dur: '4:12', color: '#2B1A22', liked: false, hasCanvas: false },
-      { id: 't6', title: 'Resonance', artist: 'HOME · синт-переход', svc: 'spotify', dur: '3:32', color: '#1C2438', liked: true, hasCanvas: true }
+      { id: 't1', title: 'Borderline', artist: 'Tame Impala · The Slow Rush', svc: 'spotify', dur: '3:57', color: '#332138', liked: true, hasCanvas: false, hasClip: false },
+      { id: 't2', title: 'I Really Want to Stay at Your House', artist: 'Rosa Walton · Cyberpunk 2077', svc: 'spotify', dur: '4:06', color: '#2B1822', liked: true, hasCanvas: true, hasClip: true },
+      { id: 't3', title: 'Weight of the World (Instrumental)', artist: 'Keiichi Okabe · NieR · только YT', svc: 'ytm', dur: '5:44', color: '#20222E', liked: false, hasCanvas: false, hasClip: true },
+      { id: 't4', title: 'Let It Happen (Soulwax Remix)', artist: 'Tame Impala · Ремикс', svc: 'ytm', dur: '9:17', color: '#1A213B', liked: true, hasCanvas: false, hasClip: false },
+      { id: 't5', title: 'The Rebel Path (Cello Version)', artist: 'P.T. Adamczyk · Cyberpunk OST', svc: 'ytm', dur: '4:12', color: '#2B1A22', liked: false, hasCanvas: false, hasClip: false },
+      { id: 't6', title: 'Resonance', artist: 'HOME · синт-переход', svc: 'spotify', dur: '3:32', color: '#1C2438', liked: true, hasCanvas: true, hasClip: true }
     ],
     playlists: {
       spotify: [
@@ -1647,26 +1665,28 @@
   function renderPlayer() {
     const t = STATE.tracks[STATE.currentTrackIdx];
     const dj = STATE.isDjSession;
-    const isVideo = STATE.mediaView === 'video';
+    const isVideo = STATE.mediaView === 'video' && !!t.hasClip;
     const isCanvas = !isVideo && STATE.videoEnabled && !!t.hasCanvas;
+    if (!isCanvas) STATE.canvasClean = false;
     const provName = STATE.ai.provider === 'deepseek' ? 'DEEPSEEK' : STATE.ai.provider === 'gemini' ? 'GEMINI' : 'OPENAI';
 
-    let kicker = `${t.svc === 'spotify' ? 'SPOTIFY' : 'YOUTUBE MUSIC'} · ${isVideo ? 'КЛИП' : isCanvas ? 'CANVAS' : 'АЛЬБОМ'}`;
+    let kicker = `${t.svc === 'spotify' ? 'SPOTIFY' : 'YOUTUBE MUSIC'} · АЛЬБОМ`;
     if (dj) kicker = `ИИ DJ · ${provName}`;
     document.getElementById('pl-kicker').textContent = kicker;
-    document.getElementById('pl-kicker').style.color = (dj || isVideo || isCanvas) ? '#E6536D' : '#8C95AA';
+    document.getElementById('pl-kicker').style.color = dj ? '#E6536D' : '#8C95AA';
     document.getElementById('pl-top-dot').style.background = dj ? '#4ADE80' : (t.svc === 'spotify' ? '#1DB954' : '#FF0033');
-    document.getElementById('pl-session-title').textContent = dj ? 'Ночная сессия' : (isVideo ? '1080p HD' : (t.artist.split('·')[1] || 'Общий плеер').trim());
+    document.getElementById('pl-session-title').textContent = dj ? 'Ночная сессия' : (t.artist.split('·')[1] || 'Сейчас играет').trim();
 
     document.getElementById('pl-dj-note-txt').textContent = STATE.djNote;
     document.getElementById('pl-dj-dock').classList.toggle('hidden', !dj);
-    document.getElementById('pl-utility-dock').classList.toggle('hidden', dj || isVideo);
-    document.getElementById('pl-video-queue').classList.toggle('hidden', dj || !isVideo);
+    document.getElementById('pl-utility-dock').classList.toggle('hidden', dj);
     document.getElementById('pl-clip-meta-row').classList.toggle('hidden', !isVideo);
     document.getElementById('pl-clip-meta-row').style.display = isVideo ? 'flex' : 'none';
+    document.getElementById('media-mode-pills').classList.toggle('hidden', !t.hasClip);
 
     const overlay = document.getElementById('player-overlay');
     overlay.classList.toggle('is-canvas', isCanvas);
+    overlay.classList.toggle('canvas-clean', isCanvas && STATE.canvasClean);
     overlay.style.background = isCanvas
       ? '#0A0C12'
       : `radial-gradient(ellipse at 50% 18%, ${t.color}b8 0%, #0A0C12 58%), #0A0C12`;
@@ -1694,6 +1714,119 @@
     document.getElementById('pl-heart-path').setAttribute('fill', t.liked ? '#E6536D' : '#5A6378');
     renderWaveformTo('pl-waveform', STATE.wavePct ?? 44, 34);
     syncLandscapeClip();
+  }
+
+  function onOverlayTap(e) {
+    const t = STATE.tracks[STATE.currentTrackIdx];
+    const isVideo = STATE.mediaView === 'video' && !!t.hasClip;
+    const isCanvas = !isVideo && STATE.videoEnabled && !!t.hasCanvas;
+    if (!isCanvas) return;
+    if (STATE.canvasClean || e.target.closest('#pl-art')) {
+      STATE.canvasClean = !STATE.canvasClean;
+      document.getElementById('player-overlay').classList.toggle('canvas-clean', STATE.canvasClean);
+    }
+  }
+
+  const SAMPLE_LYRICS = [
+    { en: 'Thought I almost died in my dream again', ru: 'Подумал, что снова чуть не погиб во сне' },
+    { en: "Baby, almost went, but it wasn't time", ru: 'Почти ушёл, но время ещё не пришло' },
+    { en: 'Where are you now when I need you most?', ru: 'Где же ты сейчас, когда нужна мне больше всего?' },
+    { en: "I'd give it all just to hold you close", ru: 'Я бы отдал всё, лишь бы обнять тебя крепче' },
+    { en: 'Sorry that I broke your heart, your heart', ru: 'Прости, что разбил твоё сердце' },
+    { en: 'Never gonna let you down, oh baby', ru: 'Больше никогда тебя не подведу' }
+  ];
+
+  function openLyricsOverlay() {
+    renderLyricsOverlay();
+    document.getElementById('lyrics-overlay').classList.add('open');
+  }
+  function closeLyricsOverlay() { document.getElementById('lyrics-overlay').classList.remove('open'); }
+  function renderLyricsOverlay() {
+    const t = STATE.tracks[STATE.currentTrackIdx];
+    const el = document.getElementById('lyrics-body');
+    const fs = STATE.lyricsBig ? 21 : 18.5;
+    el.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;height:40px;margin-bottom:10px;">
+        <button class="pl-icon-btn" onclick="closeLyricsOverlay()">
+          <svg width="14" height="9" viewBox="0 0 14 9" fill="none"><path d="M1 1.5L7 7.5L13 1.5" stroke="#F2F4F8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <div style="display:flex;align-items:center;gap:10px;">
+          <div style="width:28px;height:28px;border-radius:7px;background:${t.color};"></div>
+          <div>
+            <div style="font-size:13px;font-weight:700;color:#F2F4F8;">${t.title}</div>
+            <div style="font-size:11px;color:#8C95AA;">${t.artist.split('·')[0].trim()}</div>
+          </div>
+        </div>
+        <button onclick="STATE.lyricsTr=!STATE.lyricsTr;renderLyricsOverlay()" style="height:30px;padding:0 12px;border-radius:12px;background:${STATE.lyricsTr?'#261622':'#141824'};border:1px solid ${STATE.lyricsTr?'#E6536D':'#232A3D'};color:#F2F4F8;font-size:11px;font-weight:600;cursor:pointer;font-family:inherit;">Перевод</button>
+      </div>
+      <div style="flex:1;overflow-y:auto;padding:8px 4px 16px;">
+        ${SAMPLE_LYRICS.map((line, i) => {
+          const active = i === STATE.activeLyricIdx;
+          const past = i < STATE.activeLyricIdx;
+          return `
+            <div onclick="STATE.activeLyricIdx=${i};renderLyricsOverlay()" style="margin-bottom:18px;padding-left:${active?'12px':'0'};border-left:${active?'3px solid #E6536D':'none'};cursor:pointer;transition:all .18s ease;">
+              <div style="font-size:${active?fs+3:fs}px;font-weight:${active?700:600};line-height:1.3;color:${active?'#F2F4F8':past?'#4D566B':'#8C95AA'};">${line.en}</div>
+              ${STATE.lyricsTr ? `<div style="font-size:${active?13.5:12.5}px;margin-top:5px;color:${active?'#E6536D':past?'#3E4658':'#5E677D'};">${line.ru}</div>` : ''}
+            </div>`;
+        }).join('')}
+      </div>
+      <div style="background:#131620;border:1px solid #242B40;border-radius:22px;padding:14px 16px;">
+        <div class="wave-scrubber" id="lyr-waveform" style="height:24px;" onclick="seekDummy(event)"></div>
+        <div style="display:flex;justify-content:space-between;font-size:10px;color:#8C95AA;margin:4px 0 10px;"><span>1:42</span><span>${t.dur}</span></div>
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <button onclick="STATE.lyricsBig=!STATE.lyricsBig;renderLyricsOverlay()" style="width:36px;height:36px;border-radius:11px;background:#1B2030;border:1px solid #2B334B;color:#DCE2F0;font-size:12px;font-weight:700;cursor:pointer;">Aa</button>
+          <div style="display:flex;align-items:center;gap:14px;">
+            <button class="btn-transport-sq" style="width:38px;height:38px;border-radius:13px;" onclick="prevTrack();renderLyricsOverlay()">◀</button>
+            <button class="btn-play-squircle" style="width:58px;height:42px;border-radius:16px;" onclick="togglePlayPause();renderLyricsOverlay()">${STATE.playing?'⏸':'▶'}</button>
+            <button class="btn-transport-sq" style="width:38px;height:38px;border-radius:13px;" onclick="nextTrack();renderLyricsOverlay()">▶</button>
+          </div>
+          <button onclick="closeLyricsOverlay();openQueueOverlay()" style="width:36px;height:36px;border-radius:11px;background:#1B2030;border:1px solid #2B334B;color:#B4BDD0;cursor:pointer;">☰</button>
+        </div>
+      </div>`;
+    renderWaveformTo('lyr-waveform', STATE.wavePct ?? 44, 30);
+  }
+
+  function openQueueOverlay() {
+    renderQueueOverlay();
+    document.getElementById('queue-overlay').classList.add('open');
+  }
+  function closeQueueOverlay() { document.getElementById('queue-overlay').classList.remove('open'); }
+  function renderQueueOverlay() {
+    const t = STATE.tracks[STATE.currentTrackIdx];
+    const rest = STATE.tracks.filter((_, idx) => idx !== STATE.currentTrackIdx);
+    document.getElementById('queue-body').innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;height:40px;margin-bottom:14px;">
+        <button class="pl-icon-btn" onclick="closeQueueOverlay()">
+          <svg width="14" height="9" viewBox="0 0 14 9" fill="none"><path d="M1 1.5L7 7.5L13 1.5" stroke="#F2F4F8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <span style="font-size:16px;font-weight:700;">Очередь</span>
+        <button onclick="showToast('Очередь обновлена')" style="height:30px;padding:0 12px;border-radius:12px;background:#141824;border:1px solid #232A3D;color:#8C95AA;font-size:11px;cursor:pointer;">Очистить</button>
+      </div>
+      <div style="font-size:12px;font-weight:600;color:#8C95AA;margin-bottom:8px;">Сейчас играет</div>
+      <div style="background:#171B29;border:1px solid #2B334D;border-radius:16px;padding:11px;display:flex;align-items:center;gap:12px;margin-bottom:18px;">
+        <div style="width:46px;height:46px;border-radius:10px;background:${t.color};flex-shrink:0;"></div>
+        <div style="flex:1;min-width:0;">
+          <div style="font-size:14px;font-weight:700;color:#E6536D;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${t.title}</div>
+          <div style="font-size:11.5px;color:#8C95AA;margin-top:2px;">${t.artist.split('·')[0].trim()} · ${t.svc === 'spotify' ? 'Spotify' : 'YT Music'}</div>
+        </div>
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M1 10V4M5 13V1M9 11V3M13 9V5" stroke="#E6536D" stroke-width="2" stroke-linecap="round"/></svg>
+      </div>
+      <div style="font-size:12px;font-weight:600;color:#8C95AA;margin-bottom:8px;">Далее в очереди · Spotify + YT Music</div>
+      <div style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding-bottom:12px;">
+        ${rest.map(tr => {
+          const origIdx = STATE.tracks.findIndex(x => x.id === tr.id);
+          return `
+            <div onclick="playTrack(${origIdx},false);renderQueueOverlay()" style="background:#131620;border-radius:14px;padding:8px 12px 8px 8px;display:flex;align-items:center;gap:12px;cursor:pointer;">
+              <div style="width:42px;height:42px;border-radius:10px;background:${tr.color};flex-shrink:0;"></div>
+              <div style="flex:1;min-width:0;">
+                <div style="font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${tr.title}</div>
+                <div style="font-size:11.5px;color:#8C95AA;margin-top:2px;">${tr.artist.split('·')[0].trim()} · ${tr.svc === 'spotify' ? 'Spotify' : 'YT Music'}</div>
+              </div>
+              <span class="dot" style="width:6px;height:6px;background:${tr.svc === 'spotify' ? '#1DB954' : '#E5394F'};"></span>
+              <span style="color:#5A6378;font-size:15px;">≡</span>
+            </div>`;
+        }).join('')}
+      </div>`;
   }
 
   function setMediaView(m) {
