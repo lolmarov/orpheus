@@ -3,6 +3,7 @@ package com.music.spotui.radio
 import android.content.Context
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.snapshots.SnapshotStateMap
+import com.music.spotui.data.writeTextSafely
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -64,8 +65,7 @@ object RadioFavoritesStore {
         synchronized(lock) {
             change()
             val f = file ?: return
-            val tmp = File(f.parentFile, f.name + ".tmp")
-            runCatching { tmp.writeText(write()); tmp.renameTo(f) }
+            runCatching { writeTextSafely(f, write(), sync = false) }
         }
     }
 

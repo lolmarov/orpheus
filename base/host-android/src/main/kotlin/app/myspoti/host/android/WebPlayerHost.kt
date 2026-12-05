@@ -60,7 +60,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
      * (reload, replay) asked again. A storm of them ends playback here for a while (growing on
      * repeats) instead of feeding it; [licenseLimitedUntil] tells the app and the player.
      */
-    @Volatile private var heldLicenses = 0
+    private val heldLicenses = java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile private var licenseAnswersLogged = 0
     private val license429 = ArrayDeque<Long>()
     private var limitStreak = 0
@@ -90,7 +90,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         limitStreak++
         license429.clear()
         Logbook.log("Spotify is limiting audio licences (429 x$LIMIT_COUNT in ${LIMIT_WINDOW_MS / 1000} s): playback held ${hold / 1000} s")
-        heldLicenses = 0
+        heldLicenses.set(0)
         _licenseLimitedUntil.value = now + hold
     }
 
@@ -205,10 +205,15 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         LoginTransport.resetConnections()
         MyspotiRuntime.resetApiConnections()
         main.post {
-            setOnline(true)
-            val needsReload = mainFrameFailed || LoginLoad.isRegionBlockedUrl(_url.value)
+            val wasOffline = !_online.value
+            if (wasOffline) {
+                _online.value = true
+                Logbook.log("network back: repairs resume")
+            }
+            val blocked = LoginLoad.isRegionBlockedUrl(_url.value)
+            val needsReload = mainFrameFailed || blocked
             if (!needsReload || !loadAsked || _loginRequired.value) return@post
-            purgeRegionBlockCache()
+            if (blocked) purgeRegionBlockCache()
             pageFailures = 0
             main.removeCallbacks(retryPlayerPage)
             retryPlayerPage.run()
@@ -329,11 +334,18 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                 if (!isLoginActive()) return false
                 val probe = WebView(view.context)
                 useProfile(probe)
+                var taken = false
+                val cleanup = Runnable {
+                    if (!taken) {
+                        taken = true
+                        runCatching { probe.stopLoading(); probe.destroy() }
+                    }
+                }
                 probe.webViewClient = object : WebViewClient() {
-                    private var taken = false
                     private fun take(url: String) {
                         if (taken) return
                         taken = true
+                        main.removeCallbacks(cleanup)
                         probe.stopLoading()
                         val uri = runCatching { android.net.Uri.parse(url) }.getOrNull()
                         val host = uri?.host.orEmpty()
@@ -352,9 +364,14 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                         if (url != "about:blank") take(url)
                     }
                 }
+                main.postDelayed(cleanup, 10_000L)
                 (resultMsg.obj as? WebView.WebViewTransport)?.webView = probe
                 resultMsg.sendToTarget()
                 return true
+            }
+
+            override fun onCloseWindow(window: WebView) {
+                runCatching { window.stopLoading(); window.destroy() }
             }
         }
         webViewClient = object : WebViewClient() {
@@ -373,7 +390,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                 // answer has for the page (log seen, 2.0.2-beta.5: without them the page read a CORS
                 // failure, status 0, not a 429) and the hold's time left.
                 if (request.method == "POST" && licenseLimited() && url.contains(LICENSE_PATH)) {
-                    if (heldLicenses++ == 0) Logbook.log("audio licence requests answered here while Spotify is limiting")
+                    if (heldLicenses.getAndIncrement() == 0) Logbook.log("audio licence requests answered here while Spotify is limiting")
                     app.myspoti.spotify.report.Refusal402.licenceHeld()
                     val left = ((_licenseLimitedUntil.value - android.os.SystemClock.elapsedRealtime()) / 1000).coerceAtLeast(1)
                     val headers = mapOf(
@@ -390,16 +407,16 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                 val loginActive = isLoginActive()
                 val reqHost = request.url.host.orEmpty()
                 if (reqHost == "accounts.spotify.com" || reqHost == "challenge.spotify.com") {
-                    loginSteps++
+                    val step = loginSteps.incrementAndGet()
                     val hdrs = request.requestHeaders
                     fun hdr(name: String) = hdrs.entries.firstOrNull { it.key.equals(name, true) }?.value ?: "-"
-                    Logbook.log("login step #$loginSteps ${request.method} $reqHost${request.url.path.orEmpty().take(80)} xrw=${hdr("X-Requested-With")} ch=${hdr("Sec-CH-UA-Mobile")}/${hdr("Sec-CH-UA-Platform")} orig=${hdr("Origin")}")
+                    Logbook.log("login step #$step ${request.method} $reqHost${request.url.path.orEmpty().take(80)} xrw=${hdr("X-Requested-With")} ch=${hdr("Sec-CH-UA-Mobile")}/${hdr("Sec-CH-UA-Platform")} orig=${hdr("Origin")}")
                 } else if (loginActive && (reqHost.endsWith("google.com") || reqHost.endsWith("gstatic.com") || reqHost.endsWith("recaptcha.net")) &&
-                    (url.contains("recaptcha") || request.method == "POST") && loginDiagCount < 15) {
-                    loginDiagCount++
+                    (url.contains("recaptcha") || request.method == "POST") && loginDiagCount.get() < 15) {
+                    val diagN = loginDiagCount.incrementAndGet()
                     val hdrs = request.requestHeaders
                     val xrw = hdrs.entries.firstOrNull { it.key.equals("X-Requested-With", true) }?.value ?: "-"
-                    Logbook.log("login captcha #$loginDiagCount ${request.method} $reqHost${request.url.path.orEmpty().take(60)} xrw=$xrw")
+                    Logbook.log("login captcha #$diagN ${request.method} $reqHost${request.url.path.orEmpty().take(60)} xrw=$xrw")
                 }
                 // The music itself: fetched here, so the WebView's own package-name header never
                 // travels with it (see MediaProxy).
@@ -458,7 +475,8 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                 val errDesc = error.description.toString()
                 if (reqHost.contains("spotify") || isLoginActive())
                     Logbook.log("load error ${error.errorCode} $errDesc ${Logbook.noQuery(reqUrl).take(120)}")
-                if ((reqHost.contains("spotify.com") || reqHost.contains("spotifycdn.com")) && "ERR_ABORTED" !in errDesc) {
+                val nonNetwork = "ERR_ABORTED" in errDesc || "ERR_CACHE_MISS" in errDesc || "ERR_BLOCKED_BY" in errDesc
+                if ((reqHost.contains("spotify.com") || reqHost.contains("spotifycdn.com")) && !nonNetwork) {
                     onSpotifyNetworkError?.invoke(reqHost, errDesc)
                 }
                 // ERR_ABORTED: a load this app stopped itself (a timeout, a newer load) — not a failure.
@@ -598,7 +616,14 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
      * the new one takes its place in the same container, and the page loads again. Without this
      * the app kept a dead page — a blank screen with the sound gone — until it was restarted.
      */
+    private fun cancelWatchLoad() {
+        loadWatchGen++
+        loadWatchRunnable?.let { main.removeCallbacks(it) }
+        loadWatchRunnable = null
+    }
+
     private fun rebuild(then: (() -> Unit)? = null): Boolean = main.post {
+        cancelWatchLoad()
         main.removeCallbacks(drmWatch)
         val wasLoaded = loadAsked
         // Mid sign-in: the page comes back to the sign-in, not to an anonymous player in front of the user.
@@ -640,9 +665,11 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     private var pageStarts = 0
 
     /** Sign-in requests seen (accounts.spotify.com): a trail for a login that goes nowhere. */
-    private var loginSteps = 0
+    private val loginSteps = java.util.concurrent.atomic.AtomicInteger(0)
     /** [load] was called and no [unload] since (data saver keeps the page off). */
     private var loadAsked = false
+    private var loadWatchRunnable: Runnable? = null
+    private var loadWatchGen = 0
 
     /**
      * An exec-spawned process (GrapheneOS "secure app spawning") can lose the first
@@ -650,13 +677,18 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
      * nothing started after a while, the page is asked for again (a few times, further apart).
      */
     private fun watchLoad(url: String, attempt: Int, firstWatchMs: Long = LOAD_WATCH_MS) {
-        main.postDelayed({
-            if (pageStarts > 0 || !loadAsked || attempt > LOAD_RETRIES) return@postDelayed
+        cancelWatchLoad()
+        val gen = loadWatchGen
+        val r = Runnable {
+            loadWatchRunnable = null
+            if (gen != loadWatchGen || pageStarts > 0 || !loadAsked || attempt > LOAD_RETRIES) return@Runnable
             Logbook.log("page never started: loading again (attempt $attempt)")
             if (attempt > 1) view.stopLoading()
             view.loadUrl(url)
             watchLoad(url, attempt + 1)
-        }, if (attempt == 1) firstWatchMs else LOAD_WATCH_MS * attempt)
+        }
+        loadWatchRunnable = r
+        main.postDelayed(r, if (attempt == 1) firstWatchMs else LOAD_WATCH_MS * attempt)
     }
 
     private val roots by lazy { context.getSharedPreferences("web_player", Context.MODE_PRIVATE) }
@@ -711,7 +743,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     }
 
     private val drmWatch: Runnable = Runnable {
-        if (drmAsked || !loadAsked || !_url.value.startsWith(PLAYER_URL) || isLoginPage(_url.value)) return@Runnable
+        if (drmAsked || !loadAsked || !_online.value || externalOffline() || !_url.value.startsWith(PLAYER_URL) || isLoginPage(_url.value)) return@Runnable
         if (!newViewAllowed()) { Logbook.log("player never started on this page (no DRM request); new WebViews used up for now"); return@Runnable }
         Logbook.log("player never started on this page (no DRM request ${DRM_WATCH_MS / 1000} s after load): new WebView")
         rebuild()
@@ -736,7 +768,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     private val retryPlayerPage = Runnable {
         if (!loadAsked || _loginRequired.value) return@Runnable
         // Offline, the load could only fail again: [setOnline] loads it when the network is back.
-        if (!_online.value) { Logbook.log("player page: offline, loaded again when the network is back"); return@Runnable }
+        if (!_online.value || externalOffline()) { Logbook.log("player page: offline, loaded again when the network is back"); return@Runnable }
         Logbook.log("player page: load again (attempt ${pageFailures + 1})")
         view.stopLoading()
         view.loadUrl(playerRoot())
@@ -758,20 +790,23 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
 
     fun openLogin() = main.post {
         // A player retry or load timeout still pending would replace the sign-in page just asked for.
+        cancelWatchLoad()
         main.removeCallbacks(retryPlayerPage)
         main.removeCallbacks(loadTimeout)
+        main.removeCallbacks(drmWatch)
         runCatching { view.stopLoading() }
-        loginDiagCount = 0
+        loginDiagCount.set(0)
         beginLoginLoad()
         if (signedInSince == 0L) cleanSlate { loadLoginFresh() } else loadLoginFresh()
     }
 
     /** Signs out of Spotify in this WebView, then shows the login page. */
     fun logout() = main.post {
+        cancelWatchLoad()
         roots.edit().remove(SIGNED_IN_KEY).apply()
         // The profile stays, with no account in it: the next sign-in on it is read as whoever it is.
         accounts.update { it.signedOut(profile) }
-        loginDiagCount = 0
+        loginDiagCount.set(0)
         beginLoginLoad()
         cleanSlate { loadLoginFresh() }
     }
@@ -781,7 +816,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
      * a sign-in behind (the cookies and storage of a flow that never finished), and Spotify's page
      * answers "Oops! Something went wrong" to a flow it cannot match with its own state.
      */
-    fun retryLogin() = main.post { loginDiagCount = 0; beginLoginLoad(); cleanSlate { loadLoginFresh() } }
+    fun retryLogin() = main.post { loginDiagCount.set(0); beginLoginLoad(); cleanSlate { loadLoginFresh() } }
 
     /**
      * Clears Chromium disk cache and Spotify's geo-block landing cookie (`sp_landing`), because
@@ -800,7 +835,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
 
     @Volatile private var usingLoginIdentity = false
     @Volatile private var nativeMobileMetadata: androidx.webkit.UserAgentMetadata? = null
-    @Volatile private var loginDiagCount = 0
+    private val loginDiagCount = java.util.concurrent.atomic.AtomicInteger(0)
 
     private fun isLoginActive(): Boolean =
         usingLoginIdentity || _loginLoad.value != LoginLoad.NONE || _loginRequired.value
@@ -954,6 +989,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     }
 
     private fun moveTo(profileName: String, open: () -> Unit) = main.post {
+        cancelWatchLoad()
         Logbook.log("account: page moved to another profile")
         profile = profileName
         // Both said something of the account that leaves: when it signed in, and its language's root.
@@ -1147,7 +1183,15 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     }
 
     /** Frees the page (data saver, low memory). [load] brings it back. */
-    fun unload() = main.post { loadAsked = false; view.loadUrl("about:blank") }
+    fun unload() = main.post {
+        loadAsked = false
+        cancelWatchLoad()
+        main.removeCallbacks(retryPlayerPage)
+        main.removeCallbacks(loadTimeout)
+        main.removeCallbacks(drmWatch)
+        onPageStarting?.invoke()
+        view.loadUrl("about:blank")
+    }
 
     companion object {
         /** Logcat tag of the engine: `adb logcat -s Orpheus`. */

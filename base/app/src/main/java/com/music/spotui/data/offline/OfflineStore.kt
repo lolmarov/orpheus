@@ -121,6 +121,8 @@ object OfflineStore {
             for (f in plain) {
                 val done = synchronized(folderLock) {
                     if (moves != start) return@synchronized false
+                    val stillTracked = synchronized(lock) { tracks.values.any { it.file == f.name } }
+                    if (!stillTracked || !f.isFile) return@synchronized true
                     runCatching { OfflineCrypto.encryptInPlace(context.applicationContext, f) }
                         .onFailure { android.util.Log.w("Offline", "could not encrypt ${f.name}: ${it.message}") }
                     true
@@ -138,15 +140,18 @@ object OfflineStore {
     /** Runs [block], which moves the downloads folder (OfflineAccounts), never during a file's encryption. */
     internal fun <T> moving(block: () -> T): T = synchronized(folderLock) { moves++; block() }
 
+    @Volatile private var indexKnownValid = false
+
     /** Reads the downloads folder again (main thread): another account's downloads were put in its place. */
     fun reopen(context: Context) {
-        status.clear()
+        synchronized(lock) { status.clear() }
         load(File(context.filesDir, "offline"))
     }
 
     /** Reads the downloads in [dir] into [tracks]; returns the audio files of the songs found. */
-    internal fun load(dir: File): List<File> {
+    internal fun load(dir: File): List<File> = synchronized(lock) {
         root = dir
+        indexKnownValid = false
         tracks.clear()
         audioDir.mkdirs(); coverDir.mkdirs()
         // The index lists only finished files; anything else in the folders is a leftover.
@@ -167,18 +172,21 @@ object OfflineStore {
         kept.forEach { tracks[it.trackId] = it }
         val names = kept.map { it.file }.toSet()
         val covers = kept.map { it.cover }.toSet()
+        val lyrics = kept.map { lyricsName(it.trackId) }.toSet()
         if (read != null && read.complete && read.file == indexFile) {
+            indexKnownValid = true
             if (kept.size != list.size) writeIndex()
             audioDir.listFiles()?.forEach { if (it.name !in names) it.delete() }
             coverDir.listFiles()?.forEach { if (it.name !in covers) it.delete() }
-            val lyrics = kept.map { lyricsName(it.trackId) }.toSet()
             lyricsDir.listFiles()?.forEach { if (it.name !in lyrics) it.delete() }
         } else {
-            val aside = keepAside(audioDir, names, File(recoveredDir, "audio")) + keepAside(coverDir, covers, File(recoveredDir, "covers"))
+            val aside = keepAside(audioDir, names, File(recoveredDir, "audio")) +
+                keepAside(coverDir, covers, File(recoveredDir, "covers")) +
+                keepAside(lyricsDir, lyrics, File(recoveredDir, "lyrics"))
             if (aside > 0) runCatching { app.myspoti.host.android.Logbook.log("offline: download index not read in full; $aside files the index does not list kept in ${recoveredDir.name}/") }
             if (read != null && read.complete) writeIndex()
         }
-        return kept.map { File(audioDir, it.file) }
+        kept.map { File(audioDir, it.file) }
     }
 
     /**
@@ -228,26 +236,30 @@ object OfflineStore {
     }
 
     fun remove(trackId: String) {
-        synchronized(lock) {
-            val t = tracks.remove(trackId) ?: return
-            File(audioDir, t.file).delete()
-            if (t.cover.isNotBlank()) File(coverDir, t.cover).delete()
-            lyricsFile(trackId)?.delete()
-            writeIndex()
-            deleted(listOf(t))
+        synchronized(folderLock) {
+            synchronized(lock) {
+                val t = tracks.remove(trackId) ?: return
+                File(audioDir, t.file).delete()
+                if (t.cover.isNotBlank()) File(coverDir, t.cover).delete()
+                lyricsFile(trackId)?.delete()
+                writeIndex()
+                deleted(listOf(t))
+            }
         }
     }
 
     fun removeAll() {
-        synchronized(lock) {
-            val all = tracks.values.toList()
-            tracks.clear()
-            status.clear()
-            audioDir.listFiles()?.forEach { it.delete() }
-            coverDir.listFiles()?.forEach { it.delete() }
-            lyricsDir.listFiles()?.forEach { it.delete() }
-            writeIndex()
-            deleted(all)
+        synchronized(folderLock) {
+            synchronized(lock) {
+                val all = tracks.values.toList()
+                tracks.clear()
+                status.clear()
+                audioDir.listFiles()?.forEach { it.delete() }
+                coverDir.listFiles()?.forEach { it.delete() }
+                lyricsDir.listFiles()?.forEach { it.delete() }
+                writeIndex()
+                deleted(all)
+            }
         }
     }
 
@@ -263,14 +275,19 @@ object OfflineStore {
 
     fun totalBytes(): Long = tracks.values.sumOf { it.bytes }
 
-    /** A working internet connection reaching Spotify (else downloaded songs play from the phone). */
-    fun isOnline(context: Context): Boolean {
-        // The data saver on mobile data: the app behaves as offline.
-        if (com.music.spotui.data.DataSaver.active) return false
+    /** Raw network availability without checking Data Saver (for Wi-Fi wait loops). */
+    fun hasNetwork(context: Context): Boolean {
         if (NetworkMonitor.isInitialized && !NetworkMonitor.online.value) return false
         val cm = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return true
         val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) } ?: return false
         return caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    /** A working internet connection reaching Spotify (else downloaded songs play from the phone). */
+    fun isOnline(context: Context): Boolean {
+        // The data saver on mobile data: the app behaves as offline.
+        if (com.music.spotui.data.DataSaver.active) return false
+        return hasNetwork(context)
     }
 
     /** Downloaded songs, newest first. */
@@ -302,8 +319,16 @@ object OfflineStore {
         durationMs = t.durationMs.toInt(), albumId = t.albumId,
     )
 
-    /** Negative, so it never collides with a MediaStore id (Local Files). */
-    fun localIdOf(trackId: String): Long = -1L - (trackId.hashCode().toLong() and 0x7fffffffL)
+    /** Negative 63-bit hash, so it never collides with a MediaStore id (Local Files) or another track. */
+    fun localIdOf(trackId: String): Long {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(trackId.toByteArray(Charsets.UTF_8))
+        var hash63 = 0L
+        for (i in 0 until 8) {
+            hash63 = (hash63 shl 8) or (digest[i].toLong() and 0xFFL)
+        }
+        return -1L - (hash63 and 0x7fffffffffffffffL)
+    }
 
     /** The downloaded track a local id plays, or null for files outside the downloads. */
     fun byLocalId(id: Long): OfflineTrack? =
@@ -312,9 +337,14 @@ object OfflineStore {
     /** An index read from [file]; [complete] is false when some entries could not be read. */
     internal class IndexRead(val file: File, val tracks: List<OfflineTrack>, val complete: Boolean)
 
-    /** [file] read, an empty index when it does not exist, null when it cannot be parsed. */
+    /** [file] read, an empty index when it does not exist and media dirs are empty, else null. */
     internal fun readIndex(file: File): IndexRead? {
-        if (!file.exists()) return if (file == indexFile && !backupFile.exists()) IndexRead(file, emptyList(), true) else null
+        if (!file.exists()) {
+            val emptyMedia = audioDir.listFiles().isNullOrEmpty() &&
+                coverDir.listFiles().isNullOrEmpty() &&
+                lyricsDir.listFiles().isNullOrEmpty()
+            return if (file == indexFile && !backupFile.exists() && emptyMedia) IndexRead(file, emptyList(), true) else null
+        }
         return runCatching {
             val a = JSONArray(file.readText())
             val all = (0 until a.length()).map { runCatching { OfflineTrack.fromJson(a.getJSONObject(it)) }.getOrNull() }
@@ -325,9 +355,14 @@ object OfflineStore {
     private fun writeIndex() {
         val a = JSONArray()
         tracks.values.forEach { a.put(it.toJson()) }
-        if (indexFile.exists() && readIndex(indexFile)?.complete == true) indexFile.copyTo(backupFile, overwrite = true)
+        if (indexFile.exists() && (indexKnownValid || readIndex(indexFile)?.complete == true)) indexFile.copyTo(backupFile, overwrite = true)
         // A failed write keeps the last good index (and its backup) rather than a half-moved one.
-        runCatching { com.music.spotui.data.writeTextSafely(indexFile, a.toString()) }
-            .onFailure { app.myspoti.host.android.Logbook.log("offline: index not saved: ${it.message}") }
+        runCatching {
+            com.music.spotui.data.writeTextSafely(indexFile, a.toString())
+            indexKnownValid = true
+        }.onFailure {
+            indexKnownValid = false
+            app.myspoti.host.android.Logbook.log("offline: index not saved: ${it.message}")
+        }
     }
 }

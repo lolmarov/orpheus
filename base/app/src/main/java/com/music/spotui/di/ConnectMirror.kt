@@ -438,9 +438,6 @@ object ConnectMirror {
      * The run's first play pulls playback here first when another device has it ([QueueSyncRules.pullsHere]).
      */
     private fun playNow(uri: String, context: String, newSong: Boolean = false) {
-        val at = LocalPlayer.position()
-        val first = firstPlay
-        firstPlay = false
         val now = SystemClock.elapsedRealtime()
         recentPlays.addLast(uri to now)
         while (recentPlays.size > MAX_RECENT) recentPlays.removeFirst()
@@ -449,6 +446,8 @@ object ConnectMirror {
         main.removeCallbacks(recheck); main.postDelayed(recheck, PLAY_ECHO_MS + RECHECK_SLACK_MS)
         // An earlier mirror's end runs under the same lock, before this: never heard under this one.
         command(PLAY_ECHO_MS) { live ->
+            val first = firstPlay
+            firstPlay = false
             // Before the play: the page picks the song's file with the quality it has then.
             page.setMirroring(true)
             if (!api.player.localMute) api.player.setLocalMute(true)
@@ -460,6 +459,7 @@ object ConnectMirror {
             }
             // Ended meanwhile: no play that would be heard next to the local player.
             if (!live()) return@command
+            val at = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { LocalPlayer.position() }
             val s = page.state.value
             val queued = api.player.queue.value?.queued.orEmpty()
             val way = if (newSong) QueueSyncRules.way(uri, s?.item?.uri, s?.isPaused == false, queued.map { it.uri }) else QueueSyncRules.Way.Play
@@ -595,7 +595,8 @@ object ConnectMirror {
         if (LocalPlayer.active.value || SongPlayer.routing) return
         val playingHere = !s.isPaused && !s.isBuffering && s.item != null && !page.playsElsewhere.value
         if (!playingHere) return
-        val back = MirrorRules.backHere(playingHere, handedAway, moved, intended, ConnectMirrorPref.on)
+        val wasHandedAway = handedAway
+        val back = MirrorRules.backHere(playingHere, wasHandedAway, moved, intended, ConnectMirrorPref.on)
         handedAway = false
         if (!back) return
         // Checked against the device list: the page shows the active device's song as playing, and
@@ -603,8 +604,12 @@ object ConnectMirror {
         MyspotiRuntime.scope.launch {
             val device = activeElsewhere()
             main.post {
-                if (MirrorRules.backHere(playingHere, true, moved, intended, ConnectMirrorPref.on, activeElsewhere = device != null)) SongPlayer.backThroughExtensions()
-                else if (device != null) {
+                if (LocalPlayer.active.value || SongPlayer.routing) return@post
+                val live = page.state.value
+                val stillPlayingHere = live != null && !live.isPaused && !live.isBuffering && live.item != null && !page.playsElsewhere.value
+                if (stillPlayingHere && MirrorRules.backHere(stillPlayingHere, wasHandedAway, moved, intended, ConnectMirrorPref.on, activeElsewhere = device != null)) {
+                    SongPlayer.backThroughExtensions()
+                } else if (wasHandedAway && device != null) {
                     // Still away: its next state here (a real transfer back) is judged again.
                     handedAway = true
                     log("playback plays on $device, not on this phone: not taken back")

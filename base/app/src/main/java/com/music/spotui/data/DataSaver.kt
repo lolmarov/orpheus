@@ -51,6 +51,30 @@ object DataSaver {
         main.post {
             if (now) app.myspoti.host.android.MyspotiRuntime.suspendPlayer()
             else app.myspoti.host.android.MyspotiRuntime.resume()
+            com.music.spotui.di.OfflineSwitchController.onConnectivityChanged(
+                !now && com.music.spotui.data.offline.NetworkMonitor.online.value,
+            )
+        }
+        if (!now) {
+            com.music.spotui.data.offline.OfflineDownloader.resumeOnNetworkRestored()
+            com.music.spotui.data.offline.PodcastDownloader.resumeOnNetworkRestored()
+        } else {
+            com.music.spotui.data.offline.OfflineDownloader.pauseOnNetworkLoss()
+            com.music.spotui.data.offline.PodcastDownloader.pauseOnNetworkLoss()
+        }
+    }
+
+    private fun updateMeteredOnMain(app: Context, newMetered: Boolean) {
+        main.post {
+            val was = metered
+            metered = newMetered
+            if (was && !newMetered) com.music.spotui.data.offline.OfflineCollections.onUnmetered(app)
+            // Wi-Fi and mobile data each have their own streaming level.
+            if (was != newMetered) {
+                com.music.spotui.data.preferences.applyStreamingQuality(app)
+                com.music.spotui.extensions.Extensions.networkChanged()
+            }
+            changed()
         }
     }
 
@@ -64,19 +88,20 @@ object DataSaver {
         wasActive = active
         runCatching {
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                    val was = metered
-                    metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-                    if (was && !metered) com.music.spotui.data.offline.OfflineCollections.onUnmetered(app)
-                    // Wi-Fi and mobile data each have their own streaming level.
-                    if (was != metered) { com.music.spotui.data.preferences.applyStreamingQuality(app); com.music.spotui.extensions.Extensions.networkChanged() }
-                    changed()
+                override fun onAvailable(network: Network) {
+                    val netMetered = cm.getNetworkCapabilities(network)?.let {
+                        !it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                    } ?: cm.isActiveNetworkMetered
+                    updateMeteredOnMain(app, netMetered)
                 }
+
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    val netMetered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                    updateMeteredOnMain(app, netMetered)
+                }
+
                 override fun onLost(network: Network) {
-                    val was = metered
-                    metered = cm.isActiveNetworkMetered
-                    if (was != metered) { com.music.spotui.data.preferences.applyStreamingQuality(app); com.music.spotui.extensions.Extensions.networkChanged() }
-                    changed()
+                    updateMeteredOnMain(app, cm.isActiveNetworkMetered)
                 }
             })
         }

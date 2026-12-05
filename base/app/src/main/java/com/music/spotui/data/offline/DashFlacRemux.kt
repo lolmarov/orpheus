@@ -22,40 +22,63 @@ internal object DashFlacRemux {
     private const val PARALLEL_SEGMENTS = 3
 
     /** [streamUrl] is either a `data:application/dash+xml;base64,…` URI or the MPD text itself. */
-    fun download(streamUrl: String, outFile: java.io.File, headers: Map<String, String> = emptyMap()): Boolean = runCatching {
-        val mpd = mpdFromUrl(streamUrl) ?: return false
-        val initUrl = htmlUnescape(Regex("initialization=\"([^\"]+)\"").find(mpd)?.groupValues?.get(1) ?: return false)
-        val mediaTmpl = htmlUnescape(Regex("media=\"([^\"]+)\"").find(mpd)?.groupValues?.get(1) ?: return false)
-        val startNumber = Regex("startNumber=\"(\\d+)\"").find(mpd)?.groupValues?.get(1)?.toIntOrNull() ?: 1
-        val segCount = segmentCount(mpd)
-        if (segCount <= 0) return false
+    fun download(streamUrl: String, outFile: java.io.File, headers: Map<String, String> = emptyMap()): Boolean {
+        try {
+            val mpd = mpdFromUrl(streamUrl) ?: return false
+            val initUrl = htmlUnescape(Regex("initialization=\"([^\"]+)\"").find(mpd)?.groupValues?.get(1) ?: return false)
+            val mediaTmpl = htmlUnescape(Regex("media=\"([^\"]+)\"").find(mpd)?.groupValues?.get(1) ?: return false)
+            val startNumber = Regex("startNumber=\"(\\d+)\"").find(mpd)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+            val segCount = segmentCount(mpd)
+            if (segCount <= 0) return false
 
-        val initBytes = httpBytes(initUrl, headers) ?: return false
-        val streamInfo = flacStreamInfoFromInit(initBytes) ?: return false
+            val initBytes = httpBytes(initUrl, headers) ?: return false
+            val streamInfo = flacStreamInfoFromInit(initBytes) ?: return false
 
-        java.io.BufferedOutputStream(java.io.FileOutputStream(outFile)).use { out ->
-            out.write(byteArrayOf(0x66, 0x4c, 0x61, 0x43)) // "fLaC"
-            // metadata block header: last-block(0x80) | STREAMINFO(0) + 24-bit length
-            out.write(0x80)
-            out.write((streamInfo.size ushr 16) and 0xFF)
-            out.write((streamInfo.size ushr 8) and 0xFF)
-            out.write(streamInfo.size and 0xFF)
-            out.write(streamInfo)
-            // Three segments in flight at once, written in order.
-            val pool = java.util.concurrent.Executors.newFixedThreadPool(PARALLEL_SEGMENTS)
-            try {
-                val numbers = (startNumber until startNumber + segCount).toList()
-                for (batch in numbers.chunked(PARALLEL_SEGMENTS * 2)) {
-                    val parts = batch.map { n -> pool.submit<ByteArray?> { httpBytes(mediaTmpl.replace("\$Number$", n.toString()), headers) } }
-                    for (p in parts) writeMdatPayloads(p.get() ?: return false, out)
+            java.io.BufferedOutputStream(java.io.FileOutputStream(outFile)).use { out ->
+                out.write(byteArrayOf(0x66, 0x4c, 0x61, 0x43)) // "fLaC"
+                // metadata block header: last-block(0x80) | STREAMINFO(0) + 24-bit length
+                out.write(0x80)
+                out.write((streamInfo.size ushr 16) and 0xFF)
+                out.write((streamInfo.size ushr 8) and 0xFF)
+                out.write(streamInfo.size and 0xFF)
+                out.write(streamInfo)
+                // Three segments in flight at once, written in order.
+                val pool = java.util.concurrent.Executors.newFixedThreadPool(PARALLEL_SEGMENTS)
+                try {
+                    val numbers = (startNumber until startNumber + segCount).toList()
+                    for (batch in numbers.chunked(PARALLEL_SEGMENTS * 2)) {
+                        val parts = batch.map { n -> pool.submit<ByteArray?> { httpBytes(mediaTmpl.replace("\$Number$", n.toString()), headers) } }
+                        for (p in parts) {
+                            val bytes = try {
+                                p.get()
+                            } catch (e: java.util.concurrent.ExecutionException) {
+                                when (val cause = e.cause) {
+                                    is java.io.IOException -> throw cause
+                                    is InterruptedException -> throw cause
+                                    is RuntimeException -> throw cause
+                                    else -> throw java.io.IOException(cause?.message ?: "segment failed", cause)
+                                }
+                            }
+                            writeMdatPayloads(bytes ?: return false, out)
+                        }
+                    }
+                } finally {
+                    pool.shutdownNow()
                 }
-            } finally {
-                pool.shutdownNow()
             }
+            Log.d(TAG, "DASH remuxed to FLAC ($segCount segments)")
+            return true
+        } catch (t: Throwable) {
+            runCatching { outFile.delete() }
+            if (t is java.io.IOException) throw t
+            if (t is InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw java.io.InterruptedIOException("cancelled")
+            }
+            Log.w(TAG, "DASH remux failed: ${t.message}")
+            return false
         }
-        Log.d(TAG, "DASH remuxed to FLAC ($segCount segments)")
-        true
-    }.getOrElse { Log.w(TAG, "DASH remux failed: ${it.message}"); runCatching { outFile.delete() }; false }
+    }
 
     private fun mpdFromUrl(url: String): String? = when {
         url.startsWith("data:application/dash+xml;base64,") ->
@@ -64,10 +87,11 @@ internal object DashFlacRemux {
         else -> null
     }
 
-    /** Segment count from a SegmentTimeline (`<S d= r=/>`; r is a repeat count). */
+    /** Segment count from the first SegmentTimeline (`<S d= r=/>`; r is a repeat count). */
     private fun segmentCount(mpd: String): Int {
+        val timeline = Regex("<SegmentTimeline\\b[^>]*>([\\s\\S]*?)</SegmentTimeline>").find(mpd)?.groupValues?.get(1) ?: mpd
         var total = 0
-        for (m in Regex("<S\\b[^>]*/?>").findAll(mpd)) {
+        for (m in Regex("<S\\b[^>]*/?>").findAll(timeline)) {
             total += 1 + (Regex("\\br=\"(\\d+)\"").find(m.value)?.groupValues?.get(1)?.toIntOrNull() ?: 0)
         }
         return total
@@ -78,10 +102,11 @@ internal object DashFlacRemux {
         val tag = byteArrayOf(0x64, 0x66, 0x4c, 0x61) // "dfLa"
         val k = indexOf(init, tag)
         if (k < 0 || k + 12 > init.size) return null
-        // after dfLa(4) + FullBox(4): metadata block header(4) then STREAMINFO
+        // after dfLa(4) + FullBox(4): metadata block header(4) then STREAMINFO (type 0, length 34)
+        val blockType = init[k + 8].toInt() and 0x7F
         val len = ((init[k + 9].toInt() and 0xFF) shl 16) or
             ((init[k + 10].toInt() and 0xFF) shl 8) or (init[k + 11].toInt() and 0xFF)
-        if (len <= 0 || k + 12 + len > init.size) return null
+        if (blockType != 0 || len != 34 || k + 12 + len > init.size) return null
         return init.copyOfRange(k + 12, k + 12 + len)
     }
 
@@ -99,22 +124,27 @@ internal object DashFlacRemux {
             } else if (size == 0L) {
                 size = (seg.size - i).toLong()
             }
-            if (size < hdr) break
+            if (size < hdr || size > (seg.size - i).toLong()) break
             if (seg[i + 4] == 0x6D.toByte() && seg[i + 5] == 0x64.toByte() &&
                 seg[i + 6] == 0x61.toByte() && seg[i + 7] == 0x74.toByte() // "mdat"
             ) {
                 out.write(seg, i + hdr, (size - hdr).toInt())
             }
-            i += size.toInt()
+            val next = i.toLong() + size
+            if (next > seg.size || next <= i) break
+            i = next.toInt()
         }
     }
 
-    private fun httpBytes(url: String, headers: Map<String, String>): ByteArray? = runCatching {
+    private fun httpBytes(url: String, headers: Map<String, String>): ByteArray? {
         // The safe client (see MediaHttp): no local address, redirects re-checked, the extension's headers kept on its own host only.
-        com.music.spotui.extensions.MediaHttp.open(url, headers = headers, fixed = mapOf("User-Agent" to UA), timeoutMs = 30_000).use { c ->
-            if (c.response.code !in 200..299) null else c.response.body.bytes()
+        return com.music.spotui.extensions.MediaHttp.open(url, headers = headers, fixed = mapOf("User-Agent" to UA), timeoutMs = 30_000).use { c ->
+            val code = c.response.code
+            if (code in 200..299) c.response.body.bytes()
+            else if (code >= 500 || code == 429) throw java.io.IOException("segment HTTP $code")
+            else null
         }
-    }.getOrNull()
+    }
 
     private fun htmlUnescape(s: String): String =
         s.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")

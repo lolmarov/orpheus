@@ -57,6 +57,7 @@ object SessionActions {
             .edit().putBoolean("LoggedIn", false).remove("CurrentAccountName").apply()
         // Nothing of the account keeps playing or showing: local songs, the clip, the notification.
         LocalPlayer.stop()
+        com.music.spotui.data.preferences.OfflineModePref.clearAll()
         com.music.spotui.video.MusicVideoController.clearSession()
         PlaybackService.end()
         runCatching { MyspotiRuntime.scope.launch { runCatching { MyspotiRuntime.api.player.pause() } } }

@@ -41,4 +41,11 @@ object OfflineModePref {
             prefs.edit().putBoolean(key, preferOffline).apply()
         }
     }
+
+    fun clearAll() {
+        cache.clear()
+        if (::prefs.isInitialized) {
+            prefs.edit().clear().apply()
+        }
+    }
 }

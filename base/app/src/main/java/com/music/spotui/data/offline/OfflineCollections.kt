@@ -43,6 +43,7 @@ object OfflineCollections {
     private const val SYNC_EVERY_MS = 6 * 3_600_000L
     private lateinit var file: File
     private val lock = Any()
+    private val saveWriteLock = Any()
     // A refresh that fails (no network, a page that cannot be read) is logged, never a crash of the app.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> Log.w(TAG, "refresh failed: ${e.javaClass.simpleName}: ${e.message}") })
 
@@ -73,15 +74,18 @@ object OfflineCollections {
         runCatching { read(file.readText()) }
     }
 
-    fun isDownloaded(uri: String) = collections.containsKey(uri)
+    fun isDownloaded(uri: String) = synchronized(lock) { collections.containsKey(uri) }
 
     /** A song still has a reason to stay on the phone. */
-    fun isKept(trackId: String): Boolean = synchronized(lock) { trackId in singles } ||
-        collections.values.any { trackId in it.trackIds }
+    fun isKept(trackId: String): Boolean = synchronized(lock) {
+        trackId in singles || collections.values.any { trackId in it.trackIds }
+    }
 
     /** What the toast says when [trackId] stays on the phone: the downloaded lists (albums, playlists, Liked Songs) that hold it. */
     fun keptMessage(context: Context, trackId: String): String {
-        val names = collections.values.filter { trackId in it.trackIds }.mapNotNull { it.name.takeIf(String::isNotBlank) }
+        val names = synchronized(lock) {
+            collections.values.filter { trackId in it.trackIds }.mapNotNull { it.name.takeIf(String::isNotBlank) }
+        }
         if (names.isEmpty()) return context.getString(app.myspoti.engine.R.string.download_kept_by_list)
         return context.getString(app.myspoti.engine.R.string.download_kept_by_named, names.take(3).joinToString(", ") + if (names.size > 3) "…" else "")
     }
@@ -129,7 +133,9 @@ object OfflineCollections {
         val ids = page.tracks.map { it.spotifyTrackId }.filter { it.isNotBlank() && !isEpisodeKey(it) }.toSet()
         // Marked downloaded only when the download can start (downloads on, a download extension).
         if (!OfflineDownloader.ready()) return
-        collections[page.uri] = OfflineCollection(page.uri, page.type, page.name, ids, System.currentTimeMillis(), quality?.name.orEmpty())
+        synchronized(lock) {
+            collections[page.uri] = OfflineCollection(page.uri, page.type, page.name, ids, System.currentTimeMillis(), quality?.name.orEmpty())
+        }
         save()
         keepPage(page)
         OfflineDownloader.enqueue(page.tracks, quality)
@@ -138,7 +144,7 @@ object OfflineCollections {
     /** Stop keeping a list: its songs go, unless another reason keeps them. */
     fun remove(uri: String) {
         syncing.remove(uri)
-        val c = collections.remove(uri) ?: return
+        val c = synchronized(lock) { collections.remove(uri) } ?: return
         save()
         com.music.spotui.data.api.ScreenCache.dropOfflinePage(uri.substringAfterLast(':'))
         c.trackIds.filterNot { isKept(it) }.forEach { OfflineDownloader.remove(it) }
@@ -154,17 +160,22 @@ object OfflineCollections {
      */
     fun removePage(uri: String, trackIds: Collection<String>): Int {
         syncing.remove(uri)
-        val c = collections.remove(uri)
-        val ids = (c?.trackIds.orEmpty() + trackIds).filter { it.isNotBlank() }.toSet()
-        if (ids.isEmpty() && c == null) {
-            app.myspoti.host.android.Logbook.log("offline: nothing to remove for $uri, and the page has no songs yet")
-            return 0
+        val c: OfflineCollection?
+        val keptElsewhere: HashSet<String>
+        val ids: Set<String>
+        synchronized(lock) {
+            c = collections.remove(uri)
+            ids = (c?.trackIds.orEmpty() + trackIds).filter { it.isNotBlank() }.toSet()
+            if (ids.isEmpty() && c == null) {
+                app.myspoti.host.android.Logbook.log("offline: nothing to remove for $uri, and the page has no songs yet")
+                return 0
+            }
+            keptElsewhere = ids.filterTo(HashSet()) { id -> collections.values.any { id in it.trackIds } }
+            // A song downloaded on its own loses that mark too: the user asked for this list's
+            // downloads to go, and keeping the file because of an older single download would leave
+            // exactly the songs they were deleting.
+            singles.removeAll((ids - keptElsewhere).toSet())
         }
-        val keptElsewhere = ids.filterTo(HashSet()) { id -> collections.values.any { id in it.trackIds } }
-        // A song downloaded on its own loses that mark too: the user asked for this list's
-        // downloads to go, and keeping the file because of an older single download would leave
-        // exactly the songs they were deleting.
-        synchronized(lock) { singles.removeAll((ids - keptElsewhere).toSet()) }
         save()
         com.music.spotui.data.api.ScreenCache.dropOfflinePage(uri.substringAfterLast(':'))
         val gone = ids - keptElsewhere
@@ -179,8 +190,10 @@ object OfflineCollections {
 
     fun removeAll() {
         syncing.clear()
-        collections.clear()
-        synchronized(lock) { singles.clear() }
+        synchronized(lock) {
+            collections.clear()
+            singles.clear()
+        }
         save()
     }
 
@@ -198,21 +211,30 @@ object OfflineCollections {
      * every single time the screen opens, which is exactly what happened.
      */
     fun sync(page: ContextPageModel) {
-        val c = collections[page.uri] ?: return
+        val c = synchronized(lock) { collections[page.uri] } ?: return
         if (!page.complete) return
-        if (syncing.contains(page.uri)) return
+        if (syncing.contains(page.uri)) {
+            val stillBusy = c.trackIds.any { id ->
+                OfflineStore.status[id].let { it == OfflineStatus.Queued || it is OfflineStatus.Downloading }
+            }
+            if (stillBusy) return
+            syncing.remove(page.uri)
+        }
         // Episodes are never part of a downloaded list: they have their own queue and their
         // downloaded copies are kept by their own key, not by the list that shows them.
         val songs = page.tracks.filter { it.spotifyTrackId.isNotBlank() && !isEpisodeKey(it.spotifyTrackId) }
         val ids = songs.map { it.spotifyTrackId }.toSet()
         val gone = c.trackIds - ids
-        collections[page.uri] = c.copy(name = page.name, trackIds = ids, syncedAt = System.currentTimeMillis())
+        synchronized(lock) {
+            collections[page.uri] = c.copy(name = page.name, trackIds = ids, syncedAt = System.currentTimeMillis())
+        }
         save()
         keepPage(page)
         // Nothing is queued from here: a pass runs only when the user asks for one, or when the whole
         // list is already on the phone and a new song joined it.
         val missing = songs.filter { !OfflineStore.isDownloaded(it.spotifyTrackId) && OfflineStore.status[it.spotifyTrackId] == null }
-        val started = missing.isNotEmpty() && OfflineStore.tracks.size >= c.trackIds.size - missing.size && missing.size <= NEW_SONGS_MAX
+        val existingInList = c.trackIds.filter { it in ids }
+        val started = missing.isNotEmpty() && existingInList.isNotEmpty() && existingInList.all { OfflineStore.isDownloaded(it) } && missing.size <= NEW_SONGS_MAX
         if (started) {
             syncing += page.uri
             OfflineDownloader.enqueue(missing, com.music.spotui.data.preferences.DownloadQuality.saved(c.quality), auto = true)
@@ -235,7 +257,7 @@ object OfflineCollections {
      * last synced, else (a list downloaded before pages were kept) its downloaded songs. Blocks.
      */
     fun offlinePage(uri: String): ContextPageModel? {
-        val c = collections[uri] ?: return null
+        val c = synchronized(lock) { collections[uri] } ?: return null
         com.music.spotui.data.api.ScreenCache.offlinePage(uri.substringAfterLast(':')).read()?.let { return it }
         val songs = c.trackIds.mapNotNull { id -> OfflineStore.tracks[id]?.takeIf { OfflineStore.isDownloaded(id) }?.let(OfflineStore::toSong) }
         if (songs.isEmpty()) return null
@@ -249,7 +271,9 @@ object OfflineCollections {
             if (!OfflineStore.isOnline(context)) return@launch
             // On mobile data the lists are not even read: the sync waits for Wi-Fi.
             if (com.music.spotui.data.DataSaver.metered) { waitForWifi(); return@launch }
-            val due = collections.values.filter { force || System.currentTimeMillis() - it.syncedAt > SYNC_EVERY_MS }
+            val due = synchronized(lock) {
+                collections.values.filter { force || System.currentTimeMillis() - it.syncedAt > SYNC_EVERY_MS }
+            }
             for (c in due) {
                 // One list that fails does not stop the others.
                 try {
@@ -301,22 +325,31 @@ object OfflineCollections {
             }
             JSONObject().put("version", 1).put("lists", lists).put("singles", JSONArray(singles.toList())).toString()
         }
-        runCatching { com.music.spotui.data.writeTextSafely(file, text) }
-            .onFailure { app.myspoti.host.android.Logbook.log("offline: downloaded lists not saved: ${it.message}") }
+        scope.launch {
+            synchronized(saveWriteLock) {
+                runCatching { com.music.spotui.data.writeTextSafely(file, text) }
+                    .onFailure { app.myspoti.host.android.Logbook.log("offline: downloaded lists not saved: ${it.message}") }
+            }
+        }
     }
 
     private fun read(text: String) {
         val o = JSONObject(text)
         val lists = o.optJSONArray("lists") ?: JSONArray()
+        val parsed = ArrayList<Pair<String, OfflineCollection>>()
         for (i in 0 until lists.length()) {
             val c = lists.getJSONObject(i)
             val tracks = c.optJSONArray("tracks") ?: JSONArray()
-            collections[c.getString("uri")] = OfflineCollection(
+            val col = OfflineCollection(
                 c.getString("uri"), c.optString("type"), c.optString("name"),
                 (0 until tracks.length()).map { tracks.getString(it) }.toSet(), c.optLong("synced"), c.optString("quality"),
             )
+            parsed += col.uri to col
         }
         val s = o.optJSONArray("singles") ?: JSONArray()
-        synchronized(lock) { (0 until s.length()).forEach { singles += s.getString(it) } }
+        synchronized(lock) {
+            parsed.forEach { (k, v) -> collections[k] = v }
+            (0 until s.length()).forEach { singles += s.getString(it) }
+        }
     }
 }

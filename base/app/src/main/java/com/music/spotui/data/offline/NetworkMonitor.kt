@@ -68,7 +68,7 @@ object NetworkMonitor {
     private val main = Handler(Looper.getMainLooper())
     private val probeExecutor = Executors.newSingleThreadExecutor()
     private val probeInFlight = AtomicBoolean(false)
-    @Volatile private var pendingForceProbe = false
+    private val pendingForceProbe = AtomicBoolean(false)
     private val burstLock = Any()
     private val errorBurst = NetworkErrorBurst()
     private val onlineState = mutableStateOf(true)
@@ -130,20 +130,21 @@ object NetworkMonitor {
         isInitialized = true
         appContext = context.applicationContext
         cm = appContext.getSystemService(ConnectivityManager::class.java)
-        val caps = cm?.let { manager -> manager.activeNetwork?.let(manager::getNetworkCapabilities) }
-        osHasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ?: true
+        val manager = cm
+        val caps = manager?.let { m -> m.activeNetwork?.let(m::getNetworkCapabilities) }
+        osHasInternet = if (manager == null) true else caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ?: false
         lastVpnActive = caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
         onlineState.value = osHasInternet
-        val manager = cm ?: return
+        manager ?: return
         runCatching {
             manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     main.removeCallbacks(pendingLoss)
                     val netCaps = manager.getNetworkCapabilities(network)
-                    osHasInternet = netCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ?: true
+                    osHasInternet = netCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ?: false
                     lastVpnActive = netCaps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-                    main.post { updateEffectiveOnline("default network available") }
                     if (osHasInternet) scheduleProbeWithFollowup()
+                    else main.post { updateEffectiveOnline("default network available (no internet capability)") }
                 }
 
                 override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
@@ -154,8 +155,8 @@ object NetworkMonitor {
                     if (hasNet) {
                         main.removeCallbacks(pendingLoss)
                         osHasInternet = true
-                        main.post { updateEffectiveOnline("capabilities changed") }
-                        if (vpnChanged || !spotifyReachable) scheduleProbeWithFollowup()
+                        if (onlineState.value) main.post { updateEffectiveOnline("capabilities changed") }
+                        if (!onlineState.value || vpnChanged || !spotifyReachable) scheduleProbeWithFollowup()
                     } else {
                         scheduleLossCheck()
                     }
@@ -201,8 +202,10 @@ object NetworkMonitor {
         if (!isInitialized) return
         osHasInternet = hasInternetCapability()
         lastVpnActive = hasVpnTransport()
-        if (!onlineState.value && osHasInternet) {
-            probeSpotifyNow(force = true)
+        if (!osHasInternet && onlineState.value) {
+            updateEffectiveOnline("foreground: no internet")
+        } else if (osHasInternet) {
+            probeSpotifyNow(force = !onlineState.value)
         }
     }
 
@@ -215,7 +218,10 @@ object NetworkMonitor {
         if (!triggered) return
         spotifyReachable = false
         app.myspoti.host.android.Logbook.log("connectivity: WebView error ($host: $errorDesc) -> probing/offline")
-        main.post { updateEffectiveOnline("webview error: $errorDesc") }
+        main.post {
+            updateEffectiveOnline("webview error: $errorDesc")
+            if (osHasInternet) probeSpotifyNow(force = true)
+        }
     }
 
     /** Probes whether Spotify is actually reachable over the current network/proxy. */
@@ -224,7 +230,7 @@ object NetworkMonitor {
         val now = SystemClock.elapsedRealtime()
         if (!force && now - lastProbeAt < PROBE_COOLDOWN_MS) return
         if (!probeInFlight.compareAndSet(false, true)) {
-            if (force) pendingForceProbe = true
+            if (force) pendingForceProbe.set(true)
             return
         }
         lastProbeAt = now
@@ -258,8 +264,7 @@ object NetworkMonitor {
                 }
             } finally {
                 probeInFlight.set(false)
-                if (pendingForceProbe) {
-                    pendingForceProbe = false
+                if (pendingForceProbe.compareAndSet(true, false)) {
                     probeSpotifyNow(force = true)
                 }
             }
@@ -282,6 +287,7 @@ object NetworkMonitor {
     }
 
     private fun checkSpotifyReachable(): Boolean {
+        if (DataSaver.active) return false
         var conn: HttpURLConnection? = null
         return try {
             val proxy = runCatching {
@@ -295,7 +301,7 @@ object NetworkMonitor {
                 setRequestProperty("User-Agent", "Mozilla/5.0")
             }
             val code = conn.responseCode
-            code in 200..399
+            code in 200..299
         } catch (_: Throwable) {
             false
         } finally {
@@ -341,10 +347,11 @@ object NetworkMonitor {
             probeExecutor.execute {
                 runCatching { onNetworkRestored?.invoke() }
                 runCatching { OfflineDownloader.resumeOnNetworkRestored() }
+                runCatching { PodcastDownloader.resumeOnNetworkRestored() }
             }
         } else {
             OfflineDownloader.pauseOnNetworkLoss()
-            PodcastDownloader.stopAll()
+            PodcastDownloader.pauseOnNetworkLoss()
         }
         OfflineSwitchController.onConnectivityChanged(nowOnline)
     }

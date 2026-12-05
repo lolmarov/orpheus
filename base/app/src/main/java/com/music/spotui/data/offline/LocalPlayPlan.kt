@@ -24,10 +24,10 @@ object LocalPlayPlan {
     ): List<String>? {
         if (!isDownloaded(picked)) return null
         val ids = ordered.filter { it.isNotBlank() }.distinct()
-        val downloaded = ids.filter(isDownloaded)
+        val downloaded = (ids.filter(isDownloaded) + listOf(picked).filter(isDownloaded)).distinct()
         if (downloaded.isEmpty()) return null
         if (offline || dataSaver) return downloaded
-        return if (complete && downloaded.size == ids.size) downloaded else null
+        return if (complete && ids.isNotEmpty() && downloaded.size == ids.size && picked in ids) downloaded else null
     }
 
     /** Outcome of resolving how a tapped track in a playlist should start. */
@@ -58,7 +58,7 @@ object LocalPlayPlan {
     ): ToggleOutcome {
         if (offline || dataSaver) {
             if (!isDownloaded(picked)) return ToggleOutcome.UnavailableOffline
-            val downloaded = ordered.filter { it.isNotBlank() }.distinct().filter(isDownloaded)
+            val downloaded = (ordered.filter { it.isNotBlank() }.distinct().filter(isDownloaded) + listOf(picked)).distinct()
             return if (downloaded.isEmpty()) ToggleOutcome.UnavailableOffline else ToggleOutcome.OfflineOnly(downloaded)
         }
         return if (preferOffline) ToggleOutcome.HybridOfflinePreferred else ToggleOutcome.OnlineStream

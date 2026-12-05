@@ -571,7 +571,7 @@ class MainActivity : AppCompatActivity() {
             if (MyspotiRuntime.awaitSignedIn(1_500)) {
                 Logbook.log("back with a session")
                 sessionConfirmed()
-            } else if (MyspotiRuntime.spotify.ready.value &&
+            } else if (showingLogin && loginWait?.isActive != true && MyspotiRuntime.spotify.ready.value &&
                 MyspotiRuntime.host.url.value.let { it.startsWith("https://open.spotify.com") && !it.contains("/login") }) {
                 // Ready: a player still booting has not answered yet, and is left to watchLoginReturn.
                 Logbook.log("back without a session: sign-in page restored")
@@ -636,9 +636,15 @@ class MainActivity : AppCompatActivity() {
                     com.music.spotui.data.api.InviteLinks.page.value = uri
                     return
                 }
-                // A song, with an audio-source extension on: asked there first, like any play.
-                if (uri.startsWith("spotify:track:") && com.music.spotui.extensions.Extensions.hasAudioSource()) {
-                    com.music.spotui.di.SongPlayer.playSong(uri)
+                if (uri.startsWith("spotify:track:") || uri.startsWith("spotify:episode:")) {
+                    val target = if (uri.startsWith("spotify:episode:")) "episode:" + uri.removePrefix("spotify:episode:") else uri
+                    val id = uri.removePrefix("spotify:track:")
+                    if (uri.startsWith("spotify:track:") && !com.music.spotui.data.offline.OfflineStore.isOnline(this) &&
+                        com.music.spotui.data.offline.OfflineStore.isDownloaded(id)) {
+                        com.music.spotui.di.OfflineSwitchController.onOnlinePlayFailed(id)
+                    } else {
+                        com.music.spotui.di.SongPlayer.playSong(target)
+                    }
                     return
                 }
                 lifecycleScope.launch {

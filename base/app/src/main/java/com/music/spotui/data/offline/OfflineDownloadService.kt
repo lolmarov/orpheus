@@ -36,17 +36,19 @@ class OfflineDownloadService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             OfflineDownloader.stopAll()
+            PodcastDownloader.stopAll()
             stopSelf()
             return START_NOT_STICKY
         }
-        val summary = OfflineDownloader.activeSummary()
+        val summary = activeSummary()
         val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         } else {
             0
         }
         ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(summary), fgsType)
-        if (summary.remaining <= 0) {
+        val online = runCatching { OfflineStore.isOnline(this) }.getOrDefault(false)
+        if (!online || summary.remaining <= 0) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -61,6 +63,7 @@ class OfflineDownloadService : Service() {
 
     override fun onDestroy() {
         running = false
+        startRequested = false
         releaseWakeLock()
         super.onDestroy()
     }
@@ -71,13 +74,7 @@ class OfflineDownloadService : Service() {
             setReferenceCounted(false)
             wakeLock = this
         }
-        runCatching {
-            if (!lock.isHeld) {
-                lock.acquire(WAKE_LOCK_TIMEOUT_MS)
-            } else {
-                lock.acquire(WAKE_LOCK_TIMEOUT_MS)
-            }
-        }
+        runCatching { lock.acquire(WAKE_LOCK_TIMEOUT_MS) }
     }
 
     private fun releaseWakeLock() {
@@ -147,16 +144,31 @@ class OfflineDownloadService : Service() {
 
         @Volatile
         private var running = false
+        @Volatile
+        private var startRequested = false
+
+        private fun activeSummary(): OfflineDownloader.ActiveSummary {
+            val music = OfflineDownloader.activeSummary()
+            val podcast = PodcastDownloader.activeSummary()
+            return OfflineDownloader.ActiveSummary(
+                remaining = music.remaining + podcast.remaining,
+                currentTitle = music.currentTitle ?: podcast.currentTitle,
+            )
+        }
 
         fun sync(context: Context) {
             val app = context.applicationContext
-            val summary = OfflineDownloader.activeSummary()
+            val summary = activeSummary()
             val online = runCatching { OfflineStore.isOnline(app) }.getOrDefault(false)
             if (summary.remaining > 0 && online) {
-                runCatching {
-                    ContextCompat.startForegroundService(app, Intent(app, OfflineDownloadService::class.java))
-                }
-            } else if (running) {
+                val intent = Intent(app, OfflineDownloadService::class.java)
+                val ok = runCatching {
+                    if (running) app.startService(intent)
+                    else ContextCompat.startForegroundService(app, intent)
+                }.isSuccess
+                if (ok) startRequested = true
+            } else if (running || startRequested) {
+                startRequested = false
                 runCatching {
                     app.stopService(Intent(app, OfflineDownloadService::class.java))
                 }
