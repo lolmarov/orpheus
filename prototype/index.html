@@ -1,0 +1,2004 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Orpheus 0.1.0-alpha — Интерактивный прототип</title>
+  <style>
+    :root {
+      --bg: #0A0C12;
+      --surface: #131620;
+      --surface-raised: #1B1F2E;
+      --surface-muted: #242B3E;
+      --divider: #1D2233;
+      --text: #F2F4F8;
+      --text-sec: #8C95AA;
+      --text-muted: #5A6378;
+      --accent: #E6536D;
+      --spotify: #1DB954;
+      --ytm: #E5394F;
+      --nav-bg: rgba(14, 17, 26, 0.96);
+      --spring: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: #050609;
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 18px 12px;
+      user-select: none;
+    }
+
+    .desktop-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 14px;
+      max-width: 560px;
+    }
+    .desktop-pill {
+      background: #131620;
+      color: #8C95AA;
+      border: 1px solid #1E2333;
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all .2s var(--spring);
+    }
+    .desktop-pill:hover { color: #F2F4F8; border-color: #2E3650; }
+    .desktop-pill.active { background: #242B3E; color: #F2F4F8; border-color: #3A4566; }
+
+    .phone {
+      width: 390px;
+      height: 844px;
+      background: var(--bg);
+      border-radius: 40px;
+      border: 1.5px solid #22283A;
+      box-shadow: 0 28px 80px rgba(0,0,0,0.75);
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: background .35s var(--spring);
+    }
+
+    .phone.mode-spotify {
+      --bg: #121212;
+      --surface: #1F1F1F;
+      --surface-raised: #282828;
+      --surface-muted: #333333;
+      --divider: #2A2A2A;
+      --accent: #1DB954;
+      --nav-bg: rgba(18, 18, 18, 0.96);
+    }
+    .phone.mode-ytm {
+      --bg: #030303;
+      --surface: #161616;
+      --surface-raised: #222222;
+      --surface-muted: #2B2B2B;
+      --divider: #242424;
+      --accent: #FF0033;
+      --nav-bg: rgba(10, 10, 10, 0.96);
+    }
+
+    @media (max-width: 440px) {
+      body { padding: 0; background: var(--bg); }
+      .desktop-toolbar { display: none; }
+      .phone { width: 100vw; height: 100dvh; border-radius: 0; border: none; box-shadow: none; }
+    }
+
+    .statusbar {
+      height: 40px;
+      padding: 12px 24px 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      font-weight: 600;
+      flex-shrink: 0;
+      z-index: 5;
+    }
+
+    .battery {
+      width: 22px; height: 11px; border: 1.3px solid #8C95AA; border-radius: 3.5px; padding: 1.5px;
+      display: flex; align-items: center;
+    }
+    .battery-fill { width: 14px; height: 100%; background: #F2F4F8; border-radius: 1.5px; }
+
+    .screen-scroll {
+      flex: 1;
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding: 6px 20px 144px;
+      scrollbar-width: none;
+    }
+    .screen-scroll::-webkit-scrollbar { display: none; }
+
+    .hidden { display: none !important; }
+
+    /* Header */
+    .hdr {
+      display: flex; align-items: center; justify-content: space-between;
+      margin-bottom: 16px; min-height: 38px;
+    }
+    .hdr-brand { display: flex; align-items: center; gap: 10px; }
+    .hdr-mark {
+      width: 32px; height: 32px; border-radius: 10px; background: #151926;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .hdr-title { font-size: 23px; font-weight: 700; letter-spacing: -0.4px; }
+    .avatar-btn {
+      width: 34px; height: 34px; border-radius: 17px; background: var(--surface-raised);
+      border: none; color: var(--text); font-weight: 600; font-size: 13px; cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+      transition: transform .15s var(--spring);
+    }
+    .avatar-btn:active { transform: scale(0.92); }
+
+    .sec-title { font-size: 17px; font-weight: 700; letter-spacing: -0.2px; }
+    .sec-hdr { display: flex; align-items: center; justify-content: space-between; margin: 22px 0 12px; }
+    .link-btn {
+      background: none; border: none; color: var(--text-sec); font-size: 12.5px; font-weight: 600;
+      cursor: pointer; padding: 4px 2px;
+    }
+    .link-btn:active { opacity: 0.7; }
+
+    /* Editorial Bento */
+    .bento-top { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+    .bento-left { display: flex; flex-direction: column; gap: 10px; }
+    .bento-liked {
+      height: 56px; border-radius: 14px; padding: 0 12px;
+      display: flex; align-items: center; gap: 10px; cursor: pointer; border: none; text-align: left;
+      transition: transform .15s var(--spring);
+    }
+    .bento-liked:active { transform: scale(0.97); }
+    .bento-liked.sp { background: #111B16; }
+    .bento-liked.yt { background: #1D1318; }
+    .bento-liked .t { font-size: 13px; font-weight: 600; color: #F2F4F8; display: block; }
+    .bento-liked .s { font-size: 11px; font-weight: 500; display: block; margin-top: 1px; }
+    .bento-liked.sp .s { color: #4ADE80; }
+    .bento-liked.yt .s { color: #F06277; }
+
+    .bento-ai {
+      height: 122px; border-radius: 16px; background: #161A26; padding: 14px;
+      position: relative; cursor: pointer; display: flex; flex-direction: column; justify-content: space-between;
+      border: none; text-align: left; transition: transform .15s var(--spring);
+    }
+    .bento-ai:active { transform: scale(0.97); }
+    .bento-ai .t { font-size: 15px; font-weight: 700; color: #F2F4F8; margin-top: 6px; }
+    .bento-ai .s { font-size: 11px; color: #8C95AA; margin-top: 2px; }
+    .play-fab {
+      width: 32px; height: 32px; border-radius: 16px; background: #E6536D;
+      display: flex; align-items: center; justify-content: center; align-self: flex-end;
+    }
+
+    .history-bar {
+      margin-top: 10px; width: 100%; height: 46px; border-radius: 12px; background: var(--surface);
+      padding: 0 14px; display: flex; align-items: center; justify-content: space-between;
+      border: none; cursor: pointer; color: var(--text); transition: transform .15s var(--spring);
+    }
+    .history-bar:active { transform: scale(0.985); }
+
+    /* Grids & Shelves */
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .rec-card { cursor: pointer; transition: transform .15s var(--spring); }
+    .rec-card:active { transform: scale(0.97); }
+    .cov {
+      width: 100%; aspect-ratio: 1; border-radius: 14px; position: relative; overflow: hidden;
+      padding: 13px; display: flex; flex-direction: column;
+    }
+    .cov-art-title { font-size: 12px; font-weight: 700; letter-spacing: 0.4px; line-height: 1.25; color: #F2F4F8; }
+    .cov-art-sub { font-size: 10.5px; color: rgba(242,244,248,0.68); margin-top: 2px; }
+    .svc-badge {
+      position: absolute; left: 8px; bottom: 8px; width: 22px; height: 22px; border-radius: 6px;
+      background: rgba(10, 12, 18, 0.92); display: flex; align-items: center; justify-content: center;
+    }
+    .rec-name { font-size: 13px; font-weight: 600; margin-top: 7px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .rec-sub { font-size: 11px; color: var(--text-sec); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .shelf { display: flex; gap: 12px; overflow-x: auto; scrollbar-width: none; margin: 0 -20px; padding: 0 20px; }
+    .shelf::-webkit-scrollbar { display: none; }
+    .shelf-item { width: 132px; flex-shrink: 0; cursor: pointer; transition: transform .15s var(--spring); }
+    .shelf-item:active { transform: scale(0.97); }
+    .shelf-item.sm { width: 98px; }
+    .shelf-item.vid { width: 214px; }
+    .vid-thumb {
+      width: 214px; height: 120px; border-radius: 14px; position: relative; overflow: hidden;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .vid-dur {
+      position: absolute; right: 8px; bottom: 8px; background: rgba(10,12,18,0.88);
+      border-radius: 6px; padding: 2px 6px; font-size: 10px; font-weight: 600;
+    }
+
+    /* Spotify & YTM native modes */
+    .sp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 18px; }
+    .sp-tile {
+      height: 52px; border-radius: 6px; background: #242424; display: flex; align-items: center;
+      gap: 10px; overflow: hidden; cursor: pointer; border: none; color: #fff; text-align: left;
+    }
+    .sp-tile-cov { width: 52px; height: 52px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
+    .sp-tile span { font-size: 12px; font-weight: 700; line-height: 1.2; padding-right: 6px; }
+
+    .ytm-pills { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; margin-bottom: 18px; }
+    .ytm-pills::-webkit-scrollbar { display: none; }
+    .ytm-pill {
+      padding: 7px 14px; border-radius: 8px; background: #1D1D1D; border: 1px solid #2C2C2C;
+      color: #F2F2F2; font-size: 12.5px; font-weight: 600; white-space: nowrap; cursor: pointer;
+    }
+    .ytm-pill.active { background: #FFFFFF; color: #030303; border-color: #FFFFFF; }
+
+    /* Chips */
+    .chips-row { display: flex; gap: 8px; flex-wrap: wrap; }
+    .chip {
+      height: 32px; padding: 0 13px; border-radius: 16px; background: var(--surface); border: none;
+      color: var(--text-sec); font-size: 12px; font-weight: 600; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 6px; transition: all .18s var(--spring);
+    }
+    .chip.active { background: var(--surface-muted); color: var(--text); }
+    .mood-pill {
+      height: 34px; padding: 0 12px 0 10px; border-radius: 11px; background: var(--surface);
+      border: none; color: var(--text); font-size: 12px; font-weight: 500; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 7px;
+    }
+    .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+
+    /* Rows & Inputs */
+    .search-box {
+      height: 46px; border-radius: 14px; background: var(--surface); padding: 0 14px;
+      display: flex; align-items: center; gap: 10px; margin-bottom: 12px;
+    }
+    .search-box input {
+      flex: 1; background: none; border: none; outline: none; color: var(--text); font-size: 14px; font-weight: 500;
+    }
+    .search-box input::placeholder { color: var(--text-muted); }
+
+    .track-row {
+      display: flex; align-items: center; gap: 12px; padding: 7px 0; cursor: pointer;
+      border-radius: 10px; transition: background .15s;
+    }
+    .track-row:active { background: rgba(255,255,255,0.04); }
+    .tr-cov { width: 48px; height: 48px; border-radius: 10px; flex-shrink: 0; }
+    .tr-meta { flex: 1; min-width: 0; }
+    .tr-t { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .tr-s { font-size: 12px; color: var(--text-sec); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .more-btn {
+      width: 32px; height: 32px; border-radius: 16px; background: none; border: none;
+      color: var(--text-muted); font-size: 14px; font-weight: 700; cursor: pointer; flex-shrink: 0;
+    }
+
+    .card-box {
+      background: var(--surface); border-radius: 16px; overflow: hidden; margin-bottom: 16px;
+    }
+    .card-row {
+      padding: 13px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      cursor: pointer; border-bottom: 1px solid var(--divider);
+    }
+    .card-row:last-child { border-bottom: none; }
+    .card-row:active { background: rgba(255,255,255,0.03); }
+
+    /* Toggle Switch */
+    .toggle {
+      width: 42px; height: 24px; border-radius: 12px; background: #262C3F; padding: 3px;
+      border: none; cursor: pointer; display: flex; align-items: center; flex-shrink: 0;
+      transition: background .2s var(--spring);
+    }
+    .toggle.on { background: #E6536D; }
+    .toggle-knob {
+      width: 18px; height: 18px; border-radius: 9px; background: #fff;
+      transition: transform .22s var(--spring);
+    }
+    .toggle.on .toggle-knob { transform: translateX(18px); }
+
+    /* Mini Player + Bottom Nav + Switcher */
+    .bottom-dock {
+      position: absolute; left: 0; right: 0; bottom: 0; z-index: 20;
+      pointer-events: none;
+    }
+    .bottom-dock > * { pointer-events: auto; }
+
+    .mini-player {
+      margin: 0 16px 8px; height: 52px; border-radius: 14px; background: rgba(22, 26, 38, 0.96);
+      backdrop-filter: blur(12px); padding: 0 12px 0 8px;
+      display: flex; align-items: center; gap: 10px; cursor: pointer; position: relative; overflow: hidden;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+    }
+    .phone.mode-spotify .mini-player { background: #282828; border-radius: 10px; }
+    .phone.mode-ytm .mini-player { background: #212121; border-radius: 10px; }
+    .mini-prog { position: absolute; left: 8px; right: 8px; bottom: 0; height: 2px; background: #252B3D; }
+    .mini-prog > div { height: 100%; background: var(--accent); width: 42%; transition: width .3s linear; }
+
+    .nav-bar {
+      height: 68px; background: var(--nav-bg); border-top: 1px solid var(--divider);
+      display: grid; grid-template-columns: repeat(5, 1fr); align-items: center; padding-bottom: 6px;
+    }
+    .nav-tab {
+      background: none; border: none; color: var(--text-muted); height: 52px;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+      font-size: 10px; font-weight: 500; cursor: pointer; transition: color .15s;
+    }
+    .nav-tab.active { color: var(--text); font-weight: 600; }
+    .nav-tab.active svg { stroke: var(--accent); }
+    .nav-tab.active.fill-ico svg { fill: var(--accent); stroke: none; }
+
+    .center-slot { display: flex; align-items: center; justify-content: center; height: 52px; }
+    .center-orb {
+      width: 44px; height: 44px; border-radius: 22px; background: #171B28;
+      border: 1.5px solid #2A324A; display: flex; align-items: center; justify-content: center;
+      cursor: pointer; transition: all .22s var(--spring);
+    }
+    .center-orb:active { transform: scale(0.9); }
+    .center-orb.open { border-color: #E6536D; background: #1D2234; }
+    .phone.mode-spotify .center-orb { border-color: #1DB954; background: #18231C; }
+    .phone.mode-ytm .center-orb { border-color: #FF0033; background: #231418; }
+
+    /* Floating Mode Switcher Popover */
+    .switcher-backdrop {
+      position: absolute; inset: 0; background: rgba(5, 7, 12, 0.58); z-index: 18;
+      opacity: 0; pointer-events: none; transition: opacity .25s ease;
+    }
+    .switcher-backdrop.open { opacity: 1; pointer-events: auto; }
+
+    .mode-switcher {
+      position: absolute; left: 50%; bottom: 78px; z-index: 25;
+      transform: translateX(-50%) translateY(18px) scale(0.86);
+      opacity: 0; pointer-events: none;
+      height: 48px; padding: 5px; border-radius: 24px; background: #1B1F2E;
+      border: 1px solid #2B334B; box-shadow: 0 12px 32px rgba(0,0,0,0.65);
+      display: flex; align-items: center; gap: 4px;
+      transition: transform .32s var(--spring), opacity .22s ease;
+    }
+    .mode-switcher.open {
+      transform: translateX(-50%) translateY(0) scale(1);
+      opacity: 1; pointer-events: auto;
+    }
+    .sw-btn {
+      height: 38px; border-radius: 19px; border: none; background: #131724; color: #F2F4F8;
+      padding: 0 14px; display: flex; align-items: center; justify-content: center; gap: 6px;
+      font-size: 12px; font-weight: 600; cursor: pointer; transition: all .2s var(--spring);
+    }
+    .sw-btn.active { background: #29314A; }
+    .sw-btn.icon-only { width: 54px; padding: 0; }
+
+    /* Overlays & Sheets */
+    .overlay {
+      position: absolute; inset: 0; background: var(--bg); z-index: 40;
+      display: flex; flex-direction: column;
+      transform: translateY(100%); transition: transform .36s var(--spring);
+    }
+    .overlay.open { transform: translateY(0); }
+
+    .sheet-scrim {
+      position: absolute; inset: 0; background: rgba(5, 7, 12, 0.72); z-index: 50;
+      display: flex; align-items: flex-end;
+      opacity: 0; pointer-events: none; transition: opacity .24s ease;
+    }
+    .sheet-scrim.open { opacity: 1; pointer-events: auto; }
+    .sheet {
+      width: 100%; max-height: 82%; background: #131620; border-radius: 24px 24px 0 0;
+      padding: 12px 20px 26px; display: flex; flex-direction: column; gap: 14px;
+      transform: translateY(100%); transition: transform .34s var(--spring); overflow-y: auto;
+    }
+    .sheet-scrim.open .sheet { transform: translateY(0); }
+    .drag-handle { width: 36px; height: 4px; border-radius: 2px; background: #31384D; align-self: center; flex-shrink: 0; }
+
+    .btn-primary {
+      width: 100%; height: 48px; border-radius: 14px; border: none; background: #E6536D;
+      color: #fff; font-size: 14.5px; font-weight: 700; cursor: pointer;
+      display: flex; align-items: center; justify-content: center; gap: 8px;
+      transition: transform .15s var(--spring), opacity .2s;
+    }
+    .btn-primary:active { transform: scale(0.98); }
+    .btn-primary.disabled { opacity: 0.4; }
+    .btn-secondary {
+      height: 46px; border-radius: 14px; border: none; background: #1B1F2E; color: #F2F4F8;
+      padding: 0 18px; font-size: 13.5px; font-weight: 600; cursor: pointer;
+    }
+
+    /* Full Player / AI DJ */
+    #player-overlay {
+      background: radial-gradient(ellipse at 50% 18%, rgba(74,27,46,0.72) 0%, #0A0C12 58%), #0A0C12;
+      transition: background .4s ease;
+    }
+    .canvas-backdrop {
+      position: absolute; top: 0; left: 0; right: 0; height: 500px; z-index: 0; overflow: hidden;
+      pointer-events: none;
+    }
+    .canvas-backdrop::after {
+      content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 220px;
+      background: linear-gradient(to bottom, rgba(10,12,18,0) 0%, rgba(10,12,18,0.85) 68%, #0A0C12 100%);
+    }
+    .canvas-filigree {
+      position: absolute; left: 50%; top: 158px; transform: translateX(-50%);
+      opacity: 0.22; pointer-events: none;
+    }
+    #player-overlay.is-canvas .pl-icon-btn {
+      background: rgba(13,16,24,0.84); border-color: #31394F; backdrop-filter: blur(8px);
+    }
+    .pl-icon-btn {
+      width: 36px; height: 36px; border-radius: 12px; background: #141824;
+      border: 1px solid #232A3D; color: #F2F4F8; cursor: pointer;
+      display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+    }
+    .player-art {
+      width: 346px; height: 316px; border-radius: 24px; margin: 12px auto 18px; position: relative;
+      overflow: hidden; display: flex; align-items: center; justify-content: center;
+      border: 1px solid rgba(255,255,255,0.08);
+      transition: all .3s var(--spring);
+    }
+    #player-overlay.is-canvas .player-art {
+      background: transparent !important; border-color: transparent; height: 300px;
+    }
+    #player-overlay.is-canvas .art-sheen,
+    #player-overlay.is-canvas #pl-art-tag,
+    #player-overlay.is-canvas #pl-art-rings { display: none; }
+    .player-art.is-video { width: 350px; height: 198px; margin: 14px auto 12px; border-radius: 20px; }
+    .art-sheen {
+      position: absolute; top: -40px; left: 150px; width: 260px; height: 440px;
+      background: rgba(255,255,255,0.035); transform: rotate(22deg); pointer-events: none;
+    }
+    .art-media-pill {
+      position: absolute; top: 14px; right: 14px; z-index: 4; height: 30px; padding: 3px;
+      border-radius: 15px; background: rgba(13,16,24,0.88); border: 1px solid #2D3347;
+      display: flex; align-items: center; gap: 2px; backdrop-filter: blur(8px);
+    }
+    .art-media-btn {
+      height: 24px; padding: 0 12px; border-radius: 12px; border: none; background: transparent;
+      color: #A4AEBF; font-size: 11px; font-weight: 500; cursor: pointer; font-family: inherit;
+      transition: all .16s ease;
+    }
+    .art-media-btn.active { background: #E6536D; color: #FFFFFF; font-weight: 600; }
+    .canvas-anim {
+      position: absolute; inset: -20%; background: radial-gradient(circle at 30% 30%, rgba(230,83,109,0.34), transparent 55%),
+      radial-gradient(circle at 75% 65%, rgba(99,102,241,0.24), transparent 55%);
+      animation: canvasFloat 6s ease-in-out infinite alternate;
+    }
+    @keyframes canvasFloat { from { transform: scale(1) rotate(0deg); } to { transform: scale(1.1) rotate(6deg); } }
+
+    .heart-hold-wrap {
+      position: relative; width: 42px; height: 42px; border-radius: 14px;
+      background: #171B28; border: 1px solid #2B334B;
+      display: flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0;
+    }
+    .heart-hold-wrap:active { transform: scale(0.92); }
+    .utility-dock {
+      margin-top: 22px; height: 54px; border-radius: 18px; background: #131620;
+      border: 1px solid #22293D; display: grid; grid-template-columns: 1fr 1fr 1fr; align-items: center;
+    }
+    .utility-btn {
+      background: none; border: none; color: #B4BDD0; font-size: 12.5px; font-weight: 600;
+      cursor: pointer; height: 100%; font-family: inherit; position: relative;
+    }
+    .utility-btn + .utility-btn::before {
+      content: ''; position: absolute; left: 0; top: 17px; bottom: 17px; width: 1px; background: #22293D;
+    }
+
+    /* Fullscreen Landscape Video Modal (13) */
+    .land-modal {
+      position: fixed; inset: 0; z-index: 90; background: rgba(4,6,10,0.88); backdrop-filter: blur(10px);
+      display: none; align-items: center; justify-content: center; padding: 16px;
+    }
+    .land-modal.open { display: flex; }
+    .land-frame {
+      width: 844px; max-width: calc(100vw - 24px); height: 390px; border-radius: 34px;
+      background: radial-gradient(ellipse at 42% 35%, rgba(79,25,48,0.78), transparent 58%),
+                  radial-gradient(ellipse at 78% 60%, rgba(28,45,84,0.5), transparent 55%), #0E0B14;
+      border: 1px solid #2A2538; box-shadow: 0 28px 80px rgba(0,0,0,0.75);
+      position: relative; overflow: hidden; display: flex; flex-direction: column; justify-content: space-between;
+      padding: 20px 26px;
+    }
+    .land-frame::after {
+      content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 120px;
+      background: linear-gradient(to bottom, transparent, rgba(8,10,16,0.82)); pointer-events: none;
+    }
+
+    .wave-scrubber {
+      display: flex; align-items: center; justify-content: space-between;
+      height: 36px; gap: 5px; cursor: pointer; padding: 2px 0;
+    }
+    .wave-bar {
+      width: 3.5px; border-radius: 2px; background: #232A3E;
+      transition: background .15s ease, height .15s ease;
+    }
+    .wave-bar.played { background: #E6536D; }
+    .wave-bar.head { width: 4px; background: #F2F4F8; }
+
+    .btn-transport-sq {
+      width: 46px; height: 46px; border-radius: 16px; background: #141824;
+      border: 1px solid #232A3D; color: #F2F4F8; cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .btn-play-squircle {
+      width: 78px; height: 58px; border-radius: 22px; background: #F2F4F8;
+      border: none; cursor: pointer; display: flex; align-items: center; justify-content: center;
+      transition: transform .15s var(--spring);
+    }
+    .btn-play-squircle:active { transform: scale(0.95); }
+
+    .dj-dock {
+      margin-top: 16px; background: #131620; border: 1px solid #262D42;
+      border-radius: 22px; padding: 14px;
+    }
+    .dj-wave-pill {
+      height: 46px; padding: 0 14px; border-radius: 15px; background: #1D2336;
+      border: 1px solid #313B57; color: #F2F4F8; font-size: 12px; font-weight: 700;
+      display: flex; align-items: center; gap: 8px; cursor: pointer; white-space: nowrap; font-family: inherit;
+    }
+    .dj-steer-box {
+      flex: 1; height: 46px; border-radius: 15px; background: #0B0D14;
+      border: 1px solid #232A3D; padding: 0 7px 0 12px;
+      display: flex; align-items: center; gap: 6px; min-width: 0;
+    }
+    .dj-send-btn {
+      width: 32px; height: 32px; border-radius: 11px; background: #E6536D; border: none;
+      display: flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0;
+    }
+
+    /* Toast */
+    .toast {
+      position: absolute; left: 20px; right: 20px; bottom: 84px; z-index: 90;
+      background: #1B1F2E; border: 1px solid #2E3650; border-radius: 12px;
+      padding: 11px 14px; font-size: 12.5px; font-weight: 600; text-align: center;
+      box-shadow: 0 12px 30px rgba(0,0,0,0.6);
+      opacity: 0; transform: translateY(10px); pointer-events: none;
+      transition: all .24s var(--spring);
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    @keyframes shake {
+      0%,100%{transform:translateX(0)} 25%{transform:translateX(-6px)} 75%{transform:translateX(6px)}
+    }
+    .shake { animation: shake .28s ease; }
+
+    .spinner {
+      width: 16px; height: 16px; border: 2px solid #2B334B; border-top-color: #E6536D;
+      border-radius: 50%; animation: spin .7s linear infinite; display: inline-block;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .input-field {
+      width: 100%; height: 42px; border-radius: 11px; background: #1B1F2E; border: none;
+      padding: 0 12px; color: #F2F4F8; font-size: 13px; outline: none;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Quick preview controls outside phone (desktop convenience) -->
+  <div class="desktop-toolbar">
+    <button class="desktop-pill" onclick="showLogin()">Экран входа</button>
+    <button class="desktop-pill active" id="tb-hub" onclick="enterHubMode('hub')">Хаб</button>
+    <button class="desktop-pill" id="tb-ytm" onclick="enterHubMode('ytm')">YouTube Music</button>
+    <button class="desktop-pill" id="tb-spot" onclick="enterHubMode('spotify')">Spotify</button>
+    <button class="desktop-pill" onclick="openAiPrompt()">ИИ DJ</button>
+    <button class="desktop-pill" onclick="openSettings()">Настройки</button>
+  </div>
+
+  <div class="phone" id="phone">
+    <!-- Status bar -->
+    <div class="statusbar">
+      <span>14:57</span>
+      <div class="battery"><div class="battery-fill"></div></div>
+    </div>
+
+    <!-- ==================== LOGIN SCREEN (06) ==================== -->
+    <div class="screen-scroll hidden" id="view-login" style="display:flex; flex-direction:column; justify-content:space-between; padding-bottom: 28px;">
+      <div>
+        <div style="display:flex; flex-direction:column; align-items:center; margin: 28px 0 36px;">
+          <div style="width:68px; height:68px; border-radius:20px; background:#151926; display:flex; align-items:center; justify-content:center; margin-bottom:12px;">
+            <svg width="38" height="38" viewBox="0 0 512 512" fill="none">
+              <defs><linearGradient id="lgHero" x1="108" y1="104" x2="404" y2="408" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#FF9052"/><stop offset="48%" stop-color="#FF4569"/><stop offset="100%" stop-color="#CA24A5"/></linearGradient></defs>
+              <g stroke="url(#lgHero)" stroke-width="26" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M 164 136 C 164 190, 126 238, 124 294 C 122 358, 174 406, 256 406 C 338 406, 390 358, 388 294 C 386 238, 348 190, 348 136"/>
+                <path d="M 149 162 C 124 164, 118 138, 130 119 C 144 99, 176 103, 189 128 C 203 155, 193 198, 174 236 C 169 246, 165 254, 163 261"/>
+                <path d="M 363 162 C 388 164, 394 138, 382 119 C 368 99, 336 103, 323 128 C 309 155, 319 198, 338 236 C 342 243, 344 247, 345 249"/>
+                <path d="M 162 296 C 164 342, 202 372, 256 372 C 310 372, 348 342, 350 288"/>
+                <path d="M 129 325 C 132 300, 150 279, 176 277 C 193 275, 201 267, 207 244 C 214 218, 222 218, 228 253 C 234 292, 240 315, 245 294 C 251 257, 252 169, 256 169 C 260 169, 262 264, 268 304 C 273 333, 280 328, 286 286 C 292 240, 299 218, 305 246 C 311 274, 318 290, 326 276 C 337 257, 349 249, 362 256 C 374 262, 383 274, 387 288"/>
+              </g>
+            </svg>
+          </div>
+          <div style="font-size:26px; font-weight:700; letter-spacing:-0.5px;">Orpheus</div>
+          <div style="font-size:13px; color:#8C95AA; margin-top:4px;">Spotify и YouTube Music в одном месте</div>
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:12px;">
+          <div id="login-sp-card" onclick="toggleAccount('spotify')" style="height:74px; border-radius:16px; background:#111B16; padding:0 16px; display:flex; align-items:center; justify-content:space-between; cursor:pointer;">
+            <div style="display:flex; align-items:center; gap:14px;">
+              <div style="width:28px; height:28px; border-radius:14px; background:#1DB954; display:flex; align-items:center; justify-content:center;">
+                <svg width="14" height="14" viewBox="0 0 12 10" fill="none"><path d="M1 2.5Q6 0 11 2.5M2 5.5Q6 3.5 10 5.5M3 8.5Q6 7 9 8.5" stroke="#0A0C12" stroke-width="1.6" stroke-linecap="round"/></svg>
+              </div>
+              <div>
+                <div style="font-size:15px; font-weight:700;">Spotify</div>
+                <div id="login-sp-sub" style="font-size:12px; color:#4ADE80;">Подключено · @mark</div>
+              </div>
+            </div>
+            <div id="login-sp-act"></div>
+          </div>
+
+          <div id="login-yt-card" onclick="toggleAccount('ytm')" style="height:74px; border-radius:16px; background:#131620; padding:0 16px; display:flex; align-items:center; justify-content:space-between; cursor:pointer;">
+            <div style="display:flex; align-items:center; gap:14px;">
+              <div style="width:28px; height:28px; border-radius:14px; background:#E5394F; display:flex; align-items:center; justify-content:center;">
+                <svg width="10" height="11" viewBox="0 0 10 11"><path d="M1 0.5L9.5 5.5L1 10.5Z" fill="#fff"/></svg>
+              </div>
+              <div>
+                <div style="font-size:15px; font-weight:700;">YouTube Music</div>
+                <div id="login-yt-sub" style="font-size:12px; color:#8C95AA;">Супермикс, ремиксы, клипы</div>
+              </div>
+            </div>
+            <div id="login-yt-act"></div>
+          </div>
+
+          <div onclick="openSettingsAiFromLogin()" style="height:58px; border-radius:14px; background:#131620; padding:0 16px; display:flex; align-items:center; justify-content:space-between; cursor:pointer;">
+            <div style="display:flex; align-items:center; gap:12px;">
+              <svg width="20" height="15" viewBox="0 0 20 15" fill="none"><path d="M1 12L1 6M5.5 14L5.5 1M10 12L10 3M14.5 13L14.5 2M19 10L19 5" stroke="#E6536D" stroke-width="2" stroke-linecap="round"/></svg>
+              <div>
+                <div style="font-size:13.5px; font-weight:600;">ИИ DJ по API</div>
+                <div style="font-size:11px; color:#8C95AA;">DeepSeek, Gemini, OpenAI</div>
+              </div>
+            </div>
+            <span style="font-size:12px; color:#8C95AA;">Настроить ›</span>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <button class="btn-primary" id="login-continue-btn" onclick="completeLogin()">Продолжить в Orpheus</button>
+        <div style="text-align:center; font-size:11.5px; color:#6E7891; margin-top:12px;">Нужен вход хотя бы в один сервис</div>
+      </div>
+    </div>
+
+    <!-- ==================== MAIN APP SCROLL AREA ==================== -->
+    <div class="screen-scroll" id="main-scroll"></div>
+
+    <!-- ==================== FLOATING MODE SWITCHER ==================== -->
+    <div class="switcher-backdrop" id="switcher-backdrop" onclick="toggleSwitcher(false)"></div>
+    <div class="mode-switcher" id="mode-switcher">
+      <button class="sw-btn active" id="sw-hub" onclick="selectMode('hub')">
+        <svg width="16" height="18" viewBox="0 0 512 512" fill="none">
+          <g stroke="url(#lgHero)" stroke-width="34" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M 164 136 C 164 190, 126 238, 124 294 C 122 358, 174 406, 256 406 C 338 406, 390 358, 388 294 C 386 238, 348 190, 348 136"/>
+            <path d="M 149 162 C 124 164, 118 138, 130 119 C 144 99, 176 103, 189 128"/>
+            <path d="M 363 162 C 388 164, 394 138, 382 119 C 368 99, 336 103, 323 128"/>
+            <path d="M 129 325 C 190 270, 220 270, 256 169 C 292 270, 322 270, 387 288"/>
+          </g>
+        </svg>
+        <span>Хаб</span>
+      </button>
+      <button class="sw-btn icon-only" id="sw-ytm" onclick="selectMode('ytm')" title="YouTube Music">
+        <div style="width:22px;height:22px;border-radius:11px;background:#E5394F;display:flex;align-items:center;justify-content:center;">
+          <svg width="8" height="9" viewBox="0 0 8 9"><path d="M1 0.5L7.5 4.5L1 8.5Z" fill="#fff"/></svg>
+        </div>
+      </button>
+      <button class="sw-btn icon-only" id="sw-spotify" onclick="selectMode('spotify')" title="Spotify">
+        <div style="width:22px;height:22px;border-radius:11px;background:#1DB954;display:flex;align-items:center;justify-content:center;">
+          <svg width="11" height="9" viewBox="0 0 11 9" fill="none"><path d="M1 2Q5.5 0 10 2M2 4.8Q5.5 3.3 9 4.8M3 7.5Q5.5 6.4 8 7.5" stroke="#0A0C12" stroke-width="1.4" stroke-linecap="round"/></svg>
+        </div>
+      </button>
+    </div>
+
+    <!-- ==================== BOTTOM DOCK (MINI PLAYER + NAV) ==================== -->
+    <div class="bottom-dock" id="bottom-dock">
+      <div class="mini-player" id="mini-player" onclick="openPlayer(false)">
+        <div id="mini-cov" style="width:36px;height:36px;border-radius:8px;background:#332138;flex-shrink:0;"></div>
+        <div style="flex:1;min-width:0;">
+          <div id="mini-title" style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Borderline</div>
+          <div id="mini-sub" style="font-size:11px;color:var(--text-sec);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Tame Impala · Spotify</div>
+        </div>
+        <button id="mini-like-btn" onclick="event.stopPropagation(); quickLikeCurrent()" style="background:none;border:none;padding:6px;cursor:pointer;">
+          <svg width="15" height="14" viewBox="0 0 14 13"><path d="M7 12.5C7 12.5 1 8.5 1 4.5C1 2.4 2.6 1 4.5 1C5.7 1 6.6 1.7 7 2.6C7.4 1.7 8.3 1 9.5 1C11.4 1 13 2.4 13 4.5C13 8.5 7 12.5 7 12.5Z" fill="#1DB954"/></svg>
+        </button>
+        <button onclick="event.stopPropagation(); togglePlayPause()" style="background:none;border:none;padding:6px 4px;cursor:pointer;color:#F2F4F8;" id="mini-play-btn">
+          <svg width="12" height="14" viewBox="0 0 12 14"><path d="M2 1V13M10 1V13" stroke="#F2F4F8" stroke-width="2.4" stroke-linecap="round"/></svg>
+        </button>
+        <div class="mini-prog"><div id="mini-prog-fill"></div></div>
+      </div>
+
+      <nav class="nav-bar" id="nav-bar">
+        <button class="nav-tab fill-ico active" data-tab="home" onclick="switchTab('home')">
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none"><path d="M1 8L9 1L17 8V17H12V11H6V17H1V8Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+          <span>Главная</span>
+        </button>
+        <button class="nav-tab fill-ico" data-tab="explore" onclick="switchTab('explore')">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M1 1H7V7H1V1ZM9 1H15V7H9V1ZM1 9H7V15H1V9ZM9 9H15V15H9V9Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+          <span>Обзор</span>
+        </button>
+        <div class="center-slot">
+          <button class="center-orb" id="center-orb" onclick="toggleSwitcher()">
+            <svg width="22" height="24" viewBox="0 0 512 512" fill="none">
+              <g stroke="url(#lgHero)" stroke-width="30" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M 164 136 C 164 190, 126 238, 124 294 C 122 358, 174 406, 256 406 C 338 406, 390 358, 388 294 C 386 238, 348 190, 348 136"/>
+                <path d="M 149 162 C 124 164, 118 138, 130 119 C 144 99, 176 103, 189 128 C 203 155, 193 198, 174 236"/>
+                <path d="M 363 162 C 388 164, 394 138, 382 119 C 368 99, 336 103, 323 128 C 309 155, 319 198, 338 236"/>
+                <path d="M 162 296 C 164 342, 202 372, 256 372 C 310 372, 348 342, 350 288"/>
+                <path d="M 129 325 C 132 300, 150 279, 176 277 C 193 275, 201 267, 207 244 C 214 218, 222 218, 228 253 C 234 292, 240 315, 245 294 C 251 257, 252 169, 256 169 C 260 169, 262 264, 268 304 C 273 333, 280 328, 286 286 C 292 240, 299 218, 305 246 C 311 274, 318 290, 326 276 C 337 257, 349 249, 362 256 C 374 262, 383 274, 387 288"/>
+              </g>
+            </svg>
+          </button>
+        </div>
+        <button class="nav-tab" data-tab="search" onclick="switchTab('search')">
+          <svg width="17" height="17" viewBox="0 0 17 17" fill="none"><circle cx="7" cy="7" r="5.5" stroke="currentColor" stroke-width="1.7"/><path d="M11.5 11.5L15.8 15.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <span>Поиск</span>
+        </button>
+        <button class="nav-tab" data-tab="library" onclick="switchTab('library')">
+          <svg width="17" height="17" viewBox="0 0 17 17" fill="none"><path d="M2 2V15M6.5 2V15M11 3L15.5 14.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          <span>Медиатека</span>
+        </button>
+      </nav>
+    </div>
+
+    <!-- ==================== FULL PLAYER / AI DJ OVERLAY ==================== -->
+    <div class="overlay" id="player-overlay">
+      <div class="canvas-backdrop hidden" id="pl-canvas-backdrop">
+        <div class="canvas-anim"></div>
+        <svg class="canvas-filigree" width="210" height="128" viewBox="0 0 210 128" fill="none">
+          <path d="M14 14C4 76 44 120 105 120C166 120 206 76 196 14M52 90V36M78 102V20M105 110V8M132 102V20M158 90V36" stroke="#F2F4F8" stroke-width="2.2" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <div class="statusbar" style="position:relative; z-index:2;"><span>14:57</span><div class="battery"><div class="battery-fill"></div></div></div>
+      <div style="padding: 4px 20px 18px; flex:1; display:flex; flex-direction:column; overflow-y:auto; position:relative; z-index:2;">
+        <div style="display:flex; align-items:center; justify-content:space-between; height:40px;">
+          <button class="pl-icon-btn" onclick="closePlayer()" title="Свернуть">
+            <svg width="14" height="9" viewBox="0 0 14 9" fill="none"><path d="M1 1.5L7 7.5L13 1.5" stroke="#F2F4F8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <div style="text-align:center; min-width:0;">
+            <div style="display:flex; align-items:center; justify-content:center; gap:5px;">
+              <span class="dot" id="pl-top-dot" style="background:#4ADE80; width:6px; height:6px; border-radius:50%;"></span>
+              <span id="pl-kicker" style="font-size:10px; font-weight:700; letter-spacing:0.08em; color:#E6536D; text-transform:uppercase;">ИИ DJ · DEEPSEEK</span>
+            </div>
+            <div id="pl-session-title" style="font-size:13px; font-weight:600; color:#F2F4F8; margin-top:2px;">Ночная сессия</div>
+          </div>
+          <button class="pl-icon-btn" onclick="openAddToPlaylistForCurrent()" title="Добавить в плейлист">
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M7 1V13M1 7H13" stroke="#F2F4F8" stroke-width="1.9" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+
+        <div class="player-art" id="pl-art" style="background:#24121D;">
+          <div class="art-sheen"></div>
+          <div id="pl-art-tag" style="position:absolute; top:18px; left:18px; font-size:10px; font-weight:700; letter-spacing:0.1em; color:rgba(242,244,248,0.48); text-transform:uppercase; z-index:2;">CYBERPUNK 2077 · OST</div>
+          <div id="pl-video-tag" class="hidden" style="position:absolute; top:14px; left:14px; background:rgba(13,16,24,0.86); padding:4px 9px; border-radius:8px; font-size:10.5px; font-weight:700; color:#DCE2F0; z-index:2;">1080p</div>
+          <div class="art-media-pill" id="media-mode-pills">
+            <button class="art-media-btn active" id="mm-audio" onclick="setMediaView('audio')">Аудио</button>
+            <button class="art-media-btn" id="mm-video" onclick="setMediaView('video')">Клип</button>
+          </div>
+          <svg id="pl-art-rings" width="124" height="76" viewBox="0 0 124 76" fill="none" style="position:relative; z-index:1;">
+            <path d="M6 8C2 46 26 70 62 70C98 70 122 46 118 8M28 50V24M45 56V16M62 60V10M79 56V16M96 50V24" stroke="rgba(230,83,109,0.34)" stroke-width="2.1" stroke-linecap="round"/>
+          </svg>
+          <div id="pl-video-label" class="hidden" style="position:relative; z-index:2; text-align:center;">
+            <div style="width:46px;height:46px;border-radius:23px;background:rgba(10,12,18,0.82);display:flex;align-items:center;justify-content:center;margin:0 auto 8px;">
+              <svg width="14" height="16" viewBox="0 0 12 14"><path d="M1 1L11 7L1 13Z" fill="#fff"/></svg>
+            </div>
+            <div style="font-size:11.5px;font-weight:600;background:rgba(10,12,18,0.78);padding:4px 10px;border-radius:8px;">Клип · 16:9</div>
+          </div>
+          <button id="pl-fs-btn" class="hidden" onclick="openLandscapeClip()" title="Во весь экран" style="position:absolute; right:12px; bottom:12px; z-index:4; width:32px; height:32px; border-radius:10px; background:rgba(13,16,24,0.88); border:1px solid #343C54; display:flex; align-items:center; justify-content:center; cursor:pointer;">
+            <svg width="13" height="13" viewBox="0 0 14 14" fill="none"><path d="M1 5V1H5M9 1H13V5M13 9V13H9M5 13H1V9" stroke="#F2F4F8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <div class="svc-badge" id="pl-svc-badge"></div>
+        </div>
+
+        <div id="pl-clip-meta-row" class="hidden" style="display:flex; align-items:center; justify-content:space-between; margin:0 2px 14px;">
+          <span style="font-size:11px; color:#8C95AA;">Режим «Клип» сохранён</span>
+          <button onclick="openLandscapeClip()" style="background:#171B28; border:1px solid #2B334B; border-radius:10px; padding:5px 11px; color:#DCE2F0; font-size:11px; font-weight:600; cursor:pointer; font-family:inherit;">Во весь экран ↗</button>
+        </div>
+
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+          <div style="min-width:0; flex:1;">
+            <div id="pl-title" style="font-size:19px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">I Really Want to Stay at Your House</div>
+            <div id="pl-artist" style="font-size:13px; color:#8C95AA; margin-top:3px;">Rosa Walton · Cyberpunk 2077</div>
+          </div>
+          <button class="heart-hold-wrap" id="pl-heart-wrap" onclick="quickLikeCurrent()" title="Нравится">
+            <svg width="18" height="17" viewBox="0 0 18 17"><path id="pl-heart-path" d="M9 16.5C9 16.5 1.5 11.4 1.5 6.2C1.5 3.3 3.7 1.5 6.2 1.5C7.8 1.5 9 2.4 9.5 3.6C10 2.4 11.2 1.5 12.8 1.5C15.3 1.5 17.5 3.3 17.5 6.2C17.5 11.4 9 16.5 9 16.5Z" fill="#E6536D"/></svg>
+          </button>
+        </div>
+
+        <!-- Orpheus Acoustic Waveform Scrubber -->
+        <div style="margin-top:16px;">
+          <div class="wave-scrubber" id="pl-waveform" onclick="seekDummy(event)"></div>
+          <div style="display:flex; justify-content:space-between; font-size:11px; font-weight:600; margin-top:4px;">
+            <span id="pl-t-cur" style="color:#E6536D;">1:42</span>
+            <span id="pl-t-end" style="color:#8C95AA; font-weight:500;">4:06</span>
+          </div>
+        </div>
+
+        <!-- Clean Primary Transport (NO duplicate DJ button) -->
+        <div style="display:flex; align-items:center; justify-content:space-between; margin-top:14px; padding:0 4px;">
+          <button onclick="showToast('Умное перемешивание')" title="Перемешать" style="background:none;border:none;color:#6C758C;cursor:pointer;padding:8px;">
+            <svg width="18" height="15" viewBox="0 0 18 15" fill="none"><path d="M1 3H5L12 11H16M14 1L17 3L14 5M1 11H5L12 3H16M14 9L17 11L14 13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <button class="btn-transport-sq" onclick="prevTrack()" title="Назад">
+            <svg width="16" height="14" viewBox="0 0 16 14"><path d="M2 1V13M14 1L5 7L14 13Z" fill="#F2F4F8" stroke="#F2F4F8" stroke-width="1.4" stroke-linejoin="round"/></svg>
+          </button>
+          <button class="btn-play-squircle" onclick="togglePlayPause()" id="pl-main-play">
+            <svg width="14" height="18" viewBox="0 0 14 18"><path d="M2 1V17M12 1V17" stroke="#0A0C12" stroke-width="3.4" stroke-linecap="round"/></svg>
+          </button>
+          <button class="btn-transport-sq" onclick="nextTrack()" title="Дальше">
+            <svg width="16" height="14" viewBox="0 0 16 14"><path d="M2 1L11 7L2 13Z M14 1V13" fill="#F2F4F8" stroke="#F2F4F8" stroke-width="1.4" stroke-linejoin="round"/></svg>
+          </button>
+          <button onclick="showToast('Открыта общая очередь (Spotify + YT Music)')" title="Очередь" style="background:none;border:none;color:#8C95AA;cursor:pointer;padding:8px;">
+            <svg width="18" height="14" viewBox="0 0 18 14" fill="none"><path d="M1 2H17M1 7H17M1 12H11" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+
+        <!-- Single Unified AI DJ Dock -->
+        <div id="pl-dj-dock" class="dj-dock">
+          <div style="display:flex; align-items:flex-start; gap:10px;">
+            <div style="width:26px; height:26px; border-radius:8px; background:#261622; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+              <svg width="13" height="13" viewBox="0 0 14 14" fill="none"><path d="M1 10V4M5 13V1M9 11V3M13 9V5" stroke="#E6536D" stroke-width="2" stroke-linecap="round"/></svg>
+            </div>
+            <div id="pl-dj-note-txt" style="font-size:12px; color:#DCE2F0; line-height:1.4;">Ночной кодинг: держу тёмный синт из Cyberpunk, следом плавно заведу NieR</div>
+          </div>
+          <div style="height:1px; background:#20273B; margin:12px 0;"></div>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <button class="dj-wave-pill" onclick="shiftDjWave()">
+              <svg width="13" height="13" viewBox="0 0 14 14" fill="none"><path d="M12.5 7A5.5 5.5 0 1 1 10.8 3M11.5 1V4.8H7.8" stroke="#E6536D" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span>Новая волна</span>
+            </button>
+            <div class="dj-steer-box">
+              <input id="dj-inline-input" placeholder="Направить ИИ…" style="flex:1; min-width:0; background:none; border:none; outline:none; color:#F2F4F8; font-size:12px;" onkeydown="if(event.key==='Enter') runDjPrompt(this.value)" />
+              <button class="dj-send-btn" onclick="runDjPrompt(document.getElementById('dj-inline-input').value)" title="Отправить">
+                <svg width="11" height="12" viewBox="0 0 11 12" fill="none"><path d="M5.5 11V1M1 5.5L5.5 1L10 5.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Clean Utility Dock when playing standard track -->
+        <div id="pl-utility-dock" class="utility-dock hidden">
+          <button class="utility-btn" onclick="showToast('Текст трека + перевод')">Текст</button>
+          <button class="utility-btn" onclick="showToast('Spotify Connect и Cast')">Устройства</button>
+          <button class="utility-btn" onclick="showToast('Общая очередь воспроизведения')">Очередь</button>
+        </div>
+
+        <!-- Next Clips in Portrait Clip Mode -->
+        <div id="pl-video-queue" class="hidden" style="margin-top:14px; background:#131620; border:1px solid #232A3E; border-radius:20px; padding:14px 16px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+            <span style="font-size:12.5px; font-weight:700;">Далее клипы в очереди</span>
+            <span style="font-size:11px; color:#8C95AA;">Автопереход 16:9</span>
+          </div>
+          <div style="display:flex; align-items:center; gap:12px; padding:6px 0; cursor:pointer;" onclick="playTrack(4,false)">
+            <div style="width:54px; height:34px; border-radius:8px; background:#2B1A22;"></div>
+            <div><div style="font-size:12.5px; font-weight:600;">The Rebel Path (Live)</div><div style="font-size:11px; color:#8C95AA;">P.T. Adamczyk · YT Music</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== SETTINGS OVERLAY (08 & 09) ==================== -->
+    <div class="overlay" id="settings-overlay">
+      <div class="statusbar"><span>14:57</span><div class="battery"><div class="battery-fill"></div></div></div>
+      <div id="settings-body" class="screen-scroll" style="padding-bottom:32px;"></div>
+    </div>
+
+    <!-- ==================== GENERIC ALL-PLAYLISTS OVERLAY ("Все ›") ==================== -->
+    <div class="overlay" id="all-overlay">
+      <div class="statusbar"><span>14:57</span><div class="battery"><div class="battery-fill"></div></div></div>
+      <div id="all-body" class="screen-scroll" style="padding-bottom:32px;"></div>
+    </div>
+
+    <!-- ==================== ADD TO PLAYLIST SHEET (04) ==================== -->
+    <div class="sheet-scrim" id="playlist-sheet-scrim" onclick="if(event.target===this) closePlaylistSheet()">
+      <div class="sheet" id="playlist-sheet"></div>
+    </div>
+
+    <!-- ==================== AI DJ QUICK LAUNCH SHEET ==================== -->
+    <div class="sheet-scrim" id="dj-sheet-scrim" onclick="if(event.target===this) closeDjSheet()">
+      <div class="sheet">
+        <div class="drag-handle"></div>
+        <div style="display:flex; align-items:center; justify-content:space-between;">
+          <div style="font-size:18px;font-weight:700;">Запустить ИИ DJ</div>
+          <span style="font-size:11px;color:#4ADE80;background:#111B16;padding:4px 10px;border-radius:12px;font-weight:600;" id="dj-sheet-model">DeepSeek · deepseek-chat</span>
+        </div>
+        <div style="font-size:12px;color:#8C95AA;">Напиши настроение, игру, жанр или оставь пустым — ИИ сразу запустит живой поток из Spotify и YT Music</div>
+        <textarea id="dj-sheet-prompt" rows="3" placeholder="Например: ОСТы из Cyberpunk 2077 и NieR:Automata, тёмный синт для ночного кодинга" style="width:100%;border-radius:14px;background:#1B1F2E;border:1px solid #2A324A;padding:12px;color:#F2F4F8;font-size:13.5px;font-family:inherit;outline:none;resize:none;"></textarea>
+        <div class="chips-row">
+          <button class="chip" onclick="fillDj('ОСТы из Cyberpunk 2077 и NieR:Automata, тёмный синт')">Игровые OST</button>
+          <button class="chip" onclick="fillDj('Лайтовый вечерний синтвейв и инди без вокала')">Ночной синт</button>
+          <button class="chip" onclick="fillDj('Энергичный поток на основе моих лайков')">Под вкус</button>
+        </div>
+        <button class="btn-primary" onclick="launchAiDjFromSheet()">Запустить ИИ DJ</button>
+      </div>
+    </div>
+
+    <div class="toast" id="toast"></div>
+  </div>
+
+  <!-- Fullscreen Landscape Video Modal (13) -->
+  <div class="land-modal" id="landscape-clip-overlay">
+    <div class="land-frame">
+      <div style="display:flex; align-items:center; justify-content:space-between; position:relative; z-index:2;">
+        <div style="display:flex; align-items:center; gap:12px;">
+          <button class="pl-icon-btn" onclick="closeLandscapeClip()" style="background:rgba(13,16,24,0.86); border-color:#31394F;">
+            <svg width="14" height="9" viewBox="0 0 14 9" fill="none"><path d="M1 1.5L7 7.5L13 1.5" stroke="#F2F4F8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <div id="land-svc-badge"></div>
+          <div>
+            <div id="land-title" style="font-size:15px; font-weight:700; color:#F2F4F8;">Weight of the World (Live)</div>
+            <div id="land-artist" style="font-size:11.5px; color:#B4BDD0;">Keiichi Okabe · NieR:Automata · 1080p HD</div>
+          </div>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <div class="art-media-pill" style="position:static;">
+            <button class="art-media-btn" onclick="setMediaView('audio'); closeLandscapeClip();">Аудио</button>
+            <button class="art-media-btn active">Клип</button>
+          </div>
+          <button class="pl-icon-btn" onclick="quickLikeCurrent()" style="background:rgba(13,16,24,0.86); border-color:#31394F;">
+            <svg width="16" height="15" viewBox="0 0 18 17"><path id="land-heart-path" d="M9 16.5C9 16.5 1.5 11.4 1.5 6.2C1.5 3.3 3.7 1.5 6.2 1.5C7.8 1.5 9 2.4 9.5 3.6C10 2.4 11.2 1.5 12.8 1.5C15.3 1.5 17.5 3.3 17.5 6.2C17.5 11.4 9 16.5 9 16.5Z" fill="#E6536D"/></svg>
+          </button>
+          <button class="pl-icon-btn" onclick="openAddToPlaylistForCurrent()" style="background:rgba(13,16,24,0.86); border-color:#31394F;">
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M7 1V13M1 7H13" stroke="#F2F4F8" stroke-width="1.9" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div style="display:flex; align-items:center; justify-content:center; gap:26px; position:relative; z-index:2;">
+        <button class="btn-transport-sq" onclick="prevTrack()" style="background:rgba(13,16,24,0.86); border-color:#31394F;">
+          <svg width="16" height="14" viewBox="0 0 16 14"><path d="M2 1V13M14 1L5 7L14 13Z" fill="#F2F4F8" stroke="#F2F4F8" stroke-width="1.4" stroke-linejoin="round"/></svg>
+        </button>
+        <button class="btn-play-squircle" id="land-main-play" onclick="togglePlayPause()" style="width:82px; height:60px;">
+          <svg width="14" height="18" viewBox="0 0 14 18"><path d="M2 1V17M12 1V17" stroke="#0A0C12" stroke-width="3.4" stroke-linecap="round"/></svg>
+        </button>
+        <button class="btn-transport-sq" onclick="nextTrack()" style="background:rgba(13,16,24,0.86); border-color:#31394F;">
+          <svg width="16" height="14" viewBox="0 0 16 14"><path d="M2 1L11 7L2 13Z M14 1V13" fill="#F2F4F8" stroke="#F2F4F8" stroke-width="1.4" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
+
+      <div style="display:flex; align-items:center; gap:14px; position:relative; z-index:2;">
+        <span id="land-t-cur" style="font-size:11.5px; font-weight:600; color:#E6536D;">1:42</span>
+        <div class="wave-scrubber" id="land-waveform" style="flex:1;" onclick="seekDummy(event)"></div>
+        <span id="land-t-end" style="font-size:11.5px; color:#B4BDD0;">5:44</span>
+        <span style="padding:5px 9px; border-radius:8px; background:#171B28; border:1px solid #2B334B; font-size:10.5px; font-weight:700; color:#DCE2F0;">1080p</span>
+        <button class="pl-icon-btn" onclick="closeLandscapeClip()" title="Выйти из горизонтального режима" style="background:#171B28; border-color:#2B334B;">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M0 4H4V0M14 4H10V0M14 10H10V14M0 10H4V14" stroke="#F2F4F8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+
+<script>
+  const STATE = {
+    loggedIn: true,
+    accounts: { spotify: true, ytm: false },
+    mode: 'hub', // 'hub' | 'ytm' | 'spotify'
+    tab: 'home', // 'home' | 'explore' | 'search' | 'library'
+    switcherOpen: false,
+    exploreChartTab: 'spotify',
+    searchQuery: 'Let It Happen',
+    searchType: 'all',
+    libFilter: 'all',
+    settingsQuery: '',
+    settingsSub: null, // null | 'ai-api'
+    doubleLike: true,
+    videoEnabled: true,
+    connectEnabled: true,
+    ai: {
+      provider: 'deepseek',
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'sk-••••••••••••4f9a',
+      model: 'deepseek-chat',
+      modelSearch: '',
+      loadingModels: false,
+      modelsByProvider: {
+        deepseek: [
+          { id: 'deepseek-chat', desc: 'Быстрая · рекомендуется для ИИ DJ' },
+          { id: 'deepseek-reasoner', desc: 'R1 · глубокие рассуждения' },
+          { id: 'deepseek-v3-0324', desc: 'Свежая версия · /v1/models' }
+        ],
+        gemini: [
+          { id: 'gemini-2.5-flash', desc: 'Быстрая · отлично знает OST и редкие треки' },
+          { id: 'gemini-2.5-pro', desc: 'Точный подбор сложных запросов' },
+          { id: 'gemini-2.0-flash-lite', desc: 'Лёгкая · минимальная задержка' }
+        ],
+        openai: [
+          { id: 'gpt-4o-mini', desc: 'Быстрая и экономичная' },
+          { id: 'gpt-4.1', desc: 'Флагманская модель · OpenAI API' },
+          { id: 'o4-mini', desc: 'Компактная reasoning-модель' }
+        ],
+        custom: [
+          { id: 'qwen2.5-72b-instruct', desc: 'OpenAI-совместимый эндпоинт' },
+          { id: 'llama-3.3-70b-instruct', desc: 'Groq / OpenRouter / свой сервер' }
+        ]
+      }
+    },
+    playing: true,
+    isDjSession: false,
+    mediaView: (localStorage.getItem('orpheus_media_view') === 'video' ? 'video' : 'audio'),
+    currentTrackIdx: 0,
+    djWaveIdx: 0,
+    djNote: 'Ночной кодинг: Cyberpunk OST, дальше плавно перейду в NieR',
+    tracks: [
+      { id: 't1', title: 'Borderline', artist: 'Tame Impala · The Slow Rush', svc: 'spotify', dur: '3:57', color: '#332138', liked: true, hasCanvas: false },
+      { id: 't2', title: 'I Really Want to Stay at Your House', artist: 'Rosa Walton · Cyberpunk 2077', svc: 'spotify', dur: '4:06', color: '#2B1822', liked: true, hasCanvas: true },
+      { id: 't3', title: 'Weight of the World (Instrumental)', artist: 'Keiichi Okabe · NieR · только YT', svc: 'ytm', dur: '5:44', color: '#20222E', liked: false, hasCanvas: false },
+      { id: 't4', title: 'Let It Happen (Soulwax Remix)', artist: 'Tame Impala · Ремикс', svc: 'ytm', dur: '9:17', color: '#1A213B', liked: true, hasCanvas: false },
+      { id: 't5', title: 'The Rebel Path (Cello Version)', artist: 'P.T. Adamczyk · Cyberpunk OST', svc: 'ytm', dur: '4:12', color: '#2B1A22', liked: false, hasCanvas: false },
+      { id: 't6', title: 'Resonance', artist: 'HOME · синт-переход', svc: 'spotify', dur: '3:32', color: '#1C2438', liked: true, hasCanvas: true }
+    ],
+    playlists: {
+      spotify: [
+        { id: 'sp1', name: 'Ночной драйв', count: 64, color: '#2B1A26', checked: true },
+        { id: 'sp2', name: 'Вечерний чилл', count: 38, color: '#182633', checked: false },
+        { id: 'sp3', name: 'Синтвейв и инди', count: 112, color: '#261B38', checked: true },
+        { id: 'sp4', name: 'В наушниках', count: 27, color: '#152924', checked: false },
+        { id: 'sp5', name: 'Бег 140 BPM', count: 41, color: '#2B211B', checked: false }
+      ],
+      ytm: [
+        { id: 'yt1', name: 'Редкие OST и ремиксы', count: 52, color: '#2E1820', checked: true },
+        { id: 'yt2', name: 'Лайвы и концерты', count: 19, color: '#1B2233', checked: false },
+        { id: 'yt3', name: 'Ночной фокус YT', count: 31, color: '#221B2E', checked: false }
+      ]
+    },
+    sheetTrackId: 't1'
+  };
+
+  function badgeSvg(svc) {
+    if (svc === 'spotify') {
+      return `<div class="svc-badge"><div style="width:14px;height:14px;border-radius:7px;background:#1DB954;display:flex;align-items:center;justify-content:center;"><svg width="8" height="7" viewBox="0 0 8 7" fill="none"><path d="M1 1.8Q4 0.3 7 1.8M1.5 3.6Q4 2.5 6.5 3.6M2 5.4Q4 4.6 6 5.4" stroke="#0A0C12" stroke-width="1.2" stroke-linecap="round"/></svg></div></div>`;
+    }
+    return `<div class="svc-badge"><div style="width:14px;height:14px;border-radius:7px;background:#E5394F;display:flex;align-items:center;justify-content:center;"><svg width="5" height="6" viewBox="0 0 5 6"><path d="M0.5 0.5L4.8 3L0.5 5.5Z" fill="#fff"/></svg></div></div>`;
+  }
+
+  function svcIcon18(svc) {
+    if (svc === 'spotify') {
+      return `<div style="width:18px;height:18px;border-radius:9px;background:#1DB954;display:flex;align-items:center;justify-content:center;flex-shrink:0;"><svg width="10" height="8" viewBox="0 0 10 8" fill="none"><path d="M1 2Q5 0.4 9 2M2 4.4Q5 3.2 8 4.4M3 6.6Q5 5.8 7 6.6" stroke="#0A0C12" stroke-width="1.3" stroke-linecap="round"/></svg></div>`;
+    }
+    return `<div style="width:18px;height:18px;border-radius:9px;background:#E5394F;display:flex;align-items:center;justify-content:center;flex-shrink:0;"><svg width="6" height="7" viewBox="0 0 6 7"><path d="M0.5 0.5L5.5 3.5L0.5 6.5Z" fill="#fff"/></svg></div>`;
+  }
+
+  function showToast(msg) {
+    const t = document.getElementById('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(t._timer);
+    t._timer = setTimeout(() => t.classList.remove('show'), 2200);
+  }
+
+  /* ==================== LOGIN ==================== */
+  function showLogin() {
+    STATE.loggedIn = false;
+    document.getElementById('view-login').classList.remove('hidden');
+    document.getElementById('main-scroll').classList.add('hidden');
+    document.getElementById('bottom-dock').classList.add('hidden');
+    renderLogin();
+  }
+
+  function renderLogin() {
+    const sp = STATE.accounts.spotify;
+    const yt = STATE.accounts.ytm;
+    document.getElementById('login-sp-card').style.background = sp ? '#111B16' : '#131620';
+    document.getElementById('login-sp-sub').textContent = sp ? 'Подключено · @mark' : 'Плейлисты, Canvas, Открытия';
+    document.getElementById('login-sp-sub').style.color = sp ? '#4ADE80' : '#8C95AA';
+    document.getElementById('login-sp-act').innerHTML = sp
+      ? `<div style="width:26px;height:26px;border-radius:13px;background:#1DB95424;display:flex;align-items:center;justify-content:center;"><svg width="11" height="9" viewBox="0 0 11 9" fill="none"><path d="M1 4.5L4 7.5L10 1.5" stroke="#4ADE80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>`
+      : `<span style="padding:7px 14px;border-radius:16px;background:#242B3E;font-size:12px;font-weight:600;">Войти</span>`;
+
+    document.getElementById('login-yt-card').style.background = yt ? '#1D1318' : '#131620';
+    document.getElementById('login-yt-sub').textContent = yt ? 'Подключено · @mark' : 'Супермикс, ремиксы, клипы';
+    document.getElementById('login-yt-sub').style.color = yt ? '#F06277' : '#8C95AA';
+    document.getElementById('login-yt-act').innerHTML = yt
+      ? `<div style="width:26px;height:26px;border-radius:13px;background:#E5394F24;display:flex;align-items:center;justify-content:center;"><svg width="11" height="9" viewBox="0 0 11 9" fill="none"><path d="M1 4.5L4 7.5L10 1.5" stroke="#F06277" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>`
+      : `<span style="padding:7px 14px;border-radius:16px;background:#242B3E;font-size:12px;font-weight:600;">Войти</span>`;
+
+    const btn = document.getElementById('login-continue-btn');
+    btn.classList.toggle('disabled', !sp && !yt);
+  }
+
+  function toggleAccount(svc) {
+    STATE.accounts[svc] = !STATE.accounts[svc];
+    renderLogin();
+  }
+
+  function completeLogin() {
+    if (!STATE.accounts.spotify && !STATE.accounts.ytm) {
+      const btn = document.getElementById('login-continue-btn');
+      btn.classList.remove('shake');
+      void btn.offsetWidth;
+      btn.classList.add('shake');
+      showToast('Подключи хотя бы Spotify или YouTube Music');
+      return;
+    }
+    STATE.loggedIn = true;
+    document.getElementById('view-login').classList.add('hidden');
+    document.getElementById('main-scroll').classList.remove('hidden');
+    document.getElementById('bottom-dock').classList.remove('hidden');
+    render();
+  }
+
+  function openSettingsAiFromLogin() {
+    STATE.settingsSub = 'ai-api';
+    openSettings();
+  }
+
+  /* ==================== MODE & TAB SWITCHING ==================== */
+  function toggleSwitcher(force) {
+    STATE.switcherOpen = force !== undefined ? force : !STATE.switcherOpen;
+    document.getElementById('mode-switcher').classList.toggle('open', STATE.switcherOpen);
+    document.getElementById('switcher-backdrop').classList.toggle('open', STATE.switcherOpen);
+    document.getElementById('center-orb').classList.toggle('open', STATE.switcherOpen);
+  }
+
+  function enterHubMode(mode) {
+    if (!STATE.loggedIn) completeLogin();
+    selectMode(mode);
+  }
+
+  function selectMode(mode) {
+    STATE.mode = mode;
+    toggleSwitcher(false);
+    const phone = document.getElementById('phone');
+    phone.classList.remove('mode-spotify', 'mode-ytm');
+    if (mode === 'spotify') phone.classList.add('mode-spotify');
+    if (mode === 'ytm') phone.classList.add('mode-ytm');
+
+    ['hub', 'ytm', 'spotify'].forEach(m => {
+      document.getElementById('sw-' + (m === 'spotify' ? 'spotify' : m)).classList.toggle('active', mode === m);
+      const tb = document.getElementById('tb-' + (m === 'spotify' ? 'spot' : m));
+      if (tb) tb.classList.toggle('active', mode === m);
+    });
+
+    render();
+    showToast(mode === 'hub' ? 'Режим: Orpheus Хаб' : mode === 'spotify' ? 'Режим: Оригинальный Spotify' : 'Режим: Оригинальный YouTube Music');
+  }
+
+  function switchTab(tab) {
+    STATE.tab = tab;
+    document.querySelectorAll('.nav-tab').forEach(el => {
+      el.classList.toggle('active', el.dataset.tab === tab);
+    });
+    render();
+    document.getElementById('main-scroll').scrollTop = 0;
+  }
+
+  /* ==================== RENDER SCREENS ==================== */
+  function render() {
+    if (!STATE.loggedIn) return;
+    const container = document.getElementById('main-scroll');
+
+    if (STATE.tab === 'home') {
+      if (STATE.mode === 'spotify') container.innerHTML = renderSpotifyHome();
+      else if (STATE.mode === 'ytm') container.innerHTML = renderYtmHome();
+      else container.innerHTML = renderHubHome();
+    } else if (STATE.tab === 'explore') {
+      container.innerHTML = renderExplore();
+    } else if (STATE.tab === 'search') {
+      container.innerHTML = renderSearch();
+    } else if (STATE.tab === 'library') {
+      container.innerHTML = renderLibrary();
+    }
+    syncMiniPlayer();
+  }
+
+  function headerHtml(title, showLogo) {
+    return `
+      <div class="hdr">
+        <div class="hdr-brand">
+          ${showLogo ? `<div class="hdr-mark"><svg width="18" height="20" viewBox="0 0 512 512" fill="none"><g stroke="url(#lgHero)" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"><path d="M 164 136 C 164 190, 126 238, 124 294 C 122 358, 174 406, 256 406 C 338 406, 390 358, 388 294 C 386 238, 348 190, 348 136"/><path d="M 149 162 C 124 164, 118 138, 130 119 C 144 99, 176 103, 189 128 C 203 155, 193 198, 174 236"/><path d="M 363 162 C 388 164, 394 138, 382 119 C 368 99, 336 103, 323 128 C 309 155, 319 198, 338 236"/><path d="M 129 325 C 190 270, 220 270, 256 169 C 292 270, 322 270, 387 288"/></g></svg></div>` : ''}
+          <span class="hdr-title">${title}</span>
+        </div>
+        <button class="avatar-btn" onclick="openSettings()" title="Профиль и настройки">М</button>
+      </div>`;
+  }
+
+  function renderHubHome() {
+    return `
+      ${headerHtml('Orpheus', true)}
+      <div class="sec-title">Главное</div>
+      <div class="bento-top">
+        <div class="bento-left">
+          <button class="bento-liked sp" onclick="playTrack(0, false)">
+            <svg width="15" height="14" viewBox="0 0 14 13"><path d="M7 12.5C7 12.5 1 8.5 1 4.5C1 2.4 2.6 1 4.5 1C5.7 1 6.6 1.7 7 2.6C7.4 1.7 8.3 1 9.5 1C11.4 1 13 2.4 13 4.5C13 8.5 7 12.5 7 12.5Z" fill="#1DB954"/></svg>
+            <div><span class="t">Любимые</span><span class="s">Spotify · 418</span></div>
+          </button>
+          <button class="bento-liked yt" onclick="playTrack(3, false)">
+            <svg width="15" height="14" viewBox="0 0 14 13"><path d="M7 12.5C7 12.5 1 8.5 1 4.5C1 2.4 2.6 1 4.5 1C5.7 1 6.6 1.7 7 2.6C7.4 1.7 8.3 1 9.5 1C11.4 1 13 2.4 13 4.5C13 8.5 7 12.5 7 12.5Z" fill="#E5394F"/></svg>
+            <div><span class="t">Любимые</span><span class="s">YT Music · 192</span></div>
+          </button>
+        </div>
+        <button class="bento-ai" onclick="openAiPrompt()">
+          <div>
+            <svg width="20" height="15" viewBox="0 0 20 15" fill="none"><path d="M1 12L1 6M5.5 14L5.5 1M10 12L10 3M14.5 13L14.5 2M19 10L19 5" stroke="#E6536D" stroke-width="2" stroke-linecap="round"/></svg>
+            <div class="t">ИИ DJ</div>
+            <div class="s">Запрос или поток</div>
+          </div>
+          <div class="play-fab"><svg width="9" height="10" viewBox="0 0 9 10"><path d="M1 0.5L8.5 5L1 9.5Z" fill="#fff"/></svg></div>
+        </button>
+      </div>
+
+      <button class="history-bar" onclick="playTrack(0, false)">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+          <svg width="15" height="15" viewBox="0 0 15 15" fill="none"><circle cx="7.5" cy="7.5" r="6.3" stroke="#D98C5F" stroke-width="1.5"/><path d="M7.5 4V7.5L10 9.2" stroke="#D98C5F" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <span style="font-size:13px;font-weight:600;">История</span>
+          <span style="font-size:11.5px;color:#8C95AA;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Borderline · Tame Impala</span>
+        </div>
+        <span style="color:#5A6378;font-size:15px;">›</span>
+      </button>
+
+      <div class="sec-hdr"><span class="sec-title">Главные рекомендации</span></div>
+      <div class="grid-2">
+        <div class="rec-card" onclick="playTrack(3, false)">
+          <div class="cov" style="background:#2B1822;">
+            <div class="cov-art-title">СУПЕРМИКС</div>
+            <div class="cov-art-sub">Обновляется всегда</div>
+            <svg width="30" height="18" viewBox="0 0 30 18" fill="none" style="margin-top:26px;"><path d="M2 14V6M8 17V2M14 14V5M20 16V3M26 12V7" stroke="#E6536D88" stroke-width="2.4" stroke-linecap="round"/></svg>
+            ${badgeSvg('ytm')}
+          </div>
+          <div class="rec-name">Супермикс</div>
+          <div class="rec-sub">YouTube Music · поток</div>
+        </div>
+
+        <div class="rec-card" onclick="playTrack(2, false)">
+          <div class="cov" style="background:#221933;">
+            <div class="cov-art-title">ДЛЯ ВАС</div>
+            <div class="cov-art-sub">Ежедневная подборка</div>
+            <div style="position:absolute;right:18px;bottom:26px;width:54px;height:54px;border-radius:10px;background:rgba(255,255,255,0.06);"></div>
+            <div style="position:absolute;right:48px;bottom:18px;width:40px;height:40px;border-radius:8px;background:rgba(230,83,109,0.2);"></div>
+            ${badgeSvg('ytm')}
+          </div>
+          <div class="rec-name">Рекомендации для вас</div>
+          <div class="rec-sub">YouTube Music · микс</div>
+        </div>
+
+        <div class="rec-card" onclick="playTrack(0, false)">
+          <div class="cov" style="background:#122620;">
+            <div class="cov-art-title">ОТКРЫТИЯ<br>НЕДЕЛИ</div>
+            <svg width="90" height="90" viewBox="0 0 90 90" fill="none" style="position:absolute;right:12px;bottom:10px;"><circle cx="45" cy="45" r="42" stroke="#1DB95438" stroke-width="1.5"/><circle cx="45" cy="45" r="24" stroke="#1DB95466" stroke-width="1.5"/></svg>
+            ${badgeSvg('spotify')}
+          </div>
+          <div class="rec-name">Открытия недели</div>
+          <div class="rec-sub">Spotify · каждый пн</div>
+        </div>
+
+        <div class="rec-card" onclick="playTrack(1, false)">
+          <div class="cov" style="background:#171F36;">
+            <div class="cov-art-title">НОВИНКИ<br>НЕДЕЛИ</div>
+            <div style="position:absolute;right:34px;bottom:18px;width:16px;height:58px;border-radius:8px;background:rgba(255,255,255,0.09);"></div>
+            <div style="position:absolute;right:12px;bottom:18px;width:16px;height:38px;border-radius:8px;background:rgba(107,138,255,0.28);"></div>
+            ${badgeSvg('spotify')}
+          </div>
+          <div class="rec-name">Новинки недели</div>
+          <div class="rec-sub">Spotify · релизы пятницы</div>
+        </div>
+      </div>
+
+      <div class="sec-hdr">
+        <span class="sec-title">Ещё от Spotify</span>
+        <button class="link-btn" onclick="openAllRecs('spotify')">Все ›</button>
+      </div>
+      <div class="shelf">
+        <div class="shelf-item" onclick="playTrack(0,false)"><div class="cov" style="background:#1B2430;"><div class="cov-art-title">МИКС ДНЯ 1</div>${badgeSvg('spotify')}</div><div class="rec-name">Микс дня 1</div></div>
+        <div class="shelf-item" onclick="playTrack(5,false)"><div class="cov" style="background:#241E2E;"><div class="cov-art-title">НА ПОВТОРЕ</div>${badgeSvg('spotify')}</div><div class="rec-name">На повторе</div></div>
+        <div class="shelf-item" onclick="playTrack(1,false)"><div class="cov" style="background:#172621;"><div class="cov-art-title">НОЧНОЙ СИНТ</div>${badgeSvg('spotify')}</div><div class="rec-name">Ночной синт</div></div>
+      </div>
+
+      <div class="sec-hdr">
+        <span class="sec-title">Ещё от YouTube Music</span>
+        <button class="link-btn" onclick="openAllRecs('ytm')">Все ›</button>
+      </div>
+      <div class="shelf">
+        <div class="shelf-item" onclick="playTrack(3,false)"><div class="cov" style="background:#2B1C1B;"><div class="cov-art-title">РЕМИКСЫ</div>${badgeSvg('ytm')}</div><div class="rec-name">Ремиксы недели</div></div>
+        <div class="shelf-item" onclick="playTrack(4,false)"><div class="cov" style="background:#1F2033;"><div class="cov-art-title">ЗАБЫТЫЕ ХИТЫ</div>${badgeSvg('ytm')}</div><div class="rec-name">Забытые хиты</div></div>
+        <div class="shelf-item" onclick="playTrack(2,false)"><div class="cov" style="background:#291B2B;"><div class="cov-art-title">ЛАЙВЫ И КЛИПЫ</div>${badgeSvg('ytm')}</div><div class="rec-name">Лайвы и клипы</div></div>
+      </div>
+
+      <div class="sec-hdr"><span class="sec-title">Недавно слушал</span></div>
+      <div class="shelf">
+        <div class="shelf-item sm" onclick="playTrack(0,false)"><div class="cov" style="background:#2A1F33;">${badgeSvg('spotify')}</div><div class="rec-name">Currents</div></div>
+        <div class="shelf-item sm" onclick="playTrack(3,false)"><div class="cov" style="background:#1D2938;">${badgeSvg('ytm')}</div><div class="rec-name">Live Glastonbury</div></div>
+        <div class="shelf-item sm" onclick="playTrack(1,false)"><div class="cov" style="background:#2E1C24;">${badgeSvg('spotify')}</div><div class="rec-name">After Hours</div></div>
+        <div class="shelf-item sm" onclick="playTrack(5,false)"><div class="cov" style="background:#1A2438;">${badgeSvg('spotify')}</div><div class="rec-name">Odyssey</div></div>
+      </div>
+    `;
+  }
+
+  /* Authentic Spotify Original Mode */
+  function renderSpotifyHome() {
+    return `
+      ${headerHtml('Добрый вечер', false)}
+      <div class="chips-row" style="margin-bottom:14px;">
+        <button class="chip active" style="background:#1DB954;color:#000;">Все</button>
+        <button class="chip">Музыка</button>
+        <button class="chip">Подкасты</button>
+      </div>
+      <div class="sp-grid">
+        <button class="sp-tile" onclick="playTrack(0,false)"><div class="sp-tile-cov" style="background:linear-gradient(135deg,#450af5,#c4efd9);">♥</div><span>Любимые треки</span></button>
+        <button class="sp-tile" onclick="openAiPrompt()"><div class="sp-tile-cov" style="background:#1E3264;">DJ</div><span>ИИ DJ</span></button>
+        <button class="sp-tile" onclick="playTrack(1,false)"><div class="sp-tile-cov" style="background:#503750;"></div><span>Открытия недели</span></button>
+        <button class="sp-tile" onclick="playTrack(5,false)"><div class="sp-tile-cov" style="background:#1E3A2F;"></div><span>Новинки недели</span></button>
+        <button class="sp-tile" onclick="playTrack(0,false)"><div class="sp-tile-cov" style="background:#3D2430;"></div><span>Currents</span></button>
+        <button class="sp-tile" onclick="playTrack(5,false)"><div class="sp-tile-cov" style="background:#25334A;"></div><span>Микс дня 1</span></button>
+      </div>
+      <div class="sec-hdr"><span class="sec-title">Сделано для вас</span></div>
+      <div class="shelf">
+        <div class="shelf-item" onclick="playTrack(0,false)"><div class="cov" style="background:#163826;border-radius:6px;"><div class="cov-art-title">Discover Weekly</div></div><div class="rec-name">Открытия недели</div><div class="rec-sub">Обновление по понедельникам</div></div>
+        <div class="shelf-item" onclick="playTrack(1,false)"><div class="cov" style="background:#1D2B4A;border-radius:6px;"><div class="cov-art-title">Release Radar</div></div><div class="rec-name">Новинки недели</div><div class="rec-sub">Свежие релизы артистов</div></div>
+        <div class="shelf-item" onclick="playTrack(5,false)"><div class="cov" style="background:#3B2235;border-radius:6px;"><div class="cov-art-title">Daily Mix 1</div></div><div class="rec-name">Микс дня 1</div><div class="rec-sub">Tame Impala, HOME и др.</div></div>
+      </div>
+      <div class="sec-hdr"><span class="sec-title">Вы недавно слушали</span></div>
+      <div class="shelf">
+        <div class="shelf-item sm" onclick="playTrack(0,false)"><div class="cov" style="background:#2A1F33;border-radius:6px;"></div><div class="rec-name">Currents</div></div>
+        <div class="shelf-item sm" onclick="playTrack(1,false)"><div class="cov" style="background:#2E1C24;border-radius:6px;"></div><div class="rec-name">Cyberpunk OST</div></div>
+        <div class="shelf-item sm" onclick="playTrack(5,false)"><div class="cov" style="background:#1C2438;border-radius:6px;"></div><div class="rec-name">Odyssey</div></div>
+      </div>
+    `;
+  }
+
+  /* Authentic YouTube Music Original Mode */
+  function renderYtmHome() {
+    return `
+      ${headerHtml('Music', false)}
+      <div class="ytm-pills">
+        <button class="ytm-pill active">Энергия</button>
+        <button class="ytm-pill">Отдых</button>
+        <button class="ytm-pill">Фокус</button>
+        <button class="ytm-pill">Тренировка</button>
+        <button class="ytm-pill">В дорогу</button>
+      </div>
+      <div class="sec-hdr" style="margin-top:4px;"><span class="sec-title">Быстрый выбор</span><button class="link-btn" onclick="openAiPrompt()" style="color:#fff;border:1px solid #333;border-radius:14px;padding:4px 10px;">ИИ DJ</button></div>
+      ${[STATE.tracks[2], STATE.tracks[3], STATE.tracks[4]].map((t, i) => `
+        <div class="track-row" onclick="playTrackById('${t.id}', false)">
+          <div class="tr-cov" style="background:${t.color};border-radius:4px;"></div>
+          <div class="tr-meta"><div class="tr-t">${t.title}</div><div class="tr-s">${t.artist}</div></div>
+          <button class="more-btn" onclick="event.stopPropagation(); openAddToPlaylist('${t.id}')">⋮</button>
+        </div>`).join('')}
+      <div class="sec-hdr"><span class="sec-title">Миксы для вас</span></div>
+      <div class="shelf">
+        <div class="shelf-item" onclick="playTrack(3,false)"><div class="cov" style="background:#381822;border-radius:8px;"><div class="cov-art-title">SUPERMIX</div></div><div class="rec-name">Мой супермикс</div><div class="rec-sub">Обновляется постоянно</div></div>
+        <div class="shelf-item" onclick="playTrack(2,false)"><div class="cov" style="background:#241B36;border-radius:8px;"><div class="cov-art-title">MY MIX 1</div></div><div class="rec-name">Рекомендации для вас</div><div class="rec-sub">Keiichi Okabe, Tame Impala</div></div>
+        <div class="shelf-item" onclick="playTrack(4,false)"><div class="cov" style="background:#1B2630;border-radius:8px;"><div class="cov-art-title">REPLAY</div></div><div class="rec-name">Микс повторов</div></div>
+      </div>
+      <div class="sec-hdr"><span class="sec-title">Клипы и выступления</span></div>
+      <div class="shelf">
+        <div class="shelf-item vid" onclick="playTrack(3,false); setMediaView('video')"><div class="vid-thumb" style="background:#1D2236;border-radius:8px;"><svg width="26" height="26" viewBox="0 0 24 24"><path d="M6 4L20 12L6 20Z" fill="#fff"/></svg><div class="vid-dur">58:14</div></div><div class="rec-name">Fred again.. — Boiler Room</div></div>
+        <div class="shelf-item vid" onclick="playTrack(4,false); setMediaView('video')"><div class="vid-thumb" style="background:#291C24;border-radius:8px;"><svg width="26" height="26" viewBox="0 0 24 24"><path d="M6 4L20 12L6 20Z" fill="#fff"/></svg><div class="vid-dur">14:32</div></div><div class="rec-name">Tame Impala — Tiny Desk</div></div>
+      </div>
+    `;
+  }
+
+  /* ==================== EXPLORE (05) ==================== */
+  function renderExplore() {
+    const spCharts = [
+      { r: 1, t: 'Timeless', s: 'The Weeknd, Playboi Carti', c: '#2D1C2E', id: 't1' },
+      { r: 2, t: 'Die With A Smile', s: 'Lady Gaga, Bruno Mars', c: '#1C2638', id: 't2' },
+      { r: 3, t: 'Birds of a Feather', s: 'Billie Eilish', c: '#142922', id: 't6' }
+    ];
+    const ytCharts = [
+      { r: 1, t: 'APT. (Live Session)', s: 'ROSÉ, Bruno Mars · YT Music', c: '#2E1820', id: 't3' },
+      { r: 2, t: 'Let It Happen (Soulwax Remix)', s: 'Tame Impala · Ремикс', c: '#1A213B', id: 't4' },
+      { r: 3, t: 'The Rebel Path (Cello)', s: 'P.T. Adamczyk · OST', c: '#2B1A22', id: 't5' }
+    ];
+    const list = STATE.exploreChartTab === 'spotify' ? spCharts : ytCharts;
+    return `
+      ${headerHtml('Обзор', false)}
+      <div class="sec-hdr" style="margin-top:0;"><span class="sec-title">Новые релизы</span><button class="link-btn" onclick="openAllRecs('spotify')">Все ›</button></div>
+      <div class="shelf">
+        <div class="shelf-item" onclick="playTrack(0,false)"><div class="cov" style="background:#1E1A30;"><div class="cov-art-title" style="color:#A9A3CC;">АЛЬБОМ</div>${badgeSvg('spotify')}</div><div class="rec-name">End of Summer</div><div class="rec-sub">Tame Impala · Альбом</div></div>
+        <div class="shelf-item" onclick="playTrack(3,false)"><div class="cov" style="background:#2A1820;"><div class="cov-art-title" style="color:#D1A3AE;">СИНГЛ</div>${badgeSvg('ytm')}</div><div class="rec-name">Midnight Echoes</div><div class="rec-sub">Fred again.. · Сингл</div></div>
+        <div class="shelf-item" onclick="playTrack(5,false)"><div class="cov" style="background:#152522;"><div class="cov-art-title">РЕЛИЗ</div>${badgeSvg('spotify')}</div><div class="rec-name">Night Tape</div><div class="rec-sub">HOME · EP</div></div>
+      </div>
+
+      <div class="sec-hdr"><span class="sec-title">Настроения</span></div>
+      <div class="chips-row">
+        ${[['Фокус','#6B8AFF'],['Ночной драйв','#E6536D'],['Тренировка','#1DB954'],['Чилл','#B485F5'],['В дорогу','#D98C5F'],['Энергия','#E5394F'],['Инди','#50B8A8'],['Синтвейв','#D470B8']]
+          .map(([n,c]) => `<button class="mood-pill" onclick="startDjWithPrompt('${n} — лёгкий микс под настроение')"><span class="dot" style="background:${c};"></span>${n}</button>`).join('')}
+      </div>
+
+      <div class="sec-hdr">
+        <span class="sec-title">Чарты сейчас</span>
+        <div style="background:var(--surface);border-radius:13px;padding:3px;display:flex;gap:2px;">
+          <button onclick="STATE.exploreChartTab='spotify';render()" style="border:none;border-radius:10px;padding:4px 10px;font-size:11px;font-weight:600;cursor:pointer;background:${STATE.exploreChartTab==='spotify'?'#242B3E':'transparent'};color:${STATE.exploreChartTab==='spotify'?'#F2F4F8':'#8C95AA'};">Spotify</button>
+          <button onclick="STATE.exploreChartTab='ytm';render()" style="border:none;border-radius:10px;padding:4px 10px;font-size:11px;font-weight:600;cursor:pointer;background:${STATE.exploreChartTab==='ytm'?'#242B3E':'transparent'};color:${STATE.exploreChartTab==='ytm'?'#F2F4F8':'#8C95AA'};">YT Music</button>
+        </div>
+      </div>
+      <div class="card-box" style="padding:8px 14px;">
+        ${list.map(x => `
+          <div class="track-row" onclick="playTrackById('${x.id}', false)">
+            <span style="width:16px;text-align:center;font-weight:700;font-size:14px;color:${x.r===1?'#E6536D':'#8C95AA'};">${x.r}</span>
+            <div class="tr-cov" style="width:44px;height:44px;background:${x.c};"></div>
+            <div class="tr-meta"><div class="tr-t">${x.t}</div><div class="tr-s">${x.s}</div></div>
+            <button class="more-btn" onclick="event.stopPropagation(); openAddToPlaylist('${x.id}')">•••</button>
+          </div>`).join('')}
+      </div>
+
+      <div class="sec-hdr"><span class="sec-title">Клипы и лайвы</span><button class="link-btn" onclick="openAllRecs('ytm')">Все ›</button></div>
+      <div class="shelf">
+        <div class="shelf-item vid" onclick="playTrack(3,false); setMediaView('video')"><div class="vid-thumb" style="background:#1D2236;"><div style="width:36px;height:36px;border-radius:18px;background:rgba(10,12,18,0.75);display:flex;align-items:center;justify-content:center;"><svg width="10" height="12" viewBox="0 0 10 12"><path d="M1 1L9.5 6L1 11Z" fill="#fff"/></svg></div>${badgeSvg('ytm')}<div class="vid-dur">58:14</div></div><div class="rec-name">Fred again.. — Boiler Room</div><div class="rec-sub">Живое выступление · YT Music</div></div>
+        <div class="shelf-item vid" onclick="playTrack(4,false); setMediaView('video')"><div class="vid-thumb" style="background:#291C24;">${badgeSvg('ytm')}<div class="vid-dur">14:32</div></div><div class="rec-name">Tame Impala — Tiny Desk</div><div class="rec-sub">Концерт · 14:32</div></div>
+      </div>
+    `;
+  }
+
+  /* ==================== SEARCH (03) ==================== */
+  function renderSearch() {
+    const q = STATE.searchQuery.toLowerCase();
+    const spRows = [
+      { id: 't1', title: 'Borderline', sub: 'Tame Impala · The Slow Rush · 3:57', c: '#332138' },
+      { id: 't2', title: 'I Really Want to Stay at Your House', sub: 'Rosa Walton · Cyberpunk 2077 · 4:06', c: '#2B1822' },
+      { id: 't6', title: 'Resonance', sub: 'HOME · Odyssey · 3:32', c: '#1C2438' }
+    ].filter(x => !q || (x.title + x.sub).toLowerCase().includes(q) || q === 'let it happen');
+    const ytRows = [
+      { id: 't4', title: 'Let It Happen (Soulwax Remix)', sub: 'Tame Impala · Ремикс · 9:17', c: '#1A213B' },
+      { id: 't3', title: 'Weight of the World (Instrumental)', sub: 'Keiichi Okabe · NieR · 5:44', c: '#20222E' },
+      { id: 't5', title: 'The Rebel Path (Cello Version)', sub: 'P.T. Adamczyk · Cyberpunk OST · 4:12', c: '#2B1A22' }
+    ].filter(x => !q || (x.title + x.sub).toLowerCase().includes(q) || q === 'let it happen');
+
+    return `
+      <div class="search-box" style="margin-top:4px;">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="6.8" cy="6.8" r="5.3" stroke="#8C95AA" stroke-width="1.7"/><path d="M11 11L15 15" stroke="#8C95AA" stroke-width="1.7" stroke-linecap="round"/></svg>
+        <input value="${STATE.searchQuery}" placeholder="Трек, артист, OST или ремикс…" oninput="STATE.searchQuery=this.value; renderSearchResultsOnly()" id="search-input-el" />
+        ${STATE.searchQuery ? `<button onclick="STATE.searchQuery='';render()" style="background:none;border:none;color:#5A6378;font-size:15px;cursor:pointer;">✕</button>` : ''}
+      </div>
+      <div class="chips-row" style="margin-bottom:18px;">
+        ${[['all','Все'],['tracks','Треки'],['playlists','Плейлисты'],['artists','Артисты']].map(([k,l]) =>
+          `<button class="chip ${STATE.searchType===k?'active':''}" onclick="STATE.searchType='${k}';render()">${l}</button>`).join('')}
+      </div>
+      <div id="search-results-wrap">${searchResultsInner(spRows, ytRows)}</div>
+    `;
+  }
+
+  function renderSearchResultsOnly() {
+    const q = STATE.searchQuery.toLowerCase();
+    const spRows = [
+      { id: 't1', title: 'Borderline', sub: 'Tame Impala · The Slow Rush · 3:57', c: '#332138' },
+      { id: 't2', title: 'I Really Want to Stay at Your House', sub: 'Rosa Walton · Cyberpunk 2077 · 4:06', c: '#2B1822' },
+      { id: 't6', title: 'Resonance', sub: 'HOME · Odyssey · 3:32', c: '#1C2438' }
+    ].filter(x => !q || (x.title + x.sub).toLowerCase().includes(q));
+    const ytRows = [
+      { id: 't4', title: 'Let It Happen (Soulwax Remix)', sub: 'Tame Impala · Ремикс · 9:17', c: '#1A213B' },
+      { id: 't3', title: 'Weight of the World (Instrumental)', sub: 'Keiichi Okabe · NieR · 5:44', c: '#20222E' },
+      { id: 't5', title: 'The Rebel Path (Cello Version)', sub: 'P.T. Adamczyk · Cyberpunk OST · 4:12', c: '#2B1A22' }
+    ].filter(x => !q || (x.title + x.sub).toLowerCase().includes(q));
+    document.getElementById('search-results-wrap').innerHTML = searchResultsInner(spRows, ytRows);
+  }
+
+  function searchResultsInner(spRows, ytRows) {
+    return `
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+        <div style="display:flex;align-items:center;gap:8px;">${svcIcon18('spotify')}<span style="font-size:16px;font-weight:700;">Spotify</span></div>
+        <button class="link-btn" onclick="openAllRecs('spotify')">Ещё ›</button>
+      </div>
+      ${spRows.length ? spRows.map(r => `
+        <div class="track-row" onclick="playTrackById('${r.id}', false)">
+          <div class="tr-cov" style="background:${r.c};"></div>
+          <div class="tr-meta"><div class="tr-t">${r.title}</div><div class="tr-s">${r.sub}</div></div>
+          <button class="more-btn" onclick="event.stopPropagation(); openAddToPlaylist('${r.id}')">•••</button>
+        </div>`).join('') : `<div style="font-size:12.5px;color:#5A6378;padding:10px 0;">В Spotify ничего не найдено</div>`}
+
+      <div style="height:1px;background:var(--divider);margin:14px 0;"></div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+        <div style="display:flex;align-items:center;gap:8px;">${svcIcon18('ytm')}<span style="font-size:16px;font-weight:700;">YouTube Music</span></div>
+        <button class="link-btn" onclick="openAllRecs('ytm')">Ещё ›</button>
+      </div>
+      ${ytRows.length ? ytRows.map(r => `
+        <div class="track-row" onclick="playTrackById('${r.id}', false)">
+          <div class="tr-cov" style="background:${r.c};"></div>
+          <div class="tr-meta"><div class="tr-t">${r.title}</div><div class="tr-s">${r.sub}</div></div>
+          <button class="more-btn" onclick="event.stopPropagation(); openAddToPlaylist('${r.id}')">•••</button>
+        </div>`).join('') : `<div style="font-size:12.5px;color:#5A6378;padding:10px 0;">В YT Music ничего не найдено</div>`}
+    `;
+  }
+
+  /* ==================== LIBRARY ==================== */
+  function renderLibrary() {
+    const items = [];
+    if (STATE.libFilter === 'all' || STATE.libFilter === 'spotify') {
+      items.push(...STATE.playlists.spotify.map(p => ({ ...p, svc: 'spotify' })));
+    }
+    if (STATE.libFilter === 'all' || STATE.libFilter === 'ytm') {
+      items.push(...STATE.playlists.ytm.map(p => ({ ...p, svc: 'ytm' })));
+    }
+    return `
+      ${headerHtml('Медиатека', false)}
+      <div class="chips-row" style="margin-bottom:14px;">
+        <button class="chip ${STATE.libFilter==='all'?'active':''}" onclick="STATE.libFilter='all';render()">Все</button>
+        <button class="chip ${STATE.libFilter==='spotify'?'active':''}" onclick="STATE.libFilter='spotify';render()"><span class="dot" style="background:#1DB954;"></span>Spotify</button>
+        <button class="chip ${STATE.libFilter==='ytm'?'active':''}" onclick="STATE.libFilter='ytm';render()"><span class="dot" style="background:#E5394F;"></span>YT Music</button>
+      </div>
+      <div style="font-size:12px;color:#8C95AA;margin-bottom:10px;">Скачанные треки хранятся прямо внутри своих плейлистов</div>
+      ${items.map(p => `
+        <div class="track-row" onclick="playTrack(${p.svc==='spotify'?0:3}, false)">
+          <div class="tr-cov" style="background:${p.color};position:relative;"></div>
+          <div class="tr-meta">
+            <div class="tr-t">${p.name}</div>
+            <div class="tr-s" style="display:flex;align-items:center;gap:6px;">
+              <span class="dot" style="background:${p.svc==='spotify'?'#1DB954':'#E5394F'};"></span>
+              <span>${p.svc==='spotify'?'Spotify':'YT Music'} · ${p.count} треков · офлайн</span>
+            </div>
+          </div>
+          <span style="color:#5A6378;font-size:15px;">›</span>
+        </div>`).join('')}
+    `;
+  }
+
+  /* ==================== ALL RECS OVERLAY ("Все ›") ==================== */
+  function openAllRecs(svc) {
+    const isSp = svc === 'spotify';
+    const items = isSp
+      ? ['Микс дня 1', 'Микс дня 2', 'Микс дня 3', 'Открытия недели', 'Новинки недели', 'На повторе', 'Повтор переходов', 'Ночной синт микс']
+      : ['Супермикс', 'Рекомендации для вас', 'Ремиксы недели', 'Забытые хиты', 'Лайвы и клипы', 'Микс открытий YT', 'Энергия YT', 'Киберпанк & OST'];
+    const colors = ['#1B2430','#241E2E','#122620','#171F36','#2B1822','#221933','#2B1C1B','#1F2033'];
+
+    document.getElementById('all-body').innerHTML = `
+      <div style="display:flex;align-items:center;gap:12px;margin-bottom:18px;">
+        <button onclick="closeAllRecs()" style="background:none;border:none;color:#F2F4F8;font-size:20px;cursor:pointer;">←</button>
+        ${svcIcon18(svc)}
+        <span style="font-size:20px;font-weight:700;">Все рекомендации ${isSp ? 'Spotify' : 'YT Music'}</span>
+      </div>
+      <div class="grid-2">
+        ${items.map((name, i) => `
+          <div class="rec-card" onclick="closeAllRecs(); playTrack(${isSp ? 0 : 3}, false)">
+            <div class="cov" style="background:${colors[i%colors.length]};">
+              <div class="cov-art-title">${name.toUpperCase()}</div>
+              ${badgeSvg(svc)}
+            </div>
+            <div class="rec-name">${name}</div>
+            <div class="rec-sub">${isSp ? 'Spotify' : 'YouTube Music'}</div>
+          </div>`).join('')}
+      </div>
+    `;
+    document.getElementById('all-overlay').classList.add('open');
+  }
+  function closeAllRecs() { document.getElementById('all-overlay').classList.remove('open'); }
+
+  /* ==================== ADD TO PLAYLIST SHEET (04) ==================== */
+  function openAddToPlaylist(trackId) {
+    STATE.sheetTrackId = trackId;
+    const t = STATE.tracks.find(x => x.id === trackId) || STATE.tracks[0];
+    const svc = t.svc;
+    const list = STATE.playlists[svc];
+    const checkedCount = list.filter(p => p.checked).length;
+
+    document.getElementById('playlist-sheet').innerHTML = `
+      <div class="drag-handle"></div>
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <span style="font-size:18px;font-weight:700;">Добавить в плейлист</span>
+        <span style="display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:13px;background:${svc==='spotify'?'#111E17':'#1D1318'};color:${svc==='spotify'?'#4ADE80':'#F06277'};font-size:11px;font-weight:600;">
+          ${svcIcon18(svc)}Только ${svc==='spotify'?'Spotify':'YT Music'}
+        </span>
+      </div>
+      <div style="height:62px;border-radius:14px;background:#1B1F2E;padding:0 12px;display:flex;align-items:center;gap:12px;">
+        <div style="width:44px;height:44px;border-radius:9px;background:${t.color};flex-shrink:0;"></div>
+        <div style="min-width:0;flex:1;">
+          <div style="font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${t.title}</div>
+          <div style="font-size:12px;color:#8C95AA;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${t.artist}</div>
+        </div>
+      </div>
+      <button onclick="createNewPlaylist('${svc}')" style="height:48px;border-radius:12px;background:#1B1F2E;border:none;color:#F2F4F8;padding:0 14px;display:flex;align-items:center;gap:10px;font-size:14px;font-weight:600;cursor:pointer;">
+        <span style="color:#E6536D;font-size:18px;">+</span> Новый плейлист ${svc==='spotify'?'Spotify':'YT Music'}
+      </button>
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        ${list.map((p, idx) => `
+          <div onclick="togglePlaylistCheck('${svc}', ${idx})" style="display:flex;align-items:center;gap:12px;cursor:pointer;padding:2px 0;">
+            <div style="width:46px;height:46px;border-radius:10px;background:${p.color};flex-shrink:0;"></div>
+            <div style="flex:1;min-width:0;">
+              <div style="font-size:14px;font-weight:600;">${p.name}</div>
+              <div style="font-size:12px;color:#8C95AA;">${p.count} треков</div>
+            </div>
+            <div style="width:22px;height:22px;border-radius:7px;background:${p.checked?'#E6536D':'#1B1F2E'};border:${p.checked?'none':'1.5px solid #353D54'};display:flex;align-items:center;justify-content:center;">
+              ${p.checked ? `<svg width="11" height="9" viewBox="0 0 11 9" fill="none"><path d="M1 4.5L4 7.5L10 1.5" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>` : ''}
+            </div>
+          </div>`).join('')}
+      </div>
+      <button class="btn-primary" onclick="closePlaylistSheet(); showToast('Сохранено в ${svc==='spotify'?'Spotify':'YT Music'}')">Готово · выбрано ${checkedCount}</button>
+    `;
+    document.getElementById('playlist-sheet-scrim').classList.add('open');
+  }
+  function openAddToPlaylistForCurrent() { openAddToPlaylist(STATE.tracks[STATE.currentTrackIdx].id); }
+  function togglePlaylistCheck(svc, idx) { STATE.playlists[svc][idx].checked = !STATE.playlists[svc][idx].checked; openAddToPlaylist(STATE.sheetTrackId); }
+  function createNewPlaylist(svc) {
+    STATE.playlists[svc].unshift({ id: 'new' + Date.now(), name: 'Новый микс ' + (STATE.playlists[svc].length + 1), count: 1, color: '#242B3E', checked: true });
+    openAddToPlaylist(STATE.sheetTrackId);
+  }
+  function closePlaylistSheet() { document.getElementById('playlist-sheet-scrim').classList.remove('open'); }
+
+  /* ==================== PLAYER & SPOTIFY-STYLE AI DJ (07) ==================== */
+  function playTrack(idx, isDj) {
+    STATE.currentTrackIdx = idx;
+    STATE.isDjSession = !!isDj;
+    STATE.playing = true;
+    syncMiniPlayer();
+    openPlayer(isDj);
+  }
+  function playTrackById(id, isDj) {
+    const idx = STATE.tracks.findIndex(x => x.id === id);
+    playTrack(idx >= 0 ? idx : 0, isDj);
+  }
+
+  function syncMiniPlayer() {
+    const t = STATE.tracks[STATE.currentTrackIdx];
+    document.getElementById('mini-cov').style.background = t.color;
+    document.getElementById('mini-title').textContent = t.title;
+    document.getElementById('mini-sub').textContent = (STATE.isDjSession ? 'ИИ DJ · ' : '') + t.artist.split('·')[0].trim() + ' · ' + (t.svc === 'spotify' ? 'Spotify' : 'YT Music');
+    document.getElementById('mini-like-btn').querySelector('path').setAttribute('fill', t.liked ? (t.svc==='spotify'?'#1DB954':'#E5394F') : '#5A6378');
+  }
+
+  function openPlayer(isDj) {
+    if (typeof isDj === 'boolean') STATE.isDjSession = isDj;
+    renderPlayer();
+    document.getElementById('player-overlay').classList.add('open');
+  }
+  function closePlayer() { document.getElementById('player-overlay').classList.remove('open'); }
+
+  const WAVE_HEIGHTS = [10,20,14,26,12,28,18,10,24,16,30,20,12,26,18,14,28,22,12,26,18,10,24,16,30,18,12,22,14,26,18,10,22,14];
+
+  function renderWaveformTo(elId, pct, count = 34) {
+    const el = document.getElementById(elId);
+    if (!el) return;
+    const headIdx = Math.max(0, Math.min(count - 1, Math.round((pct / 100) * (count - 1))));
+    let html = '';
+    for (let i = 0; i < count; i++) {
+      const h = WAVE_HEIGHTS[i % WAVE_HEIGHTS.length];
+      const cls = i < headIdx ? 'wave-bar played' : i === headIdx ? 'wave-bar head' : 'wave-bar';
+      const hh = i === headIdx ? 34 : h;
+      html += `<div class="${cls}" style="height:${hh}px;"></div>`;
+    }
+    el.innerHTML = html;
+  }
+
+  function renderPlayer() {
+    const t = STATE.tracks[STATE.currentTrackIdx];
+    const dj = STATE.isDjSession;
+    const isVideo = STATE.mediaView === 'video';
+    const isCanvas = !isVideo && STATE.videoEnabled && !!t.hasCanvas;
+    const provName = STATE.ai.provider === 'deepseek' ? 'DEEPSEEK' : STATE.ai.provider === 'gemini' ? 'GEMINI' : 'OPENAI';
+
+    let kicker = `${t.svc === 'spotify' ? 'SPOTIFY' : 'YOUTUBE MUSIC'} · ${isVideo ? 'КЛИП' : isCanvas ? 'CANVAS' : 'АЛЬБОМ'}`;
+    if (dj) kicker = `ИИ DJ · ${provName}`;
+    document.getElementById('pl-kicker').textContent = kicker;
+    document.getElementById('pl-kicker').style.color = (dj || isVideo || isCanvas) ? '#E6536D' : '#8C95AA';
+    document.getElementById('pl-top-dot').style.background = dj ? '#4ADE80' : (t.svc === 'spotify' ? '#1DB954' : '#FF0033');
+    document.getElementById('pl-session-title').textContent = dj ? 'Ночная сессия' : (isVideo ? '1080p HD' : (t.artist.split('·')[1] || 'Общий плеер').trim());
+
+    document.getElementById('pl-dj-note-txt').textContent = STATE.djNote;
+    document.getElementById('pl-dj-dock').classList.toggle('hidden', !dj);
+    document.getElementById('pl-utility-dock').classList.toggle('hidden', dj || isVideo);
+    document.getElementById('pl-video-queue').classList.toggle('hidden', dj || !isVideo);
+    document.getElementById('pl-clip-meta-row').classList.toggle('hidden', !isVideo);
+    document.getElementById('pl-clip-meta-row').style.display = isVideo ? 'flex' : 'none';
+
+    const overlay = document.getElementById('player-overlay');
+    overlay.classList.toggle('is-canvas', isCanvas);
+    overlay.style.background = isCanvas
+      ? '#0A0C12'
+      : `radial-gradient(ellipse at 50% 18%, ${t.color}b8 0%, #0A0C12 58%), #0A0C12`;
+    document.getElementById('pl-canvas-backdrop').classList.toggle('hidden', !isCanvas);
+    if (isCanvas) {
+      document.getElementById('pl-canvas-backdrop').style.background = `linear-gradient(180deg, ${t.color} 0%, #1D142E 58%, #0A0C12 100%)`;
+    }
+
+    const art = document.getElementById('pl-art');
+    art.style.background = t.color;
+    art.classList.toggle('is-video', isVideo);
+    document.getElementById('pl-art-tag').textContent = (t.artist.split('·')[1] || t.svc.toUpperCase()).trim();
+    document.getElementById('pl-art-tag').classList.toggle('hidden', isVideo || isCanvas);
+    document.getElementById('pl-video-tag').classList.toggle('hidden', !isVideo);
+    document.getElementById('pl-art-rings').classList.toggle('hidden', isVideo || isCanvas);
+    document.getElementById('pl-video-label').classList.toggle('hidden', !isVideo);
+    document.getElementById('pl-fs-btn').classList.toggle('hidden', !isVideo);
+    document.getElementById('pl-svc-badge').outerHTML = badgeSvg(t.svc).replace('<div class="svc-badge">', '<div class="svc-badge" id="pl-svc-badge">');
+
+    document.getElementById('mm-audio').classList.toggle('active', !isVideo);
+    document.getElementById('mm-video').classList.toggle('active', isVideo);
+    document.getElementById('pl-title').textContent = t.title;
+    document.getElementById('pl-artist').textContent = t.artist;
+    document.getElementById('pl-t-end').textContent = t.dur;
+    document.getElementById('pl-heart-path').setAttribute('fill', t.liked ? '#E6536D' : '#5A6378');
+    renderWaveformTo('pl-waveform', STATE.wavePct ?? 44, 34);
+    syncLandscapeClip();
+  }
+
+  function setMediaView(m) {
+    STATE.mediaView = (m === 'video' ? 'video' : 'audio');
+    localStorage.setItem('orpheus_media_view', STATE.mediaView);
+    renderPlayer();
+    showToast(STATE.mediaView === 'video' ? 'Выбор «Клип» сохранён' : 'Выбор «Аудио» сохранён');
+  }
+  function togglePlayPause() {
+    STATE.playing = !STATE.playing;
+    const svg = STATE.playing
+      ? `<svg width="14" height="18" viewBox="0 0 14 18"><path d="M2 1V17M12 1V17" stroke="#0A0C12" stroke-width="3.4" stroke-linecap="round"/></svg>`
+      : `<svg width="14" height="16" viewBox="0 0 12 14"><path d="M1 1L11 7L1 13Z" fill="#0A0C12"/></svg>`;
+    document.getElementById('pl-main-play').innerHTML = svg;
+    const lPlay = document.getElementById('land-main-play');
+    if (lPlay) lPlay.innerHTML = svg;
+  }
+
+  function openLandscapeClip() {
+    syncLandscapeClip();
+    document.getElementById('landscape-clip-overlay').classList.add('open');
+  }
+  function closeLandscapeClip() {
+    document.getElementById('landscape-clip-overlay').classList.remove('open');
+  }
+  function syncLandscapeClip() {
+    const t = STATE.tracks[STATE.currentTrackIdx];
+    const lTitle = document.getElementById('land-title');
+    if (!lTitle) return;
+    lTitle.textContent = t.title;
+    document.getElementById('land-artist').textContent = `${t.artist} · 1080p HD`;
+    document.getElementById('land-t-end').textContent = t.dur;
+    document.getElementById('land-heart-path').setAttribute('fill', t.liked ? '#E6536D' : '#5A6378');
+    document.getElementById('land-svc-badge').innerHTML = badgeSvg(t.svc).replace('class="svc-badge"', 'class="svc-badge" style="position:static;"');
+    renderWaveformTo('land-waveform', STATE.wavePct ?? 44, 52);
+  }
+
+  function nextTrack() {
+    STATE.currentTrackIdx = (STATE.currentTrackIdx + 1) % STATE.tracks.length;
+    if (STATE.isDjSession && STATE.currentTrackIdx === 0) {
+      STATE.djNote = 'Волна обновлена: ИИ подобрал новые треки на основе твоих пропусков и лайков';
+      showToast('ИИ DJ плавно перешёл на новую волну');
+    }
+    syncMiniPlayer();
+    renderPlayer();
+  }
+  function prevTrack() {
+    STATE.currentTrackIdx = (STATE.currentTrackIdx - 1 + STATE.tracks.length) % STATE.tracks.length;
+    syncMiniPlayer();
+    renderPlayer();
+  }
+  function seekDummy(e) {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const pct = Math.max(4, Math.min(96, ((e.clientX - rect.left) / rect.width) * 100));
+    STATE.wavePct = pct;
+    const totalSec = 246;
+    const curSec = Math.round((pct / 100) * totalSec);
+    const timeStr = `${Math.floor(curSec / 60)}:${String(curSec % 60).padStart(2, '0')}`;
+    document.getElementById('pl-t-cur').textContent = timeStr;
+    const lCur = document.getElementById('land-t-cur');
+    if (lCur) lCur.textContent = timeStr;
+    document.getElementById('mini-prog-fill').style.width = pct + '%';
+    renderWaveformTo('pl-waveform', pct, 34);
+    renderWaveformTo('land-waveform', pct, 52);
+  }
+
+  function openAiPrompt() {
+    document.getElementById('dj-sheet-model').textContent = `${STATE.ai.provider.toUpperCase()} · ${STATE.ai.model}`;
+    document.getElementById('dj-sheet-scrim').classList.add('open');
+  }
+  function closeDjSheet() { document.getElementById('dj-sheet-scrim').classList.remove('open'); }
+  function fillDj(txt) { document.getElementById('dj-sheet-prompt').value = txt; }
+
+  function launchAiDjFromSheet() {
+    const val = document.getElementById('dj-sheet-prompt').value.trim();
+    closeDjSheet();
+    startDjWithPrompt(val || 'Поток под вкус из твоих лайков и новинок');
+  }
+
+  function startDjWithPrompt(promptText) {
+    showToast('ИИ DJ подбирает поток по обоим сервисам…');
+    STATE.djNote = promptText;
+    setTimeout(() => playTrack(1, true), 380);
+  }
+
+  function runDjPrompt(txt) {
+    if (!txt.trim()) return;
+    document.getElementById('dj-inline-input').value = '';
+    STATE.djNote = `Новый запрос: «${txt.trim()}»`;
+    STATE.currentTrackIdx = 2; // jump to NieR YT Music track
+    syncMiniPlayer();
+    renderPlayer();
+    showToast('ИИ DJ перестроил поток (Spotify + YT Music)');
+  }
+
+  function shiftDjWave() {
+    const waves = [
+      'Смена волны: лёгкий ночной синт и инструменталки из YT Music',
+      'Смена волны: микс твоих недавних лайков Spotify + редкие ремиксы',
+      'Смена волны: мягкий фокус без вокала'
+    ];
+    STATE.djWaveIdx = (STATE.djWaveIdx + 1) % waves.length;
+    STATE.djNote = waves[STATE.djWaveIdx];
+    nextTrack();
+    showToast('ИИ DJ переключил волну');
+  }
+
+  function quickLikeCurrent() {
+    const t = STATE.tracks[STATE.currentTrackIdx];
+    t.liked = !t.liked;
+    syncMiniPlayer();
+    if (document.getElementById('player-overlay').classList.contains('open')) renderPlayer();
+    else syncLandscapeClip();
+    if (!t.liked) showToast('Удалено из любимых');
+    else showToast(STATE.doubleLike ? '♥ Двойной лайк: Spotify и YT Music' : `♥ Добавлено в ${t.svc === 'spotify' ? 'Spotify' : 'YT Music'}`);
+  }
+
+  /* ==================== SETTINGS (08 & 09) ==================== */
+  function openSettings() {
+    renderSettings();
+    document.getElementById('settings-overlay').classList.add('open');
+  }
+  function closeSettings() {
+    if (STATE.settingsSub) { STATE.settingsSub = null; renderSettings(); return; }
+    document.getElementById('settings-overlay').classList.remove('open');
+  }
+
+  function renderSettings() {
+    const el = document.getElementById('settings-body');
+    if (STATE.settingsSub === 'ai-api') {
+      el.innerHTML = renderSettingsAiApi();
+      return;
+    }
+
+    const q = STATE.settingsQuery.toLowerCase();
+    const match = (txt) => !q || txt.toLowerCase().includes(q);
+    el.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;">
+        <div style="display:flex;align-items:center;gap:12px;">
+          <button onclick="closeSettings()" style="background:none;border:none;color:#F2F4F8;font-size:20px;cursor:pointer;">←</button>
+          <span style="font-size:22px;font-weight:700;">Настройки</span>
+        </div>
+      </div>
+      <div class="search-box">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><circle cx="6.8" cy="6.8" r="5.3" stroke="#8C95AA" stroke-width="1.7"/><path d="M11 11L15 15" stroke="#8C95AA" stroke-width="1.7" stroke-linecap="round"/></svg>
+        <input value="${STATE.settingsQuery}" placeholder="Поиск по настройкам…" oninput="STATE.settingsQuery=this.value; renderSettings()" />
+      </div>
+
+      ${(match('Spotify YouTube Music Двойной лайк аккаунты')) ? `
+      <div style="font-size:12px;font-weight:600;color:#8C95AA;margin:10px 0 8px;">Аккаунты и сервисы</div>
+      <div class="card-box">
+        <div class="card-row" onclick="toggleAccountInSettings('spotify')"><div style="display:flex;align-items:center;gap:12px;"><span class="dot" style="width:10px;height:10px;background:#1DB954;"></span><div><div style="font-size:14px;font-weight:600;">Spotify</div><div style="font-size:11.5px;color:${STATE.accounts.spotify?'#4ADE80':'#8C95AA'};">${STATE.accounts.spotify?'@mark · Подключён':'Нажмите для входа'}</div></div></div><span style="color:#5A6378;">›</span></div>
+        <div class="card-row" onclick="toggleAccountInSettings('ytm')"><div style="display:flex;align-items:center;gap:12px;"><span class="dot" style="width:10px;height:10px;background:#E5394F;"></span><div><div style="font-size:14px;font-weight:600;">YouTube Music</div><div style="font-size:11.5px;color:${STATE.accounts.ytm?'#F06277':'#8C95AA'};">${STATE.accounts.ytm?'@mark · Подключён':'Нажмите для входа'}</div></div></div><span style="color:#5A6378;">›</span></div>
+        <div class="card-row" onclick="STATE.doubleLike=!STATE.doubleLike;renderSettings()"><div><div style="font-size:14px;font-weight:600;">Двойной лайк</div><div style="font-size:11.5px;color:#8C95AA;">Автоматически лайкать в Spotify и YT Music</div></div><button class="toggle ${STATE.doubleLike?'on':''}"><div class="toggle-knob"></div></button></div>
+      </div>` : ''}
+
+      ${(match('ИИ-подбор API модель DeepSeek Gemini OpenAI')) ? `
+      <div style="font-size:12px;font-weight:600;color:#8C95AA;margin:10px 0 8px;">ИИ-подбор</div>
+      <div class="card-box">
+        <div class="card-row" onclick="STATE.settingsSub='ai-api';renderSettings()"><div><div style="font-size:14px;font-weight:600;">Провайдер, API-ключ и модель</div><div style="font-size:11.5px;color:#4ADE80;">${STATE.ai.provider.toUpperCase()} · ${STATE.ai.model}</div></div><span style="color:#5A6378;">›</span></div>
+      </div>` : ''}
+
+      ${(match('Воспроизведение звук AutoMix эквалайзер Canvas клипы Connect Cast')) ? `
+      <div style="font-size:12px;font-weight:600;color:#8C95AA;margin:10px 0 8px;">Воспроизведение и видео</div>
+      <div class="card-box">
+        <div class="card-row" onclick="showToast('Звук, AutoMix и 10-полосный эквалайзер')"><div><div style="font-size:14px;font-weight:600;">Звук, AutoMix и эквалайзер</div><div style="font-size:11.5px;color:#8C95AA;">Высокое качество · переходы на бите</div></div><span style="color:#5A6378;">›</span></div>
+        <div class="card-row" onclick="STATE.videoEnabled=!STATE.videoEnabled;renderSettings()"><div><div style="font-size:14px;font-weight:600;">Canvas и клипы</div><div style="font-size:11.5px;color:#8C95AA;">Spotify Canvas, клипы Spotify и видео YT</div></div><button class="toggle ${STATE.videoEnabled?'on':''}"><div class="toggle-knob"></div></button></div>
+        <div class="card-row" onclick="STATE.connectEnabled=!STATE.connectEnabled;renderSettings()"><div><div style="font-size:14px;font-weight:600;">Spotify Connect и Cast</div><div style="font-size:11.5px;color:#8C95AA;">Управление с ПК и ТВ</div></div><button class="toggle ${STATE.connectEnabled?'on':''}"><div class="toggle-knob"></div></button></div>
+      </div>` : ''}
+
+      ${(match('Загрузки качество FLAC AAC расширения Qobuz Tidal Deezer кэш')) ? `
+      <div style="font-size:12px;font-weight:600;color:#8C95AA;margin:10px 0 8px;">Загрузки и источники</div>
+      <div class="card-box">
+        <div class="card-row" onclick="showToast('Качество скачивания: FLAC / AAC 96–320')"><div><div style="font-size:14px;font-weight:600;">Качество скачивания</div><div style="font-size:11.5px;color:#8C95AA;">FLAC · авто-источник</div></div><span style="color:#5A6378;">›</span></div>
+        <div class="card-row" onclick="showToast('Lossless 4.1.1: Qobuz, Tidal, Deezer')"><div><div style="font-size:14px;font-weight:600;">Расширения и источники</div><div style="font-size:11.5px;color:#8C95AA;">Lossless 4.1.1 · Qobuz, Tidal, Deezer</div></div><span style="color:#5A6378;">›</span></div>
+        <div class="card-row" onclick="showToast('Медиа-кэш: 256 МБ')"><div><div style="font-size:14px;font-weight:600;">Офлайн и кэш</div><div style="font-size:11.5px;color:#8C95AA;">256 МБ кэш · 1,4 ГБ скачано</div></div><span style="color:#5A6378;">›</span></div>
+      </div>` : ''}
+
+      ${(match('Оформление текст песен язык батарея 120 Гц')) ? `
+      <div style="font-size:12px;font-weight:600;color:#8C95AA;margin:10px 0 8px;">Оформление и система</div>
+      <div class="card-box">
+        <div class="card-row" onclick="showToast('Настройки перевода и романизации текста')"><div><div style="font-size:14px;font-weight:600;">Текст песен</div><div style="font-size:11.5px;color:#8C95AA;">Перевод, романизация, размер</div></div><span style="color:#5A6378;">›</span></div>
+        <div class="card-row" onclick="showToast('Язык: Русский · Экран: 120 Гц')"><div><div style="font-size:14px;font-weight:600;">Язык и батарея</div><div style="font-size:11.5px;color:#8C95AA;">Русский · 120 Гц</div></div><span style="color:#5A6378;">›</span></div>
+      </div>` : ''}
+
+      ${(match('приложении версия 0.1.0-alpha резервная копия логи')) ? `
+      <div style="font-size:12px;font-weight:600;color:#8C95AA;margin:10px 0 8px;">О приложении</div>
+      <div class="card-box">
+        <div class="card-row" onclick="showToast('Orpheus 0.1.0-alpha (актуальная сборка)')"><div><div style="font-size:14px;font-weight:600;">Orpheus 0.1.0-alpha</div><div style="font-size:11.5px;color:#8C95AA;">Проверить обновления</div></div><span style="color:#5A6378;">›</span></div>
+        <div class="card-row" onclick="showToast('Экспорт настроек готов')"><div><div style="font-size:14px;font-weight:600;">Резервная копия и логи</div><div style="font-size:11.5px;color:#8C95AA;">Экспорт настроек и диагностика</div></div><span style="color:#5A6378;">›</span></div>
+      </div>` : ''}
+    `;
+  }
+
+  function toggleAccountInSettings(svc) {
+    STATE.accounts[svc] = !STATE.accounts[svc];
+    if (!STATE.accounts.spotify && !STATE.accounts.ytm) {
+      STATE.accounts[svc] = true;
+      showToast('Должен остаться хотя бы один подключённый аккаунт');
+      return;
+    }
+    renderSettings();
+    showToast(STATE.accounts[svc] ? 'Аккаунт подключён' : 'Аккаунт отключён');
+  }
+
+  /* Dynamic Model Picker Screen (09) */
+  function renderSettingsAiApi() {
+    const models = STATE.ai.modelsByProvider[STATE.ai.provider] || [];
+    const q = STATE.ai.modelSearch.toLowerCase();
+    const filtered = models.filter(m => !q || (m.id + m.desc).toLowerCase().includes(q));
+
+    return `
+      <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px;">
+        <button onclick="STATE.settingsSub=null;renderSettings()" style="background:none;border:none;color:#F2F4F8;font-size:20px;cursor:pointer;">←</button>
+        <span style="font-size:20px;font-weight:700;">ИИ DJ · API и модель</span>
+      </div>
+
+      <div style="font-size:12px;font-weight:600;color:#8C95AA;margin-bottom:8px;">Провайдер</div>
+      <div class="chips-row" style="margin-bottom:14px;">
+        ${[['deepseek','DeepSeek'],['gemini','Gemini'],['openai','OpenAI'],['custom','Свой URL']].map(([k,l]) =>
+          `<button class="chip ${STATE.ai.provider===k?'active':''}" onclick="selectApiProvider('${k}')">${l}</button>`).join('')}
+      </div>
+
+      <div class="card-box" style="padding:16px;display:flex;flex-direction:column;gap:12px;">
+        <div>
+          <div style="font-size:11.5px;color:#8C95AA;margin-bottom:6px;">Base URL</div>
+          <input class="input-field" value="${STATE.ai.baseUrl}" oninput="STATE.ai.baseUrl=this.value" />
+        </div>
+        <div>
+          <div style="font-size:11.5px;color:#8C95AA;margin-bottom:6px;">API-ключ</div>
+          <input class="input-field" value="${STATE.ai.apiKey}" oninput="STATE.ai.apiKey=this.value" />
+        </div>
+      </div>
+
+      <div style="height:36px;border-radius:11px;background:${STATE.ai.loadingModels?'#1B1F2E':'#111B16'};padding:0 12px;display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;">
+        <div style="display:flex;align-items:center;gap:8px;font-size:11.5px;font-weight:600;color:${STATE.ai.loadingModels?'#8C95AA':'#4ADE80'};">
+          ${STATE.ai.loadingModels ? `<span class="spinner"></span><span>Загрузка списка моделей (/v1/models)…</span>` : `<span>✓ Загружено ${models.length} моделей с сервера</span>`}
+        </div>
+        <button onclick="reloadModels()" style="background:none;border:none;color:#8C95AA;font-size:11px;font-weight:600;cursor:pointer;">Обновить ↻</button>
+      </div>
+
+      <div style="font-size:12px;font-weight:600;color:#8C95AA;margin-bottom:8px;">Выбор модели</div>
+      <div class="card-box" style="padding:14px;display:flex;flex-direction:column;gap:10px;">
+        <div class="search-box" style="height:40px;margin-bottom:0;background:#1B1F2E;">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><circle cx="6.8" cy="6.8" r="5.3" stroke="#8C95AA" stroke-width="1.6"/><path d="M11 11L15 15" stroke="#8C95AA" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <input value="${STATE.ai.modelSearch}" placeholder="Поиск модели…" oninput="STATE.ai.modelSearch=this.value; renderModelListOnly()" style="font-size:12.5px;" />
+        </div>
+        <div id="model-list-wrap" style="display:flex;flex-direction:column;gap:8px;">
+          ${modelRowsHtml(filtered)}
+        </div>
+      </div>
+
+      <button class="btn-primary" onclick="STATE.settingsSub=null;renderSettings();showToast('Сохранено: ' + STATE.ai.model)">Сохранить настройки API</button>
+    `;
+  }
+
+  function modelRowsHtml(filtered) {
+    if (!filtered.length) return `<div style="font-size:12px;color:#5A6378;padding:8px 4px;">Модели не найдены</div>`;
+    return filtered.map(m => {
+      const sel = STATE.ai.model === m.id;
+      return `
+        <div onclick="STATE.ai.model='${m.id}'; renderSettings()" style="height:54px;border-radius:12px;background:${sel?'#1E2436':'#171B28'};border:${sel?'1px solid rgba(230,83,109,0.45)':'none'};padding:0 12px;display:flex;align-items:center;justify-content:space-between;cursor:pointer;">
+          <div style="min-width:0;flex:1;">
+            <div style="font-size:13.5px;font-weight:${sel?700:600};">${m.id}</div>
+            <div style="font-size:11px;color:#8C95AA;">${m.desc}</div>
+          </div>
+          <div style="width:20px;height:20px;border-radius:10px;background:${sel?'#E6536D':'#131620'};border:${sel?'none':'1.5px solid #353D54'};display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+            ${sel ? `<svg width="10" height="8" viewBox="0 0 11 9" fill="none"><path d="M1 4.5L4 7.5L10 1.5" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>` : ''}
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  function renderModelListOnly() {
+    const models = STATE.ai.modelsByProvider[STATE.ai.provider] || [];
+    const q = STATE.ai.modelSearch.toLowerCase();
+    const filtered = models.filter(m => !q || (m.id + m.desc).toLowerCase().includes(q));
+    document.getElementById('model-list-wrap').innerHTML = modelRowsHtml(filtered);
+  }
+
+  function selectApiProvider(p) {
+    STATE.ai.provider = p;
+    STATE.ai.modelSearch = '';
+    const urls = {
+      deepseek: 'https://api.deepseek.com/v1',
+      gemini: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      openai: 'https://api.openai.com/v1',
+      custom: 'https://api.your-endpoint.com/v1'
+    };
+    STATE.ai.baseUrl = urls[p];
+    reloadModels(true);
+  }
+
+  function reloadModels(autoPickFirst) {
+    STATE.ai.loadingModels = true;
+    renderSettings();
+    setTimeout(() => {
+      STATE.ai.loadingModels = false;
+      if (autoPickFirst) STATE.ai.model = STATE.ai.modelsByProvider[STATE.ai.provider][0].id;
+      renderSettings();
+    }, 450);
+  }
+
+  // Boot
+  render();
+</script>
+</body>
+</html>
