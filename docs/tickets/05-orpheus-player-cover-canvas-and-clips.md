@@ -39,7 +39,10 @@
 
 ## Verification Commands
 ```powershell
+$env:JAVA_HOME = "F:\DevTools\jdk17"
+$env:ANDROID_HOME = "F:\DevTools\android-sdk"
+$env:GRADLE_USER_HOME = "F:\DevTools\gradle-home"
 Set-Location e:\Work\Projects\orpheus\base
-.\gradlew.bat :app:compileDebugKotlin :app:testDebugUnitTest
+.\gradlew.bat :app:compileDebugKotlin :app:testDebugUnitTest "-Porg.gradle.java.installations.paths=F:\DevTools\jdk17" --console=plain
 ```
 Затем: `git add -A; git commit -m "feat(ticket-05): build Orpheus player, tap-to-hide Canvas & Portrait/Landscape Clips"`

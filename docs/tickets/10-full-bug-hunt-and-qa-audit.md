@@ -38,7 +38,10 @@
 
 ## Verification Commands
 ```powershell
+$env:JAVA_HOME = "F:\DevTools\jdk17"
+$env:ANDROID_HOME = "F:\DevTools\android-sdk"
+$env:GRADLE_USER_HOME = "F:\DevTools\gradle-home"
 Set-Location e:\Work\Projects\orpheus\base
-.\gradlew.bat test :app:testDebugUnitTest :app:compileDebugKotlin :app:lintDebug
+.\gradlew.bat test :app:testDebugUnitTest :app:compileDebugKotlin :app:lintDebug "-Porg.gradle.java.installations.paths=F:\DevTools\jdk17" --console=plain
 ```
 Затем: `git add -A; git commit -m "chore(ticket-10): full bug hunt, fixes & QA report for v0.1.0-alpha"`
