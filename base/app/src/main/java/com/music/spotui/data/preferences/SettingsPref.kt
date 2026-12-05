@@ -266,24 +266,7 @@ fun setLyricTranslateLang(c: Context, code: String) =
     prefs(c).edit().putString(KEY_LYRIC_TRANSLATE_LANG, code.trim()).apply()
 
 /**
- * Liquid Glass in the Immersive look (Settings > Display, under Look): the floating bars refract
- * the page through a lens instead of only frosting it. On by default; it only takes effect on
- * Android 12+ and when the phone does not ask for less blur or motion (see
- * [com.music.spotui.ui.immersive.shell.rememberLiquidGlassActive]).
- */
-object LiquidGlassPref {
-    private const val KEY = "immersive_liquid_glass"
-    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))
-        private set
-
-    fun set(c: Context, value: Boolean) {
-        on = value
-        prefs(c).edit().putBoolean(KEY, value).apply()
-    }
-}
-
-/**
- * "Lyrics preview in the player" (Settings > Display, Classic look): the lyrics card under the
+ * "Lyrics preview in the player" (Settings > Display): the lyrics card under the
  * player. On by default; off, the lyrics still open with a flick up on the cover.
  */
 object PlayerLyricsCardPref {
@@ -320,59 +303,8 @@ object PlayerSourceLinePref {
 }
 
 /**
- * "Capsule in the player" (Settings > Display, Immersive look): the capsule at the bottom of the
- * player (devices, with shuffle and repeat when [PlayerModesPref] is on). On by default; off, the
- * player's menu has a Listen on row for the devices.
- */
-object PlayerCapsulePref {
-    private const val KEY = "immersive_player_capsule"
-    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))
-        private set
-
-    /** Shown: on here and not hidden by an extension's look (`player.capsule`). */
-    val shown: Boolean get() = on && !com.music.spotui.extensions.ExtensionLook.hides(app.myspoti.extensions.UiPart.PLAYER_CAPSULE)
-
-    fun set(c: Context, value: Boolean) {
-        on = value
-        prefs(c).edit().putBoolean(KEY, value).apply()
-    }
-}
-
-/**
- * "Shuffle and repeat in the player" (Settings > Display, Immersive look): on, the player's
- * bottom capsule holds shuffle, repeat and devices (2.2); off, only devices, as in 2.1.0 (the
- * queue panel keeps shuffle and repeat). Off by default: the owner's call, and asked on Discord.
- */
-object PlayerModesPref {
-    private const val KEY = "immersive_player_modes"
-    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, false))
-        private set
-
-    fun set(c: Context, value: Boolean) {
-        on = value
-        prefs(c).edit().putBoolean(KEY, value).apply()
-    }
-}
-
-/**
- * "Volume bar in the player" (Settings > Display, Immersive look): the volume slider under the
- * transport. On by default; off, the phone's volume keys still do it, and the controls sit lower.
- */
-object PlayerVolumePref {
-    private const val KEY = "immersive_player_volume"
-    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))
-        private set
-
-    fun set(c: Context, value: Boolean) {
-        on = value
-        prefs(c).edit().putBoolean(KEY, value).apply()
-    }
-}
-
-/**
- * "Keep the screen on with lyrics" (Settings > Playback, both looks): while the lyrics are open
- * the screen does not go dark, so the lines can be followed. On by default. Read as state by the
- * lyrics of both looks.
+ * "Keep the screen on with lyrics" (Settings > Playback): while the lyrics are open
+ * the screen does not go dark, so the lines can be followed. On by default.
  */
 object LyricsKeepAwakePref {
     private const val KEY = "lyrics_keep_screen_on"

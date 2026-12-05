@@ -35,7 +35,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import com.music.spotui.ui.navigation.isImmersive
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -101,7 +100,7 @@ private val SheetColor: androidx.compose.ui.graphics.Color get() = tone(0xFF2828
  * sheet (an opaque row there is a dark stripe across the glass).
  */
 private val RowGround: androidx.compose.ui.graphics.Color
-    @Composable get() = if (isImmersive()) androidx.compose.ui.graphics.Color.Transparent else SheetColor
+    @Composable get() = SheetColor
 
 /**
  * Name of the output playing now: the Connect device, else the headphones this phone
@@ -735,7 +734,7 @@ private fun QueueList(
     /** Pixels a second to scroll for the held row's top at [rowTop]: negative near the top edge, positive near the bottom. */
     fun edgeScrollSpeed(rowTop: Float): Float {
         val info = listState.layoutInfo
-        return com.music.spotui.ui.immersive.lyrics.QueueDragMath.edgeSpeed(
+        return com.music.spotui.ui.components.QueueDragMath.edgeSpeed(
             rowTop, rowTop + rowPx,
             info.viewportStartOffset.toFloat(), info.viewportEndOffset.toFloat(),
             edgePx, edgeSpeedPx,

@@ -83,14 +83,19 @@ import androidx.compose.ui.unit.sp
 import androidx.navigation.compose.rememberNavController
 import app.myspoti.engine.R
 import com.music.spotui.ui.components.ArtistChooser
-import com.music.spotui.ui.immersive.lyrics.ImmersiveLyricsPanel
-import com.music.spotui.ui.immersive.lyrics.ImmersiveQueuePanel
-import com.music.spotui.ui.immersive.player.ImmersivePlayerActions
-import com.music.spotui.ui.immersive.player.ImmersivePlayerState
-import com.music.spotui.ui.immersive.player.ImmersiveRepeat
-import com.music.spotui.ui.immersive.player.rememberImmersivePlayer
 import com.music.spotui.ui.look.MeshGradientBackground
 import com.music.spotui.ui.look.rememberArtworkColors
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.music.spotui.di.Graph
+import com.music.spotui.di.SongPlayer
+import com.music.spotui.ui.screens.KeepScreenOnForLyrics
+import com.music.spotui.ui.screens.rememberLyricsState
+import com.music.spotui.ui.viewmodel.LyricsViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -108,7 +113,7 @@ private const val CHROME_HIDE_MS = 8_000L
 @Composable
 internal fun TvNowPlaying(onArtist: (id: String, name: String) -> Unit) {
     // The TV opens its own artist page: the controller only satisfies the bridge.
-    val bridge = rememberImmersivePlayer(rememberNavController())
+    val bridge = rememberTvPlayer(rememberNavController())
     val state = bridge.state
     var devices by remember { mutableStateOf(false) }
     if (devices) TvDevicesDialog { devices = false }
@@ -123,15 +128,105 @@ internal fun TvNowPlaying(onArtist: (id: String, name: String) -> Unit) {
         },
         onDevices = { devices = true },
     ) { queue, modifier ->
-        if (queue) ImmersiveQueuePanel(modifier, PaddingValues(vertical = 8.dp)) else ImmersiveLyricsPanel(modifier, PaddingValues(vertical = 8.dp))
+        if (queue) TvQueuePanel(modifier) else TvLyricsPanel(modifier)
+    }
+}
+
+@Composable
+private fun TvLyricsPanel(modifier: Modifier) {
+    val vm: LyricsViewModel = viewModel()
+    val song = Graph.currentSongState
+    val state = rememberLyricsState(vm, song.title.value, song.singer.value)
+    KeepScreenOnForLyrics(song.playingState.value && state is LyricsViewModel.State.Loaded)
+    when (state) {
+        is LyricsViewModel.State.Loading -> Box(modifier, contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(color = TvAccent)
+        }
+        is LyricsViewModel.State.NotFound -> Box(modifier, contentAlignment = Alignment.Center) {
+            Text(stringResource(R.string.immersive_lyrics_none), color = TvSubtle, fontSize = 22.sp)
+        }
+        is LyricsViewModel.State.Loaded -> {
+            val lines = state.lyrics.lines
+            val listState = rememberLazyListState()
+            var posMs by remember { mutableLongStateOf(SongPlayer.getCurrentPosition()) }
+            LaunchedEffect(state.lyrics) {
+                while (isActive) {
+                    posMs = SongPlayer.getCurrentPosition()
+                    delay(120)
+                }
+            }
+            val activeIndex = remember(lines, posMs) {
+                lines.indexOfLast { it.timeMs <= posMs }.coerceAtLeast(0)
+            }
+            LaunchedEffect(activeIndex) {
+                if (activeIndex in lines.indices) listState.animateScrollToItem((activeIndex - 1).coerceAtLeast(0))
+            }
+            LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(vertical = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+                modifier = modifier,
+            ) {
+                itemsIndexed(lines) { index, line ->
+                    val active = index == activeIndex
+                    Text(
+                        text = line.text,
+                        color = if (active) Color.White else Color.White.copy(alpha = 0.45f),
+                        fontSize = if (active) 28.sp else 24.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                        lineHeight = 34.sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { SongPlayer.seekTo(line.timeMs) }
+                            .padding(vertical = 4.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvQueuePanel(modifier: Modifier) {
+    val q by SongPlayer.engineQueue
+    val upcoming = q.queued + q.nextUp
+    LazyColumn(
+        contentPadding = PaddingValues(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier,
+    ) {
+        if (upcoming.isEmpty()) {
+            item {
+                Text(stringResource(R.string.immersive_shell_now_playing), color = TvSubtle, fontSize = 18.sp)
+            }
+        } else {
+            itemsIndexed(upcoming, key = { i, item -> "${item.uri}#$i" }) { _, item ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tvPill(RoundedCornerShape(10.dp), focusedFill = Color(0x22FFFFFF), focusedScale = 1f) {
+                            SongPlayer.skipTo(item)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    TvCover(item.song.coverUri, Modifier.size(48.dp), RoundedCornerShape(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(item.song.title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(item.song.singer, color = TvSubtle, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
     }
 }
 
 /** The player drawn from plain state; [panel] draws the lyrics, or the queue when its flag is set. */
 @Composable
 internal fun TvPlayerScreen(
-    state: ImmersivePlayerState,
-    actions: ImmersivePlayerActions,
+    state: TvPlayerState,
+    actions: TvPlayerActions,
     palette: com.music.spotui.ui.look.MeshPalette,
     onArtist: () -> Unit,
     onDevices: () -> Unit,
@@ -229,7 +324,7 @@ private fun TvMarquee(text: String, size: androidx.compose.ui.unit.TextUnit, wei
 
 /** Shuffle, previous, play/pause, next, repeat and like; play/pause has the focus at first. */
 @Composable
-private fun TvTransport(state: ImmersivePlayerState, actions: ImmersivePlayerActions, modifier: Modifier) {
+private fun TvTransport(state: TvPlayerState, actions: TvPlayerActions, modifier: Modifier) {
     val playFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { delay(80); playFocus.requestFocus() } }
     val dim = Color.White.copy(alpha = 0.6f)
@@ -244,13 +339,13 @@ private fun TvTransport(state: ImmersivePlayerState, actions: ImmersivePlayerAct
             size = 68.dp, tint = Color.Black, base = Color.White, modifier = Modifier.focusRequester(playFocus), onClick = actions.playPause,
         )
         TvIconButton(Icons.Default.SkipNext, stringResource(R.string.immersive_player_next), size = 52.dp, onClick = actions.next)
-        val repeatOn = state.repeatMode != ImmersiveRepeat.OFF
+        val repeatOn = state.repeatMode != TvRepeat.OFF
         TvIconButton(
-            if (state.repeatMode == ImmersiveRepeat.ONE || state.repeatMode == ImmersiveRepeat.ONCE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+            if (state.repeatMode == TvRepeat.ONE || state.repeatMode == TvRepeat.ONCE) Icons.Default.RepeatOne else Icons.Default.Repeat,
             stringResource(when (state.repeatMode) {
-                ImmersiveRepeat.ALL -> R.string.immersive_player_repeat_all
-                ImmersiveRepeat.ONE -> R.string.immersive_player_repeat_one
-                ImmersiveRepeat.ONCE -> R.string.immersive_player_repeat_once
+                TvRepeat.ALL -> R.string.immersive_player_repeat_all
+                TvRepeat.ONE -> R.string.immersive_player_repeat_one
+                TvRepeat.ONCE -> R.string.immersive_player_repeat_once
                 else -> R.string.immersive_player_repeat_off
             }),
             size = 44.dp, tint = if (repeatOn) TvAccent else dim, onClick = actions.cycleRepeat,
@@ -268,7 +363,7 @@ private fun TvTransport(state: ImmersivePlayerState, actions: ImmersivePlayerAct
  * playhead is read every frame here only, not by the whole screen.
  */
 @Composable
-private fun TvSeekBar(state: ImmersivePlayerState, actions: ImmersivePlayerActions, modifier: Modifier) {
+private fun TvSeekBar(state: TvPlayerState, actions: TvPlayerActions, modifier: Modifier) {
     var positionMs by remember { mutableLongStateOf(state.positionMs()) }
     LaunchedEffect(state.positionMs) { while (isActive) withFrameMillis { positionMs = state.positionMs() } }
     val duration = state.durationMs.coerceAtLeast(1L)

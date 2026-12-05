@@ -57,7 +57,7 @@ import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.headerTint
 
 /**
- * The Live Radio screen of the Classic look ([ImmersiveLiveRadioScreen] is the Immersive one):
+ * The Live Radio screen:
  * search the radio-browser.info directory, browse a handful of popular genres, and keep
  * favorites (see [LiveRadioState]). Deliberately its own small screen rather than reusing Library's
  * list/grid machinery — stations have no album, no artist, no duration, so little of that
@@ -187,7 +187,7 @@ private fun StationRow(station: RadioStation) {
                 modifier = Modifier.matchParentSize().clip(RoundedCornerShape(4.dp)),
             )
             // The same three dancing bars a playing song shows over its cover elsewhere in the app.
-            if (playing) com.music.spotui.ui.immersive.components.ImmersivePlayingBars(Modifier.align(Alignment.Center))
+            if (playing) com.music.spotui.ui.components.PlayingBars(Modifier.align(Alignment.Center))
         }
         Column(Modifier.padding(start = 12.dp).weight(1f)) {
             Text(station.name, color = if (current) AppAccent else AppText, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

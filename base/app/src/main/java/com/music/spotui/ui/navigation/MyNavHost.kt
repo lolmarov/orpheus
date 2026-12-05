@@ -67,7 +67,10 @@ fun MyNavHost(
         popExitTransition = { if (reduceState.value) ExitTransition.None else navPopExit(initialState, targetState) },
     ){
         page(Routes.Home.route){
-            HomeScreen(navHostController)
+            ModeHomeScreen(navHostController)
+        }
+        page(Routes.Explore.route){
+            ExploreStubScreen(navHostController)
         }
         page(Routes.Search.route){
             SearchScreen(navHostController)
@@ -281,7 +284,7 @@ fun MyNavHost(
     }
 }
 
-private val tabRoutes = setOf(Routes.Home.route, Routes.Search.route, Routes.Library.route)
+private val tabRoutes = setOf(Routes.Home.route, Routes.Explore.route, Routes.Search.route, Routes.Library.route)
 // Full-height sheets over the current page (the official player / queue).
 private val sheetRoutes = setOf(Routes.Player.route, Routes.Queue.route)
 
@@ -373,7 +376,7 @@ private fun NavGraphBuilder.page(
 
 /** Pages that use a large window's whole width (grids, the tabs' own pages, the player). */
 private val FullWidthRoutes = setOf(
-    Routes.Home.route, Routes.Search.route, Routes.Library.route, Routes.Player.route, Routes.Queue.route,
+    Routes.Home.route, Routes.Explore.route, Routes.Search.route, Routes.Library.route, Routes.Player.route, Routes.Queue.route,
     Routes.Category.route, Routes.NewReleases.route,
 )
 
@@ -384,7 +387,3 @@ private val FullWidthRoutes = setOf(
 val LocalPageSettled = androidx.compose.runtime.staticCompositionLocalOf<androidx.compose.runtime.State<Boolean>> {
     androidx.compose.runtime.mutableStateOf(true)
 }
-
-/** Immersive UI has been removed; always false. */
-@Composable
-internal fun isImmersive(): Boolean = false

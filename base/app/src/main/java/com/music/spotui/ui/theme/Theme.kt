@@ -5,14 +5,52 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.music.spotui.data.preferences.AppMode
+import com.music.spotui.data.preferences.AppModePref
+
+/** Matte nocturnal Orpheus palette for Hub mode. */
+private fun orpheusColorScheme(accent: Color) = darkColorScheme(
+    primary = accent,
+    onPrimary = OrpheusColors.TextPrimary,
+    primaryContainer = accent,
+    onPrimaryContainer = OrpheusColors.TextPrimary,
+    secondary = OrpheusColors.TextPrimary,
+    onSecondary = OrpheusColors.Background,
+    secondaryContainer = OrpheusColors.SurfaceMuted,
+    onSecondaryContainer = OrpheusColors.TextPrimary,
+    tertiary = accent,
+    onTertiary = OrpheusColors.TextPrimary,
+    background = AppBackground,
+    onBackground = OrpheusColors.TextPrimary,
+    surface = OrpheusColors.Surface,
+    onSurface = OrpheusColors.TextPrimary,
+    surfaceVariant = OrpheusColors.SurfaceRaised,
+    onSurfaceVariant = OrpheusColors.TextSecondary,
+    surfaceTint = Color.Transparent,
+    surfaceDim = AppBackground,
+    surfaceBright = OrpheusColors.SurfaceRaised,
+    surfaceContainerLowest = AppBackground,
+    surfaceContainerLow = OrpheusColors.Surface,
+    surfaceContainer = OrpheusColors.SurfaceElevated,
+    surfaceContainerHigh = OrpheusColors.SurfaceRaised,
+    surfaceContainerHighest = OrpheusColors.SurfaceMuted,
+    inverseSurface = OrpheusColors.TextPrimary,
+    inverseOnSurface = OrpheusColors.Background,
+    inversePrimary = accent,
+    outline = OrpheusColors.HairlineBorder,
+    outlineVariant = OrpheusColors.Divider,
+    error = AppDestructive,
+    onError = Color.Black,
+    scrim = Color.Black,
+)
 
 /**
  * Spotify's dark palette, so the Material components that read the scheme (switches,
@@ -55,6 +93,42 @@ private fun spotifyColorScheme(accent: Color) = darkColorScheme(
     scrim = Color.Black,
 )
 
+/** YouTube Music's pure dark #030303 palette. */
+private fun ytmColorScheme(accent: Color) = darkColorScheme(
+    primary = accent,
+    onPrimary = Color.White,
+    primaryContainer = accent,
+    onPrimaryContainer = Color.White,
+    secondary = Color.White,
+    onSecondary = Color.Black,
+    secondaryContainer = Color(0xFF282828),
+    onSecondaryContainer = Color.White,
+    tertiary = accent,
+    onTertiary = Color.White,
+    background = AppBackground,
+    onBackground = Color.White,
+    surface = OrpheusColors.YtmSurface,
+    onSurface = Color.White,
+    surfaceVariant = OrpheusColors.YtmSurfaceRaised,
+    onSurfaceVariant = Color(0xFFAAAAAA),
+    surfaceTint = Color.Transparent,
+    surfaceDim = AppBackground,
+    surfaceBright = OrpheusColors.YtmSurfaceRaised,
+    surfaceContainerLowest = AppBackground,
+    surfaceContainerLow = OrpheusColors.YtmSurface,
+    surfaceContainer = OrpheusColors.YtmSurface,
+    surfaceContainerHigh = OrpheusColors.YtmSurfaceRaised,
+    surfaceContainerHighest = Color(0xFF2E2E2E),
+    inverseSurface = Color.White,
+    inverseOnSurface = Color.Black,
+    inversePrimary = accent,
+    outline = Color(0xFF383838),
+    outlineVariant = Color(0xFF242424),
+    error = AppDestructive,
+    onError = Color.Black,
+    scrim = Color.Black,
+)
+
 @Composable
 fun SpotuiTheme(
     content: @Composable () -> Unit
@@ -64,28 +138,26 @@ fun SpotuiTheme(
     androidx.compose.runtime.LaunchedEffect(policy.videoMaxHeight, policy.allowBackgroundLookups) {
         com.music.spotui.video.MusicVideoController.onEnergyPolicyChanged()
     }
-    // A new wallpaper recreates the activity: its accent is read again (Material You, see DynamicColorPref).
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     androidx.compose.runtime.remember(configuration) { com.music.spotui.data.preferences.DynamicColorPref.refresh() }
-    // Dark only, like Spotify: a saved choice from the withdrawn light palette is ignored.
-    val visualScheme: ColorScheme = spotifyColorScheme(AppAccent)
+    val mode = AppModePref.mode
+    val visualScheme: ColorScheme = when (mode) {
+        AppMode.HUB -> orpheusColorScheme(AppAccent)
+        AppMode.YTM -> ytmColorScheme(AppAccent)
+        AppMode.SPOTIFY -> spotifyColorScheme(AppAccent)
+    }
     val view = LocalView.current
     if (!view.isInEditMode) {
+        val bgArgb = AppBackground.toArgb()
         SideEffect {
             val window = (view.context as Activity).window
             window.attributes = window.attributes.apply { preferredRefreshRate = policy.displayRefreshCap }
             window.statusBarColor = Color.Transparent.toArgb()
-            // White icons on the dark palette.
             WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = false
-            // B19: the navigation bar was left to the system — a white band under the always-dark
-            // UI (reported in the modal sheets, where the bar was opaque) with dark icons on it.
             window.navigationBarColor = Color.Transparent.toArgb()
-            // Without this Android lays its own translucent scrim on a transparent bar (API 29+),
-            // which showed as a differently coloured strip under the full-screen Canvas.
             window.isNavigationBarContrastEnforced = false
             WindowCompat.getInsetsController(window, view).isAppearanceLightNavigationBars = false
-            // Behind the first frame and under overscroll: the palette's page colour.
-            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(AppBackground.toArgb()))
+            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(bgArgb))
         }
     }
 
@@ -93,10 +165,6 @@ fun SpotuiTheme(
         colorScheme = visualScheme,
         typography = Typography,
     ) {
-        // Bare Text() uses LocalTextStyle, which MaterialTheme does NOT derive
-        // from the typography — so provide Montserrat as the global default so
-        // every screen picks it up without touching each Text call.
-        // An extension's look may make the text a little smaller or larger (ui.styles.text.scale).
         val density = androidx.compose.ui.platform.LocalDensity.current
         val scale = com.music.spotui.extensions.ExtensionLook.textScale
         androidx.compose.runtime.CompositionLocalProvider(

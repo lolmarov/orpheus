@@ -38,20 +38,17 @@ import app.myspoti.host.android.MyspotiRuntime
 import app.myspoti.host.android.SavedAccount
 import com.music.spotui.di.Graph
 import com.music.spotui.di.SessionActions
-import com.music.spotui.ui.immersive.Immersive
-import com.music.spotui.ui.navigation.isImmersive
 import com.music.spotui.ui.theme.AppAccent
 import com.music.spotui.ui.theme.AppMuted
 import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.tone
 
-/** The colours the account rows are drawn in: the Classic look's or the Immersive one's. */
+/** The colours the account rows are drawn in. */
 private class AccountsLook(val text: Color, val muted: Color, val accent: Color, val destructive: Color, val dialog: Color)
 
 @Composable
 private fun accountsLook(): AccountsLook =
-    if (isImmersive()) AccountsLook(Immersive.Text, Immersive.TextSecondary, Immersive.Accent, Immersive.Destructive, Color.Transparent)
-    else AccountsLook(AppText, AppMuted, AppAccent, Color(0xFFFF6B6B), tone(0xFF282828))
+    AccountsLook(AppText, AppMuted, AppAccent, Color(0xFFFF6B6B), tone(0xFF282828))
 
 /**
  * The Spotify accounts kept on this phone, in both looks (Settings, and the sheet behind the

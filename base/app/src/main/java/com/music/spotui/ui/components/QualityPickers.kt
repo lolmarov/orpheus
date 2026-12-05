@@ -9,8 +9,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.ui.draw.clip
-import com.music.spotui.ui.immersive.Immersive
-import com.music.spotui.ui.immersive.pages.ImmersiveChoiceRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -123,20 +121,6 @@ private fun <T> QualityGroup(
     title: String, detail: String, options: List<Option<T>>, selected: T,
     onSelect: (T) -> Unit, modifier: Modifier = Modifier,
 ) {
-    // Immersive: the same choices as its Settings pages, a grouped list with a check.
-    if (com.music.spotui.ui.navigation.isImmersive()) {
-        Column(modifier.fillMaxWidth().padding(horizontal = 20.dp).selectableGroup()) {
-            Text(title, style = Immersive.Headline, modifier = Modifier.padding(top = 4.dp))
-            Text(detail, style = Immersive.Caption.copy(color = Color.White.copy(alpha = 0.72f)), modifier = Modifier.padding(top = 2.dp, bottom = 10.dp))
-            Column(Modifier.fillMaxWidth().clip(Immersive.Card).background(Immersive.Raised.copy(alpha = 0.92f))) {
-                options.forEachIndexed { i, o ->
-                    ImmersiveChoiceRow(stringResource(o.label), selected = o.value == selected, detail = stringResource(o.detail), onClick = { onSelect(o.value) })
-                    if (i < options.lastIndex) Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(Immersive.Separator))
-                }
-            }
-        }
-        return
-    }
     Column(modifier.fillMaxWidth().selectableGroup()) {
         Text(title, color = AppText, fontSize = 17.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
@@ -193,23 +177,20 @@ fun DownloadAskHost() {
 /** Downloads come from extensions: say so where the tap happened, and lead to the store. */
 @Composable
 private fun NeedSourceDialog() {
-    val immersive = com.music.spotui.ui.navigation.isImmersive()
     val close = { DownloadAsk.needSource = false }
-    val ink = if (immersive) Immersive.Text else AppText
-    val accent = if (immersive) Immersive.Accent else AppAccent
     LookAlertDialog(
         onDismissRequest = close,
         containerColor = tone(0xFF282828),
-        title = { Text(stringResource(R.string.downloads_need_source_title), color = ink) },
-        text = { Text(stringResource(R.string.downloads_need_source_detail), color = if (immersive) Immersive.TextSecondary else AppMuted, fontSize = 14.sp) },
+        title = { Text(stringResource(R.string.downloads_need_source_title), color = AppText) },
+        text = { Text(stringResource(R.string.downloads_need_source_detail), color = AppMuted, fontSize = 14.sp) },
         confirmButton = {
             androidx.compose.material3.TextButton(onClick = {
                 close()
                 DownloadAsk.openRoute.tryEmit(com.music.spotui.ui.navigation.Routes.Extensions.route)
-            }) { Text(stringResource(R.string.setup_ext_browse), color = accent, fontWeight = FontWeight.Bold) }
+            }) { Text(stringResource(R.string.setup_ext_browse), color = AppAccent, fontWeight = FontWeight.Bold) }
         },
         dismissButton = {
-            androidx.compose.material3.TextButton(onClick = close) { Text(stringResource(R.string.add_to_playlist_button_cancel), color = ink) }
+            androidx.compose.material3.TextButton(onClick = close) { Text(stringResource(R.string.add_to_playlist_button_cancel), color = AppText) }
         },
     )
 }

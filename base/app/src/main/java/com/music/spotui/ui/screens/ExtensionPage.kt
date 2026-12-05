@@ -75,14 +75,6 @@ fun ExtensionPageScreen(navController: NavController, id: String) {
     val network = Action.NETWORK.key in granted
     val any = Action.NETWORK_ANY in granted
 
-    if (com.music.spotui.ui.navigation.isImmersive()) {
-        com.music.spotui.ui.immersive.pages.ImmersiveExtensionPageFrame(
-            title = loaded?.getOrNull()?.title ?: e?.name ?: id,
-            subtitle = stringResource(R.string.ext_from, e?.name ?: id),
-            onBack = { navController.popBackStack() },
-        ) { ExtensionPageBody(id, loaded, hosts, network, any, shield.isNotEmpty()) }
-        return
-    }
     Column(Modifier.fillMaxSize().background(AppBackground).statusBarsPadding()) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(4.dp)) {
             IconButton(onClick = { navController.popBackStack() }) {

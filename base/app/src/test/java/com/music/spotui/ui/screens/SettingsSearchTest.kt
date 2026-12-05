@@ -22,9 +22,6 @@ class SettingsSearchTest {
     }
 
     @Test fun everyPlaceIsReachable() {
-        val pages = setOf("Root", "Playback", "Sources", "Lyrics", "StreamingWifi", "StreamingCell", "Crossfade", "Downloads", "DownloadQuality",
-            "Storage", "Data", "Display", "Look", "Rotation", "Language", "LyricsLanguage", "App", "Accounts")
-        assertTrue(SettingsSearch.immersive.all { it.place in pages })
         assertTrue(SettingsSearch.classic.all { it.place == "transitions" || it.place.toIntOrNull() in 0..6 })
     }
 }

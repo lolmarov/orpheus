@@ -49,7 +49,7 @@ object DynamicColorPref {
      * same tone Material's dynamic dark scheme gives its primary colour (system_accent1_200).
      */
     fun accent(): Color? {
-        if (!on || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S || LookPref.look != Look.CLASSIC) return null
+        if (!on || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) return null
         cached?.let { return it }
         return runCatching { Color(com.music.spotui.di.Graph.app.getColor(android.R.color.system_accent1_200)) }
             .getOrNull()?.also { cached = it }

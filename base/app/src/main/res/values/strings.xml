@@ -26,4 +26,14 @@
     <string name="download_channel_name">Downloads</string>
     <string name="download_notif_title">Downloading tracks (%1$d left)</string>
     <string name="download_notif_stop">Stop</string>
+    <string name="nav_explore" tools:ignore="MissingTranslation">Explore</string>
+    <string name="nav_mode_switcher" tools:ignore="MissingTranslation">Switch Orpheus mode</string>
+    <string name="mode_hub" tools:ignore="MissingTranslation">Hub</string>
+    <string name="mode_ytm" tools:ignore="MissingTranslation">YouTube Music</string>
+    <string name="mode_spotify" tools:ignore="MissingTranslation">Spotify</string>
+    <string name="mode_hub_title" tools:ignore="MissingTranslation">Orpheus Hub</string>
+    <string name="mode_ytm_stub_subtitle" tools:ignore="MissingTranslation">Native YouTube Music interface is coming in Ticket 03. Browse your catalog below in the meantime.</string>
+    <string name="mode_spotify_stub_subtitle" tools:ignore="MissingTranslation">Native Spotify interface is active.</string>
+    <string name="explore_stub_subtitle" tools:ignore="MissingTranslation">New releases, charts, and videos across Spotify and YouTube Music.</string>
+    <string name="explore_open_releases" tools:ignore="MissingTranslation">Open New Releases</string>
 </resources>

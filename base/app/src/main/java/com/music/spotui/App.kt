@@ -28,9 +28,14 @@ import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.activity.compose.BackHandler
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.music.spotui.data.preferences.AppModePref
 import com.music.spotui.ui.navigation.MainBottomNavigation
+import com.music.spotui.ui.navigation.ModeSwitcherOverlay
 import com.music.spotui.ui.navigation.MyNavHost
+import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.navigateSingleTop
 
 
@@ -102,13 +107,28 @@ fun App() {
         com.music.spotui.ui.look.LocalReduceMotion provides com.music.spotui.ui.look.rememberReduceMotion(),
     ) {
     val large = com.music.spotui.ui.components.windowSize().large
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var switcherOpen by androidx.compose.runtime.remember { mutableStateOf(false) }
+    val shownRoute = navController.currentBackStackEntryAsState().value?.destination?.route
+    val fullScreen = shownRoute == Routes.Player.route || shownRoute == Routes.Queue.route
+    val hasTrack = com.music.spotui.di.Graph.currentSongState.title.value.isNotBlank()
+    LaunchedEffect(fullScreen) { if (fullScreen) switcherOpen = false }
+    BackHandler(enabled = switcherOpen) { switcherOpen = false }
     androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
       androidx.compose.foundation.layout.Row(Modifier.fillMaxSize()) {
-        if (large) com.music.spotui.ui.navigation.MainNavigationRail(navController)
+        if (large) com.music.spotui.ui.navigation.MainNavigationRail(
+            navController = navController,
+            switcherOpen = switcherOpen,
+            onToggleSwitcher = { switcherOpen = !switcherOpen },
+        )
         Scaffold(
             modifier = Modifier.weight(1f),
             bottomBar = {
-                MainBottomNavigation(navController)
+                MainBottomNavigation(
+                    navController = navController,
+                    switcherOpen = switcherOpen,
+                    onToggleSwitcher = { switcherOpen = !switcherOpen },
+                )
             }
         ) {
             MyNavHost(
@@ -117,6 +137,19 @@ fun App() {
             )
         }
       }
+        if (!fullScreen) {
+            ModeSwitcherOverlay(
+                open = switcherOpen,
+                currentMode = AppModePref.mode,
+                hasMiniPlayer = hasTrack,
+                isLargeRail = large,
+                onSelectMode = { mode ->
+                    AppModePref.set(context, mode)
+                    switcherOpen = false
+                },
+                onDismiss = { switcherOpen = false },
+            )
+        }
         // Over the pages and the bottom bar: pulling it down shows them, already in place.
         com.music.spotui.ui.navigation.PlayerOverlay(navController)
         // "Not interested" and its Undo, over the pages and the players.
