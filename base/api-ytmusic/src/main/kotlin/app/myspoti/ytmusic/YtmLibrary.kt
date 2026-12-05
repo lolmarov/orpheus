@@ -20,6 +20,10 @@ import app.myspoti.api.Track
 import app.myspoti.api.Uri
 import app.myspoti.api.account.AccountLibrary
 import app.myspoti.ytmusic.YtmParse.Item
+import app.myspoti.ytmusic.YtmParse.YtmExplorePage
+import app.myspoti.ytmusic.YtmParse.YtmHomePage
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonObject
 
 /** The account's library on YouTube Music, read on the user's session ([api]): Liked music, its playlists, its history. */
@@ -49,15 +53,42 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
 
     override suspend fun likedTracks(offset: Int, limit: Int): Page<Track> = page(LIKED_MUSIC, offset, limit)
 
+    suspend fun likedCount(): Int = YtmParse.likedCount(api.browse(LIKED_MUSIC)) ?: 0
+
     override suspend fun playlists(): List<Playlist> =
         YtmParse.cards(api.browse(LIKED_PLAYLISTS)).filterIsInstance<Item.PlaylistItem>().map { it.playlist }
 
-    override suspend fun playlistTracks(uri: Uri, offset: Int, limit: Int): Page<Track> = page("VL" + idOf(uri, "playlist"), offset, limit)
+    suspend fun playlistInfo(uri: Uri): Playlist {
+        val id = idOf(uri, "playlist")
+        val browseId = if (id.startsWith("VL")) id else "VL$id"
+        return YtmParse.playlistHeader(browseId, api.browse(browseId))
+            ?: Playlist(YtmParse.playlistUri(browseId), "", null, null, emptyList(), 0)
+    }
+
+    override suspend fun playlistTracks(uri: Uri, offset: Int, limit: Int): Page<Track> {
+        val id = idOf(uri, "playlist")
+        val browseId = if (id.startsWith("VL")) id else "VL$id"
+        return page(browseId, offset, limit)
+    }
 
     override suspend fun history(limit: Int): List<Track> =
         YtmParse.rows(api.browse(HISTORY)).filterIsInstance<Item.Song>().map { it.track }.distinctBy { it.uri }.take(limit)
 
+    suspend fun home(params: String? = null): YtmHomePage = YtmParse.homePage(api.browse(HOME, params))
+
+    suspend fun explore(): YtmExplorePage = coroutineScope {
+        val exploreDef = async { runCatching { api.browse(EXPLORE) }.getOrNull() }
+        val chartsDef = async { runCatching { api.browse(CHARTS) }.getOrNull() }
+        val moodsDef = async { runCatching { api.browse(MOODS) }.getOrNull() }
+        val exp = exploreDef.await() ?: return@coroutineScope YtmExplorePage()
+        YtmParse.explorePage(exp, chartsDef.await(), moodsDef.await())
+    }
+
     companion object {
+        const val HOME = "FEmusic_home"
+        const val EXPLORE = "FEmusic_explore"
+        const val CHARTS = "FEmusic_charts"
+        const val MOODS = "FEmusic_moods_and_genres"
         const val LIKED_MUSIC = "VLLM"
         const val LIKED_PLAYLISTS = "FEmusic_liked_playlists"
         const val HISTORY = "FEmusic_history"

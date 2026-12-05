@@ -1,0 +1,688 @@
+package com.music.spotui.ui.screens
+
+import android.widget.Toast
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.navigation.NavController
+import com.music.spotui.data.api.ProfileCache
+import com.music.spotui.data.repository.AccountRepository
+import com.music.spotui.data.repository.DualHomeRepository
+import com.music.spotui.data.repository.DualHomeState
+import com.music.spotui.data.repository.DualRecCard
+import com.music.spotui.data.repository.DualRecentItem
+import com.music.spotui.data.repository.ServiceSource
+import com.music.spotui.di.YtmPlayback
+import com.music.spotui.ui.components.AiDjPromptSheet
+import com.music.spotui.ui.components.AiWaveformGlyph
+import com.music.spotui.ui.components.DualCoverBox
+import com.music.spotui.ui.components.HeartGlyph
+import com.music.spotui.ui.components.OrpheusHeader
+import com.music.spotui.ui.components.ServiceCornerBadge
+import com.music.spotui.ui.components.YtmSignInDialog
+import com.music.spotui.ui.components.bottomBarsSpace
+import com.music.spotui.ui.components.pressable
+import com.music.spotui.ui.navigation.Routes
+import com.music.spotui.ui.navigation.TabReselect
+import com.music.spotui.ui.navigation.allRecsRoute
+import com.music.spotui.ui.theme.OrpheusColors
+import kotlinx.coroutines.launch
+
+/**
+ * Screen 01: Orpheus Hub Home.
+ * Features clean header (logo + avatar -> Settings), asymmetric Bento ("Любимые Spotify",
+ * "Любимые YT Music", "ИИ DJ", "История"), 2x2 Main Recommendations, horizontal Spotify & YTM
+ * shelves with working "Все ›", and "Недавно слушал".
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HubHomeScreen(navController: NavController) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val state by DualHomeRepository.homeState.collectAsState()
+    val account by AccountRepository.status.collectAsState()
+    var refreshing by remember { mutableStateOf(false) }
+    var showAiSheet by remember { mutableStateOf(false) }
+    var showYtmLogin by remember { mutableStateOf(false) }
+
+    val listState = rememberLazyListState()
+    LaunchedEffect(Unit) {
+        ProfileCache.ensure(context)
+        DualHomeRepository.loadHome()
+        TabReselect.home.collect {
+            if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                listState.animateScrollToItem(0)
+            }
+        }
+    }
+    LaunchedEffect(account.spotifyConnected, account.ytmConnected) {
+        DualHomeRepository.loadHome(force = true)
+    }
+
+    if (showAiSheet) {
+        AiDjPromptSheet(
+            onDismiss = { showAiSheet = false },
+            onLaunch = { prompt ->
+                showAiSheet = false
+                val msg = if (prompt.isBlank()) {
+                    "ИИ DJ: поток будет запущен в Тикете 09 (настройки API в Профиле)"
+                } else {
+                    "ИИ DJ: «$prompt» — движок подключится в Тикете 09"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            },
+        )
+    }
+    if (showYtmLogin) {
+        YtmSignInDialog(onDismiss = { showYtmLogin = false })
+    }
+
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = {
+            scope.launch {
+                refreshing = true
+                DualHomeRepository.loadHome(force = true)
+                refreshing = false
+            }
+        },
+        modifier = Modifier
+            .fillMaxSize()
+            .background(OrpheusColors.Background),
+    ) {
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(bottom = bottomBarsSpace() + 16.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .background(OrpheusColors.Background),
+        ) {
+            item(key = "header") {
+                val initial = ProfileCache.name?.trim()?.firstOrNull()?.uppercase()
+                    ?: account.ytmUser?.trim()?.firstOrNull()?.uppercase()
+                    ?: "M"
+                OrpheusHeader(
+                    title = "Orpheus",
+                    showLyreLogo = true,
+                    avatarUrl = ProfileCache.imageUrl,
+                    initial = initial,
+                    onAvatarClick = { navController.navigate(Routes.Settings.route) },
+                )
+            }
+
+            item(key = "bento") {
+                HubBentoBlock(
+                    state = state,
+                    spotifyConnected = account.spotifyConnected,
+                    ytmConnected = account.ytmConnected,
+                    onSpotifyLiked = {
+                        if (account.spotifyConnected) navController.navigate(Routes.Liked.route)
+                        else navController.navigate(Routes.Settings.route)
+                    },
+                    onYtmLiked = {
+                        if (account.ytmConnected) navController.navigate(Routes.LikedYtm.route)
+                        else showYtmLogin = true
+                    },
+                    onAiDj = { showAiSheet = true },
+                    onHistory = {
+                        val last = state.lastHistoryTrack
+                        if (account.spotifyConnected) navController.navigate(Routes.Recent.route)
+                        else if (last != null) YtmPlayback.playDualTrack(last)
+                        else showYtmLogin = !account.ytmConnected
+                    },
+                )
+            }
+
+            if (state.mainRecommendations.isNotEmpty()) {
+                item(key = "main-recs-header") {
+                    SectionHeaderRow(title = "Главные рекомендации", actionLabel = null, onAction = {})
+                }
+                val rows = state.mainRecommendations.chunked(2)
+                items(rows.size, key = { "main-row-$it" }) { idx ->
+                    val rowCards = rows[idx]
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                            .padding(bottom = 12.dp),
+                    ) {
+                        rowCards.forEach { card ->
+                            HubRecCardTile(
+                                card = card,
+                                modifier = Modifier.weight(1f),
+                                onClick = { YtmPlayback.openRecCard(navController, card) },
+                            )
+                        }
+                        if (rowCards.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+
+            if (account.spotifyConnected) {
+                if (state.spotifyShelf.isNotEmpty()) {
+                    item(key = "sp-shelf-hdr") {
+                        SectionHeaderRow(
+                            title = "Ещё от Spotify",
+                            actionLabel = "Все ›",
+                            onAction = { navController.navigate(allRecsRoute("spotify")) },
+                        )
+                    }
+                    item(key = "sp-shelf-row") {
+                        HorizontalRecShelf(
+                            items = state.spotifyShelf.take(10),
+                            onClick = { YtmPlayback.openRecCard(navController, it) },
+                        )
+                    }
+                }
+            } else {
+                item(key = "sp-connect-prompt") {
+                    ConnectSecondServiceCard(
+                        service = ServiceSource.SPOTIFY,
+                        title = "Подключить Spotify",
+                        subtitle = "Любимые треки, Открытия недели и Новинки",
+                        onClick = { navController.navigate(Routes.Settings.route) },
+                    )
+                }
+            }
+
+            if (account.ytmConnected) {
+                if (state.ytmShelf.isNotEmpty()) {
+                    item(key = "ytm-shelf-hdr") {
+                        SectionHeaderRow(
+                            title = "Ещё от YouTube Music",
+                            actionLabel = "Все ›",
+                            onAction = { navController.navigate(allRecsRoute("ytm")) },
+                        )
+                    }
+                    item(key = "ytm-shelf-row") {
+                        HorizontalRecShelf(
+                            items = state.ytmShelf.take(10),
+                            onClick = { YtmPlayback.openRecCard(navController, it) },
+                        )
+                    }
+                }
+            } else {
+                item(key = "ytm-connect-prompt") {
+                    ConnectSecondServiceCard(
+                        service = ServiceSource.YTM,
+                        title = "Подключить YouTube Music",
+                        subtitle = "Супермикс, ремиксы, каверы и клипы 16:9",
+                        onClick = { showYtmLogin = true },
+                    )
+                }
+            }
+
+            if (state.recentlyPlayed.isNotEmpty()) {
+                item(key = "recent-hdr") {
+                    SectionHeaderRow(title = "Недавно слушал", actionLabel = null, onAction = {})
+                }
+                item(key = "recent-row") {
+                    HorizontalRecentShelf(
+                        items = state.recentlyPlayed.take(12),
+                        onClick = { YtmPlayback.openRecentItem(navController, it) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HubBentoBlock(
+    state: DualHomeState,
+    spotifyConnected: Boolean,
+    ytmConnected: Boolean,
+    onSpotifyLiked: () -> Unit,
+    onYtmLiked: () -> Unit,
+    onAiDj: () -> Unit,
+    onHistory: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp),
+    ) {
+        Text(
+            text = "Главное",
+            color = OrpheusColors.TextPrimary,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.2).sp,
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                BentoLikedTile(
+                    title = "Любимые",
+                    subtitle = when {
+                        !spotifyConnected -> "Подключить Spotify"
+                        state.spotifyLikedCount != null -> "Spotify · ${state.spotifyLikedCount}"
+                        else -> "Spotify"
+                    },
+                    bgColor = if (spotifyConnected) Color(0xFF111B16) else OrpheusColors.Surface,
+                    heartColor = OrpheusColors.SpotifyBrand,
+                    subtitleColor = if (spotifyConnected) Color(0xFF4ADE80) else OrpheusColors.TextSecondary,
+                    onClick = onSpotifyLiked,
+                )
+                BentoLikedTile(
+                    title = "Любимые",
+                    subtitle = when {
+                        !ytmConnected -> "Подключить YTM"
+                        state.ytmLikedCount != null -> "YT Music · ${state.ytmLikedCount}"
+                        else -> "YT Music"
+                    },
+                    bgColor = if (ytmConnected) Color(0xFF1D1318) else OrpheusColors.Surface,
+                    heartColor = OrpheusColors.YouTubeMusicBrand,
+                    subtitleColor = if (ytmConnected) Color(0xFFF06277) else OrpheusColors.TextSecondary,
+                    onClick = onYtmLiked,
+                )
+            }
+
+            Column(
+                verticalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(122.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(OrpheusColors.SurfaceElevated)
+                    .pressable(0.97f, onClick = onAiDj)
+                    .padding(14.dp),
+            ) {
+                Column {
+                    AiWaveformGlyph(color = OrpheusColors.AccentCoral)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "ИИ DJ",
+                        color = OrpheusColors.TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Запрос или поток",
+                        color = OrpheusColors.TextSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.End)
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(OrpheusColors.AccentCoral),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = "ИИ DJ",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(46.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(OrpheusColors.Surface)
+                .pressable(0.985f, onClick = onHistory)
+                .padding(horizontal = 14.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                HistoryClockIcon()
+                Text(
+                    text = "История",
+                    color = OrpheusColors.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                val lastLabel = state.lastHistoryTrack?.let {
+                    listOf(it.title, it.artist).filter { s -> s.isNotBlank() }.joinToString(" · ")
+                } ?: "Недавние прослушивания"
+                Text(
+                    text = lastLabel,
+                    color = OrpheusColors.TextSecondary,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = "›",
+                color = OrpheusColors.TextMuted,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BentoLikedTile(
+    title: String,
+    subtitle: String,
+    bgColor: Color,
+    heartColor: Color,
+    subtitleColor: Color,
+    onClick: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(bgColor)
+            .pressable(0.97f, onClick = onClick)
+            .padding(horizontal = 12.dp),
+    ) {
+        HeartGlyph(color = heartColor)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = OrpheusColors.TextPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                color = subtitleColor,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun HistoryClockIcon() {
+    Canvas(modifier = Modifier.size(15.dp)) {
+        val c = Color(0xFFD98C5F)
+        drawCircle(color = c, style = Stroke(width = 1.6.dp.toPx()))
+        drawLine(
+            color = c,
+            start = Offset(size.width / 2f, size.height * 0.27f),
+            end = Offset(size.width / 2f, size.height / 2f),
+            strokeWidth = 1.6.dp.toPx(),
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = c,
+            start = Offset(size.width / 2f, size.height / 2f),
+            end = Offset(size.width * 0.68f, size.height * 0.62f),
+            strokeWidth = 1.6.dp.toPx(),
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
+internal fun SectionHeaderRow(
+    title: String,
+    actionLabel: String?,
+    onAction: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 12.dp),
+    ) {
+        Text(
+            text = title,
+            color = OrpheusColors.TextPrimary,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.2).sp,
+        )
+        if (!actionLabel.isNullOrBlank()) {
+            Text(
+                text = actionLabel,
+                color = OrpheusColors.TextSecondary,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clickable(onClick = onAction)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun HubRecCardTile(
+    card: DualRecCard,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = modifier.pressable(0.97f, onClick = onClick),
+    ) {
+        DualCoverBox(
+            coverUri = card.coverUri,
+            fallbackColorArgb = card.fallbackColorArgb,
+            fallbackTitle = card.title,
+            cornerRadius = 14.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f),
+            badge = { ServiceCornerBadge(card.service) },
+        )
+        Spacer(Modifier.height(7.dp))
+        Text(
+            text = card.title,
+            color = OrpheusColors.TextPrimary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = card.subtitle,
+            color = OrpheusColors.TextSecondary,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun HorizontalRecShelf(
+    items: List<DualRecCard>,
+    onClick: (DualRecCard) -> Unit,
+) {
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        items(items, key = { "${it.service}:${it.uri.ifBlank { it.id }}" }) { card ->
+            Column(
+                modifier = Modifier
+                    .width(132.dp)
+                    .pressable(0.97f) { onClick(card) },
+            ) {
+                DualCoverBox(
+                    coverUri = card.coverUri,
+                    fallbackColorArgb = card.fallbackColorArgb,
+                    fallbackTitle = card.title,
+                    cornerRadius = 14.dp,
+                    modifier = Modifier.size(132.dp),
+                    badge = { ServiceCornerBadge(card.service) },
+                )
+                Spacer(Modifier.height(7.dp))
+                Text(
+                    text = card.title,
+                    color = OrpheusColors.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (card.subtitle.isNotBlank()) {
+                    Text(
+                        text = card.subtitle,
+                        color = OrpheusColors.TextSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HorizontalRecentShelf(
+    items: List<DualRecentItem>,
+    onClick: (DualRecentItem) -> Unit,
+) {
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        items(items, key = { "${it.service}:${it.uri.ifBlank { it.id }}" }) { item ->
+            Column(
+                modifier = Modifier
+                    .width(98.dp)
+                    .pressable(0.97f) { onClick(item) },
+            ) {
+                DualCoverBox(
+                    coverUri = item.coverUri,
+                    fallbackColorArgb = if (item.service == ServiceSource.SPOTIFY) 0xFF2A1F33L else 0xFF1D2938L,
+                    fallbackTitle = item.title,
+                    cornerRadius = 14.dp,
+                    modifier = Modifier.size(98.dp),
+                    badge = { ServiceCornerBadge(item.service) },
+                )
+                Spacer(Modifier.height(7.dp))
+                Text(
+                    text = item.title,
+                    color = OrpheusColors.TextPrimary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConnectSecondServiceCard(
+    service: ServiceSource,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    val bg = if (service == ServiceSource.SPOTIFY) Color(0xFF111B16) else Color(0xFF1D1318)
+    val accent = if (service == ServiceSource.SPOTIFY) OrpheusColors.SpotifyBrand else OrpheusColors.YouTubeMusicBrand
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 14.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(bg)
+            .border(1.dp, accent.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
+            .pressable(0.98f, onClick = onClick)
+            .padding(14.dp),
+    ) {
+        com.music.spotui.ui.components.ServiceInlineIcon(service, size = 24.dp)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = OrpheusColors.TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = subtitle,
+                color = OrpheusColors.TextSecondary,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = "Войти ›",
+            color = accent,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}

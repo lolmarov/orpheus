@@ -111,6 +111,19 @@ import com.music.spotui.ui.viewmodel.LibraryViewModel
 @Composable
 fun LibraryScreen(navController: NavController) {
 
+    // Spotify-style dispatch: Hub & YTM render their own native Library views, Spotify keeps classic LibraryScreen.
+    when (com.music.spotui.data.preferences.AppModePref.mode) {
+        com.music.spotui.data.preferences.AppMode.HUB -> {
+            HubLibraryScreen(navController)
+            return
+        }
+        com.music.spotui.data.preferences.AppMode.YTM -> {
+            YtmLibraryScreen(navController)
+            return
+        }
+        com.music.spotui.data.preferences.AppMode.SPOTIFY -> Unit
+    }
+
     val libraryViewModel: LibraryViewModel = viewModel()
     val entries by libraryViewModel.entries.collectAsState()
     // The first lists of the library load in the background, ready before a tap.

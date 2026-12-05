@@ -48,6 +48,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -288,6 +289,23 @@ class ContextViewModel(
                     com.music.spotui.di.OfflineSwitchController.registerContextTracks(it.uri, it.tracks)
                 }
             val force = fresh.also { fresh = false }
+            if (type == "liked-ytm" || id.startsWith("ytmusic:")) {
+                val ytmResult = runCatching {
+                    loadYtmContextPage(type, id)
+                }
+                ytmResult.fold(
+                    onSuccess = { page ->
+                        _page.value = Response.Success(page)
+                        recent[key!!] = Response.Success(page)
+                        com.music.spotui.data.local.HubRecentOpenedStore.recordOpened(page.uri)
+                    },
+                    onFailure = { err ->
+                        if (err is kotlinx.coroutines.CancellationException) throw err
+                        _page.value = Response.Error(err.message ?: "error")
+                    },
+                )
+                return@launch
+            }
             val flow = when (type) {
                 "album" -> api.getAlbumPage(id)
                 "liked" -> api.getLikedPage(full = force)
@@ -340,6 +358,7 @@ class ContextViewModel(
                     // Its first songs are made ready, so a tap plays at once (an audio-source extension).
                     if (warmedFor != p.uri) { warmedFor = p.uri; viewModelScope.launch { runCatching { com.music.spotui.extensions.ExtensionAudio.warm(p.tracks) } } }
                     if (type == "playlist" && p.complete) com.music.spotui.data.api.PagePrefetch.refreshed(id, p)
+                    com.music.spotui.data.local.HubRecentOpenedStore.recordOpened(p.uri)
                     // Check saved state on the first page and again once complete.
                     if ((savedChecked == 0 && p.tracks.isNotEmpty()) || (p.complete && savedChecked < 2)) {
                         savedChecked = if (p.complete) 2 else 1
@@ -350,7 +369,85 @@ class ContextViewModel(
         }
     }
 
+    private suspend fun loadYtmContextPage(type: String, id: String): ContextPageModel {
+        val lib = com.music.spotui.di.YtmSessionManager.library
+        val meta = com.music.spotui.di.YtmSessionManager.metadata
+        fun ytmSongsOf(list: List<app.myspoti.api.Track>, fallbackCover: String = ""): List<SongsModel> =
+            list.map { t ->
+                val vid = t.uri.substringAfterLast(':')
+                val singer = t.artists.joinToString(", ") { it.name }
+                val cover = t.album?.images?.maxByOrNull { it.width ?: 0 }?.url?.takeIf { it.isNotBlank() } ?: fallbackCover
+                SongsModel(
+                    id = "ytm:$vid".hashCode() and 0x7fffffff,
+                    title = t.name,
+                    album = t.album?.name.orEmpty(),
+                    singer = singer,
+                    coverUri = cover,
+                    url = "ytmusic:track:$vid",
+                    spotifyTrackId = "",
+                    explicit = t.explicit,
+                    durationMs = t.durationMs.toInt(),
+                    playable = t.playable,
+                    rowUid = t.uid.orEmpty(),
+                )
+            }
+
+        return when {
+            type == "liked-ytm" -> {
+                val tracks = lib.likedTracks(0, 100).items
+                val songs = ytmSongsOf(tracks)
+                ContextPageModel(
+                    uri = "ytmusic:collection:liked",
+                    type = "liked",
+                    name = "Любимые треки · YT Music",
+                    coverUri = songs.firstOrNull()?.coverUri.orEmpty(),
+                    ownerName = com.music.spotui.di.YtmSessionManager.userName.value.orEmpty(),
+                    metaLine = "${songs.size} треков",
+                    tracks = songs,
+                    complete = true,
+                )
+            }
+            type == "album" || id.startsWith("ytmusic:album:") -> {
+                val cleanUri = if (id.startsWith("ytmusic:album:")) id else "ytmusic:album:$id"
+                val album = meta.album(cleanUri)
+                val tracks = meta.albumTracks(cleanUri, 0, 100).items
+                val cover = album.images.maxByOrNull { it.width ?: 0 }?.url.orEmpty()
+                val songs = ytmSongsOf(tracks, cover)
+                ContextPageModel(
+                    uri = cleanUri,
+                    type = "album",
+                    name = album.name,
+                    coverUri = cover,
+                    ownerName = album.artists.joinToString(", ") { it.name },
+                    metaLine = listOfNotNull(album.type.replaceFirstChar { it.uppercase() }, album.releaseDate).joinToString(" • "),
+                    tracks = songs,
+                    complete = true,
+                )
+            }
+            else -> {
+                val cleanId = id.removePrefix("ytmusic:playlist:").removePrefix("VL")
+                val cleanUri = "ytmusic:playlist:$cleanId"
+                val info = runCatching { lib.playlistInfo(cleanUri) }.getOrNull()
+                val tracks = lib.playlistTracks(cleanUri, 0, 100).items
+                val cover = info?.images?.maxByOrNull { it.width ?: 0 }?.url.orEmpty()
+                val songs = ytmSongsOf(tracks, cover)
+                ContextPageModel(
+                    uri = cleanUri,
+                    type = "playlist",
+                    name = info?.name?.takeIf { it.isNotBlank() } ?: "Плейлист YT Music",
+                    coverUri = cover.ifBlank { songs.firstOrNull()?.coverUri.orEmpty() },
+                    description = info?.description.orEmpty(),
+                    ownerName = info?.owner.orEmpty().ifBlank { "YouTube Music" },
+                    metaLine = "${songs.size} треков",
+                    tracks = songs,
+                    complete = true,
+                )
+            }
+        }
+    }
+
     private fun refreshSaved(p: ContextPageModel) = viewModelScope.launch {
+        if (p.uri.startsWith("ytmusic:")) return@launch
         if (p.type == "liked" || p.type == "liked-artist") {
             // Everything here is liked by definition.
             savedUris.value = p.tracks.map { "spotify:track:${it.spotifyTrackId}" }.toSet()
@@ -504,6 +601,13 @@ class ContextViewModel(
     }
 
     fun play(p: ContextPageModel, song: SongsModel, sort: TrackOrder = TrackOrder()) {
+        com.music.spotui.data.local.HubRecentOpenedStore.recordOpened(p.uri)
+        if (p.uri.startsWith("ytmusic:") || song.url.startsWith("ytmusic:track:")) {
+            val ordered = sort.apply(p.tracks)
+            val idx = ordered.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
+            com.music.spotui.di.YtmPlayback.playYtmSongs(ordered, idx, p.name, p.uri)
+            return
+        }
         // Local files of the playlist (Spotify holds their tags only): one found on this device
         // plays from there, with the other such files of the list; one not found cannot play,
         // the next song that can does.
@@ -626,7 +730,8 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
     val playing = playerVm.currentSongPlayingState.value
     val shuffle = playerVm.shuffleState.value
     val np by SongPlayer.nowPlaying
-    val isThisContext = np.contextUri == p.uri || ((p.type == "liked" || p.type == "liked-artist") && np.contextUri.contains(":collection"))
+    val isThisContext = np.contextUri == p.uri ||
+        (p.uri.startsWith("spotify:") && (p.type == "liked" || p.type == "liked-artist") && np.contextUri.contains(":collection"))
     val saved by vm.savedUris
     val contextSaved by vm.contextSaved
 
@@ -946,24 +1051,7 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                         .fillMaxWidth()
                         .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp)
                 ) {
-                    // Own playlist: "Add to this playlist" (search, suggestions), where the small cover was.
-                    if (p.type == "playlist" && vm.editableContext.value && !p.isBlend) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.size(36.dp).clip(CircleShape).background(AppText.copy(alpha = 0.12f)).pressable(0.9f) { addingSongs = true },
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = stringResource(R.string.add_songs_title), tint = AppText, modifier = Modifier.size(24.dp))
-                        }
-                        Spacer(Modifier.width(20.dp))
-                    }
-                    // Saving is for other people's playlists: the user's own are in the library already.
-                    if (p.type != "liked" && !(p.type == "playlist" && ownPlaylist)) {
-                        LikeButton(liked = SongPlayer.library[p.uri] ?: contextSaved, size = 28.dp) { vm.toggleContextSaved(p) }
-                        Spacer(Modifier.width(20.dp))
-                    }
-                    // Once per list, not at every redraw of the header (6000 songs, mapped each time).
                     val ids = remember(p.tracks) { p.tracks.map { it.spotifyTrackId }.filter { it.isNotBlank() }.distinct() }
-                    // Songs with no matching recording count as settled: the list can still be removed.
                     val downloadedCount = ids.count {
                         com.music.spotui.data.offline.OfflineStore.isDownloaded(it) ||
                             com.music.spotui.data.offline.OfflineStore.status[it] == com.music.spotui.data.offline.OfflineStatus.Unavailable
@@ -972,13 +1060,9 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                         val st = com.music.spotui.data.offline.OfflineStore.status[it]
                         st == com.music.spotui.data.offline.OfflineStatus.Queued || st is com.music.spotui.data.offline.OfflineStatus.Downloading
                     }
-                    // A list downloaded as a whole stays in step with Spotify (new songs in, gone songs out).
                     val listKept = com.music.spotui.data.offline.OfflineCollections.isDownloaded(p.uri)
                     LaunchedEffect(listKept, p.complete, p.tracks.size) { if (listKept && p.complete) com.music.spotui.data.offline.OfflineCollections.sync(p) }
-                    // Two buttons, two meanings, and neither does the other's job:
-                    // the arrow downloads (or cancels while songs arrive), the bin removes what is
-                    // already on the phone. The bin is drawn only when there is something to remove.
-                    com.music.spotui.ui.components.DownloadToggleButton(busy, downloadedCount, ids.size) {
+                    val triggerDownload: () -> Unit = {
                         if (busy) {
                             com.music.spotui.data.offline.OfflineDownloader.cancelMany(ids)
                             android.widget.Toast.makeText(context, context.getString(R.string.download_cancelled),
@@ -991,27 +1075,98 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                             }
                         }
                     }
-                    if (downloadedCount > 0) {
-                        Spacer(Modifier.width(12.dp))
-                        com.music.spotui.ui.components.DeleteDownloadsButton { askRemoveDownloads = true }
-                    }
-                    if (p.type == "playlist" || p.type == "album" || p.type == "liked" || p.type == "liked-artist") {
-                        Spacer(Modifier.width(16.dp))
-                        Icon(Icons.Default.MoreVert, stringResource(R.string.content_description_context_menu), tint = AppText.copy(alpha = 0.8f),
-                            modifier = Modifier.size(26.dp).pressable(0.9f) { if (p.type == "playlist") playlistMenu = true else albumMenu = true })
-                    }
-                    // Sorting stays in reach in the header (the search field above the songs is folded).
-                    if (findable && all.isNotEmpty()) {
-                        Spacer(Modifier.width(16.dp))
-                        TrackSortButton(sort) { sort = it; TrackOrder.save(ctx, p.uri, it) }
-                    }
-                    // "Move": a handle on each song, to put them in another order (again: done).
-                    if (canMove) {
-                        Spacer(Modifier.width(16.dp))
-                        Icon(Icons.Default.DragHandle,
-                            contentDescription = stringResource(if (moving) R.string.done else R.string.edit_playlist_items_move_chip),
-                            tint = if (moving) SpotifyGreen else AppText.copy(alpha = 0.8f),
-                            modifier = Modifier.size(26.dp).pressable(0.9f) { moving = !moving })
+
+                    val isHubMode = com.music.spotui.data.preferences.AppModePref.mode == com.music.spotui.data.preferences.AppMode.HUB
+                    if (isHubMode) {
+                        // Screens 17 & 18 (DESIGN.md): unified soft matte action capsule #141824 without neon borders.
+                        val canAddSongs = p.type == "playlist" && vm.editableContext.value && !p.isBlend
+                        val canSearchList = findable && all.isNotEmpty()
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color(0xFF141824))
+                                .padding(horizontal = 8.dp),
+                        ) {
+                            Box(Modifier.padding(horizontal = 6.dp)) {
+                                com.music.spotui.ui.components.DownloadToggleButton(busy, downloadedCount, ids.size, onClick = triggerDownload)
+                            }
+                            if (downloadedCount > 0) {
+                                Box(Modifier.width(1.dp).height(20.dp).background(Color(0xFF22293D)))
+                                Box(Modifier.padding(horizontal = 6.dp)) {
+                                    com.music.spotui.ui.components.DeleteDownloadsButton { askRemoveDownloads = true }
+                                }
+                            }
+                            if (canAddSongs) {
+                                Box(Modifier.width(1.dp).height(20.dp).background(Color(0xFF22293D)))
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.size(34.dp).pressable(0.9f) { addingSongs = true },
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = stringResource(R.string.add_songs_title), tint = AppText, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                            if (canSearchList) {
+                                Box(Modifier.width(1.dp).height(20.dp).background(Color(0xFF22293D)))
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.size(34.dp).pressable(0.9f) { extrasShown = !extrasShown },
+                                ) {
+                                    Icon(
+                                        androidx.compose.material.icons.Icons.Default.Search,
+                                        contentDescription = stringResource(R.string.find_in_context_edit_text_playlist_hint),
+                                        tint = if (extrasShown) SpotifyGreen else AppText.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (canSearchList) {
+                            Spacer(Modifier.width(10.dp))
+                            TrackSortButton(sort) { sort = it; TrackOrder.save(ctx, p.uri, it) }
+                        }
+                        if (p.type == "playlist" || p.type == "album" || p.type == "liked" || p.type == "liked-artist") {
+                            Spacer(Modifier.width(10.dp))
+                            Icon(Icons.Default.MoreVert, stringResource(R.string.content_description_context_menu), tint = AppText.copy(alpha = 0.8f),
+                                modifier = Modifier.size(24.dp).pressable(0.9f) { if (p.type == "playlist") playlistMenu = true else albumMenu = true })
+                        }
+                    } else {
+                        // Classic Spotify / YTM action row
+                        if (p.type == "playlist" && vm.editableContext.value && !p.isBlend) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.size(36.dp).clip(CircleShape).background(AppText.copy(alpha = 0.12f)).pressable(0.9f) { addingSongs = true },
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = stringResource(R.string.add_songs_title), tint = AppText, modifier = Modifier.size(24.dp))
+                            }
+                            Spacer(Modifier.width(20.dp))
+                        }
+                        if (p.type != "liked" && !(p.type == "playlist" && ownPlaylist)) {
+                            LikeButton(liked = SongPlayer.library[p.uri] ?: contextSaved, size = 28.dp) { vm.toggleContextSaved(p) }
+                            Spacer(Modifier.width(20.dp))
+                        }
+                        com.music.spotui.ui.components.DownloadToggleButton(busy, downloadedCount, ids.size, onClick = triggerDownload)
+                        if (downloadedCount > 0) {
+                            Spacer(Modifier.width(12.dp))
+                            com.music.spotui.ui.components.DeleteDownloadsButton { askRemoveDownloads = true }
+                        }
+                        if (p.type == "playlist" || p.type == "album" || p.type == "liked" || p.type == "liked-artist") {
+                            Spacer(Modifier.width(16.dp))
+                            Icon(Icons.Default.MoreVert, stringResource(R.string.content_description_context_menu), tint = AppText.copy(alpha = 0.8f),
+                                modifier = Modifier.size(26.dp).pressable(0.9f) { if (p.type == "playlist") playlistMenu = true else albumMenu = true })
+                        }
+                        if (findable && all.isNotEmpty()) {
+                            Spacer(Modifier.width(16.dp))
+                            TrackSortButton(sort) { sort = it; TrackOrder.save(ctx, p.uri, it) }
+                        }
+                        if (canMove) {
+                            Spacer(Modifier.width(16.dp))
+                            Icon(Icons.Default.DragHandle,
+                                contentDescription = stringResource(if (moving) R.string.done else R.string.edit_playlist_items_move_chip),
+                                tint = if (moving) SpotifyGreen else AppText.copy(alpha = 0.8f),
+                                modifier = Modifier.size(26.dp).pressable(0.9f) { moving = !moving })
+                        }
                     }
                     Spacer(Modifier.weight(1f))
                     val smart = SmartShuffle.on.value == p.uri

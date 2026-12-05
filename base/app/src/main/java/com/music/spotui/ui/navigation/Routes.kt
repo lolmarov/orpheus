@@ -23,6 +23,8 @@ sealed class Routes(
     object Episode : Routes(0, "Episode", "episode")
     object Queue : Routes(0, "Queue", "queue")
     object Liked : Routes(0, "Liked", "liked")
+    object LikedYtm : Routes(0, "LikedYtm", "liked-ytm")
+    object AllRecs : Routes(0, "AllRecs", "allrecs")
     object LocalFiles : Routes(0, "LocalFiles", "localfiles")
     /** Live Radio (radio/ module): search radio-browser.info, favorites, playback. */
     object LiveRadio : Routes(0, "LiveRadio", "liveradio")
@@ -71,6 +73,9 @@ fun folderRoute(uri: String, name: String): String =
 
 /** A playlist kept on this phone (LocalPlaylists id). */
 fun localPlaylistRoute(id: String): String = "${Routes.LocalPlaylist.route}/${android.net.Uri.encode(id)}"
+
+fun allRecsRoute(service: String): String =
+    "${Routes.AllRecs.route}/${android.net.Uri.encode(service)}"
 
 /** Builds a podcast-show route carrying the Spotify show id (and a display name). */
 fun showRoute(id: String, name: String = ""): String =

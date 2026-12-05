@@ -1,0 +1,689 @@
+package com.music.spotui.ui.screens
+
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.navigation.NavController
+import app.myspoti.api.Category
+import app.myspoti.api.best
+import app.myspoti.host.android.MyspotiRuntime
+import com.bumptech.glide.integration.compose.CrossFade
+import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
+import com.bumptech.glide.integration.compose.GlideImage
+import com.music.spotui.data.api.Features
+import com.music.spotui.data.api.ProfileCache
+import com.music.spotui.data.preferences.AppMode
+import com.music.spotui.data.preferences.AppModePref
+import com.music.spotui.data.repository.AccountRepository
+import com.music.spotui.data.repository.ChartTrack
+import com.music.spotui.data.repository.DualHomeRepository
+import com.music.spotui.data.repository.MoodItem
+import com.music.spotui.data.repository.ServiceSource
+import com.music.spotui.data.repository.VideoClipItem
+import com.music.spotui.di.YtmPlayback
+import com.music.spotui.ui.components.AiDjPromptSheet
+import com.music.spotui.ui.components.DualCoverBox
+import com.music.spotui.ui.components.OrpheusHeader
+import com.music.spotui.ui.components.ServiceCornerBadge
+import com.music.spotui.ui.components.YtmSignInDialog
+import com.music.spotui.ui.components.bottomBarsSpace
+import com.music.spotui.ui.components.pressable
+import com.music.spotui.ui.navigation.Routes
+import com.music.spotui.ui.navigation.allRecsRoute
+import com.music.spotui.ui.navigation.categoryRoute
+import com.music.spotui.ui.theme.AppAccent
+import com.music.spotui.ui.theme.AppBackground
+import com.music.spotui.ui.theme.AppText
+import com.music.spotui.ui.theme.GridBackground
+import com.music.spotui.ui.theme.OrpheusColors
+import kotlinx.coroutines.launch
+
+/**
+ * Mode-aware Explore tab ("Обзор"):
+ * - HUB -> Screen 05 (New releases, Moods, Current Charts Spotify | YT Music, Videos & Lives 16:9)
+ * - YTM -> Native #030303 YouTube Music Explore
+ * - SPOTIFY -> Native #121212 Spotify Browse Categories + New Releases
+ */
+@Composable
+fun ExploreTabScreen(navController: NavController) {
+    when (AppModePref.mode) {
+        AppMode.HUB -> HubExploreScreen(navController)
+        AppMode.YTM -> YtmExploreScreen(navController)
+        AppMode.SPOTIFY -> SpotifyExploreScreen(navController)
+    }
+}
+
+/**
+ * Screen 05: Orpheus Hub Explore.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun HubExploreScreen(navController: NavController) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val state by DualHomeRepository.exploreState.collectAsState()
+    val account by AccountRepository.status.collectAsState()
+    var chartSource by remember(account.spotifyConnected, account.ytmConnected) {
+        mutableStateOf(
+            when {
+                account.spotifyConnected -> ServiceSource.SPOTIFY
+                account.ytmConnected -> ServiceSource.YTM
+                else -> ServiceSource.SPOTIFY
+            },
+        )
+    }
+    var refreshing by remember { mutableStateOf(false) }
+    var aiPromptSeed by remember { mutableStateOf<String?>(null) }
+    var showYtmLogin by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        ProfileCache.ensure(context)
+        DualHomeRepository.loadExplore()
+    }
+    LaunchedEffect(account.spotifyConnected, account.ytmConnected) {
+        DualHomeRepository.loadExplore(force = true)
+    }
+
+    aiPromptSeed?.let { seed ->
+        AiDjPromptSheet(
+            initialPrompt = seed,
+            onDismiss = { aiPromptSeed = null },
+            onLaunch = { prompt ->
+                aiPromptSeed = null
+                val msg = if (prompt.isBlank()) "ИИ DJ: поток настроен" else "ИИ DJ: «$prompt» — движок подключится в Тикете 09"
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            },
+        )
+    }
+    if (showYtmLogin) {
+        YtmSignInDialog(onDismiss = { showYtmLogin = false })
+    }
+
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = {
+            scope.launch {
+                refreshing = true
+                DualHomeRepository.loadExplore(force = true)
+                refreshing = false
+            }
+        },
+        modifier = Modifier
+            .fillMaxSize()
+            .background(OrpheusColors.Background),
+    ) {
+        LazyColumn(
+            contentPadding = PaddingValues(bottom = bottomBarsSpace() + 16.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .background(OrpheusColors.Background),
+        ) {
+            item(key = "header") {
+                val initial = ProfileCache.name?.trim()?.firstOrNull()?.uppercase()
+                    ?: account.ytmUser?.trim()?.firstOrNull()?.uppercase()
+                    ?: "M"
+                OrpheusHeader(
+                    title = "Обзор",
+                    avatarUrl = ProfileCache.imageUrl,
+                    initial = initial,
+                    onAvatarClick = { navController.navigate(Routes.Settings.route) },
+                )
+            }
+
+            if (state.newReleases.isNotEmpty()) {
+                item(key = "releases-hdr") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp),
+                    ) {
+                        Text("Новые релизы", color = OrpheusColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Все ›",
+                            color = OrpheusColors.TextSecondary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clickable { navController.navigate(allRecsRoute("releases")) }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                item(key = "releases-row") {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(state.newReleases.take(14), key = { "${it.service}:${it.uri.ifBlank { it.id }}" }) { card ->
+                            Column(
+                                modifier = Modifier
+                                    .width(132.dp)
+                                    .pressable(0.97f) { YtmPlayback.openRecCard(navController, card) },
+                            ) {
+                                DualCoverBox(
+                                    coverUri = card.coverUri,
+                                    fallbackColorArgb = card.fallbackColorArgb,
+                                    fallbackTitle = card.title,
+                                    cornerRadius = 14.dp,
+                                    modifier = Modifier.size(132.dp),
+                                    badge = { ServiceCornerBadge(card.service) },
+                                )
+                                Spacer(Modifier.height(7.dp))
+                                Text(card.title, color = OrpheusColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(card.subtitle, color = OrpheusColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "moods-hdr") {
+                SectionHeaderRow(title = "Настроения", actionLabel = null, onAction = {})
+            }
+            item(key = "moods-flow") {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
+                ) {
+                    state.moods.forEach { mood ->
+                        MoodPillChip(mood = mood) {
+                            aiPromptSeed = mood.query
+                        }
+                    }
+                }
+            }
+
+            item(key = "charts-hdr") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 12.dp),
+                ) {
+                    Text(
+                        text = "Чарты сейчас",
+                        color = OrpheusColors.TextPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    ChartsServiceSwitch(
+                        selected = chartSource,
+                        onSelect = { chartSource = it },
+                    )
+                }
+            }
+            item(key = "charts-card") {
+                val activeCharts = if (chartSource == ServiceSource.SPOTIFY) state.spotifyCharts else state.ytmCharts
+                val isConnected = if (chartSource == ServiceSource.SPOTIFY) account.spotifyConnected else account.ytmConnected
+                ChartsCardBox(
+                    charts = activeCharts,
+                    service = chartSource,
+                    connected = isConnected,
+                    onConnect = {
+                        if (chartSource == ServiceSource.YTM) showYtmLogin = true
+                        else navController.navigate(Routes.Settings.route)
+                    },
+                    onPlay = { track ->
+                        YtmPlayback.playDualTrack(
+                            track = track.track,
+                            queue = activeCharts.map { it.track },
+                            contextName = if (chartSource == ServiceSource.SPOTIFY) "Чарты Spotify" else "Чарты YT Music",
+                        )
+                    },
+                )
+            }
+
+            if (account.ytmConnected) {
+                item(key = "videos-hdr") {
+                    SectionHeaderRow(
+                        title = "Клипы и лайвы",
+                        actionLabel = if (state.videosAndLives.isNotEmpty()) "Все ›" else null,
+                        onAction = { navController.navigate(allRecsRoute("videos")) },
+                    )
+                }
+                if (state.videosAndLives.isNotEmpty()) {
+                    item(key = "videos-row") {
+                        VideosShelf16x9(
+                            videos = state.videosAndLives.take(10),
+                            showCornerBadge = true,
+                            cornerRadius = 14.dp,
+                            onClick = { YtmPlayback.playVideo(it) },
+                        )
+                    }
+                } else {
+                    item(key = "videos-empty") {
+                        Text(
+                            text = "Подбираем клипы и выступления из YouTube Music…",
+                            color = OrpheusColors.TextSecondary,
+                            fontSize = 12.5.sp,
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun MoodPillChip(mood: MoodItem, onClick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        modifier = Modifier
+            .height(34.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(OrpheusColors.Surface)
+            .pressable(0.96f, onClick = onClick)
+            .padding(start = 10.dp, end = 12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(Color(mood.colorArgb)),
+        )
+        Text(
+            text = mood.title,
+            color = OrpheusColors.TextPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
+@Composable
+private fun ChartsServiceSwitch(
+    selected: ServiceSource,
+    onSelect: (ServiceSource) -> Unit,
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(13.dp))
+            .background(OrpheusColors.Surface)
+            .padding(3.dp),
+    ) {
+        listOf(ServiceSource.SPOTIFY to "Spotify", ServiceSource.YTM to "YT Music").forEach { (svc, label) ->
+            val active = selected == svc
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (active) OrpheusColors.SurfaceMuted else Color.Transparent)
+                    .clickable { onSelect(svc) }
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = label,
+                    color = if (active) OrpheusColors.TextPrimary else OrpheusColors.TextSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+private fun ChartsCardBox(
+    charts: List<ChartTrack>,
+    service: ServiceSource,
+    connected: Boolean,
+    onConnect: () -> Unit,
+    onPlay: (ChartTrack) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(OrpheusColors.Surface)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+    ) {
+        when {
+            !connected -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onConnect)
+                        .padding(vertical = 12.dp),
+                ) {
+                    Text(
+                        text = if (service == ServiceSource.SPOTIFY) "Подключите Spotify для чартов" else "Подключите YT Music для чартов",
+                        color = OrpheusColors.TextSecondary,
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        text = "Войти ›",
+                        color = OrpheusColors.AccentCoral,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            charts.isEmpty() -> {
+                Text(
+                    text = "Чарты загружаются…",
+                    color = OrpheusColors.TextSecondary,
+                    fontSize = 12.5.sp,
+                    modifier = Modifier.padding(vertical = 12.dp),
+                )
+            }
+            else -> {
+                val shown = charts.take(8)
+                shown.forEachIndexed { idx, row ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onPlay(row) }
+                            .padding(vertical = 7.dp),
+                    ) {
+                        Text(
+                            text = row.rank.toString(),
+                            color = if (row.rank == 1) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.width(18.dp),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(OrpheusColors.SurfaceRaised),
+                        ) {
+                            if (row.track.coverUri.isNotBlank()) {
+                                GlideImage(
+                                    transition = CrossFade,
+                                    model = row.track.coverUri,
+                                    contentDescription = row.track.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = row.track.title,
+                                color = OrpheusColors.TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = row.track.artist,
+                                color = OrpheusColors.TextSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Default.MoreHoriz,
+                            contentDescription = null,
+                            tint = OrpheusColors.TextMuted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    if (idx < shown.lastIndex) {
+                        HorizontalDivider(thickness = 0.5.dp, color = OrpheusColors.Divider)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+internal fun VideosShelf16x9(
+    videos: List<VideoClipItem>,
+    showCornerBadge: Boolean,
+    cornerRadius: androidx.compose.ui.unit.Dp,
+    onClick: (VideoClipItem) -> Unit,
+) {
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        items(videos, key = { it.videoId }) { clip ->
+            Column(
+                modifier = Modifier
+                    .width(214.dp)
+                    .pressable(0.97f) { onClick(clip) },
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(214.dp)
+                        .height(120.dp)
+                        .clip(RoundedCornerShape(cornerRadius))
+                        .background(Color(0xFF1D2236)),
+                ) {
+                    if (clip.thumbnailUrl.isNotBlank()) {
+                        GlideImage(
+                            transition = CrossFade,
+                            model = clip.thumbnailUrl,
+                            contentDescription = clip.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xBF0A0C12)),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    if (showCornerBadge) {
+                        ServiceCornerBadge(
+                            service = clip.service,
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(8.dp),
+                        )
+                    }
+                    if (clip.durationText.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(8.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xE00A0C12))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = clip.durationText,
+                                color = OrpheusColors.TextPrimary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(7.dp))
+                Text(
+                    text = clip.title,
+                    color = OrpheusColors.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (clip.subtitle.isNotBlank()) {
+                    Text(
+                        text = clip.subtitle,
+                        color = OrpheusColors.TextSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Native Spotify Explore screen (`#121212` / `#1DB954`) showing Spotify's browse categories
+ * and New Releases without Orpheus re-theming.
+ */
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+fun SpotifyExploreScreen(navController: NavController) {
+    val categories by produceState<List<Category>>(emptyList()) {
+        value = runCatching { MyspotiRuntime.api.home.categories() }
+            .getOrDefault(emptyList())
+            .filter { Features.PODCASTS || !it.title.contains("odcast", ignoreCase = true) }
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(AppBackground)
+            .statusBarsPadding(),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            Text(
+                text = "Обзор",
+                color = AppText,
+                fontSize = 23.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = "Новинки ›",
+                color = AppAccent,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.clickable { navController.navigate(Routes.NewReleases.route) },
+            )
+        }
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = bottomBarsSpace() + 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            items(categories, key = { it.uri }) { cat ->
+                val bgColor = remember(cat.color) {
+                    runCatching {
+                        val hex = cat.color?.trim()?.removePrefix("#")
+                        if (!hex.isNullOrBlank()) Color(android.graphics.Color.parseColor("#$hex"))
+                        else GridBackground
+                    }.getOrDefault(GridBackground)
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(86.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(bgColor)
+                        .pressable(0.96f) { navController.navigate(categoryRoute(cat.uri, cat.title)) }
+                        .padding(12.dp),
+                ) {
+                    Text(
+                        text = cat.title,
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    val img = cat.images.best(150)?.url
+                    if (!img.isNullOrBlank()) {
+                        Spacer(Modifier.width(6.dp))
+                        GlideImage(
+                            transition = CrossFade,
+                            model = img,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(RoundedCornerShape(6.dp)),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

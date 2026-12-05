@@ -108,14 +108,22 @@ fun PlaylistModePill(
     modifier: Modifier = Modifier,
     onSelect: (preferOffline: Boolean) -> Unit,
 ) {
+    val isHub = com.music.spotui.data.preferences.AppModePref.mode == com.music.spotui.data.preferences.AppMode.HUB
+    val containerBg = if (isHub) Color(0xFF141824) else Color(0x1FFFFFFF)
+    val onlineBg = if (isHub) Color(0xFF1E9150) else Color(0xFF1ED760)
+    val onlineText = if (isHub) Color(0xFFF2F4F8) else Color(0xFF121212)
+    val offlineBg = if (isHub) Color(0xFFECEFF5) else Color.White
+    val offlineText = if (isHub) Color(0xFF0A0C12) else Color(0xFF121212)
+    val inactiveText = if (isHub) Color(0xFF8C95AA) else Color(0xB3FFFFFF)
+
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .alpha(if (onlineAvailable) 1f else 0.45f)
-            .height(28.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color(0x1FFFFFFF))
-            .padding(2.dp),
+            .height(if (isHub) 30.dp else 28.dp)
+            .clip(RoundedCornerShape(15.dp))
+            .background(containerBg)
+            .padding(if (isHub) 3.dp else 2.dp),
     ) {
         val onlineActive = !preferOffline
         Box(
@@ -123,13 +131,13 @@ fun PlaylistModePill(
             modifier = Modifier
                 .height(24.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(if (onlineActive) Color(0xFF1ED760) else Color.Transparent)
+                .background(if (onlineActive) onlineBg else Color.Transparent)
                 .clickable { if (!onlineActive) onSelect(false) }
                 .padding(horizontal = 12.dp),
         ) {
             Text(
                 text = stringResource(R.string.playlist_mode_online),
-                color = if (onlineActive) Color(0xFF121212) else Color(0xB3FFFFFF),
+                color = if (onlineActive) onlineText else inactiveText,
                 fontSize = 12.sp,
                 fontWeight = if (onlineActive) FontWeight.Bold else FontWeight.Medium,
             )
@@ -139,13 +147,13 @@ fun PlaylistModePill(
             modifier = Modifier
                 .height(24.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(if (preferOffline) Color.White else Color.Transparent)
+                .background(if (preferOffline) offlineBg else Color.Transparent)
                 .clickable { if (!preferOffline) onSelect(true) }
                 .padding(horizontal = 12.dp),
         ) {
             Text(
                 text = stringResource(R.string.playlist_mode_offline),
-                color = if (preferOffline) Color(0xFF121212) else Color(0xB3FFFFFF),
+                color = if (preferOffline) offlineText else inactiveText,
                 fontSize = 12.sp,
                 fontWeight = if (preferOffline) FontWeight.Bold else FontWeight.Medium,
             )

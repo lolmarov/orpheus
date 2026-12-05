@@ -47,7 +47,10 @@ class InnerTube(
         }
     }
 
-    suspend fun browse(browseId: String): JsonObject = post("browse", body { put("browseId", browseId) })
+    suspend fun browse(browseId: String, params: String? = null): JsonObject = post("browse", body {
+        put("browseId", browseId)
+        if (!params.isNullOrBlank()) put("params", params)
+    })
 
     /** The next page of a list, by the token its previous page gave. */
     suspend fun browseMore(token: String): JsonObject = post("browse", body { put("continuation", token) }, mapOf("ctoken" to token, "continuation" to token, "type" to "next"))

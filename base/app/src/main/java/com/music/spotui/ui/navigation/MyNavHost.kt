@@ -70,7 +70,14 @@ fun MyNavHost(
             ModeHomeScreen(navHostController)
         }
         page(Routes.Explore.route){
-            ExploreStubScreen(navHostController)
+            com.music.spotui.ui.screens.ExploreTabScreen(navHostController)
+        }
+        page(
+            "${Routes.AllRecs.route}/{service}",
+            arguments = listOf(navArgument("service") { defaultValue = "spotify" }),
+        ) { entry ->
+            val svc = entry.arguments?.getString("service").orEmpty()
+            com.music.spotui.ui.screens.AllRecommendationsScreen(navHostController, svc)
         }
         page(Routes.Search.route){
             SearchScreen(navHostController)
@@ -144,6 +151,10 @@ fun MyNavHost(
 
         page(Routes.Liked.route){
             ContextScreen(navHostController, type = "liked", id = "")
+        }
+
+        page(Routes.LikedYtm.route) {
+            ContextScreen(navHostController, type = "liked-ytm", id = "")
         }
 
         // Settings: sound quality, downloads, data, display, language.

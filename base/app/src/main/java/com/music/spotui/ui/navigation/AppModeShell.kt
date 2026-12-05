@@ -61,10 +61,8 @@ import app.myspoti.engine.R
 import com.music.spotui.data.preferences.AppMode
 import com.music.spotui.data.preferences.AppModePref
 import com.music.spotui.ui.screens.HomeScreen
-import com.music.spotui.ui.theme.AppAccent
-import com.music.spotui.ui.theme.AppBackground
-import com.music.spotui.ui.theme.AppMuted
-import com.music.spotui.ui.theme.AppText
+import com.music.spotui.ui.screens.HubHomeScreen
+import com.music.spotui.ui.screens.YtmHomeScreen
 import com.music.spotui.ui.theme.OrpheusColors
 import com.music.spotui.ui.theme.OrpheusLyreMark
 import com.music.spotui.ui.theme.SpotifyBadge
@@ -276,131 +274,16 @@ internal fun ModeSwitcherOverlay(
 }
 
 /**
- * 3-mode Home dispatcher.
- * Hub & Spotify reuse the existing HomeScreen for now (Hub Bento Home arrives in Ticket 04),
- * while YTM renders a clean native-palette transition bridge until Ticket 03.
+ * 3-mode Home dispatcher:
+ * - HUB -> [HubHomeScreen] (Orpheus Bento, 2x2 Main Recs, Spotify & YTM shelves, Recently Played)
+ * - YTM -> [YtmHomeScreen] (Native #030303 YouTube Music Home)
+ * - SPOTIFY -> [HomeScreen] (Original Spotify Home)
  */
 @Composable
 internal fun ModeHomeScreen(navController: NavController) {
     when (AppModePref.mode) {
-        AppMode.HUB, AppMode.SPOTIFY -> HomeScreen(navController)
-        AppMode.YTM -> YtmModeBridgeHome(navController)
-    }
-}
-
-@Composable
-private fun YtmModeBridgeHome(navController: NavController) {
-    Column(modifier = Modifier.fillMaxSize().background(AppBackground)) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 10.dp),
-        ) {
-            YouTubeMusicBadge(modifier = Modifier.size(22.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.mode_ytm),
-                    color = AppText,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = stringResource(R.string.mode_ytm_stub_subtitle),
-                    color = AppMuted,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                )
-            }
-        }
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            HomeScreen(navController)
-        }
-    }
-}
-
-/**
- * Placeholder Explore tab ("Обзор") for Ticket 01 before Ticket 03/04 implement full Hub & YTM Explore.
- */
-@Composable
-internal fun ExploreStubScreen(navController: NavController) {
-    val mode = AppModePref.mode
-    Surface(modifier = Modifier.fillMaxSize(), color = AppBackground) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                when (mode) {
-                    AppMode.HUB -> OrpheusLyreMark(modifier = Modifier.size(24.dp), strokeWidth = 30f)
-                    AppMode.YTM -> YouTubeMusicBadge(modifier = Modifier.size(24.dp))
-                    AppMode.SPOTIFY -> SpotifyBadge(modifier = Modifier.size(24.dp))
-                }
-                Text(
-                    text = stringResource(R.string.nav_explore),
-                    color = AppText,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(
-                        when (mode) {
-                            AppMode.HUB -> OrpheusColors.Surface
-                            AppMode.YTM -> OrpheusColors.YtmSurface
-                            AppMode.SPOTIFY -> Color(0xFF1F1F1F)
-                        }
-                    )
-                    .border(
-                        width = 1.dp,
-                        color = if (mode == AppMode.HUB) OrpheusColors.HairlineBorder else Color.White.copy(alpha = 0.08f),
-                        shape = RoundedCornerShape(16.dp),
-                    )
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = when (mode) {
-                        AppMode.HUB -> stringResource(R.string.mode_hub_title)
-                        AppMode.YTM -> stringResource(R.string.mode_ytm)
-                        AppMode.SPOTIFY -> stringResource(R.string.mode_spotify)
-                    },
-                    color = AppText,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = stringResource(R.string.explore_stub_subtitle),
-                    color = AppMuted,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                )
-                Button(
-                    onClick = { navController.navigate(Routes.NewReleases.route) },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = AppAccent,
-                        contentColor = if (mode == AppMode.SPOTIFY) Color.Black else Color.White,
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.explore_open_releases),
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-        }
+        AppMode.HUB -> HubHomeScreen(navController)
+        AppMode.YTM -> YtmHomeScreen(navController)
+        AppMode.SPOTIFY -> HomeScreen(navController)
     }
 }

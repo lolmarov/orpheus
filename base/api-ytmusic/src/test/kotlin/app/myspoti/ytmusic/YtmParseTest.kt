@@ -95,4 +95,143 @@ class YtmParseTest {
         assertTrue(YtmParse.rows(JsonObject(emptyMap())).isEmpty())
         assertFalse(YtmParse.search(JsonObject(emptyMap())).isNotEmpty())
     }
+
+    @Test fun `homePage parses mood chips, quick picks, mixes, and 16_9 video cards`() {
+        val raw = """
+            {
+              "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                  "tabs": [{
+                    "tabRenderer": {
+                      "content": {
+                        "sectionListRenderer": {
+                          "header": {
+                            "chipCloudRenderer": {
+                              "chips": [{
+                                "chipCloudChipRenderer": {
+                                  "text": { "runs": [{ "text": "Энергия" }] },
+                                  "isSelected": true,
+                                  "navigationEndpoint": { "browseEndpoint": { "browseId": "FEmusic_home", "params": "ggMPOg1uX1JOQWZFeDByc2Jm" } }
+                                }
+                              }]
+                            }
+                          },
+                          "contents": [
+                            {
+                              "musicShelfRenderer": {
+                                "title": { "runs": [{ "text": "Быстрый выбор" }] },
+                                "contents": [{
+                                  "musicResponsiveListItemRenderer": {
+                                    "flexColumns": [
+                                      { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Weight of the World", "navigationEndpoint": { "watchEndpoint": { "videoId": "vidQP1" } } }] } } },
+                                      { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Keiichi Okabe" }] } } }
+                                    ],
+                                    "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://img/1.jpg", "width": 120, "height": 120 }] } } }
+                                  }
+                                }]
+                              }
+                            },
+                            {
+                              "musicCarouselShelfRenderer": {
+                                "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [{ "text": "Миксы для вас" }] } } },
+                                "contents": [
+                                  {
+                                    "musicTwoRowItemRenderer": {
+                                      "title": { "runs": [{ "text": "Супермикс" }] },
+                                      "subtitle": { "runs": [{ "text": "Обновляется постоянно" }] },
+                                      "navigationEndpoint": { "browseEndpoint": { "browseId": "VLRDsuper1", "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_PLAYLIST" } } } },
+                                      "thumbnailRenderer": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://img/mix.jpg", "width": 544, "height": 544 }] } } }
+                                    }
+                                  },
+                                  {
+                                    "musicTwoRowItemRenderer": {
+                                      "title": { "runs": [{ "text": "Boiler Room Live" }] },
+                                      "subtitle": { "runs": [{ "text": "Fred again.." }, { "text": "•" }, { "text": "58:14" }] },
+                                      "navigationEndpoint": { "watchEndpoint": { "videoId": "vidLIVE1", "watchEndpointMusicSupportedConfigs": { "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_OMV" } } } },
+                                      "thumbnailRenderer": { "musicThumbnailRenderer": { "thumbnailCrop": "MUSIC_THUMBNAIL_CROP_UNSPECIFIED", "thumbnail": { "thumbnails": [{ "url": "https://img/live.jpg", "width": 1280, "height": 720 }] } } }
+                                    }
+                                  }
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }]
+                }
+              }
+            }
+        """.trimIndent()
+        val home = YtmParse.homePage(Json.parseToJsonElement(raw))
+        assertEquals(1, home.chips.size)
+        assertEquals("Энергия", home.chips[0].title)
+        assertTrue(home.chips[0].selected)
+        assertEquals("ytmusic:track:vidQP1", home.quickPicks.single().uri)
+        assertEquals("ytmusic:playlist:RDsuper1", home.shelves.flatMap { it.playlists }.single().uri)
+        assertEquals("vidLIVE1", home.videos.single().videoId)
+        assertEquals("58:14", home.videos.single().durationText)
+    }
+
+    @Test fun `explorePage parses new releases, mood buttons, charts, and videos`() {
+        val exploreRaw = """
+            {
+              "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                  "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": {
+                    "contents": [{
+                      "musicCarouselShelfRenderer": {
+                        "contents": [
+                          {
+                            "musicTwoRowItemRenderer": {
+                              "title": { "runs": [{ "text": "New LP" }] },
+                              "subtitle": { "runs": [{ "text": "Album" }, { "text": "•" }, { "text": "2026" }] },
+                              "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREb_new1", "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_ALBUM" } } } },
+                              "thumbnailRenderer": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://img/a.jpg", "width": 544, "height": 544 }] } } }
+                            }
+                          },
+                          {
+                            "musicNavigationButtonRenderer": {
+                              "buttonText": { "runs": [{ "text": "Фокус" }] },
+                              "solid": { "leftStripeColor": 4285237503 },
+                              "clickCommand": { "browseEndpoint": { "browseId": "FEmusic_moods_and_genres_category", "params": "mood1" } }
+                            }
+                          }
+                        ]
+                      }
+                    }]
+                  } } } }]
+                }
+              }
+            }
+        """.trimIndent()
+        val chartsRaw = """
+            {
+              "contents": {
+                "musicShelfRenderer": {
+                  "contents": [{
+                    "musicResponsiveListItemRenderer": {
+                      "flexColumns": [
+                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Chart Hit", "navigationEndpoint": { "watchEndpoint": { "videoId": "vidChart1" } } }] } } },
+                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Top Artist" }] } } }
+                      ],
+                      "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://img/c.jpg", "width": 120, "height": 120 }] } } }
+                    }
+                  }]
+                }
+              }
+            }
+        """.trimIndent()
+        val page = YtmParse.explorePage(Json.parseToJsonElement(exploreRaw), Json.parseToJsonElement(chartsRaw))
+        assertEquals("ytmusic:album:MPREb_new1", page.newReleases.single().uri)
+        assertEquals("Фокус", page.moods.single().title)
+        assertEquals("ytmusic:track:vidChart1", page.charts.single().uri)
+    }
+
+    @Test fun `playlistHeader and likedCount parse header metadata`() {
+        val liked = fixture("liked")
+        assertEquals(2, YtmParse.likedCount(liked))
+        val pl = YtmParse.playlistHeader("VLPLtest1", fixture("album"))
+        assertEquals("Album X", pl?.name)
+    }
 }
