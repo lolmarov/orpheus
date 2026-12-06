@@ -35,14 +35,13 @@ android {
     // signed with the first key, as "Orpheus Beta"; releases are "app.myspoti.stable",
     // signed with their own key, as "Orpheus".
     // Local builds (no version given) are on the beta side, like the phone test builds.
-    val version = (findProperty("appVersionName") as String?) ?: "2.4.1"
+    val version = (findProperty("appVersionName") as String?) ?: "0.1.0-alpha"
     // "-beta" as in UpdateChecker.isBeta, one predicate for the app id, the label and the log stripping.
-    val beta = findProperty("appVersionName") == null || version.contains("-beta")
+    val beta = findProperty("appVersionName") == null || version.contains("-beta") || version.contains("-alpha")
     defaultConfig {
-        // Orpheus keeps the id the fork has always shipped under: a new id would install as a
-        // second app, with an empty library and every downloaded file left behind.
-        applicationId = if (automixLab) "app.myspoti.automixlab" else "app.myspoti"
-        manifestPlaceholders["appLabel"] = if (automixLab) "Orpheus Mix Lab" else if (beta) "Orpheus Beta" else "Orpheus"
+        // Orpheus v0.1.0-alpha uses its own package id: app.orpheus.music.
+        applicationId = if (automixLab) "app.orpheus.music.automixlab" else "app.orpheus.music"
+        manifestPlaceholders["appLabel"] = if (automixLab) "Orpheus Mix Lab" else "Orpheus"
         // The adb command line (com.music.spotui.cli): betas and debug builds only.
         manifestPlaceholders["cliEnabled"] = beta.toString()
         minSdk = 29
@@ -235,9 +234,9 @@ dependencies {
  */
 tasks.register("collectApks") {
     mustRunAfter("assembleRelease")
-    val version = (findProperty("appVersionName") as String?) ?: "2.4.1"
-    val beta = findProperty("appVersionName") == null || version.contains("-beta")
-    val app = when { findProperty("overDev") != null -> "Orpheus-dev"; beta -> "Orpheus-Beta"; else -> "Orpheus" }
+    val version = (findProperty("appVersionName") as String?) ?: "0.1.0-alpha"
+    val beta = findProperty("appVersionName") == null || version.contains("-beta") || version.contains("-alpha")
+    val app = when { findProperty("overDev") != null -> "Orpheus-dev"; else -> "Orpheus" }
     // Copies: the configuration cache cannot keep a reference to the script's own values.
     val abis = RELEASE_ABIS.toList()
     val abiNames = ABI_NAMES.toMap()
