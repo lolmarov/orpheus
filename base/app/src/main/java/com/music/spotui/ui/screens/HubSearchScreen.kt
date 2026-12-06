@@ -629,23 +629,33 @@ private fun GroupedSearchRow(
                         )
                     }
                 }
-                Icon(
-                    imageVector = if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                    contentDescription = null,
-                    tint = if (liked) OrpheusColors.AccentCoral else OrpheusColors.TextMuted,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clickable {
-                            DualCatalogService.toggleTrackLike(
+                com.music.spotui.ui.components.DoubleLikeHeartButton(
+                    liked = liked,
+                    requestProvider = {
+                        t.id.takeIf { it.isNotBlank() }?.let {
+                            com.music.spotui.data.repository.DoubleLikeRequest(
                                 service = t.service,
-                                id = t.id,
+                                trackId = it,
                                 title = t.title,
                                 artist = t.artist,
+                                album = t.album,
                                 durationMs = t.durationMs,
-                                liked = !liked,
+                                currentlyLiked = liked,
                             )
                         }
-                        .padding(7.dp),
+                    },
+                    onSingleTap = {
+                        DualCatalogService.toggleSingleLike(
+                            service = t.service,
+                            id = t.id,
+                            title = t.title,
+                            artist = t.artist,
+                            durationMs = t.durationMs,
+                            liked = !liked,
+                        )
+                    },
+                    hitSize = 36.dp,
+                    heartSize = 16.dp,
                 )
                 Icon(
                     imageVector = Icons.Default.MoreHoriz,

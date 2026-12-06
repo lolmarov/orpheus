@@ -140,12 +140,15 @@ import com.music.spotui.data.preferences.PreferredMediaMode
 import com.music.spotui.data.preferences.ScrubberGeometry
 import com.music.spotui.data.preferences.ScrubberStyle
 import com.music.spotui.data.preferences.ScrubberStylePref
+import com.music.spotui.data.repository.DoubleLikeRequest
+import com.music.spotui.data.repository.DualCatalogService
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.di.Palette
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.components.AddToPlaylistSheet
 import com.music.spotui.ui.components.ArtistChooser
 import com.music.spotui.ui.components.CanvasPlayer
+import com.music.spotui.ui.components.DoubleLikeHeartButton
 import com.music.spotui.ui.components.DownloadBadge
 import com.music.spotui.ui.components.HeartGlyph
 import com.music.spotui.ui.components.OrpheusMediaSwitchPill
@@ -744,7 +747,7 @@ fun PlayerScreen(navController: NavController) {
 
         val controlsBlock: @Composable ColumnScope.() -> Unit = {
             val overCanvas = mediaState.effectiveIsCanvas
-            // Track Title + Artist + open ♥ button (short tap only)
+            // Track Title + Artist + open ♥ button (short tap = native service, hold = Double Like)
             OrpheusTrackInfoRow(
                 songTitle = outgoing?.title ?: songTitle,
                 songSinger = outgoing?.artist ?: songSinger,
@@ -752,6 +755,9 @@ fun PlayerScreen(navController: NavController) {
                 explicit = outgoing == null && (np.explicit || currentTrack?.explicit == true),
                 liked = isLiked.value,
                 onLikeClick = { playerViewModel.updateLikeState(!isLiked.value) },
+                doubleLikeRequestProvider = {
+                    DualCatalogService.resolveNowPlayingRequest(nowPlayingSong(playerViewModel), isLiked.value)
+                },
                 adPlaying = adPlaying,
                 service = service,
                 showCleanServiceBadge = mediaState.canvasClean,
@@ -975,6 +981,9 @@ fun PlayerScreen(navController: NavController) {
                 service = service,
                 liked = isLiked.value,
                 onToggleLike = { playerViewModel.updateLikeState(!isLiked.value) },
+                doubleLikeRequestProvider = {
+                    DualCatalogService.resolveNowPlayingRequest(nowPlayingSong(playerViewModel), isLiked.value)
+                },
                 onAddToPlaylist = { showAddToPlaylist = true },
                 controlsLocked = showAddToPlaylist,
             )
@@ -1137,6 +1146,7 @@ private fun OrpheusTrackInfoRow(
     explicit: Boolean,
     liked: Boolean,
     onLikeClick: () -> Unit,
+    doubleLikeRequestProvider: () -> DoubleLikeRequest?,
     adPlaying: Boolean,
     service: ServiceSource,
     showCleanServiceBadge: Boolean,
@@ -1214,19 +1224,16 @@ private fun OrpheusTrackInfoRow(
         }
 
         if (!adPlaying && SongPlayer.canLike && heartAlpha > 0.01f) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(42.dp)
-                    .graphicsLayer { alpha = heartAlpha }
-                    .clip(CircleShape)
-                    .pressable(0.90f) { onLikeClick() },
-            ) {
-                HeartGlyph(
-                    color = if (liked) OrpheusColors.AccentCoral else Color.White.copy(alpha = if (overCanvas) 0.65f else 0.45f),
-                    modifier = Modifier.size(19.dp),
-                )
-            }
+            DoubleLikeHeartButton(
+                liked = liked,
+                requestProvider = doubleLikeRequestProvider,
+                onSingleTap = onLikeClick,
+                hitSize = 42.dp,
+                heartSize = 19.dp,
+                likedTint = OrpheusColors.AccentCoral,
+                unlikedTint = Color.White.copy(alpha = if (overCanvas) 0.65f else 0.45f),
+                modifier = Modifier.graphicsLayer { alpha = heartAlpha },
+            )
         }
     }
 }
@@ -1868,6 +1875,7 @@ private fun VideoFullscreen(
     service: ServiceSource,
     liked: Boolean,
     onToggleLike: () -> Unit,
+    doubleLikeRequestProvider: () -> DoubleLikeRequest?,
     onAddToPlaylist: () -> Unit,
     controlsLocked: Boolean,
 ) {
@@ -1890,6 +1898,7 @@ private fun VideoFullscreen(
             service = service,
             liked = liked,
             onToggleLike = onToggleLike,
+            doubleLikeRequestProvider = doubleLikeRequestProvider,
             onAddToPlaylist = onAddToPlaylist,
             controlsLocked = controlsLocked,
         )

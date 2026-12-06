@@ -868,7 +868,9 @@
     <string name="ytm_account_signed_out">Не подключено · нажмите, чтобы войти</string>
     <string name="ytm_account_sign_out">Выйти из YouTube Music</string>
     <string name="settings_double_like_title">Двойной лайк</string>
-    <string name="settings_double_like_detail">Автоматически лайкать в Spotify и YT Music</string>
+    <string name="settings_double_like_detail">Долгое удержание ♥ лайкает и снимает лайк в Spotify и YT Music</string>
+    <string name="double_like_partial_not_found">%1$s ✓  ·  не найдено в %2$s</string>
+    <string name="double_like_unliked_both">Снято в Spotify и YT Music</string>
 
     <!-- Экраны 08 и 09: Настройки и ИИ API -->
     <string name="settings_group_accounts">Аккаунты и сервисы</string>

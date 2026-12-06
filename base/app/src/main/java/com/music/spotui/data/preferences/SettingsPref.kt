@@ -349,9 +349,9 @@ object SongPipPref {
 }
 
 /**
- * "Double Like" (Settings > Accounts): when enabled, a single tap on ♥ likes the track in its
- * native service and, if the partner service is connected, matches and likes it there too via
- * [com.music.spotui.data.repository.TrackMatcher].
+ * "Double Like" (Settings > Accounts): when enabled and both Spotify & YouTube Music are connected,
+ * holding ♥ triggers cross-service like/unlike via [com.music.spotui.data.repository.TrackMatcher].
+ * Short taps always affect only the track's native service.
  */
 object DoubleLikePref {
     private const val KEY = "double_like_enabled"

@@ -768,7 +768,6 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
     }
     val tint by androidx.compose.animation.animateColorAsState(tintTarget, androidx.compose.animation.core.tween(350), label = "tint")
     var menuSong by remember { mutableStateOf<SongsModel?>(null) }
-    var savedInSong by remember { mutableStateOf<SongsModel?>(null) }
     // "Find in Liked Songs / in playlist".
     var find by remember { mutableStateOf("") }
     // A song tapped in the found rows puts the keyboard away; the search and the list stay as they are.
@@ -872,9 +871,6 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
             }
         },
     )
-    savedInSong?.let { sel ->
-        com.music.spotui.ui.components.SavedInSheet(song = sel, context = context, onDismiss = { savedInSong = null })
-    }
     menuSong?.let { sel ->
         val inPlaylist = p.type == "playlist"
         val canRemove = inPlaylist && vm.editableContext.value
@@ -1337,28 +1333,40 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
             val dlKey = com.music.spotui.data.offline.downloadKeyOf(song)
             val dimOffline = !onlineAvailable && dlKey.isNotBlank() && !com.music.spotui.data.offline.OfflineStore.isDownloaded(dlKey)
             val isYtmRow = song.url.startsWith("ytmusic:track:")
+            val rowService = if (isYtmRow) com.music.spotui.data.repository.ServiceSource.YTM else com.music.spotui.data.repository.ServiceSource.SPOTIFY
+            val rowTrackId = if (isYtmRow) song.url.removePrefix("ytmusic:track:").substringBefore('|') else song.spotifyTrackId
+            val rowSaved = if (isYtmRow) SongPlayer.library[song.url] == true else com.music.spotui.di.trackSaved(song.spotifyTrackId, saved)
             com.music.spotui.ui.components.SwipeToQueue(song, if (reordering) movableRow(drag, song, tone(0xFF2A2A2A)) else animatedRow()) { TrackRow(
                 song = song,
                 showCover = p.type != "album",
                 isCurrent = song.id == currentSongId,
-                saved = if (isYtmRow) SongPlayer.library[song.url] == true else com.music.spotui.di.trackSaved(song.spotifyTrackId, saved),
+                saved = rowSaved,
+                showLikeButton = rowTrackId.isNotBlank(),
                 offline = com.music.spotui.data.offline.OfflineStore.statusOf(dlKey),
                 addedBy = vm.adders.value.let { a -> a["row:" + song.rowUid] ?: a["song:" + song.spotifyTrackId] },
                 onClick = { dismissKeyboard(); if (SmartShuffle.on.value == p.uri) vm.playSmart(p, song) else vm.play(p, song, sort) },
                 onMore = { menuSong = song },
-                onSaved = {
-                    if (isYtmRow) {
-                        val vid = song.url.removePrefix("ytmusic:track:").substringBefore('|')
-                        val next = SongPlayer.library[song.url] != true
-                        com.music.spotui.data.repository.DualCatalogService.setYtmTrackLiked(
-                            videoId = vid,
+                onToggleLike = {
+                    com.music.spotui.data.repository.DualCatalogService.toggleSingleLike(
+                        service = rowService,
+                        id = rowTrackId,
+                        title = song.title,
+                        artist = song.singer,
+                        durationMs = song.durationMs.toLong(),
+                        liked = !rowSaved,
+                    )
+                },
+                doubleLikeRequestProvider = {
+                    rowTrackId.takeIf { it.isNotBlank() }?.let { tid ->
+                        com.music.spotui.data.repository.DoubleLikeRequest(
+                            service = rowService,
+                            trackId = tid,
                             title = song.title,
                             artist = song.singer,
+                            album = song.album,
                             durationMs = song.durationMs.toLong(),
-                            liked = next,
+                            currentlyLiked = rowSaved,
                         )
-                    } else {
-                        savedInSong = song
                     }
                 },
                 handle = if (reordering) drag.handle(song.rowUid) else null,
@@ -1617,11 +1625,13 @@ private fun TrackRow(
     showCover: Boolean,
     isCurrent: Boolean,
     saved: Boolean,
+    showLikeButton: Boolean,
     offline: com.music.spotui.data.offline.OfflineStatus?,
     onClick: () -> Unit,
     onMore: () -> Unit,
-    /** The green check tapped: where the song is saved, to take it out (as in the official app). */
-    onSaved: () -> Unit = {},
+    /** Short tap on ♥: native-service like/unlike; hold: Double Like. */
+    onToggleLike: () -> Unit = {},
+    doubleLikeRequestProvider: () -> com.music.spotui.data.repository.DoubleLikeRequest? = { null },
     addedBy: app.myspoti.api.PlaylistMember? = null,
     /** The song can be moved: a drag on this handle carries it. */
     handle: Modifier? = null,
@@ -1692,20 +1702,17 @@ private fun TrackRow(
             com.music.spotui.ui.components.ProfileAvatar(m.imageUrl, m.name, 20.dp)
             Spacer(Modifier.width(14.dp))
         }
-        if (saved) {
-            // A 40 dp target around the 20 dp disc: the disc alone was too small to hit (reported).
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onSaved),
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(20.dp).clip(CircleShape).background(SpotifyGreen),
-                ) {
-                    Icon(Icons.Default.Check, contentDescription = stringResource(R.string.liked_song), tint = Color.Black, modifier = Modifier.size(14.dp))
-                }
-            }
-            Spacer(Modifier.width(6.dp))
+        if (showLikeButton) {
+            com.music.spotui.ui.components.DoubleLikeHeartButton(
+                liked = saved,
+                requestProvider = doubleLikeRequestProvider,
+                onSingleTap = onToggleLike,
+                hitSize = 40.dp,
+                heartSize = 15.dp,
+                likedTint = com.music.spotui.ui.theme.OrpheusColors.AccentCoral,
+                unlikedTint = com.music.spotui.ui.theme.OrpheusColors.TextMuted,
+            )
+            Spacer(Modifier.width(4.dp))
         }
         Icon(
             Icons.Default.MoreVert,

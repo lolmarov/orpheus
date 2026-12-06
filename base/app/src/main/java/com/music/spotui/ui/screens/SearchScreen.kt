@@ -638,9 +638,33 @@ fun SearchSongRow(
             }
         }
 
-com.music.spotui.ui.screens.AddButton(song = { song }, liked = isLiked, size = 22.dp) {
-                    // Spotify library, per track (not the now-playing like state).
-                    com.music.spotui.di.SongPlayer.setTrackSaved(song.spotifyTrackId, true)
+        if (song.spotifyTrackId.isNotBlank()) {
+            com.music.spotui.ui.components.DoubleLikeHeartButton(
+                liked = isLiked,
+                requestProvider = {
+                    com.music.spotui.data.repository.DoubleLikeRequest(
+                        service = com.music.spotui.data.repository.ServiceSource.SPOTIFY,
+                        trackId = song.spotifyTrackId,
+                        title = song.title,
+                        artist = song.singer,
+                        album = song.album,
+                        durationMs = song.durationMs.toLong(),
+                        currentlyLiked = isLiked,
+                    )
+                },
+                onSingleTap = {
+                    com.music.spotui.data.repository.DualCatalogService.toggleSingleLike(
+                        service = com.music.spotui.data.repository.ServiceSource.SPOTIFY,
+                        id = song.spotifyTrackId,
+                        title = song.title,
+                        artist = song.singer,
+                        durationMs = song.durationMs.toLong(),
+                        liked = !isLiked,
+                    )
+                },
+                hitSize = 38.dp,
+                heartSize = 17.dp,
+            )
         }
     }
 }

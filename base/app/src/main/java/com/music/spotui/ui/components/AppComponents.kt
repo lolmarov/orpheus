@@ -381,9 +381,22 @@ fun MiniPlayer() {
                     ,
                 contentDescription = stringResource(R.string.mr_user_route_category_name),
             )
-            Spacer(modifier = Modifier.width(20.dp))
-            if (SongPlayer.canLike) com.music.spotui.ui.screens.AddButton(song = { com.music.spotui.ui.screens.nowPlayingSong(vm) }, liked = liked, size = 24.dp) { vm.updateLikeState(true) }
-            Spacer(modifier = Modifier.width(20.dp))
+            Spacer(modifier = Modifier.width(16.dp))
+            if (SongPlayer.canLike) {
+                val npSong = com.music.spotui.ui.screens.nowPlayingSong(vm)
+                DoubleLikeHeartButton(
+                    liked = liked,
+                    requestProvider = {
+                        com.music.spotui.data.repository.DualCatalogService.resolveNowPlayingRequest(npSong, liked)
+                    },
+                    onSingleTap = { vm.updateLikeState(!liked) },
+                    hitSize = 36.dp,
+                    heartSize = 18.dp,
+                    likedTint = com.music.spotui.ui.theme.OrpheusColors.AccentCoral,
+                    unlikedTint = Color.White.copy(alpha = 0.72f),
+                )
+            }
+            Spacer(modifier = Modifier.width(14.dp))
             com.music.spotui.ui.components.PlayPauseIcon(
                 playing = songPlayingState,
                 contentDescription = if (songPlayingState) stringResource(R.string.content_description_pause_button) else stringResource(R.string.content_description_play_button),

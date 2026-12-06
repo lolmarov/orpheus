@@ -11,6 +11,7 @@ import com.music.spotui.data.api.EditablePlaylists
 import com.music.spotui.data.api.SpotifySync
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.DoubleLikePref
+import com.music.spotui.di.LocalPlayer
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.di.YtmSessionManager
 import kotlinx.coroutines.Dispatchers
@@ -60,11 +61,71 @@ data class ServicePlaylistItem(
  * Unified dual-catalog domain service across Spotify and YouTube Music:
  * - Grouped dual-source search
  * - Service-scoped playlist loading and saving
- * - Single-tap Double Like (`TrackMatcher` + `DoubleLikePref`)
+ * - Explicit hold-to-Double-Like (`TrackMatcher` + `DoubleLikePref`)
  */
 object DualCatalogService {
     private val scope = MyspotiRuntime.scope
     private val main = Handler(Looper.getMainLooper())
+
+    private val doubleLikeEngine = DoubleLikeEngine(
+        likeSpotify = { trackId, liked ->
+            main.post { SongPlayer.setTrackSaved(trackId, liked) }
+            true
+        },
+        likeYtm = { videoId, title, artist, durationMs, liked ->
+            setYtmTrackLikedAwait(videoId, title, artist, durationMs, liked)
+        },
+        fetchSpotifyTrack = { trackId ->
+            val t = runCatching { MyspotiRuntime.api.catalog.track("spotify:track:$trackId") }.getOrNull()
+                ?: return@DoubleLikeEngine null
+            MatchableTrack(
+                id = trackId,
+                title = t.name,
+                artist = t.artists.joinToString(", ") { it.name },
+                album = t.album?.name.orEmpty(),
+                durationMs = t.durationMs,
+            )
+        },
+        fetchYtmTrack = { videoId ->
+            val t = runCatching { YtmSessionManager.metadata.track("ytmusic:track:$videoId") }.getOrNull()
+                ?: return@DoubleLikeEngine null
+            MatchableTrack(
+                id = videoId,
+                title = t.name,
+                artist = t.artists.joinToString(", ") { it.name },
+                album = t.album?.name.orEmpty(),
+                durationMs = t.durationMs,
+            )
+        },
+        searchSpotify = { query ->
+            if (!MyspotiRuntime.api.ready.value) return@DoubleLikeEngine emptyList()
+            runCatching { MyspotiRuntime.api.search.tracks(query, 0, 12).items }
+                .getOrDefault(emptyList())
+                .map { t ->
+                    MatchableTrack(
+                        id = t.uri.substringAfterLast(':'),
+                        title = t.name,
+                        artist = t.artists.joinToString(", ") { it.name },
+                        album = t.album?.name.orEmpty(),
+                        durationMs = t.durationMs,
+                    )
+                }
+        },
+        searchYtm = { query ->
+            if (!YtmSessionManager.signedIn.value) return@DoubleLikeEngine emptyList()
+            runCatching { YtmSessionManager.metadata.tracks(query, 0, 12).items }
+                .getOrDefault(emptyList())
+                .map { t ->
+                    MatchableTrack(
+                        id = t.uri.substringAfterLast(':'),
+                        title = t.name,
+                        artist = t.artists.joinToString(", ") { it.name },
+                        album = t.album?.name.orEmpty(),
+                        durationMs = t.durationMs,
+                    )
+                }
+        },
+    )
 
     fun serviceOf(song: SongsModel): ServiceSource =
         if (song.url.startsWith("ytmusic:") || song.spotifyTrackId.startsWith("ytm:")) ServiceSource.YTM
@@ -271,12 +332,61 @@ object DualCatalogService {
         }
     }
 
+    fun isDoubleLikeEligible(): Boolean {
+        val st = AccountRepository.status.value
+        return DoubleLikePolicy.canTriggerDoubleLike(
+            doubleLikeEnabled = DoubleLikePref.on,
+            spotifyConnected = st.spotifyConnected,
+            ytmConnected = st.ytmConnected,
+        )
+    }
+
+    fun resolveNowPlayingRequest(song: SongsModel, currentlyLiked: Boolean): DoubleLikeRequest? {
+        val localYtmVid = if (LocalPlayer.active.value && !SongPlayer.routing) {
+            LocalPlayer.ytmVideoIdOf(LocalPlayer.current())
+        } else null
+        val npUri = SongPlayer.nowPlaying.value.uri
+        val service: ServiceSource
+        val trackId: String
+        when {
+            localYtmVid != null -> {
+                service = ServiceSource.YTM
+                trackId = localYtmVid
+            }
+            song.url.startsWith("ytmusic:track:") -> {
+                service = ServiceSource.YTM
+                trackId = song.url.removePrefix("ytmusic:track:").substringBefore('|')
+            }
+            npUri.startsWith("ytmusic:track:") -> {
+                service = ServiceSource.YTM
+                trackId = npUri.removePrefix("ytmusic:track:").substringBefore('|')
+            }
+            else -> {
+                service = ServiceSource.SPOTIFY
+                trackId = song.spotifyTrackId
+                    .ifBlank { SongPlayer.currentTrackId }
+                    .ifBlank { npUri.removePrefix("spotify:track:").takeIf { npUri.startsWith("spotify:track:") }.orEmpty() }
+            }
+        }
+        val cleanId = DoubleLikePolicy.cleanTrackId(service, trackId)
+        if (cleanId.isBlank()) return null
+        val durMs = song.durationMs.toLong().takeIf { it > 0L } ?: SongPlayer.getDuration().coerceAtLeast(0L)
+        return DoubleLikeRequest(
+            service = service,
+            trackId = cleanId,
+            title = song.title,
+            artist = song.singer,
+            album = song.album,
+            durationMs = durMs,
+            currentlyLiked = currentlyLiked,
+        )
+    }
+
     /**
-     * Likes or unlikes a track in its native service. When [liked] is true and [DoubleLikePref.on]
-     * is enabled (with the partner account signed in), searches the partner catalog in the background
-     * using [TrackMatcher] and likes the verified match too.
+     * Likes or unlikes a track ONLY in its native service. Short taps never trigger cross-service
+     * Double Like, regardless of [DoubleLikePref.on].
      */
-    fun toggleTrackLike(
+    fun toggleSingleLike(
         service: ServiceSource,
         id: String,
         title: String,
@@ -284,18 +394,64 @@ object DualCatalogService {
         durationMs: Long,
         liked: Boolean,
     ) {
-        if (id.isBlank()) return
+        val cleanId = DoubleLikePolicy.cleanTrackId(service, id)
+        if (cleanId.isBlank()) return
         when (service) {
-            ServiceSource.SPOTIFY -> {
-                SongPlayer.setTrackSaved(id, liked, allowDoubleLike = false)
-                if (liked && DoubleLikePref.on && YtmSessionManager.signedIn.value) {
-                    doubleLikeFromSpotify(id, title, artist, durationMs)
-                }
-            }
-            ServiceSource.YTM -> {
-                setYtmTrackLiked(id, title, artist, durationMs, liked)
+            ServiceSource.SPOTIFY -> SongPlayer.setTrackSaved(cleanId, liked)
+            ServiceSource.YTM -> setYtmTrackLiked(cleanId, title, artist, durationMs, liked)
+        }
+    }
+
+    fun toggleTrackLike(
+        service: ServiceSource,
+        id: String,
+        title: String,
+        artist: String,
+        durationMs: Long,
+        liked: Boolean,
+    ) = toggleSingleLike(service, id, title, artist, durationMs, liked)
+
+    /**
+     * Explicit hold-to-double-like / dual-unlike entry point.
+     */
+    suspend fun performDoubleLike(request: DoubleLikeRequest): DoubleLikePhase = withContext(Dispatchers.IO) {
+        val phase = doubleLikeEngine.performDoubleLike(request)
+        Logbook.log("double-like(${request.service}): '${request.title}' -> $phase")
+        phase
+    }
+
+    private suspend fun setYtmTrackLikedAwait(
+        videoId: String,
+        title: String = "",
+        artist: String = "",
+        durationMs: Long = 0L,
+        liked: Boolean,
+    ): Boolean {
+        val cleanId = DoubleLikePolicy.cleanTrackId(ServiceSource.YTM, videoId)
+        if (cleanId.isBlank()) return false
+        com.music.spotui.ai.PlaybackTelemetry.onExplicitLike(cleanId, artist, title, liked)
+        val uri = "ytmusic:track:$cleanId"
+        main.post {
+            SongPlayer.library[uri] = liked
+            if (SongPlayer.nowPlaying.value.uri == uri || LocalPlayer.ytmVideoIdOf(LocalPlayer.current()) == cleanId) {
+                SongPlayer.updateCurrentLikeVisual(liked)
             }
         }
+        val ok = runCatching {
+            if (liked) YtmSessionManager.library.like(cleanId)
+            else YtmSessionManager.library.removeLike(cleanId)
+        }.onFailure {
+            Logbook.log("ytmusic: like($cleanId, $liked) failed: ${it.message}")
+        }.isSuccess
+        if (!ok) {
+            main.post {
+                SongPlayer.library[uri] = !liked
+                if (SongPlayer.nowPlaying.value.uri == uri || LocalPlayer.ytmVideoIdOf(LocalPlayer.current()) == cleanId) {
+                    SongPlayer.updateCurrentLikeVisual(!liked)
+                }
+            }
+        }
+        return ok
     }
 
     fun setYtmTrackLiked(
@@ -304,127 +460,11 @@ object DualCatalogService {
         artist: String = "",
         durationMs: Long = 0L,
         liked: Boolean,
-        allowDoubleLike: Boolean = true,
     ) {
-        val cleanId = videoId.removePrefix("ytmusic:track:").substringBefore('|').trim()
+        val cleanId = DoubleLikePolicy.cleanTrackId(ServiceSource.YTM, videoId)
         if (cleanId.isBlank()) return
-        com.music.spotui.ai.PlaybackTelemetry.onExplicitLike(cleanId, artist, title, liked)
-        val uri = "ytmusic:track:$cleanId"
-        main.post {
-            SongPlayer.library[uri] = liked
-            if (SongPlayer.nowPlaying.value.uri == uri) {
-                SongPlayer.updateCurrentLikeVisual(liked)
-            }
-        }
         scope.launch(Dispatchers.IO) {
-            val ok = runCatching {
-                if (liked) YtmSessionManager.library.like(cleanId)
-                else YtmSessionManager.library.removeLike(cleanId)
-            }.onFailure {
-                Logbook.log("ytmusic: like($cleanId, $liked) failed: ${it.message}")
-            }.isSuccess
-            if (!ok) {
-                main.post {
-                    SongPlayer.library[uri] = !liked
-                    if (SongPlayer.nowPlaying.value.uri == uri) {
-                        SongPlayer.updateCurrentLikeVisual(!liked)
-                    }
-                }
-                return@launch
-            }
-            if (liked && allowDoubleLike && DoubleLikePref.on && MyspotiRuntime.api.ready.value) {
-                doubleLikeFromYtm(cleanId, title, artist, durationMs)
-            }
-        }
-    }
-
-    fun doubleLikeFromSpotify(
-        trackId: String,
-        knownTitle: String = "",
-        knownArtist: String = "",
-        knownDurationMs: Long = 0L,
-    ) {
-        if (trackId.isBlank() || !DoubleLikePref.on || !YtmSessionManager.signedIn.value) return
-        scope.launch(Dispatchers.IO) {
-            val resolved = if (knownTitle.isNotBlank() && knownArtist.isNotBlank()) {
-                MatchableTrack(trackId, knownTitle, knownArtist, durationMs = knownDurationMs)
-            } else {
-                val t = runCatching { MyspotiRuntime.api.catalog.track("spotify:track:$trackId") }.getOrNull() ?: return@launch
-                MatchableTrack(
-                    id = trackId,
-                    title = t.name,
-                    artist = t.artists.joinToString(", ") { it.name },
-                    album = t.album?.name.orEmpty(),
-                    durationMs = t.durationMs,
-                )
-            }
-            val primaryArtist = resolved.artist.substringBefore(",").trim()
-            val query = "${resolved.title} $primaryArtist".trim()
-            if (query.isBlank()) return@launch
-            val candidates = runCatching { YtmSessionManager.metadata.tracks(query, 0, 12).items }
-                .getOrDefault(emptyList())
-                .map { t ->
-                    MatchableTrack(
-                        id = t.uri.substringAfterLast(':'),
-                        title = t.name,
-                        artist = t.artists.joinToString(", ") { it.name },
-                        album = t.album?.name.orEmpty(),
-                        durationMs = t.durationMs,
-                    )
-                }
-            val best = TrackMatcher.findBestMatch(resolved, candidates) ?: return@launch
-            val videoId = best.id.removePrefix("ytmusic:track:").substringBefore('|')
-            if (videoId.isBlank()) return@launch
-            runCatching { YtmSessionManager.library.like(videoId) }
-                .onSuccess {
-                    main.post { SongPlayer.library["ytmusic:track:$videoId"] = true }
-                    Logbook.log("double-like: matched Spotify '${resolved.title}' -> YTM '$videoId'")
-                }
-        }
-    }
-
-    fun doubleLikeFromYtm(
-        videoId: String,
-        knownTitle: String = "",
-        knownArtist: String = "",
-        knownDurationMs: Long = 0L,
-    ) {
-        val cleanId = videoId.removePrefix("ytmusic:track:").substringBefore('|').trim()
-        if (cleanId.isBlank() || !DoubleLikePref.on || !MyspotiRuntime.api.ready.value) return
-        scope.launch(Dispatchers.IO) {
-            val resolved = if (knownTitle.isNotBlank() && knownArtist.isNotBlank()) {
-                MatchableTrack(cleanId, knownTitle, knownArtist, durationMs = knownDurationMs)
-            } else {
-                val t = runCatching { YtmSessionManager.metadata.track("ytmusic:track:$cleanId") }.getOrNull() ?: return@launch
-                MatchableTrack(
-                    id = cleanId,
-                    title = t.name,
-                    artist = t.artists.joinToString(", ") { it.name },
-                    album = t.album?.name.orEmpty(),
-                    durationMs = t.durationMs,
-                )
-            }
-            val primaryArtist = resolved.artist.substringBefore(",").trim()
-            val query = "${resolved.title} $primaryArtist".trim()
-            if (query.isBlank()) return@launch
-            val candidates = runCatching { MyspotiRuntime.api.search.tracks(query, 0, 12).items }
-                .getOrDefault(emptyList())
-                .map { t ->
-                    MatchableTrack(
-                        id = t.uri.substringAfterLast(':'),
-                        title = t.name,
-                        artist = t.artists.joinToString(", ") { it.name },
-                        album = t.album?.name.orEmpty(),
-                        durationMs = t.durationMs,
-                    )
-                }
-            val best = TrackMatcher.findBestMatch(resolved, candidates) ?: return@launch
-            val spId = best.id.substringAfterLast(':')
-            if (spId.isBlank()) return@launch
-            main.post {
-                SongPlayer.setTrackSaved(spId, true, allowDoubleLike = false)
-                Logbook.log("double-like: matched YTM '${resolved.title}' -> Spotify '$spId'")
-            }
+            setYtmTrackLikedAwait(cleanId, title, artist, durationMs, liked)
         }
     }
 

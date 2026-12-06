@@ -860,7 +860,9 @@
     <string name="ytm_account_signed_out">Not signed in · tap to connect</string>
     <string name="ytm_account_sign_out">Sign out of YouTube Music</string>
     <string name="settings_double_like_title">Double Like</string>
-    <string name="settings_double_like_detail">Automatically like in Spotify and YT Music</string>
+    <string name="settings_double_like_detail">Hold ♥ to like or unlike in Spotify and YT Music</string>
+    <string name="double_like_partial_not_found">%1$s ✓  ·  not found in %2$s</string>
+    <string name="double_like_unliked_both">Removed in Spotify and YT Music</string>
 
     <!-- Screen 08 & 09: Settings & AI API Configuration -->
     <string name="settings_group_accounts">Accounts &amp; services</string>

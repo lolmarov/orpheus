@@ -43,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.music.spotui.data.repository.DoubleLikeRequest
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -208,6 +209,7 @@ fun VideoFullscreenOverlay(
     service: ServiceSource = ServiceSource.SPOTIFY,
     liked: Boolean = false,
     onToggleLike: () -> Unit = { SongPlayer.setLiked(!liked) },
+    doubleLikeRequestProvider: () -> DoubleLikeRequest? = { null },
     onAddToPlaylist: () -> Unit = {},
     controlsLocked: Boolean = false,
 ) {
@@ -306,11 +308,23 @@ fun VideoFullscreenOverlay(
                             },
                             onSelectClip = { touch++ },
                         )
-                        OverlaySquareButton(
-                            onClick = {
-                                touch++
-                                onToggleLike()
-                            },
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xDB0D1018))
+                                .border(1.dp, Color(0xFF31394F), RoundedCornerShape(12.dp))
+                                .doubleLikeHold(
+                                    requestProvider = {
+                                        touch++
+                                        doubleLikeRequestProvider()
+                                    },
+                                    onSingleTap = {
+                                        touch++
+                                        onToggleLike()
+                                    },
+                                ),
                         ) {
                             HeartGlyph(
                                 color = if (liked) OrpheusColors.AccentCoral else OrpheusColors.TextMuted,

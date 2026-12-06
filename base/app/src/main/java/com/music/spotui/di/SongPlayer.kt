@@ -2616,14 +2616,14 @@ object SongPlayer {
     val likedTaps = kotlinx.coroutines.flow.MutableSharedFlow<Pair<String, Boolean>>(extraBufferCapacity = 16)
 
     /** Like / unlike a track by id. */
-    fun setTrackSaved(trackId: String, on: Boolean, allowDoubleLike: Boolean = true) {
+    fun setTrackSaved(trackId: String, on: Boolean) {
         if (trackId.isBlank()) return
         Haptics.toggle(on)
-        setSaved(SPOTIFY_TRACK_PREFIX + trackId, on, allowDoubleLike)
+        setSaved(SPOTIFY_TRACK_PREFIX + trackId, on)
     }
 
     /** Save / remove any item (album, playlist, track, artist, show, episode) in the user's library. */
-    fun setSaved(uri: String, on: Boolean, allowDoubleLike: Boolean = true) {
+    fun setSaved(uri: String, on: Boolean) {
         intentUri = uri
         intentValue = on
         intentUntil = SystemClock.elapsedRealtime() + 3000
@@ -2639,9 +2639,6 @@ object SongPlayer {
             if (songMatch != null) {
                 com.music.spotui.ai.PlaybackTelemetry.onExplicitLike(curId, songMatch.first, songMatch.second, on)
             }
-        }
-        if (on && track && allowDoubleLike && com.music.spotui.data.preferences.DoubleLikePref.on) {
-            com.music.spotui.data.repository.DualCatalogService.doubleLikeFromSpotify(trackIdOf(uri))
         }
         val write = libraryWrites.getOrPut(uri) { java.util.concurrent.atomic.AtomicInteger() }.incrementAndGet()
         // No connection: the change stays on screen and is sent when the network is back.

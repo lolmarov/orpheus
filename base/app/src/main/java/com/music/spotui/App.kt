@@ -156,6 +156,8 @@ fun App() {
         com.music.spotui.ui.components.HiddenSongUndo()
         // A sponsor read skipped in a podcast (SponsorBlock), and its Undo.
         com.music.spotui.podcast.SponsorSkipUndo()
+        // Floating Double Like capsule over all screens, LazyColumns, MiniPlayer, and Player.
+        com.music.spotui.ui.components.DoubleLikeOverlayHost()
     }
     }
 }
