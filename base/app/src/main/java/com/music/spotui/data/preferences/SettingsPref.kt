@@ -3,6 +3,9 @@ package com.music.spotui.data.preferences
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 // Trimmed from Spotui: stream quality, YouTube and web-playback settings are gone (the Web
 // Player engine streams Spotify's own audio). Crossfade is ours: a fade, not an overlap.
@@ -234,13 +237,16 @@ object TransitionPref {
  */
 object MusicVideoPref {
     private const val KEY = "music_video_enabled"
-    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))
+    private val _onFlow = MutableStateFlow(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))
+    val onFlow: StateFlow<Boolean> = _onFlow.asStateFlow()
+
+    var on by androidx.compose.runtime.mutableStateOf(_onFlow.value)
         private set
 
     fun set(c: Context, value: Boolean) {
         on = value
+        _onFlow.value = value
         prefs(c).edit().putBoolean(KEY, value).apply()
-        if (!value) com.music.spotui.video.MusicVideoController.setOn(false)
     }
 }
 

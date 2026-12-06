@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Global persisted media view preference for the Orpheus player:
@@ -120,44 +123,8 @@ object ScrubberGeometry {
 }
 
 /**
- * Computed presentation flags for the current track in [PlayerScreen].
- */
-data class PlayerMediaUiState(
-    val showClipSwitch: Boolean,
-    val effectiveIsClip: Boolean,
-    val effectiveIsCanvas: Boolean,
-    val canvasClean: Boolean,
-)
-
-/**
- * Pure state-transition and resolution logic for [PlayerPreferences], covered by unit tests.
- */
-object PlayerModeLogic {
-    fun computeMediaState(
-        preferredMode: PreferredMediaMode,
-        hasVideo: Boolean,
-        hasCanvas: Boolean,
-        canvasAndClipsEnabled: Boolean,
-        canvasCleanRequested: Boolean,
-    ): PlayerMediaUiState {
-        val showClipSwitch = hasVideo
-        val effectiveIsClip = (preferredMode == PreferredMediaMode.CLIP) && hasVideo
-        val effectiveIsCanvas = !effectiveIsClip && canvasAndClipsEnabled && hasCanvas
-        val canvasClean = effectiveIsCanvas && canvasCleanRequested
-        return PlayerMediaUiState(
-            showClipSwitch = showClipSwitch,
-            effectiveIsClip = effectiveIsClip,
-            effectiveIsCanvas = effectiveIsCanvas,
-            canvasClean = canvasClean,
-        )
-    }
-
-    fun toggleCanvasClean(effectiveIsCanvas: Boolean, currentCanvasClean: Boolean): Boolean =
-        if (effectiveIsCanvas) !currentCanvasClean else false
-}
-
-/**
- * Persistent global storage for [PreferredMediaMode] across tracks and app restarts.
+ * Persistent global storage for [PreferredMediaMode] and [ClipQuality] across tracks and app restarts.
+ * Pure preference store + [StateFlow] without cyclic callbacks into video/session controllers.
  */
 object PlayerPreferences {
     private const val PREF = "settings_prefs"
@@ -166,43 +133,37 @@ object PlayerPreferences {
 
     private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
-    var preferredMode by mutableStateOf(
+    private val _preferredModeFlow = MutableStateFlow(
         PreferredMediaMode.parse(
             prefs(com.music.spotui.di.Graph.app).getString(KEY_MEDIA_MODE, PreferredMediaMode.AUDIO.name)
         )
     )
+    val preferredModeFlow: StateFlow<PreferredMediaMode> = _preferredModeFlow.asStateFlow()
+
+    var preferredMode by mutableStateOf(_preferredModeFlow.value)
         private set
 
-    var clipQuality by mutableStateOf(
+    private val _clipQualityFlow = MutableStateFlow(
         ClipQuality.parse(
             prefs(com.music.spotui.di.Graph.app).getString(KEY_CLIP_QUALITY, ClipQuality.AUTO.name)
         )
     )
+    val clipQualityFlow: StateFlow<ClipQuality> = _clipQualityFlow.asStateFlow()
+
+    var clipQuality by mutableStateOf(_clipQualityFlow.value)
         private set
 
     fun setPreferredMode(context: Context, mode: PreferredMediaMode) {
         preferredMode = mode
+        _preferredModeFlow.value = mode
         prefs(context).edit().putString(KEY_MEDIA_MODE, mode.name).apply()
-        com.music.spotui.video.MusicVideoController.syncPreferredMode(mode)
     }
 
     fun setClipQuality(context: Context, quality: ClipQuality) {
         clipQuality = quality
+        _clipQualityFlow.value = quality
         prefs(context).edit().putString(KEY_CLIP_QUALITY, quality.name).apply()
     }
-
-    fun resolveMediaState(
-        hasVideo: Boolean,
-        hasCanvas: Boolean,
-        canvasAndClipsEnabled: Boolean,
-        canvasCleanRequested: Boolean,
-    ): PlayerMediaUiState = PlayerModeLogic.computeMediaState(
-        preferredMode = preferredMode,
-        hasVideo = hasVideo,
-        hasCanvas = hasCanvas,
-        canvasAndClipsEnabled = canvasAndClipsEnabled,
-        canvasCleanRequested = canvasCleanRequested,
-    )
 }
 
 /**

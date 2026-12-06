@@ -68,10 +68,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -129,7 +129,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import app.myspoti.engine.R
@@ -140,8 +139,6 @@ import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.ai.AiDjSessionManager
 import com.music.spotui.ai.AiDjSessionState
 import com.music.spotui.data.entity.SongsModel
-import com.music.spotui.data.preferences.PlayerModeLogic
-import com.music.spotui.data.preferences.PlayerPreferences
 import com.music.spotui.data.preferences.PreferredMediaMode
 import com.music.spotui.data.preferences.ScrubberGeometry
 import com.music.spotui.data.preferences.ScrubberStyle
@@ -157,9 +154,11 @@ import com.music.spotui.ui.components.CanvasPlayer
 import com.music.spotui.ui.components.DoubleLikeHeartButton
 import com.music.spotui.ui.components.DownloadBadge
 import com.music.spotui.ui.components.HeartGlyph
+import com.music.spotui.ui.components.OrpheusElapsedLabel
 import com.music.spotui.ui.components.OrpheusMediaSwitchPill
 import com.music.spotui.ui.components.PlayPauseIcon
 import com.music.spotui.ui.components.PlaybackSpeedNote
+import com.music.spotui.ui.components.PortraitClipOverlay
 import com.music.spotui.ui.components.QualitySheet
 import com.music.spotui.ui.components.RepeatIcons
 import com.music.spotui.ui.components.SavedInSheet
@@ -170,9 +169,9 @@ import com.music.spotui.ui.components.SongBlendCover
 import com.music.spotui.ui.components.SongOptionsSheet
 import com.music.spotui.ui.components.SpotifyCode
 import com.music.spotui.ui.components.StatsForNerdsSheet
-import com.music.spotui.ui.components.VideoFullscreenButton
 import com.music.spotui.ui.components.VideoFullscreenOverlay
 import com.music.spotui.ui.components.VideoSurface
+import com.music.spotui.ui.components.rememberClipScrubberState
 import com.music.spotui.ui.components.activeDeviceIcon
 import com.music.spotui.ui.components.activeDeviceLabel
 import com.music.spotui.ui.components.drawCleanRailScrubber
@@ -209,11 +208,11 @@ import com.music.spotui.ui.theme.OrpheusColors
 import com.music.spotui.ui.viewmodel.PlayerViewModel
 import com.music.spotui.ui.viewmodel.confirmedTrackIdForDisplay
 import com.music.spotui.ui.viewmodel.confirmedTrackIdFromUri
+import com.music.spotui.video.MediaIntent
+import com.music.spotui.video.MediaSessionState
 import com.music.spotui.video.MusicVideoController
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -238,14 +237,15 @@ fun PlayerScreen(navController: NavController) {
     var showLyrics by rememberSaveable { mutableStateOf(false) }
     var showAddToPlaylist by rememberSaveable { mutableStateOf(false) }
     var showQueue by rememberSaveable { mutableStateOf(false) }
-    var canvasCleanRequested by remember { mutableStateOf(false) }
 
     val mv = MusicVideoController
+    val session = mv.session
+    val mediaState by session.state.collectAsStateWithLifecycle()
     BackHandler(enabled = showAddToPlaylist) { showAddToPlaylist = false }
     BackHandler(enabled = showQueue && !showAddToPlaylist) { showQueue = false }
     BackHandler(enabled = showLyrics && !showQueue && !showAddToPlaylist) { showLyrics = false }
-    BackHandler(enabled = canvasCleanRequested && !showLyrics && !showQueue && !showAddToPlaylist && !mv.fullscreen.value) {
-        canvasCleanRequested = false
+    BackHandler(enabled = mediaState.canvasClean && !showLyrics && !showQueue && !showAddToPlaylist && !mediaState.fullscreen) {
+        session.dispatch(MediaIntent.ExitCanvasClean)
     }
 
     if (showMenu) {
@@ -364,55 +364,56 @@ fun PlayerScreen(navController: NavController) {
         }
     }
 
-    val remote = SongPlayer.activeDevice.value != null
-    val readyVideo = mv.state.value as? MusicVideoController.State.Ready
-    val videoMatchesTrack = activeVideoTrackKey.isNotBlank() &&
-        readyVideo?.trackId == activeVideoTrackKey &&
-        (!isYtm && actualTrackId == displayedTrackId || isYtm)
-    val hasVideo = videoMatchesTrack && !remote && !com.music.spotui.data.DataSaver.active &&
-        com.music.spotui.data.preferences.MusicVideoPref.on
-
-    LaunchedEffect(com.music.spotui.data.DataSaver.active) {
-        if (com.music.spotui.data.DataSaver.active && mv.on.value) mv.setOn(false)
-    }
-
-    // Compute unified media state via PlayerModeLogic
-    val mediaState = PlayerPreferences.resolveMediaState(
-        hasVideo = hasVideo,
-        hasCanvas = canvasReadyOnScreen,
-        canvasAndClipsEnabled = canvasAllowed,
-        canvasCleanRequested = canvasCleanRequested,
-    )
-
-    // Keep clean mode reset when Canvas is not active
-    LaunchedEffect(mediaState.effectiveIsCanvas, canvasUrl, canvasAllowed, displayedTrackId) {
-        if (!mediaState.effectiveIsCanvas && canvasCleanRequested) {
-            if (canvasUrl == null && displayedTrackId.isNotBlank() && canvasAllowed) {
-                withTimeoutOrNull(8000) {
-                    while (canvasAllowed && com.music.spotui.di.Graph.api.knownCanvas(displayedTrackId) == null) {
-                        delay(250)
-                    }
-                }
-            }
-            if (!mediaState.effectiveIsCanvas) canvasCleanRequested = false
-        }
-    }
-
-    // Sync MusicVideoController playback state with preferred mode & track capability
-    LaunchedEffect(mediaState.effectiveIsClip, activeVideoTrackKey, audioBuffering) {
-        if (mediaState.effectiveIsClip) {
-            if (!mv.on.value) mv.setOn(true)
-            if (!audioBuffering) mv.warm()
-        } else {
-            if (mv.on.value) mv.setOn(false)
-            if (hasVideo && !audioBuffering) mv.warm()
-        }
-    }
-
     val settled by LocalPageSettled.current
     var mediaReady by remember { mutableStateOf(false) }
     LaunchedEffect(settled) { if (settled) mediaReady = true }
-    val showVideo = mediaState.effectiveIsClip && mv.on.value && !showLyrics && !showQueue && !mv.fullscreen.value && mediaReady
+
+    val activeMediaKey = if (isYtm && ytmVideoId.isNotBlank()) "ytm:$ytmVideoId" else SongPlayer.currentTrackId
+    val canvasKnown = remember(displayedTrackId, canvas) {
+        if (displayedTrackId.isNotBlank()) com.music.spotui.di.Graph.api.knownCanvas(displayedTrackId) else null
+    }
+    val canvasLoading = canvasAllowed && displayedTrackId.isNotBlank() && canvasUrl == null && canvasKnown == null
+
+    SideEffect {
+        session.dispatch(
+            MediaIntent.UpdateTrackContext(
+                trackKey = activeVideoTrackKey,
+                activeMediaTrackKey = activeMediaKey,
+                displayedTrackId = displayedTrackId,
+                actualTrackId = actualTrackId,
+                isYtm = isYtm,
+                title = songTitle,
+                artist = songSinger,
+                durationMs = SongPlayer.getDuration(),
+                canvasUrl = canvasUrl,
+                canvasFirstFrameShown = canvasShown,
+                allowCanvas = canvasAllowed,
+                canvasLoading = canvasLoading,
+            )
+        )
+        session.dispatch(
+            MediaIntent.UpdateUiFlags(
+                lyricsVisible = showLyrics,
+                queueVisible = showQueue,
+                pageSettled = mediaReady,
+            )
+        )
+        session.dispatch(
+            MediaIntent.UpdateEnvironment(
+                playing = songPlayingState,
+                audioBuffering = audioBuffering,
+                adPlaying = adPlaying,
+                hasRemoteDevice = SongPlayer.activeDevice.value != null,
+                dataSaverActive = com.music.spotui.data.DataSaver.active,
+                meteredNetwork = com.music.spotui.data.DataSaver.metered,
+                musicVideoEnabled = com.music.spotui.data.preferences.MusicVideoPref.on,
+                allowBackgroundLookups = energy.policy.allowBackgroundLookups,
+                policyMaxHeight = energy.policy.videoMaxHeight,
+            )
+        )
+    }
+
+    val showVideo = mediaState.showPortraitVideoSurface
 
     // Canvas backdrop fade progress
     val canvasProgress = remember { Animatable(if (mediaState.effectiveIsCanvas) 1f else 0f) }
@@ -429,7 +430,7 @@ fun PlayerScreen(navController: NavController) {
 
     // Clean Canvas chrome fade
     val chromeAlpha by animateFloatAsState(
-        targetValue = if (mediaState.canvasClean) 0f else 1f,
+        targetValue = mediaState.chromeAlphaTarget,
         animationSpec = tween(240),
         label = "chromeAlpha",
     )
@@ -440,7 +441,7 @@ fun PlayerScreen(navController: NavController) {
     )
 
     val pullToClose = rememberPullToDismiss { PlayerSheet.close() }
-    pullToClose.enabled = !showLyrics && !showQueue && !mv.fullscreen.value && !mediaState.canvasClean
+    pullToClose.enabled = !showLyrics && !showQueue && !mediaState.fullscreen && !mediaState.canvasClean
 
     BoxWithConstraints(
         modifier = Modifier
@@ -452,12 +453,9 @@ fun PlayerScreen(navController: NavController) {
             )
             .then(
                 if (mediaState.effectiveIsCanvas) {
-                    Modifier.pointerInput(mediaState.effectiveIsCanvas, canvasCleanRequested) {
+                    Modifier.pointerInput(mediaState.effectiveIsCanvas) {
                         detectTapGestures {
-                            canvasCleanRequested = PlayerModeLogic.toggleCanvasClean(
-                                effectiveIsCanvas = mediaState.effectiveIsCanvas,
-                                currentCanvasClean = canvasCleanRequested,
-                            )
+                            session.dispatch(MediaIntent.ToggleCanvasClean)
                         }
                     }
                 } else Modifier
@@ -532,7 +530,7 @@ fun PlayerScreen(navController: NavController) {
                 aiDjState = aiDjState,
                 showClipSwitch = mediaState.effectiveIsClip && mediaState.showClipSwitch,
                 isClip = mediaState.effectiveIsClip,
-                onSelectAudio = { PlayerPreferences.setPreferredMode(context, PreferredMediaMode.AUDIO) },
+                onSelectAudio = { session.dispatch(MediaIntent.SetPreferredMode(PreferredMediaMode.AUDIO)) },
                 onSelectClip = {},
                 onAddClick = { showAddToPlaylist = true },
                 modifier = Modifier.graphicsLayer { alpha = chromeAlpha },
@@ -548,112 +546,11 @@ fun PlayerScreen(navController: NavController) {
                 val maxH = maxHeight
                 when {
                     mediaState.effectiveIsClip -> {
-                        var clipOverlayVisible by remember { mutableStateOf(true) }
-                        var showVerticalQualityMenu by remember { mutableStateOf(false) }
-                        LaunchedEffect(clipOverlayVisible, showVerticalQualityMenu, activeVideoTrackKey) {
-                            if (clipOverlayVisible && !showVerticalQualityMenu) {
-                                delay(3000)
-                                clipOverlayVisible = false
-                            }
-                        }
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(16f / 10f)
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(Color.Black)
-                                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp)),
-                        ) {
-                            if (showVideo) {
-                                VideoSurface(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    onTap = {
-                                        if (showVerticalQualityMenu) showVerticalQualityMenu = false
-                                        else clipOverlayVisible = !clipOverlayVisible
-                                    },
-                                )
-                            }
-                            // Compact bottom-right frosted pill [⚙ 1080p | ⛶] visible on tap
-                            androidx.compose.animation.AnimatedVisibility(
-                                visible = clipOverlayVisible || showVerticalQualityMenu,
-                                enter = fadeIn(),
-                                exit = fadeOut(),
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(12.dp),
-                            ) {
-                                Box {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier
-                                            .height(32.dp)
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(Color(0xDC0D1018))
-                                            .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(16.dp))
-                                            .padding(horizontal = 4.dp),
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .clickable { showVerticalQualityMenu = !showVerticalQualityMenu }
-                                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Settings,
-                                                contentDescription = "Качество видео",
-                                                tint = OrpheusColors.TextPrimary,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                            Text(
-                                                text = mv.currentQualityLabel(),
-                                                color = OrpheusColors.TextPrimary,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .width(1.dp)
-                                                .height(16.dp)
-                                                .background(Color(0x24FFFFFF)),
-                                        )
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier
-                                                .size(30.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .clickable {
-                                                    showVerticalQualityMenu = false
-                                                    mv.fullscreen.value = true
-                                                },
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Fullscreen,
-                                                contentDescription = stringResource(R.string.video_fullscreen_enter),
-                                                tint = OrpheusColors.TextPrimary,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                        }
-                                    }
-                                    if (showVerticalQualityMenu) {
-                                        androidx.compose.ui.window.Popup(
-                                            alignment = Alignment.BottomEnd,
-                                            onDismissRequest = { showVerticalQualityMenu = false },
-                                        ) {
-                                            Box(Modifier.padding(bottom = 38.dp)) {
-                                                com.music.spotui.ui.components.ClipQualityPopover(
-                                                    onDismiss = { showVerticalQualityMenu = false },
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        PortraitClipOverlay(
+                            mediaState = mediaState,
+                            showVideo = showVideo,
+                            onIntent = session::dispatch,
+                        )
                     }
 
                     mediaState.effectiveIsCanvas -> {
@@ -667,7 +564,7 @@ fun PlayerScreen(navController: NavController) {
                                 OrpheusMediaSwitchPill(
                                     isClip = false,
                                     onSelectAudio = {},
-                                    onSelectClip = { PlayerPreferences.setPreferredMode(context, PreferredMediaMode.CLIP) },
+                                    onSelectClip = { session.dispatch(MediaIntent.SetPreferredMode(PreferredMediaMode.CLIP)) },
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
                                         .padding(bottom = 8.dp)
@@ -758,7 +655,7 @@ fun PlayerScreen(navController: NavController) {
                                 OrpheusMediaSwitchPill(
                                     isClip = false,
                                     onSelectAudio = {},
-                                    onSelectClip = { PlayerPreferences.setPreferredMode(context, PreferredMediaMode.CLIP) },
+                                    onSelectClip = { session.dispatch(MediaIntent.SetPreferredMode(PreferredMediaMode.CLIP)) },
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
                                         .padding(14.dp),
@@ -844,35 +741,25 @@ fun PlayerScreen(navController: NavController) {
                     )
                 }
 
-                var isDragging by remember { mutableStateOf(false) }
-                var dragValue by remember { mutableFloatStateOf(0f) }
                 val duration = outgoing?.durationMs ?: mv.duration()
                 val outgoingAt = blend?.takeIf { outgoing != null }
+                val scrubber = rememberClipScrubberState(
+                    durationProvider = mv::duration,
+                    positionProvider = mv::position,
+                    onSeekTo = { target -> session.dispatch(MediaIntent.SeekClip(target)) },
+                )
 
                 Spacer(Modifier.height(12.dp))
 
                 OrpheusWaveformScrubber(
                     fraction = {
                         frame.value
-                        if (isDragging) dragValue else {
-                            val d = if (outgoingAt != null) duration else mv.duration()
-                            val at = outgoingAt?.positionMs() ?: mv.position()
-                            if (d > 0) (at.toFloat() / d).coerceIn(0f, 1f) else 0f
-                        }
+                        val d = if (outgoingAt != null) duration else mv.duration()
+                        val at = outgoingAt?.positionMs() ?: mv.position()
+                        scrubber.fraction(duration = d, position = at)
                     },
-                    onDrag = {
-                        if (!mediaState.canvasClean) {
-                            isDragging = true
-                            dragValue = it
-                        }
-                    },
-                    onRelease = {
-                        if (!mediaState.canvasClean) {
-                            val target = (dragValue * mv.duration()).toLong()
-                            mv.seekTo(target)
-                            isDragging = false
-                        }
-                    },
+                    onDrag = { scrubber.onDrag(it, enabled = !mediaState.canvasClean) },
+                    onRelease = { scrubber.onRelease(enabled = !mediaState.canvasClean) },
                     playedColor = if (overCanvas) Color.White.copy(alpha = 0.94f) else OrpheusColors.AccentCoral,
                     unplayedColor = if (overCanvas) Color.White.copy(alpha = 0.28f) else Color(0xFF232A3E),
                     mixZone = { mixCue?.zoneOn(duration, incomingShown = blend != null && outgoing == null) },
@@ -887,7 +774,8 @@ fun PlayerScreen(navController: NavController) {
                 ) {
                     OrpheusElapsedLabel(
                         playing = songPlayingState,
-                        override = if (isDragging) (dragValue * duration).toLong() else null,
+                        clipOn = mediaState.clipOn,
+                        override = scrubber.overrideMs(duration),
                         position = outgoingAt?.let { o -> { o.positionMs() } } ?: mv::position,
                         format = playerViewModel::formatDuration,
                         color = if (overCanvas) Color.White.copy(alpha = 0.85f) else OrpheusColors.AccentCoral,
@@ -1026,8 +914,10 @@ fun PlayerScreen(navController: NavController) {
         )
 
         // Screen 13: Fullscreen Landscape Clip
-        if (mediaState.effectiveIsClip && mv.on.value && mv.fullscreen.value) {
+        if (mediaState.showFullscreenOverlay) {
             VideoFullscreen(
+                mediaState = mediaState,
+                onIntent = session::dispatch,
                 service = service,
                 liked = isLiked.value,
                 onToggleLike = { playerViewModel.updateLikeState(!isLiked.value) },
@@ -1451,36 +1341,6 @@ fun OrpheusWaveformScrubber(
             )
         }
     }
-}
-
-@Composable
-private fun OrpheusElapsedLabel(
-    playing: Boolean,
-    override: Long?,
-    position: () -> Long,
-    format: (Long) -> String,
-    color: Color = OrpheusColors.AccentCoral,
-) {
-    val mv = MusicVideoController
-    val at by rememberUpdatedState(position)
-    var now by remember { mutableLongStateOf(position()) }
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(playing, mv.on.value, lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                now = at()
-                if (!playing) break
-                delay(250L)
-            }
-        }
-    }
-    LaunchedEffect(override, position) { if (override == null) now = position() }
-    Text(
-        text = format(override ?: now),
-        color = color,
-        fontSize = 11.5.sp,
-        fontWeight = FontWeight.SemiBold,
-    )
 }
 
 @Composable
@@ -1939,6 +1799,8 @@ private fun OrpheusUtilityDock(
 /** The clip filling the screen, landscape while it shows; back or the exit button leaves. */
 @Composable
 private fun VideoFullscreen(
+    mediaState: MediaSessionState,
+    onIntent: (MediaIntent) -> Unit,
     service: ServiceSource,
     liked: Boolean,
     onToggleLike: () -> Unit,
@@ -1962,6 +1824,8 @@ private fun VideoFullscreen(
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
         VideoSurface(fitHeight = true)
         VideoFullscreenOverlay(
+            mediaState = mediaState,
+            onIntent = onIntent,
             service = service,
             liked = liked,
             onToggleLike = onToggleLike,

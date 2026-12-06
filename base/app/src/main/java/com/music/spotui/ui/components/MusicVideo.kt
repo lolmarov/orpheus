@@ -14,17 +14,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -40,38 +37,45 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import com.music.spotui.data.repository.DoubleLikeRequest
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import app.myspoti.engine.R
 import com.music.spotui.data.preferences.ClipQuality
-import com.music.spotui.data.preferences.PlayerPreferences
 import com.music.spotui.data.preferences.PreferredMediaMode
+import com.music.spotui.data.repository.DoubleLikeRequest
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.di.Graph
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.screens.OrpheusWaveformScrubber
 import com.music.spotui.ui.theme.OrpheusColors
+import com.music.spotui.video.MediaIntent
+import com.music.spotui.video.MediaSessionState
 import com.music.spotui.video.MusicVideoController
 import kotlinx.coroutines.delay
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
@@ -184,42 +188,19 @@ private fun MediaSwitchSegment(
     }
 }
 
-/** Full-screen icon button shown in the bottom-right corner of portrait clips. */
-@Composable
-fun VideoFullscreenButton(modifier: Modifier = Modifier) {
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier
-            .padding(10.dp)
-            .size(32.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xE00D1018))
-            .border(1.dp, Color(0xFF343C54), RoundedCornerShape(10.dp))
-            .clickable { MusicVideoController.fullscreen.value = true },
-    ) {
-        Icon(
-            Icons.Default.Fullscreen,
-            contentDescription = stringResource(R.string.video_fullscreen_enter),
-            tint = OrpheusColors.TextPrimary,
-            modifier = Modifier.size(18.dp),
-        )
-    }
-}
-
 /**
  * Shared floating video quality selector popover triggered from the gear icon (`⚙`)
- * in both vertical clip mode and fullscreen clip mode.
+ * in both portrait clip mode and fullscreen clip mode.
  */
 @Composable
 fun ClipQualityPopover(
+    selectedQuality: ClipQuality,
+    activeQualityLabel: String,
+    availableHeights: List<Int>,
+    onSelectQuality: (ClipQuality) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
-    val selected = MusicVideoController.selectedQuality.value
-    val activeLabel = MusicVideoController.currentQualityLabel()
-    val available = MusicVideoController.availableHeights.value
-
     Column(
         modifier = modifier
             .width(214.dp)
@@ -241,10 +222,10 @@ fun ClipQualityPopover(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
         )
         ClipQuality.entries.forEach { option ->
-            val enabled = option.maxHeight == null || available.isEmpty() || available.any { it <= option.maxHeight }
+            val enabled = option.maxHeight == null || availableHeights.isEmpty() || availableHeights.any { it <= option.maxHeight }
             if (!enabled) return@forEach
-            val active = option == selected
-            val display = if (option == ClipQuality.AUTO) "Авто ($activeLabel)" else option.label
+            val active = option == selectedQuality
+            val display = if (option == ClipQuality.AUTO) "Авто ($activeQualityLabel)" else option.label
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -253,7 +234,7 @@ fun ClipQualityPopover(
                     .clip(RoundedCornerShape(10.dp))
                     .background(if (active) OrpheusColors.AccentCoral.copy(alpha = 0.16f) else Color.Transparent)
                     .clickable {
-                        MusicVideoController.setQuality(context, option)
+                        onSelectQuality(option)
                         onDismiss()
                     }
                     .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -278,6 +259,201 @@ fun ClipQualityPopover(
 }
 
 /**
+ * Shared portrait `16:10` clip frame with tap-to-toggle floating frosted pill `[⚙ <quality> | ⛶]`
+ * and [ClipQualityPopover], driven entirely by [MediaSessionState] and [MediaIntent].
+ */
+@Composable
+fun PortraitClipOverlay(
+    mediaState: MediaSessionState,
+    showVideo: Boolean,
+    onIntent: (MediaIntent) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 10f)
+            .clip(RoundedCornerShape(22.dp))
+            .background(Color.Black)
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp)),
+    ) {
+        if (showVideo) {
+            VideoSurface(
+                modifier = Modifier.fillMaxWidth(),
+                onTap = { onIntent(MediaIntent.TapClipSurface) },
+            )
+        }
+        AnimatedVisibility(
+            visible = mediaState.clipOverlayVisible || mediaState.qualityMenuVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(12.dp),
+        ) {
+            Box {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xDC0D1018))
+                        .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 4.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onIntent(MediaIntent.ToggleQualityMenu) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = "Качество видео",
+                            tint = OrpheusColors.TextPrimary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = mediaState.qualityLabel,
+                            color = OrpheusColors.TextPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(16.dp)
+                            .background(Color(0x24FFFFFF)),
+                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onIntent(MediaIntent.SetFullscreen(true)) },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Fullscreen,
+                            contentDescription = stringResource(R.string.video_fullscreen_enter),
+                            tint = OrpheusColors.TextPrimary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                if (mediaState.qualityMenuVisible) {
+                    Popup(
+                        alignment = Alignment.BottomEnd,
+                        onDismissRequest = { onIntent(MediaIntent.DismissQualityMenu) },
+                    ) {
+                        Box(Modifier.padding(bottom = 38.dp)) {
+                            ClipQualityPopover(
+                                selectedQuality = mediaState.selectedQuality,
+                                activeQualityLabel = mediaState.qualityLabel,
+                                availableHeights = mediaState.availableHeights,
+                                onSelectQuality = { onIntent(MediaIntent.SelectQuality(it)) },
+                                onDismiss = { onIntent(MediaIntent.DismissQualityMenu) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Stable
+class ClipScrubberState(
+    private val durationProvider: () -> Long,
+    private val positionProvider: () -> Long,
+    private val onDragChanged: (Boolean) -> Unit,
+    private val onSeekTo: (Long) -> Unit,
+) {
+    var isDragging by mutableStateOf(false)
+        private set
+    var dragValue by mutableFloatStateOf(0f)
+        private set
+
+    fun overrideMs(duration: Long = durationProvider()): Long? =
+        if (isDragging) (dragValue * duration).toLong() else null
+
+    fun fraction(duration: Long = durationProvider(), position: Long = positionProvider()): Float =
+        if (isDragging) dragValue
+        else if (duration > 0L) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
+
+    fun onDrag(value: Float, enabled: Boolean = true) {
+        if (!enabled) return
+        if (!isDragging) onDragChanged(true)
+        isDragging = true
+        dragValue = value
+    }
+
+    fun onRelease(enabled: Boolean = true) {
+        if (!enabled) return
+        val target = (dragValue * durationProvider()).toLong()
+        onSeekTo(target)
+        isDragging = false
+        onDragChanged(false)
+    }
+}
+
+@Composable
+fun rememberClipScrubberState(
+    durationProvider: () -> Long,
+    positionProvider: () -> Long,
+    onDragChanged: (Boolean) -> Unit = {},
+    onSeekTo: (Long) -> Unit,
+): ClipScrubberState {
+    val dur by rememberUpdatedState(durationProvider)
+    val pos by rememberUpdatedState(positionProvider)
+    val dragCb by rememberUpdatedState(onDragChanged)
+    val seekCb by rememberUpdatedState(onSeekTo)
+    return remember {
+        ClipScrubberState(
+            durationProvider = { dur() },
+            positionProvider = { pos() },
+            onDragChanged = { dragCb(it) },
+            onSeekTo = { seekCb(it) },
+        )
+    }
+}
+
+@Composable
+fun OrpheusElapsedLabel(
+    playing: Boolean,
+    clipOn: Boolean,
+    override: Long?,
+    position: () -> Long,
+    format: (Long) -> String = ::formatClipTime,
+    color: Color = OrpheusColors.AccentCoral,
+    fontWeight: FontWeight = FontWeight.SemiBold,
+) {
+    val at by rememberUpdatedState(position)
+    var now by remember { mutableLongStateOf(position()) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(playing, clipOn, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                now = at()
+                if (!playing) break
+                delay(250L)
+            }
+        }
+    }
+    LaunchedEffect(override, position) { if (override == null) now = position() }
+    Text(
+        text = format(override ?: now),
+        color = color,
+        fontSize = 11.5.sp,
+        fontWeight = fontWeight,
+    )
+}
+
+/**
  * Screen 02 & 03 (v0.3.0): Fullscreen landscape clip overlay in strict Fit geometry.
  * Side controls sit inside black side pillars cleanly separated from video edges,
  * top/bottom scrims sit underneath all chrome so `Аудио | Клип` stays bright,
@@ -285,6 +461,8 @@ fun ClipQualityPopover(
  */
 @Composable
 fun VideoFullscreenOverlay(
+    mediaState: MediaSessionState,
+    onIntent: (MediaIntent) -> Unit,
     service: ServiceSource = ServiceSource.SPOTIFY,
     liked: Boolean = false,
     onToggleLike: () -> Unit = { SongPlayer.setLiked(!liked) },
@@ -292,47 +470,46 @@ fun VideoFullscreenOverlay(
     onAddToPlaylist: () -> Unit = {},
     controlsLocked: Boolean = false,
 ) {
-    val context = LocalContext.current
-    var controls by remember { mutableStateOf(true) }
-    var touch by remember { mutableIntStateOf(0) }
-    var dragging by remember { mutableStateOf(false) }
-    var dragValue by remember { mutableFloatStateOf(0f) }
-    var showQualityMenu by remember { mutableStateOf(false) }
-
-    BackHandler {
-        if (showQualityMenu) showQualityMenu = false
-        else MusicVideoController.fullscreen.value = false
+    LaunchedEffect(controlsLocked) {
+        onIntent(MediaIntent.SetOverlayControlsLocked(controlsLocked))
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            onIntent(MediaIntent.SetOverlayDragging(false))
+            onIntent(MediaIntent.SetOverlayControlsLocked(false))
+        }
     }
 
-    LaunchedEffect(controls, touch, dragging, controlsLocked, showQualityMenu) {
-        if (controls && !dragging && !controlsLocked && !showQualityMenu) {
-            delay(4000)
-            controls = false
-        }
+    BackHandler {
+        if (mediaState.qualityMenuVisible) onIntent(MediaIntent.DismissQualityMenu)
+        else onIntent(MediaIntent.SetFullscreen(false))
     }
 
     val state = Graph.currentSongState
     val playing = state.playingState.value
-    val frame = rememberFrameClock(playing && controls, fps = 60, allowHighFps = true)
-    val qualityLabel = MusicVideoController.currentQualityLabel()
-    val videoRatio = MusicVideoController.aspect.floatValue.coerceIn(0.8f, 2.5f)
+    val controlsVisible = mediaState.clipOverlayVisible
+    val frame = rememberFrameClock(playing && controlsVisible, fps = 60, allowHighFps = true)
+    val qualityLabel = mediaState.qualityLabel
+    val videoRatio = mediaState.aspectRatio.coerceIn(0.8f, 2.5f)
     val svcLabel = if (service == ServiceSource.YTM) "YouTube Music" else "Spotify"
+    val scrubber = rememberClipScrubberState(
+        durationProvider = MusicVideoController::duration,
+        positionProvider = MusicVideoController::position,
+        onDragChanged = { dragging ->
+            onIntent(MediaIntent.SetOverlayDragging(dragging))
+            if (dragging) onIntent(MediaIntent.TouchOverlayControls)
+        },
+        onSeekTo = { target -> onIntent(MediaIntent.SeekClip(target)) },
+    )
 
     Box(
         Modifier
             .fillMaxSize()
             .pointerInput(Unit) {
-                detectTapGestures {
-                    if (showQualityMenu) {
-                        showQualityMenu = false
-                        touch++
-                    } else {
-                        controls = !controls
-                    }
-                }
+                detectTapGestures { onIntent(MediaIntent.TapClipSurface) }
             },
     ) {
-        AnimatedVisibility(visible = controls, enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(visible = controlsVisible, enter = fadeIn(), exit = fadeOut()) {
             Box(Modifier.fillMaxSize()) {
                 // Scrims drawn FIRST beneath all buttons & pills so nothing is dimmed
                 Box(
@@ -373,7 +550,7 @@ fun VideoFullscreenOverlay(
                             .padding(top = 16.dp),
                     ) {
                         OverlayCircleButton(
-                            onClick = { MusicVideoController.fullscreen.value = false },
+                            onClick = { onIntent(MediaIntent.SetFullscreen(false)) },
                         ) {
                             Icon(
                                 imageVector = Icons.Default.KeyboardArrowDown,
@@ -400,7 +577,7 @@ fun VideoFullscreenOverlay(
                         ) {
                             OverlayCircleButton(
                                 onClick = {
-                                    touch++
+                                    onIntent(MediaIntent.TouchOverlayControls)
                                     onAddToPlaylist()
                                 },
                             ) {
@@ -420,11 +597,11 @@ fun VideoFullscreenOverlay(
                                     .border(1.dp, Color(0x2AFFFFFF), CircleShape)
                                     .doubleLikeHold(
                                         requestProvider = {
-                                            touch++
+                                            onIntent(MediaIntent.TouchOverlayControls)
                                             doubleLikeRequestProvider()
                                         },
                                         onSingleTap = {
-                                            touch++
+                                            onIntent(MediaIntent.TouchOverlayControls)
                                             onToggleLike()
                                         },
                                     ),
@@ -441,11 +618,8 @@ fun VideoFullscreenOverlay(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             OverlaySquareButton(
-                                selected = showQualityMenu,
-                                onClick = {
-                                    touch++
-                                    showQualityMenu = !showQualityMenu
-                                },
+                                selected = mediaState.qualityMenuVisible,
+                                onClick = { onIntent(MediaIntent.ToggleQualityMenu) },
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Settings,
@@ -455,7 +629,7 @@ fun VideoFullscreenOverlay(
                                 )
                             }
                             OverlaySquareButton(
-                                onClick = { MusicVideoController.fullscreen.value = false },
+                                onClick = { onIntent(MediaIntent.SetFullscreen(false)) },
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.FullscreenExit,
@@ -503,11 +677,9 @@ fun VideoFullscreenOverlay(
                             OrpheusMediaSwitchPill(
                                 isClip = true,
                                 onSelectAudio = {
-                                    touch++
-                                    PlayerPreferences.setPreferredMode(context, PreferredMediaMode.AUDIO)
-                                    MusicVideoController.fullscreen.value = false
+                                    onIntent(MediaIntent.SetPreferredMode(PreferredMediaMode.AUDIO))
                                 },
-                                onSelectClip = { touch++ },
+                                onSelectClip = { onIntent(MediaIntent.TouchOverlayControls) },
                             )
                         }
 
@@ -525,7 +697,7 @@ fun VideoFullscreenOverlay(
                                     .background(Color(0xD80D1018))
                                     .border(1.dp, Color(0x2AFFFFFF), RoundedCornerShape(16.dp))
                                     .pressable(0.92f) {
-                                        touch++
+                                        onIntent(MediaIntent.TouchOverlayControls)
                                         SongPlayer.previous()
                                     },
                             ) {
@@ -544,7 +716,7 @@ fun VideoFullscreenOverlay(
                                     .clip(RoundedCornerShape(20.dp))
                                     .background(Color.White)
                                     .pressable(0.94f) {
-                                        touch++
+                                        onIntent(MediaIntent.TouchOverlayControls)
                                         if (playing) SongPlayer.pause() else SongPlayer.play()
                                     },
                             ) {
@@ -565,7 +737,7 @@ fun VideoFullscreenOverlay(
                                     .background(Color(0xD80D1018))
                                     .border(1.dp, Color(0x2AFFFFFF), RoundedCornerShape(16.dp))
                                     .pressable(0.92f) {
-                                        touch++
+                                        onIntent(MediaIntent.TouchOverlayControls)
                                         SongPlayer.next()
                                     },
                             ) {
@@ -585,30 +757,25 @@ fun VideoFullscreenOverlay(
                             modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter),
                         ) {
                             val totalDur = MusicVideoController.duration().coerceAtLeast(0L)
-                            val shownCur = if (dragging) (dragValue * totalDur).toLong() else MusicVideoController.position().coerceAtLeast(0L)
-                            Text(
-                                text = formatClipTime(shownCur),
+                            OrpheusElapsedLabel(
+                                playing = playing,
+                                clipOn = mediaState.clipOn,
+                                override = scrubber.overrideMs(totalDur),
+                                position = MusicVideoController::position,
+                                format = ::formatClipTime,
                                 color = OrpheusColors.AccentCoral,
-                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Medium,
                             )
                             OrpheusWaveformScrubber(
                                 fraction = {
                                     frame.value
-                                    if (dragging) dragValue else {
-                                        val d = MusicVideoController.duration()
-                                        if (d > 0) (MusicVideoController.position().toFloat() / d).coerceIn(0f, 1f) else 0f
-                                    }
+                                    scrubber.fraction()
                                 },
                                 onDrag = {
-                                    touch++
-                                    dragging = true
-                                    dragValue = it
+                                    onIntent(MediaIntent.TouchOverlayControls)
+                                    scrubber.onDrag(it)
                                 },
-                                onRelease = {
-                                    MusicVideoController.seekTo((dragValue * MusicVideoController.duration()).toLong())
-                                    dragging = false
-                                },
+                                onRelease = { scrubber.onRelease() },
                                 unplayedColor = Color(0xFF343C54),
                                 modifier = Modifier.weight(1f),
                             )
@@ -621,12 +788,13 @@ fun VideoFullscreenOverlay(
                         }
                     }
 
-                    if (showQualityMenu) {
+                    if (mediaState.qualityMenuVisible) {
                         ClipQualityPopover(
-                            onDismiss = {
-                                showQualityMenu = false
-                                touch++
-                            },
+                            selectedQuality = mediaState.selectedQuality,
+                            activeQualityLabel = mediaState.qualityLabel,
+                            availableHeights = mediaState.availableHeights,
+                            onSelectQuality = { onIntent(MediaIntent.SelectQuality(it)) },
+                            onDismiss = { onIntent(MediaIntent.DismissQualityMenu) },
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(end = sideZoneW + 12.dp, bottom = 16.dp),
@@ -683,11 +851,11 @@ private fun OverlaySquareButton(
     }
 }
 
-private fun formatClipTime(durationMs: Long): String {
+fun formatClipTime(durationMs: Long): String {
     val safe = durationMs.coerceAtLeast(0L)
     val minutes = TimeUnit.MILLISECONDS.toMinutes(safe)
     val seconds = TimeUnit.MILLISECONDS.toSeconds(safe) - TimeUnit.MINUTES.toSeconds(minutes)
-    return String.format(java.util.Locale.ROOT, "%d:%02d", minutes, seconds)
+    return String.format(Locale.ROOT, "%d:%02d", minutes, seconds)
 }
 
 /** What the picture-in-picture window shows: the clip alone, centred on black. */
