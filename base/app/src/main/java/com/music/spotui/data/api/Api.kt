@@ -105,6 +105,18 @@ class Api constructor(
             ArtistCache.map.clear()
             ScreenCache.clear()
         }
+
+        private val MUSIC_CATEGORY_KINDS = setOf(MediaKind.PLAYLIST, MediaKind.ALBUM)
+        private val PODCAST_CATEGORY_KINDS = setOf(MediaKind.SHOW, MediaKind.EPISODE, MediaKind.AUDIOBOOK, MediaKind.CHAPTER)
+
+        internal fun allowedCategoryKinds(podcastsEnabled: Boolean = Features.PODCASTS): Set<MediaKind> =
+            if (podcastsEnabled) MUSIC_CATEGORY_KINDS + PODCAST_CATEGORY_KINDS else MUSIC_CATEGORY_KINDS
+
+        internal fun hasVisibleSearchPodcasts(
+            podcastsEnabled: Boolean,
+            shows: List<*>,
+            episodes: List<*>,
+        ): Boolean = podcastsEnabled && (shows.isNotEmpty() || episodes.isNotEmpty())
     }
 
     object LikedCache {
@@ -463,15 +475,17 @@ class Api constructor(
             playlists = music.playlists.items.map(::playlistEntry),
         )
         emit(Response.Success(base))
-        val (shows, episodes) = coroutineScope {
-            val s = async { runCatching { api.search.shows(query, limit = 12).items }.getOrDefault(emptyList()) }
-            val e = async { runCatching { api.search.episodes(query, limit = 12).items }.getOrDefault(emptyList()) }
-            s.await() to e.await()
+        if (Features.PODCASTS) {
+            val (shows, episodes) = coroutineScope {
+                val s = async { runCatching { api.search.shows(query, limit = 12).items }.getOrDefault(emptyList()) }
+                val e = async { runCatching { api.search.episodes(query, limit = 12).items }.getOrDefault(emptyList()) }
+                s.await() to e.await()
+            }
+            if (shows.isNotEmpty() || episodes.isNotEmpty()) emit(Response.Success(base.copy(
+                shows = shows.map { PodcastModel(it.uri.substringAfterLast(':'), it.title, it.subtitle.orEmpty(), cover(it.images)) },
+                episodes = episodes.map(::episodeSong),
+            )))
         }
-        if (shows.isNotEmpty() || episodes.isNotEmpty()) emit(Response.Success(base.copy(
-            shows = shows.map { PodcastModel(it.uri.substringAfterLast(':'), it.title, it.subtitle.orEmpty(), cover(it.images)) },
-            episodes = episodes.map(::episodeSong),
-        )))
     }
 
     // ── Podcasts ──
@@ -663,8 +677,9 @@ class Api constructor(
             if (pageUri != null) {
                 // Shows, episodes and books too: the Podcasts and Documentaries pages hold little else
                 // and showed empty (reported). Each opens by the kind its uri says (categoryEntryRoute).
+                val allowedKinds = allowedCategoryKinds()
                 api.home.category(pageUri).shelves.flatMap { it.items }.distinctBy { it.uri }.mapNotNull { c ->
-                    if (c.kind !in CATEGORY_KINDS) return@mapNotNull null
+                    if (c.kind !in allowedKinds) return@mapNotNull null
                     LibraryEntry(c.uri.substringAfterLast(':'), c.title, c.subtitle.orEmpty(), cover(c.images), isPlaylist = c.kind == MediaKind.PLAYLIST, uri = c.uri)
                 }
             } else api.search.playlists(genre, limit = 24).items.map(::playlistEntry)
@@ -675,8 +690,7 @@ class Api constructor(
         )
     }
 
-    /** What a browse category page lists: the cards a tap can open. */
-    private val CATEGORY_KINDS = setOf(MediaKind.PLAYLIST, MediaKind.ALBUM, MediaKind.SHOW, MediaKind.EPISODE, MediaKind.AUDIOBOOK, MediaKind.CHAPTER)
+    /** What a browse category page lists: the cards a tap can open (moved to [HomeCache]). */
 
     // ── Artists ──
 

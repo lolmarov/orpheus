@@ -294,12 +294,14 @@ object AutoBrowser {
         r.artists.filter { it.id.isNotBlank() }.take(8).forEach {
             out += browsable("ar:${it.id}|${it.name}", it.name, art(it.coverUri), group = artists)
         }
-        val podcasts = context.getString(R.string.recents_filter_podcasts)
-        r.shows.filter { it.id.isNotBlank() }.take(8).forEach {
-            out += browsable("sh:${it.id}", it.name, art(it.coverUri), subtitle = it.publisher, group = podcasts)
+        if (com.music.spotui.data.api.Features.PODCASTS) {
+            val podcasts = context.getString(R.string.recents_filter_podcasts)
+            r.shows.filter { it.id.isNotBlank() }.take(8).forEach {
+                out += browsable("sh:${it.id}", it.name, art(it.coverUri), subtitle = it.publisher, group = podcasts)
+            }
+            val episodes = context.getString(R.string.show_tab_episodes)
+            r.episodes.take(8).forEach { out += playable("", it, episodes) }
         }
-        val episodes = context.getString(R.string.show_tab_episodes)
-        r.episodes.take(8).forEach { out += playable("", it, episodes) }
         return out
     }
 

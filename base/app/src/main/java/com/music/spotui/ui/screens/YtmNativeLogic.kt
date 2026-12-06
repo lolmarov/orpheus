@@ -8,7 +8,9 @@ import app.myspoti.api.best
 import app.myspoti.ytmusic.YtmLibrarySnapshot
 import app.myspoti.ytmusic.YtmParse
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.data.repository.DualHomeMerge
 import com.music.spotui.data.repository.DualHomeState
+import com.music.spotui.data.repository.DualRecCard
 import com.music.spotui.data.repository.DualRecSection
 import com.music.spotui.data.repository.DualTrackItem
 import com.music.spotui.data.repository.ServiceSource
@@ -136,17 +138,25 @@ object YtmNativeLogic {
         }
     }
 
+    fun flattenMoodCards(shelves: List<YtmParse.YtmShelf>): List<DualRecCard> =
+        DualHomeMerge.buildYtmSections(shelves)
+            .flatMap { it.cards }
+            .distinctBy { it.uri.ifBlank { it.id } }
+
     fun sortSongs(
         songs: List<SongsModel>,
         sort: YtmLibrarySort,
         isDownloaded: (SongsModel) -> Boolean,
-    ): List<SongsModel> = when (sort) {
-        YtmLibrarySort.DEFAULT -> songs
-        YtmLibrarySort.TITLE_ASC -> songs.sortedBy { it.title.lowercase() }
-        YtmLibrarySort.TITLE_DESC -> songs.sortedByDescending { it.title.lowercase() }
-        YtmLibrarySort.DOWNLOADED_FIRST -> songs.sortedWith(
-            compareByDescending<SongsModel> { isDownloaded(it) }.thenBy { it.title.lowercase() },
-        )
+    ): List<SongsModel> {
+        val unique = songs.distinctBy { it.url }
+        return when (sort) {
+            YtmLibrarySort.DEFAULT -> unique
+            YtmLibrarySort.TITLE_ASC -> unique.sortedBy { it.title.lowercase() }
+            YtmLibrarySort.TITLE_DESC -> unique.sortedByDescending { it.title.lowercase() }
+            YtmLibrarySort.DOWNLOADED_FIRST -> unique.sortedWith(
+                compareByDescending<SongsModel> { isDownloaded(it) }.thenBy { it.title.lowercase() },
+            )
+        }
     }
 
     fun mergeAndSortAlbums(

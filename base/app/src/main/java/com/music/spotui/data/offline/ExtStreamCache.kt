@@ -91,12 +91,19 @@ object ExtStreamCache {
         cacheKeys.filter { it.isNotBlank() }.forEach { runCatching { c.removeResource(it) } }
     }
 
-    /** Removes all `ytm:` and `ext:` stream cache entries except those in [keepKeys]. */
-    fun evictAllExcept(keepKeys: Set<String>) {
+    internal fun filterEvictKeys(
+        keys: Iterable<String>,
+        keepKeys: Set<String>,
+        prefixes: Set<String> = setOf("ytm:", "ext:"),
+    ): List<String> = keys.filter { key -> prefixes.any { key.startsWith(it) } && key !in keepKeys }
+
+    /** Removes all stream cache entries matching [prefixes] (`ytm:` and `ext:` by default) except those in [keepKeys]. */
+    fun evictAllExcept(
+        keepKeys: Set<String>,
+        prefixes: Set<String> = setOf("ytm:", "ext:"),
+    ) {
         val c = runCatching { SongPlayer.mediaCache(com.music.spotui.di.Graph.app) }.getOrNull() ?: return
-        val toDrop = runCatching {
-            c.keys.filter { (it.startsWith("ytm:") || it.startsWith("ext:")) && it !in keepKeys }
-        }.getOrDefault(emptyList())
+        val toDrop = runCatching { filterEvictKeys(c.keys, keepKeys, prefixes) }.getOrDefault(emptyList())
         toDrop.forEach { k -> runCatching { c.removeResource(k) } }
     }
 }

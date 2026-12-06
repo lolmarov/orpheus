@@ -43,10 +43,13 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
     /** The songs of a browse page and of its next pages, until [needed] are there (or the list ends). */
     private suspend fun songs(browseId: String, needed: Int): Pair<List<Track>, Boolean> {
         val out = ArrayList<Track>()
+        val seenUris = HashSet<String>()
         var answer: JsonObject = api.browse(browseId)
         var pages = 1
         while (true) {
-            out += YtmParse.rows(answer).filterIsInstance<Item.Song>().map { it.track }
+            YtmParse.rows(answer).filterIsInstance<Item.Song>().forEach { item ->
+                if (seenUris.add(item.track.uri)) out += item.track
+            }
             val token = YtmParse.continuation(answer)
             if (token == null || out.size >= needed || pages >= maxPages) return out to (token != null)
             answer = api.browseMore(token)

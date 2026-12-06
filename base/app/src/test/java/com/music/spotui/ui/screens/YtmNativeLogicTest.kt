@@ -239,6 +239,50 @@ class YtmNativeLogicTest {
             cards = listOf(c1),
             layoutKind = ShelfLayoutKind.CARDS,
         )
+        assertEquals(ShelfLayoutKind.CARDS, cardsShelf.layoutKind)
         assertEquals(listOf(ShelfRenderBlock.CARDS), YtmNativeLogic.shelfRenderBlocks(cardsShelf))
+    }
+
+    @Test
+    fun flattenMoodCardsDeduplicatesSharedCardsAcrossShelves() {
+        val shared = Playlist("ytmusic:playlist:PL_SHARED", "Shared Mood Mix", null, "YTM", emptyList(), 20)
+        val unique1 = Playlist("ytmusic:playlist:PL_ONE", "Focus Beat", null, "YTM", emptyList(), 15)
+        val unique2 = Album("ytmusic:album:MPRE_TWO", "Night Drive", emptyList(), emptyList(), "album", "2024", 10)
+        val shelves = listOf(
+            YtmParse.YtmShelf(
+                title = "Shelf A",
+                playlists = listOf(shared, unique1),
+                items = listOf(YtmParse.Item.PlaylistItem(shared), YtmParse.Item.PlaylistItem(unique1)),
+            ),
+            YtmParse.YtmShelf(
+                title = "Shelf B",
+                playlists = listOf(shared),
+                albums = listOf(unique2),
+                items = listOf(YtmParse.Item.PlaylistItem(shared), YtmParse.Item.AlbumItem(unique2)),
+            ),
+        )
+
+        val flattened = YtmNativeLogic.flattenMoodCards(shelves)
+        val keys = flattened.map { it.uri.ifBlank { it.id } }
+        assertEquals(3, flattened.size)
+        assertEquals(keys.distinct().size, keys.size)
+        assertEquals(listOf("Shared Mood Mix", "Focus Beat", "Night Drive"), flattened.map { it.title })
+    }
+
+    @Test
+    fun sortSongsDeduplicatesRepeatedTrackUrls() {
+        val dupA = com.music.spotui.data.entity.SongsModel(
+            id = 1,
+            title = "Beta Track",
+            album = "Album",
+            singer = "Artist",
+            coverUri = "",
+            url = "ytmusic:track:vid1",
+        )
+        val dupB = dupA.copy(id = 2)
+        val other = dupA.copy(id = 3, title = "Alpha Track", url = "ytmusic:track:vid2")
+
+        val sorted = YtmNativeLogic.sortSongs(listOf(dupA, other, dupB), YtmLibrarySort.TITLE_ASC) { false }
+        assertEquals(listOf("ytmusic:track:vid2", "ytmusic:track:vid1"), sorted.map { it.url })
     }
 }

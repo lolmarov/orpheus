@@ -169,7 +169,10 @@ object YtmAudioResolver {
         },
         onEvictCache = { cleanId -> ExtStreamCache.evict("ytm:$cleanId") },
         onEvictAllExcept = { keepId ->
-            ExtStreamCache.evictAllExcept(if (keepId.isNullOrBlank()) emptySet() else setOf("ytm:$keepId"))
+            ExtStreamCache.evictAllExcept(
+                keepKeys = if (keepId.isNullOrBlank()) emptySet() else setOf("ytm:$keepId"),
+                prefixes = setOf("ytm:"),
+            )
         },
     )
 

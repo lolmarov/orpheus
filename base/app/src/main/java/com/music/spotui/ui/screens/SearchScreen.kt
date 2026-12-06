@@ -324,7 +324,12 @@ fun SumUpSearchScreen(
             }
             item { SearchFilterChips(filter) { searchViewModel.filter = it } }
             // Loading, nothing found and a failure each say what they are (never an empty page).
-            if (filter != SearchFilter.Profiles && mixed.isEmpty() && results.shows.isEmpty() && results.episodes.isEmpty()) item {
+            val hasPodcasts = com.music.spotui.data.api.Api.hasVisibleSearchPodcasts(
+                com.music.spotui.data.api.Features.PODCASTS,
+                results.shows,
+                results.episodes,
+            )
+            if (filter != SearchFilter.Profiles && mixed.isEmpty() && !hasPodcasts) item {
                 SearchStatus(text, loading, failed) { searchViewModel.retry() }
             }
             if (filter == SearchFilter.Profiles) {

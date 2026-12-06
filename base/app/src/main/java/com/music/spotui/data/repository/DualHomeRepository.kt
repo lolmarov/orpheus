@@ -24,6 +24,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
+
+internal class LatestGenerationGate {
+    private val seq = AtomicLong(0L)
+
+    fun next(): Long = seq.incrementAndGet()
+
+    fun isLatest(token: Long): Boolean = seq.get() == token
+}
 
 enum class ServiceSource { SPOTIFY, YTM }
 
@@ -645,12 +654,19 @@ object DualHomeMerge {
     ): List<DualRecSection> {
         if (incoming.isEmpty()) return existing
         val seenKeys = existing.mapTo(HashSet()) { sectionKey(it) }
+        val seenIds = existing.mapTo(HashSet()) { it.id }
         val out = ArrayList<DualRecSection>(existing.size + incoming.size)
         out += existing
-        incoming.forEachIndexed { idx, s ->
+        incoming.forEach { s ->
             val key = sectionKey(s)
             if (seenKeys.add(key)) {
-                out += s.copy(id = "ytm-sec-${out.size + idx}-${s.title}")
+                var suffix = out.size
+                var candidateId = "ytm-sec-$suffix-${s.title}"
+                while (!seenIds.add(candidateId)) {
+                    suffix++
+                    candidateId = "ytm-sec-$suffix-${s.title}"
+                }
+                out += s.copy(id = candidateId)
             }
         }
         return out
@@ -681,6 +697,7 @@ object DualHomeRepository {
 
     private val ytmContinuationMutex = Mutex()
     private val samplesMutex = Mutex()
+    private val homeLoadGate = LatestGenerationGate()
 
     @Volatile private var homeLoadedAt = 0L
     @Volatile private var exploreLoadedAt = 0L
@@ -729,14 +746,16 @@ object DualHomeRepository {
             return
         }
 
+        val requestToken = homeLoadGate.next()
         _homeState.value = current.copy(
             loading = true,
             spotifyConnected = spConnected,
             ytmConnected = ytConnected,
         )
 
-        withContext(Dispatchers.IO) {
-            coroutineScope {
+        try {
+            withContext(Dispatchers.IO) {
+                coroutineScope {
                 val spFeedDef = if (spConnected && MyspotiRuntime.api.ready.value) {
                     async { runCatching { MyspotiRuntime.api.home.feed("", 20) }.getOrNull() }
                 } else null
@@ -928,13 +947,15 @@ object DualHomeRepository {
                     VideoClipItem(v.videoId, v.title, v.subtitle, v.thumbnailUrl, v.durationText.orEmpty(), ServiceSource.YTM)
                 }
 
+                if (!homeLoadGate.isLatest(requestToken)) return@coroutineScope
+                val latest = _homeState.value
                 homeLoadedAt = System.currentTimeMillis()
                 _homeState.value = DualHomeState(
                     loading = false,
                     spotifyConnected = spConnected,
                     ytmConnected = ytConnected,
-                    spotifyLikedCount = spLikedCount ?: current.spotifyLikedCount,
-                    ytmLikedCount = ytmLikedCount ?: current.ytmLikedCount,
+                    spotifyLikedCount = spLikedCount ?: latest.spotifyLikedCount,
+                    ytmLikedCount = ytmLikedCount ?: latest.ytmLikedCount,
                     lastHistoryTrack = lastTrack,
                     mainRecommendations = mainRecs,
                     spotifyShelf = spotifyShelf,
@@ -949,6 +970,11 @@ object DualHomeRepository {
                     ytmQuickPicks = quickPicks,
                     ytmVideos = ytmVideos,
                 )
+            }
+        }
+        } finally {
+            if (homeLoadGate.isLatest(requestToken) && _homeState.value.loading) {
+                _homeState.value = _homeState.value.copy(loading = false)
             }
         }
     }

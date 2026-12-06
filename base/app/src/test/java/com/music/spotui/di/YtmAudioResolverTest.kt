@@ -161,4 +161,24 @@ class YtmAudioResolverTest {
         assertEquals("Tidal FLAC", res?.source)
         assertEquals(false, youtubeCalled)
     }
+
+    @Test
+    fun `ytm cache eviction scoped to ytm prefix preserves active spotify ext keys`() {
+        val allKeys = listOf("ytm:v1", "ytm:v2", "ext:spActive", "ext:spOld", "other:keep")
+
+        // YtmAudioResolver.forgetAllBut(null) when a Spotify track plays must only drop ytm: keys
+        val droppedByYtmResolver = com.music.spotui.data.offline.ExtStreamCache.filterEvictKeys(
+            keys = allKeys,
+            keepKeys = emptySet(),
+            prefixes = setOf("ytm:"),
+        )
+        assertEquals(listOf("ytm:v1", "ytm:v2"), droppedByYtmResolver)
+
+        // ExtensionAudio.forgetAllBut("spActive") then drops stale ext: and ytm: while keeping ext:spActive
+        val droppedByExtensionAudio = com.music.spotui.data.offline.ExtStreamCache.filterEvictKeys(
+            keys = allKeys,
+            keepKeys = setOf("ext:spActive"),
+        )
+        assertEquals(listOf("ytm:v1", "ytm:v2", "ext:spOld"), droppedByExtensionAudio)
+    }
 }

@@ -1009,8 +1009,7 @@ private fun YtmMoodDetailSheet(
             val fromBrowse = if (!mood.browseId.isNullOrBlank()) {
                 runCatching {
                     val page = YtmSessionManager.library.browseSection(mood.browseId, mood.params)
-                    com.music.spotui.data.repository.DualHomeMerge.buildYtmSections(page.shelves)
-                        .flatMap { it.cards }
+                    YtmNativeLogic.flattenMoodCards(page.shelves)
                 }.getOrDefault(emptyList())
             } else {
                 emptyList()
@@ -1024,7 +1023,7 @@ private fun YtmMoodDetailSheet(
                             pl,
                             if (idx % 2 == 0) 0xFF281822L else 0xFF1E1F30L,
                         )
-                    }
+                    }.distinctBy { it.uri.ifBlank { it.id } }
                 }.getOrDefault(emptyList())
             }
         }

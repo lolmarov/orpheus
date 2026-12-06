@@ -348,4 +348,30 @@ class InnerTubeTest {
         assertEquals(listOf("ytmusic:album:MPREb_lib1"), snap.albums.map { it.uri })
         assertEquals(listOf("ytmusic:artist:UCartistLib1"), snap.artists.map { it.uri })
     }
+
+    @Test fun `likedTracks deduplicates repeated songs across VLLM continuation pages`() = runTest {
+        val page2Item1 = Json.parseToJsonElement(fixtureText("liked"))
+            .jsonObject["contents"]!!.jsonObject["singleColumnBrowseResultsRenderer"]!!.jsonObject["tabs"]!!.jsonArray[0]
+            .jsonObject["tabRenderer"]!!.jsonObject["content"]!!.jsonObject["sectionListRenderer"]!!.jsonObject["contents"]!!.jsonArray[0]
+            .jsonObject["musicPlaylistShelfRenderer"]!!.jsonObject["contents"]!!.jsonArray[0]
+        val page2Item2 = Json.parseToJsonElement(fixtureText("liked-more"))
+            .jsonObject["onResponseReceivedActions"]!!.jsonArray[0]
+            .jsonObject["appendContinuationItemsAction"]!!.jsonObject["continuationItems"]!!.jsonArray[0]
+        val page2WithDuplicate = """
+            {
+              "onResponseReceivedActions": [{
+                "appendContinuationItemsAction": {
+                  "continuationItems": [$page2Item1, $page2Item2]
+                }
+              }]
+            }
+        """.trimIndent()
+        val rec = Recorded { r, body ->
+            if (r.url.queryParameter("ctoken") == "TOKEN-PAGE-2" && "TOKEN-PAGE-2" in body) page2WithDuplicate
+            else fixtureText("liked")
+        }
+        val lib = YtmLibrary(api(rec))
+        val all = lib.likedTracks(0, 10)
+        assertEquals(listOf("ytmusic:track:vidAAAAAAA1", "ytmusic:track:vidAAAAAAA2", "ytmusic:track:vidAAAAAAA3"), all.items.map { it.uri })
+    }
 }

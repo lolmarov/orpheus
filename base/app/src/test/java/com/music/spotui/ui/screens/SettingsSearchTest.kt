@@ -23,7 +23,41 @@ class SettingsSearchTest {
     }
 
     @Test fun everyPlaceIsReachable() {
-        assertTrue(SettingsSearch.classic.all { it.place == "transitions" || it.place.toIntOrNull() in 0..5 })
+        val namedPlaces = setOf(
+            SettingsSearch.PLACE_TRANSITIONS,
+            SettingsSearch.PLACE_STORAGE,
+            SettingsSearch.PLACE_LYRICS,
+        )
+        assertTrue(SettingsSearch.classic.all { it.place in namedPlaces || it.place.toIntOrNull() in 0..5 })
+    }
+
+    @Test fun storageAndLyricsEntriesRouteToTheirOwnSubScreens() {
+        val storageIds = setOf(
+            R.string.settings_offline_cache_title,
+            R.string.settings_download_lyrics_title,
+            R.string.settings_download_sync_title,
+        )
+        val lyricsIds = setOf(
+            R.string.settings_lyrics_row_title,
+            R.string.lyrics_translation_title,
+            R.string.lyrics_romanization,
+            R.string.lyrics_word_sync_title,
+            R.string.settings_lyrics_keep_awake_title,
+        )
+
+        val byTitle = SettingsSearch.classic.associateBy { it.title }
+        storageIds.forEach { id ->
+            val entry = byTitle.getValue(id)
+            assertEquals(SettingsSearch.PLACE_STORAGE, entry.place)
+            assertEquals(SettingsSearch.SUB_STORAGE, SettingsSearch.subScreenForPlace(entry.place))
+        }
+        lyricsIds.forEach { id ->
+            val entry = byTitle.getValue(id)
+            assertEquals(SettingsSearch.PLACE_LYRICS, entry.place)
+            assertEquals(SettingsSearch.SUB_LYRICS, SettingsSearch.subScreenForPlace(entry.place))
+        }
+        assertEquals(SettingsSearch.SUB_DOWNLOAD_QUALITY, SettingsSearch.subScreenForPlace(SettingsSearch.GROUP_DOWNLOADS))
+        assertEquals(SettingsSearch.SUB_SYSTEM, SettingsSearch.subScreenForPlace(SettingsSearch.GROUP_SYSTEM))
     }
 
     @Test fun removedLegacyOptionsAreAbsentFromIndex() {

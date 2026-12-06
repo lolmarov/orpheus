@@ -47,6 +47,22 @@ import org.schabi.newpipe.extractor.services.youtube.dashmanifestcreators.Youtub
 import java.io.File
 import kotlin.math.abs
 
+internal class ClipHushState {
+    @Volatile var hushed: Boolean = false
+        private set
+    private var hushedFor: String = ""
+    @Volatile var hushWanted: Boolean = false
+        private set
+
+    fun transition(on: Boolean, track: String): Boolean {
+        if (on == hushed && (!on || hushedFor == track)) return false
+        hushed = on
+        hushedFor = if (on) track else ""
+        hushWanted = on
+        return true
+    }
+}
+
 /**
  * Music videos from YouTube, synced to the Spotify playback.
  *
@@ -349,6 +365,7 @@ object MusicVideoController {
         discardRetained()
         wantVideo = wantVideo || on.value || isClipPreferred
         if (on.value) { on.value = false; fullscreen.value = false; syncJob?.cancel() }
+        hush(false)
         warmedFor = null
         player?.let { it.stop(); it.clearMediaItems() }
         // Back on a song already answered: its stored answer is used at once, nothing is looked up again.
@@ -1025,21 +1042,16 @@ object MusicVideoController {
     }
 
     /** The song is unheard on the phone: the clip's sound is what plays. */
-    @Volatile private var hushed = false
-    private var hushedFor = ""
-    @Volatile private var hushWanted = false
+    private val hushState = ClipHushState()
+    private val hushed: Boolean get() = hushState.hushed
     private val hushLock = kotlinx.coroutines.sync.Mutex()
 
     private fun hush(on: Boolean) {
-        val track = activeMediaTrackKey()
-        if (on == hushed && (!on || hushedFor == track)) return
-        hushed = on
-        hushedFor = if (on) track else ""
+        if (!hushState.transition(on, activeMediaTrackKey())) return
         player?.volume = if (on) 1f else 0f
         Logbook.log(if (on) "clip sound: the clip is heard, the song plays on unheard" else "clip sound: the song is heard")
         // Applied in order, the last wish wins (a quick on/off never leaves the song unheard).
-        hushWanted = on
-        scope.launch(Dispatchers.IO) { hushLock.withLock { MyspotiRuntime.spotify.player.setHushed(hushWanted) } }
+        scope.launch(Dispatchers.IO) { hushLock.withLock { MyspotiRuntime.spotify.player.setHushed(hushState.hushWanted) } }
     }
 
     /**
@@ -1162,6 +1174,7 @@ object MusicVideoController {
             on.value = false
             fullscreen.value = false
             syncJob?.cancel()
+            hush(false)
             warmedFor = null
             player?.let { it.stop(); it.clearMediaItems() }
             state.value = State.Idle

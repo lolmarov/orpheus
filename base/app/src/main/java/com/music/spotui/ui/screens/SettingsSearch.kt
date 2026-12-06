@@ -17,6 +17,27 @@ internal object SettingsSearch {
     const val GROUP_SYSTEM = "4"
     const val GROUP_ABOUT = "5"
     const val PLACE_TRANSITIONS = "transitions"
+    const val PLACE_STORAGE = "storage"
+    const val PLACE_LYRICS = "lyrics"
+
+    const val SUB_AI_API = "ai_api"
+    const val SUB_AUDIO = "audio"
+    const val SUB_TRANSITIONS = "transitions"
+    const val SUB_DOWNLOAD_QUALITY = "download_quality"
+    const val SUB_STORAGE = "storage"
+    const val SUB_LYRICS = "lyrics"
+    const val SUB_SYSTEM = "system"
+
+    fun subScreenForPlace(place: String): String? = when (place) {
+        GROUP_AI -> SUB_AI_API
+        GROUP_PLAYBACK -> SUB_AUDIO
+        PLACE_TRANSITIONS -> SUB_TRANSITIONS
+        GROUP_DOWNLOADS -> SUB_DOWNLOAD_QUALITY
+        PLACE_STORAGE -> SUB_STORAGE
+        PLACE_LYRICS -> SUB_LYRICS
+        GROUP_SYSTEM -> SUB_SYSTEM
+        else -> null
+    }
 
     val classic: List<SettingsEntry> = listOf(
         // 0: Accounts & Services
@@ -56,18 +77,18 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_group_downloads_sources, 0, GROUP_DOWNLOADS),
         SettingsEntry(R.string.settings_download_quality_row_title, R.string.quality_download_detail, GROUP_DOWNLOADS),
         SettingsEntry(R.string.settings_extensions_sources_title, R.string.extensions_row_detail, GROUP_DOWNLOADS),
-        SettingsEntry(R.string.settings_offline_cache_title, R.string.settings_storage_clear_cache, GROUP_DOWNLOADS),
-        SettingsEntry(R.string.settings_download_lyrics_title, R.string.settings_download_lyrics_detail, GROUP_DOWNLOADS),
-        SettingsEntry(R.string.settings_download_sync_title, R.string.settings_download_sync_detail, GROUP_DOWNLOADS),
+        SettingsEntry(R.string.settings_offline_cache_title, R.string.settings_storage_clear_cache, PLACE_STORAGE),
+        SettingsEntry(R.string.settings_download_lyrics_title, R.string.settings_download_lyrics_detail, PLACE_STORAGE),
+        SettingsEntry(R.string.settings_download_sync_title, R.string.settings_download_sync_detail, PLACE_STORAGE),
 
         // 4: Appearance & System (scrubber style, lyrics, language, 60/120 Hz, battery)
         SettingsEntry(R.string.settings_group_appearance_system, 0, GROUP_SYSTEM),
         SettingsEntry(R.string.settings_scrubber_style_title, R.string.settings_scrubber_style_detail, GROUP_SYSTEM),
-        SettingsEntry(R.string.settings_lyrics_row_title, R.string.settings_lyrics_row_detail, GROUP_SYSTEM),
-        SettingsEntry(R.string.lyrics_translation_title, R.string.lyrics_translation_detail, GROUP_SYSTEM),
-        SettingsEntry(R.string.lyrics_romanization, R.string.settings_lyrics_romanization_detail, GROUP_SYSTEM),
-        SettingsEntry(R.string.lyrics_word_sync_title, 0, GROUP_SYSTEM),
-        SettingsEntry(R.string.settings_lyrics_keep_awake_title, R.string.settings_lyrics_keep_awake_detail, GROUP_SYSTEM),
+        SettingsEntry(R.string.settings_lyrics_row_title, R.string.settings_lyrics_row_detail, PLACE_LYRICS),
+        SettingsEntry(R.string.lyrics_translation_title, R.string.lyrics_translation_detail, PLACE_LYRICS),
+        SettingsEntry(R.string.lyrics_romanization, R.string.settings_lyrics_romanization_detail, PLACE_LYRICS),
+        SettingsEntry(R.string.lyrics_word_sync_title, 0, PLACE_LYRICS),
+        SettingsEntry(R.string.settings_lyrics_keep_awake_title, R.string.settings_lyrics_keep_awake_detail, PLACE_LYRICS),
         SettingsEntry(R.string.settings_language_refresh_title, R.string.settings_refresh_rate_detail, GROUP_SYSTEM),
         SettingsEntry(R.string.settings_item_app_language_title, 0, GROUP_SYSTEM),
         SettingsEntry(R.string.settings_refresh_rate_title, R.string.settings_refresh_rate_detail, GROUP_SYSTEM),

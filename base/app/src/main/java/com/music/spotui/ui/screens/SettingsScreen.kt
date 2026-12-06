@@ -153,13 +153,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private const val SUB_AI_API = "ai_api"
-private const val SUB_AUDIO = "audio"
-private const val SUB_TRANSITIONS = "transitions"
-private const val SUB_DOWNLOAD_QUALITY = "download_quality"
-private const val SUB_STORAGE = "storage"
-private const val SUB_LYRICS = "lyrics"
-private const val SUB_SYSTEM = "system"
+private val SUB_AI_API get() = SettingsSearch.SUB_AI_API
+private val SUB_AUDIO get() = SettingsSearch.SUB_AUDIO
+private val SUB_TRANSITIONS get() = SettingsSearch.SUB_TRANSITIONS
+private val SUB_DOWNLOAD_QUALITY get() = SettingsSearch.SUB_DOWNLOAD_QUALITY
+private val SUB_STORAGE get() = SettingsSearch.SUB_STORAGE
+private val SUB_LYRICS get() = SettingsSearch.SUB_LYRICS
+private val SUB_SYSTEM get() = SettingsSearch.SUB_SYSTEM
 
 /**
  * Screen 08: Unified Orpheus Settings in the soft matte nocturnal palette (`#0A0C12` / `#131620`),
@@ -785,13 +785,10 @@ fun SettingsScreen(navController: NavController) {
                                 title = stringResource(hit.title),
                                 subtitle = if (hit.detail != 0) stringResource(hit.detail) else "",
                                 onClick = {
-                                    when (hit.place) {
-                                        SettingsSearch.GROUP_AI -> sub = SUB_AI_API
-                                        SettingsSearch.GROUP_PLAYBACK -> sub = SUB_AUDIO
-                                        SettingsSearch.PLACE_TRANSITIONS -> sub = SUB_TRANSITIONS
-                                        SettingsSearch.GROUP_DOWNLOADS -> sub = SUB_DOWNLOAD_QUALITY
-                                        SettingsSearch.GROUP_SYSTEM -> sub = SUB_SYSTEM
-                                        SettingsSearch.GROUP_ABOUT -> backupLogsSheetOpen = true
+                                    val targetSub = SettingsSearch.subScreenForPlace(hit.place)
+                                    when {
+                                        targetSub != null -> sub = targetSub
+                                        hit.place == SettingsSearch.GROUP_ABOUT -> backupLogsSheetOpen = true
                                         else -> query = ""
                                     }
                                 },

@@ -328,4 +328,40 @@ class DualHomeMergeTest {
         assertEquals(1, built[2].videos.size)
         assertEquals(ShelfLayoutKind.CARDS, built[3].layoutKind)
     }
+
+    @Test
+    fun mergeYtmShelvesAvoidsIdCollisionAcrossContinuationsWithSameTitle() {
+        val initial = listOf(
+            DualRecSection("tmp0", "Подборки YouTube Music", ServiceSource.YTM, cards = listOf(ytmCard("p0", "Mix 0"))),
+            DualRecSection("tmp1", "Подборки YouTube Music", ServiceSource.YTM, cards = listOf(ytmCard("p1", "Mix 1"))),
+            DualRecSection("tmp2", "Новинки", ServiceSource.YTM, cards = listOf(ytmCard("p2", "New 2"))),
+            DualRecSection("tmp3", "Подборки YouTube Music", ServiceSource.YTM, cards = listOf(ytmCard("p3", "Mix 3"))),
+        )
+        val page1 = DualHomeMerge.mergeYtmShelves(emptyList(), initial)
+
+        val cont1 = listOf(
+            DualRecSection("tmp4", "Подборки YouTube Music", ServiceSource.YTM, cards = listOf(ytmCard("p4", "Mix 4"))),
+            DualRecSection("tmp5", "Подборки YouTube Music", ServiceSource.YTM, cards = listOf(ytmCard("p5", "Mix 5"))),
+        )
+        val merged1 = DualHomeMerge.mergeYtmShelves(page1, cont1)
+
+        val cont2 = listOf(
+            DualRecSection("tmp6", "Подборки YouTube Music", ServiceSource.YTM, cards = listOf(ytmCard("p6", "Mix 6"))),
+        )
+        val merged2 = DualHomeMerge.mergeYtmShelves(merged1, cont2)
+
+        assertEquals(7, merged2.size)
+        val ids = merged2.map { it.id }
+        assertEquals(ids.distinct().size, ids.size)
+    }
+
+    @Test
+    fun latestGenerationGateRejectsStaleTokensUnderConcurrentRequests() {
+        val gate = LatestGenerationGate()
+        val first = gate.next()
+        val second = gate.next()
+
+        assertEquals(false, gate.isLatest(first))
+        assertTrue(gate.isLatest(second))
+    }
 }
