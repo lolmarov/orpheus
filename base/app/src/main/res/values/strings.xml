@@ -36,15 +36,9 @@
     <string name="mode_ytm" tools:ignore="MissingTranslation">YouTube Music</string>
     <string name="mode_ytm_short" tools:ignore="MissingTranslation">YT Music</string>
     <string name="mode_spotify" tools:ignore="MissingTranslation">Spotify</string>
-    <string name="mode_hub_title" tools:ignore="MissingTranslation">Orpheus Hub</string>
-    <string name="mode_ytm_stub_subtitle" tools:ignore="MissingTranslation">Native YouTube Music interface is coming in Ticket 03. Browse your catalog below in the meantime.</string>
-    <string name="mode_spotify_stub_subtitle" tools:ignore="MissingTranslation">Native Spotify interface is active.</string>
-    <string name="explore_stub_subtitle" tools:ignore="MissingTranslation">New releases, charts, and videos across Spotify and YouTube Music.</string>
-    <string name="explore_open_releases" tools:ignore="MissingTranslation">Open New Releases</string>
     <string name="create_playlist_sheet_title" tools:ignore="MissingTranslation">New playlist</string>
     <string name="create_playlist_name_label" tools:ignore="MissingTranslation">Playlist name</string>
     <string name="create_playlist_private_title" tools:ignore="MissingTranslation">Private playlist</string>
     <string name="create_playlist_private_subtitle" tools:ignore="MissingTranslation">Only visible to you</string>
     <string name="create_playlist_public_subtitle" tools:ignore="MissingTranslation">Visible to others via link</string>
-    <string name="ytm_samples_placeholder_subtitle" tools:ignore="MissingTranslation">Short music video clips from YouTube Music</string>
 </resources>

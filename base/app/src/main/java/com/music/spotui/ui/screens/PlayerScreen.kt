@@ -66,6 +66,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -1323,7 +1324,7 @@ fun OrpheusWaveformScrubber(
     unplayedColor: Color = Color(0xFF232A3E),
     mixZone: () -> ClosedFloatingPointRange<Float>? = { null },
 ) {
-    var widthPx by remember { mutableStateOf(1f) }
+    var widthPx by remember { mutableFloatStateOf(1f) }
     val seekDescription = stringResource(R.string.playback_seek_description)
     val semanticProgress = remember(fraction) {
         derivedStateOf {
@@ -1396,7 +1397,7 @@ private fun OrpheusElapsedLabel(
 ) {
     val mv = MusicVideoController
     val at by rememberUpdatedState(position)
-    var now by remember { mutableStateOf(position()) }
+    var now by remember { mutableLongStateOf(position()) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(playing, mv.on.value, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -2042,7 +2043,7 @@ fun SpotifySeekBar(
     modifier: Modifier = Modifier,
     mixZone: () -> ClosedFloatingPointRange<Float>? = { null },
 ) {
-    var widthPx by remember { mutableStateOf(1f) }
+    var widthPx by remember { mutableFloatStateOf(1f) }
     val seekDescription = stringResource(R.string.playback_seek_description)
     val semanticProgress = remember(fraction) {
         derivedStateOf {
@@ -2355,6 +2356,7 @@ internal fun CanvasVideo(url: String, playing: Boolean, onFirstFrame: () -> Unit
     androidx.compose.ui.viewinterop.AndroidView(
         modifier = modifier,
         update = { it.player = exo },
+        onRelease = { it.player = null },
         factory = { ctx ->
             (android.view.LayoutInflater.from(ctx).inflate(R.layout.canvas_player_view, null) as androidx.media3.ui.PlayerView).apply {
                 setArtworkDisplayMode(androidx.media3.ui.PlayerView.ARTWORK_DISPLAY_MODE_OFF)

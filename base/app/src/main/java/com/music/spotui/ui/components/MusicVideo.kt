@@ -516,7 +516,7 @@ private fun formatClipTime(durationMs: Long): String {
     val safe = durationMs.coerceAtLeast(0L)
     val minutes = TimeUnit.MILLISECONDS.toMinutes(safe)
     val seconds = TimeUnit.MILLISECONDS.toSeconds(safe) - TimeUnit.MINUTES.toSeconds(minutes)
-    return String.format("%d:%02d", minutes, seconds)
+    return String.format(java.util.Locale.ROOT, "%d:%02d", minutes, seconds)
 }
 
 /** What the picture-in-picture window shows: the clip alone, centred on black. */

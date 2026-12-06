@@ -527,7 +527,7 @@ private fun Modifier.revealIn(reveal: (() -> Float)?, start: Float, riseDp: Floa
 
 /**
  * Screen 15: Orpheus Synced Lyrics with Translation (`LyricTranslate`), Romanization (`LyricsRomanize`),
- * persisted font size toggle (`Aa`), acoustic waveform scrubber, and quick jump to Queue (`☰`).
+ * live cover-matched gradient backdrop, and compact waveform playback dock.
  */
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable

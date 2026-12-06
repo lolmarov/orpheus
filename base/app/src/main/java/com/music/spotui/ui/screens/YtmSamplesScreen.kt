@@ -1,8 +1,8 @@
 package com.music.spotui.ui.screens
 
 import android.content.Intent
-import android.net.Uri
 import android.view.TextureView
+import androidx.core.net.toUri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -179,12 +179,26 @@ fun YtmSamplesScreen(navController: NavController) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> exoPlayer.pause()
-                Lifecycle.Event.ON_RESUME -> if (!userPaused && activeVideoId != null) exoPlayer.play()
+                Lifecycle.Event.ON_RESUME -> {
+                    if (!PlayerSheet.open.value && !userPaused && activeVideoId != null) {
+                        if (SongPlayer.isPlaying()) SongPlayer.pause(by = "samples")
+                        if (LocalPlayer.active.value) LocalPlayer.pause()
+                        exoPlayer.play()
+                    }
+                }
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val playerSheetOpen = PlayerSheet.open.value
+    LaunchedEffect(playerSheetOpen, exoPlayer) {
+        if (playerSheetOpen) {
+            userPaused = true
+            exoPlayer.pause()
+        }
     }
 
     LaunchedEffect(muted) {
@@ -281,10 +295,13 @@ fun YtmSamplesScreen(navController: NavController) {
             else -> {
                 val items = samplesState.items
                 val pagerState = rememberPagerState(pageCount = { items.size })
+                val currentSample = items.getOrNull(pagerState.currentPage)
+                val currentVideoId = currentSample?.videoId
+                val nextVideoId = items.getOrNull(pagerState.currentPage + 1)?.videoId
 
-                // Load & auto-play active clip; prefetch next clip; paginate near end.
-                LaunchedEffect(pagerState.currentPage, items) {
-                    val sample = items.getOrNull(pagerState.currentPage) ?: return@LaunchedEffect
+                // Load & auto-play active clip; keyed on page+videoId so continuation appends never restart playback.
+                LaunchedEffect(pagerState.currentPage, currentVideoId) {
+                    val sample = currentSample ?: return@LaunchedEffect
                     userPaused = false
                     activeVideoId = sample.videoId
                     if (firstFrameVideoId != sample.videoId) {
@@ -292,9 +309,11 @@ fun YtmSamplesScreen(navController: NavController) {
                     }
                     loadingStreamForId = sample.videoId
 
-                    // Pause background audio so sample clip has clean audio focus.
-                    if (SongPlayer.isPlaying()) SongPlayer.pause(by = "samples")
-                    if (LocalPlayer.active.value) LocalPlayer.pause()
+                    if (!PlayerSheet.open.value) {
+                        // Pause background audio so sample clip has clean audio focus.
+                        if (SongPlayer.isPlaying()) SongPlayer.pause(by = "samples")
+                        if (LocalPlayer.active.value) LocalPlayer.pause()
+                    }
 
                     val source = withContext(Dispatchers.IO) {
                         runCatching { buildSampleMediaSource(sample.videoId) }.getOrNull()
@@ -304,18 +323,19 @@ fun YtmSamplesScreen(navController: NavController) {
                         if (source != null) {
                             exoPlayer.setMediaSource(source)
                             exoPlayer.prepare()
-                            exoPlayer.playWhenReady = !userPaused
+                            exoPlayer.playWhenReady = !userPaused && !PlayerSheet.open.value
                         } else {
                             exoPlayer.stop()
                         }
                     }
+                }
 
-                    // Prefetch next item info in background.
-                    items.getOrNull(pagerState.currentPage + 1)?.let { next ->
-                        launch(Dispatchers.IO) {
-                            runCatching {
-                                YouTubeSource.info("https://www.youtube.com/watch?v=${next.videoId}")
-                            }
+                // Prefetch next item info in background without disturbing active playback.
+                LaunchedEffect(pagerState.currentPage, nextVideoId) {
+                    val nextId = nextVideoId ?: return@LaunchedEffect
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            YouTubeSource.info("https://www.youtube.com/watch?v=$nextId")
                         }
                     }
                 }
@@ -486,6 +506,10 @@ private fun SamplePageItem(
             AndroidView(
                 factory = { ctx ->
                     TextureView(ctx).also { textureView = it }
+                },
+                onRelease = { tv ->
+                    if (textureView === tv) textureView = null
+                    exoPlayer.clearVideoTextureView(tv)
                 },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -793,7 +817,7 @@ private fun buildSampleMediaSource(videoId: String): MediaSource? {
         val vItag = pickedVideo.itagItem
         val vSource = if (vItag != null) {
             val mpd = YoutubeProgressiveDashManifestCreator.fromProgressiveStreamingUrl(pickedVideo.content, vItag, info.duration)
-            DashMediaSource.Factory(vFactory).createMediaSource(DashManifestParser().parse(Uri.parse(pickedVideo.content), mpd.byteInputStream()), MediaItem.fromUri(pickedVideo.content))
+            DashMediaSource.Factory(vFactory).createMediaSource(DashManifestParser().parse(pickedVideo.content.toUri(), mpd.byteInputStream()), MediaItem.fromUri(pickedVideo.content))
         } else {
             ProgressiveMediaSource.Factory(vFactory).createMediaSource(MediaItem.fromUri(pickedVideo.content))
         }
@@ -802,7 +826,7 @@ private fun buildSampleMediaSource(videoId: String): MediaSource? {
         val aItag = pickedAudio.itagItem
         val aSource = if (aItag != null) {
             val mpd = YoutubeProgressiveDashManifestCreator.fromProgressiveStreamingUrl(pickedAudio.content, aItag, info.duration)
-            DashMediaSource.Factory(aFactory).createMediaSource(DashManifestParser().parse(Uri.parse(pickedAudio.content), mpd.byteInputStream()), MediaItem.fromUri(pickedAudio.content))
+            DashMediaSource.Factory(aFactory).createMediaSource(DashManifestParser().parse(pickedAudio.content.toUri(), mpd.byteInputStream()), MediaItem.fromUri(pickedAudio.content))
         } else {
             ProgressiveMediaSource.Factory(aFactory).createMediaSource(MediaItem.fromUri(pickedAudio.content))
         }
