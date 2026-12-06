@@ -67,6 +67,7 @@ import app.myspoti.engine.R
 import com.music.spotui.data.preferences.HubFeedPrefs
 import com.music.spotui.data.preferences.HubFeedStore
 import com.music.spotui.data.preferences.PinnedShelfRef
+import com.music.spotui.data.repository.DualHomeRepository
 import com.music.spotui.data.repository.DualHomeState
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.di.Haptics
@@ -373,9 +374,9 @@ fun HubFeedEditorDialog(
                 // STEP 2: Identical visual catalog to «Ещё от Spotify / YT Music → Все ›» with + Добавить per shelf
                 val isSpotify = activeSvc == ServiceSource.SPOTIFY
                 val serviceSlug = if (isSpotify) "spotify" else "ytm"
-                val sections = remember(activeSvc, homeState.spotifySections, homeState.ytmShelves) {
-                    if (isSpotify) homeState.spotifySections else homeState.ytmShelves
-                }.filter { it.cards.isNotEmpty() || it.tracks.isNotEmpty() || it.videos.isNotEmpty() }
+                val sections = remember(activeSvc, homeState) {
+                    DualHomeRepository.sectionsFor(activeSvc, homeState)
+                }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

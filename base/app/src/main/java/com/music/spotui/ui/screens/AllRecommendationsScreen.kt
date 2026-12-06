@@ -177,36 +177,10 @@ fun AllRecommendationsScreen(
         }
 
         if (isCategorizedService) {
-            val sections = remember(service, homeState.spotifySections, homeState.spotifyShelf, homeState.ytmShelves, homeState.ytmShelf) {
+            val sections = remember(service, homeState) {
                 when (service) {
-                    "spotify" -> homeState.spotifySections
-                        .filter { it.cards.isNotEmpty() || it.tracks.isNotEmpty() || it.videos.isNotEmpty() }
-                        .ifEmpty {
-                            if (homeState.spotifyShelf.isNotEmpty()) {
-                                listOf(
-                                    DualRecSection(
-                                        id = "sp-fallback",
-                                        title = "Рекомендации Spotify",
-                                        service = ServiceSource.SPOTIFY,
-                                        cards = homeState.spotifyShelf,
-                                    ),
-                                )
-                            } else emptyList()
-                        }
-                    "ytm" -> homeState.ytmShelves
-                        .filter { it.cards.isNotEmpty() || it.tracks.isNotEmpty() || it.videos.isNotEmpty() }
-                        .ifEmpty {
-                            if (homeState.ytmShelf.isNotEmpty()) {
-                                listOf(
-                                    DualRecSection(
-                                        id = "ytm-fallback",
-                                        title = "Подборки YouTube Music",
-                                        service = ServiceSource.YTM,
-                                        cards = homeState.ytmShelf,
-                                    ),
-                                )
-                            } else emptyList()
-                        }
+                    "spotify" -> DualHomeRepository.sectionsFor(ServiceSource.SPOTIFY, homeState)
+                    "ytm" -> DualHomeRepository.sectionsFor(ServiceSource.YTM, homeState)
                     else -> emptyList()
                 }
             }

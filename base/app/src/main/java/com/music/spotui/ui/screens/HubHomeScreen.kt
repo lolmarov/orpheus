@@ -59,7 +59,6 @@ import com.music.spotui.data.offline.OfflineStatus
 import com.music.spotui.data.preferences.HubFeedPrefs
 import com.music.spotui.data.repository.AccountRepository
 import com.music.spotui.data.repository.DualCatalogService
-import com.music.spotui.data.repository.DualHomeMerge
 import com.music.spotui.data.repository.DualHomeRepository
 import com.music.spotui.data.repository.DualHomeState
 import com.music.spotui.data.repository.DualRecCard
@@ -84,7 +83,6 @@ import com.music.spotui.ui.navigation.TabReselect
 import com.music.spotui.ui.navigation.allRecsRoute
 import com.music.spotui.ui.theme.OrpheusColors
 import kotlinx.coroutines.launch
-import java.time.LocalDate
 
 /**
  * Screen 01: Orpheus Hub Home.
@@ -106,23 +104,12 @@ fun HubHomeScreen(navController: NavController) {
     var menuSong by remember { mutableStateOf<SongsModel?>(null) }
     val pinnedRefs by HubFeedPrefs.pinned.collectAsState()
 
-    val pinnedSections = remember(pinnedRefs, state.spotifySections, state.ytmShelves) {
-        val byKey = (state.spotifySections + state.ytmShelves)
-            .associateBy { "${it.service.name}:${it.stableKey.lowercase()}" }
-        pinnedRefs.mapNotNull { ref ->
-            byKey["${ref.service.name}:${ref.key.trim().lowercase()}"]
-        }
+    val pinnedSections = remember(pinnedRefs, state) {
+        DualHomeRepository.pinnedSections(pinnedRefs, state)
     }
 
-    val dailyTodayShelves = remember(state.spotifySections, state.ytmShelves, pinnedRefs) {
-        val pinnedKeys = pinnedRefs.mapTo(HashSet()) { it.key.trim().lowercase() }
-        DualHomeMerge.selectDailyTodayShelves(
-            spotifySections = state.spotifySections,
-            ytmSections = state.ytmShelves,
-            pinnedKeys = pinnedKeys,
-            epochDay = LocalDate.now().toEpochDay(),
-            maxRows = 4,
-        )
+    val dailyTodayShelves = remember(state, pinnedRefs) {
+        DualHomeRepository.dailyTodayShelves(pinnedRefs, state, maxRows = 4)
     }
 
     val listState = rememberLazyListState()

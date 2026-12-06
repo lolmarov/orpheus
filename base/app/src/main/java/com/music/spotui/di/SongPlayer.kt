@@ -3688,14 +3688,8 @@ object SongPlayer {
 
     // ── Play-key helpers (url = "spotify:track:<id>|<search text>") ──
 
-    private val featSearchPattern = Regex("""\s*[\(\[]\s*(feat|ft)\..*?[\)\]]""", RegexOption.IGNORE_CASE)
-
-    fun buildSpotifyPlayQuery(spotifyTrackId: String, title: String, artist: String): String {
-        val searchText = listOf(title.replace(featSearchPattern, "").trim(), artist)
-            .filter { it.isNotBlank() }
-            .joinToString(" ")
-        return if (spotifyTrackId.isBlank()) searchText else "$SPOTIFY_TRACK_PREFIX$spotifyTrackId|$searchText"
-    }
+    fun buildSpotifyPlayQuery(spotifyTrackId: String, title: String, artist: String): String =
+        com.music.spotui.data.repository.DualHomeMerge.buildSpotifyPlayQuery(spotifyTrackId, title, artist)
 
     private fun spotifyTrackIdForPlayback(song: String): String? =
         if (song.startsWith(SPOTIFY_TRACK_PREFIX)) {

@@ -1,0 +1,491 @@
+package com.music.spotui.data.repository
+
+import app.myspoti.api.Album
+import app.myspoti.api.ArtistRef
+import app.myspoti.api.HomeFeed as SpotifyHomeFeed
+import app.myspoti.api.MediaCard
+import app.myspoti.api.MediaKind
+import app.myspoti.api.Playlist
+import app.myspoti.api.RecentEntry
+import app.myspoti.api.RecentItem
+import app.myspoti.api.Shelf
+import app.myspoti.api.Track
+import app.myspoti.ytmusic.YtmParse
+import com.music.spotui.data.entity.AlbumsModel
+import com.music.spotui.data.preferences.PinnedShelfRef
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HomeFeedTest {
+
+    private class FakeSpotifyFeedAdapter : SpotifyFeedAdapter {
+        override var isReady: Boolean = true
+        var onHomeFeed: suspend (String, Int) -> SpotifyHomeFeed? = { _, _ -> null }
+        var onMadeForYou: suspend () -> List<Shelf> = { emptyList() }
+        var onLikedCount: suspend () -> Int? = { null }
+        var onRecents: suspend (Int) -> List<RecentEntry> = { emptyList() }
+        var onWhatsNew: suspend (Int) -> List<Album> = { emptyList() }
+        var onNewReleases: suspend () -> List<AlbumsModel> = { emptyList() }
+        var onCharts: suspend (Int) -> List<Track> = { emptyList() }
+
+        override suspend fun homeFeed(facet: String, itemsPerShelf: Int): SpotifyHomeFeed? = onHomeFeed(facet, itemsPerShelf)
+        override suspend fun madeForYouShelves(): List<Shelf> = onMadeForYou()
+        override suspend fun likedCount(): Int? = onLikedCount()
+        override suspend fun recentEntries(limit: Int): List<RecentEntry> = onRecents(limit)
+        override suspend fun whatsNewAlbums(limit: Int): List<Album> = onWhatsNew(limit)
+        override suspend fun newReleases(): List<AlbumsModel> = onNewReleases()
+        override suspend fun chartTracks(limit: Int): List<Track> = onCharts(limit)
+    }
+
+    private class FakeYtmFeedAdapter : YtmFeedAdapter {
+        var onHome: suspend (String?) -> YtmParse.YtmHomePage = { YtmParse.YtmHomePage() }
+        var onHomeMore: suspend (String) -> YtmParse.YtmHomePage = { YtmParse.YtmHomePage() }
+        var onMixedForYou: suspend () -> YtmParse.YtmShelf = { YtmParse.YtmShelf("Миксы для вас") }
+        var onLikedCount: suspend () -> Int = { 0 }
+        var onHistory: suspend (Int) -> List<Track> = { emptyList() }
+        var onExplore: suspend () -> YtmParse.YtmExplorePage = { YtmParse.YtmExplorePage() }
+        var onSamples: suspend (String?) -> YtmParse.YtmSamplesPage = { YtmParse.YtmSamplesPage() }
+
+        override suspend fun home(params: String?): YtmParse.YtmHomePage = onHome(params)
+        override suspend fun homeMore(continuation: String): YtmParse.YtmHomePage = onHomeMore(continuation)
+        override suspend fun mixedForYou(): YtmParse.YtmShelf = onMixedForYou()
+        override suspend fun likedCount(): Int = onLikedCount()
+        override suspend fun history(limit: Int): List<Track> = onHistory(limit)
+        override suspend fun explore(): YtmParse.YtmExplorePage = onExplore()
+        override suspend fun samples(continuation: String?): YtmParse.YtmSamplesPage = onSamples(continuation)
+    }
+
+    private fun spTrack(id: String, name: String, artist: String) = Track(
+        uri = "spotify:track:$id",
+        name = name,
+        durationMs = 200_000L,
+        artists = listOf(ArtistRef("spotify:artist:a1", artist)),
+        album = null,
+    )
+
+    private fun ytTrack(id: String, name: String, artist: String) = Track(
+        uri = "ytmusic:track:$id",
+        name = name,
+        durationMs = 190_000L,
+        artists = listOf(ArtistRef("ytmusic:artist:UC1", artist)),
+        album = null,
+    )
+
+    @Test
+    fun loadHomeMergesYtmMixedShelfPrefetchesContinuationsAndBuildsRecentsAndDailyToday() = runBlocking {
+        val sp = FakeSpotifyFeedAdapter()
+        val yt = FakeYtmFeedAdapter()
+        var currentEpochDay = 20_000L
+        var pinned = emptySet<String>()
+        var moreCalls = 0
+
+        sp.onHomeFeed = { _, _ ->
+            SpotifyHomeFeed(
+                greeting = "Добрый вечер",
+                filters = emptyList(),
+                shelves = listOf(
+                    Shelf(
+                        uri = "spotify:section:0JQ5DAnM3wGh0gz1MXnu4d",
+                        title = "Твои плейлисты",
+                        items = listOf(MediaCard("spotify:playlist:user1", MediaKind.PLAYLIST, "EveryDayMix", "User", emptyList())),
+                        total = 1,
+                    ),
+                    Shelf(
+                        uri = "spotify:section:podcasts",
+                        title = "Ваши подкасты",
+                        items = listOf(MediaCard("spotify:show:s1", MediaKind.SHOW, "Podcast", "Host", emptyList())),
+                        total = 1,
+                    ),
+                    Shelf(
+                        uri = "spotify:section:genre",
+                        title = "Мои миксы: жанры",
+                        items = listOf(MediaCard("spotify:playlist:37i9dQZF1EIx", MediaKind.PLAYLIST, "Indie Mix", "Spotify", emptyList())),
+                        total = 1,
+                    ),
+                ),
+            )
+        }
+        sp.onMadeForYou = {
+            listOf(
+                Shelf(
+                    uri = "spotify:section:made-for-you",
+                    title = "Только для тебя",
+                    items = listOf(
+                        MediaCard("spotify:playlist:37i9dQZEVXc1", MediaKind.PLAYLIST, "Открытия недели", "Spotify", emptyList()),
+                        MediaCard("spotify:playlist:37i9dQZEVX2", MediaKind.PLAYLIST, "Радар новинок", "Spotify", emptyList()),
+                    ),
+                    total = 2,
+                ),
+            )
+        }
+        sp.onLikedCount = { 42 }
+        sp.onRecents = {
+            listOf(
+                RecentEntry(RecentItem("spotify:collection:tracks", MediaKind.COLLECTION, "Liked Songs", null, emptyList())),
+                RecentEntry(RecentItem("spotify:track:spT1", MediaKind.TRACK, "Song (feat. Guest)", "Artist A", emptyList(), 210_000L)),
+                RecentEntry(RecentItem("spotify:album:spA1", MediaKind.ALBUM, "Album A", "Artist A", emptyList())),
+            )
+        }
+
+        val supermixPl = Playlist("ytmusic:playlist:RDTMAK5uy_super", "Мой супермикс", null, "YTM", emptyList(), 50)
+        val forYouPl = Playlist("ytmusic:playlist:RDTMAK5uy_disc", "Рекомендации для вас", null, "YTM", emptyList(), 30)
+        val replayPl = Playlist("ytmusic:playlist:RDTMAK5uy_rep", "Риплей Микс", null, "YTM", emptyList(), 20)
+        val genrePl = Playlist("ytmusic:playlist:PL_N1", "Ночной синт", null, "YTM", emptyList(), 20)
+        val moodPl = Playlist("ytmusic:playlist:PL_M1", "Фокус микс", null, "YTM", emptyList(), 20)
+
+        yt.onHome = {
+            YtmParse.YtmHomePage(
+                chips = listOf(YtmParse.YtmChip("Расслабиться", "FEmusic_home", "chip=relax", selected = false)),
+                quickPicks = listOf(ytTrack("qp1", "Quick 1", "QA")),
+                shelves = listOf(
+                    YtmParse.YtmShelf(
+                        title = "Миксы для вас",
+                        playlists = listOf(replayPl, forYouPl),
+                        items = listOf(YtmParse.Item.PlaylistItem(replayPl), YtmParse.Item.PlaylistItem(forYouPl)),
+                    ),
+                ),
+                videos = listOf(YtmParse.YtmVideoCard("vid1", "Live 1", "Art", "https://img/1.jpg", "3:10")),
+                continuation = "cont-1",
+            )
+        }
+        yt.onMixedForYou = {
+            YtmParse.YtmShelf(
+                title = "Миксы для вас",
+                playlists = listOf(supermixPl),
+                items = listOf(YtmParse.Item.PlaylistItem(supermixPl)),
+            )
+        }
+        yt.onHomeMore = { token ->
+            moreCalls++
+            when (token) {
+                "cont-1" -> YtmParse.YtmHomePage(
+                    shelves = listOf(
+                        YtmParse.YtmShelf(
+                            title = "Новые релизы",
+                            playlists = listOf(genrePl),
+                            items = listOf(YtmParse.Item.PlaylistItem(genrePl)),
+                        ),
+                    ),
+                    videos = listOf(YtmParse.YtmVideoCard("vid2", "Live 2", "Art", "https://img/2.jpg", "4:00")),
+                    continuation = "cont-2",
+                )
+                "cont-2" -> YtmParse.YtmHomePage(
+                    shelves = listOf(
+                        YtmParse.YtmShelf(
+                            title = "Подборки настроения",
+                            playlists = listOf(moodPl),
+                            items = listOf(YtmParse.Item.PlaylistItem(moodPl)),
+                        ),
+                    ),
+                    continuation = "cont-3",
+                )
+                else -> error("Should prefetch at most 2 continuation pages")
+            }
+        }
+        yt.onLikedCount = { 77 }
+        yt.onHistory = {
+            listOf(ytTrack("ytT1", "YT Song", "YT Artist"))
+        }
+
+        val feed = HomeFeed(
+            spotify = sp,
+            ytm = yt,
+            accounts = { AccountStatus(spotifyConnected = true, ytmConnected = true) },
+            epochDay = { currentEpochDay },
+            pinnedKeys = { pinned },
+            clockMs = { 100_000L },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        feed.loadHome()
+        val state = feed.homeState.value
+
+        assertFalse(state.loading)
+        assertEquals(2, moreCalls)
+        assertEquals("cont-3", state.ytmContinuation)
+        assertEquals(42, state.spotifyLikedCount)
+        assertEquals(77, state.ytmLikedCount)
+
+        // Strict 4 main recommendations without EveryDayMix or Риплей Микс
+        assertEquals(
+            listOf("Мой супермикс", "Рекомендации для вас", "Открытия недели", "Радар новинок"),
+            state.mainRecommendations.map { it.title },
+        )
+
+        // Spotify sections: personal history and podcasts excluded, universal-first order
+        assertEquals(listOf("Только для тебя", "Мои миксы: жанры"), state.spotifySections.map { it.title })
+
+        // YTM sections: mixedForYou merged into «Миксы для вас», plus prefetched shelves
+        assertEquals(listOf("Миксы для вас", "Новые релизы", "Подборки настроения"), state.ytmShelves.map { it.title })
+        assertTrue(state.ytmShelves.first().cards.any { it.title == "Мой супермикс" })
+        assertEquals(listOf("vid1", "vid2"), state.ytmVideos.map { it.videoId })
+
+        // Merged recents exclude :collection and interleave Spotify + YTM
+        assertEquals(listOf("spT1", "ytT1", "spA1"), state.recentlyPlayed.map { it.id })
+        assertEquals("spT1", state.lastHistoryTrack?.id)
+        assertEquals("spotify:track:spT1|Song Artist A", state.lastHistoryTrack?.playUrl)
+
+        // Daily today shelves computed inside HomeFeed and reactive to pinned refs
+        assertTrue(state.dailyTodayShelves.isNotEmpty())
+        val firstDayTitles = state.dailyTodayShelves.map { it.title }
+        val pinSp = state.spotifySections.first()
+        val afterPin = feed.dailyTodayShelves(
+            listOf(PinnedShelfRef(ServiceSource.SPOTIFY, pinSp.stableKey, pinSp.title)),
+        )
+        assertTrue(afterPin.none { it.stableKey == pinSp.stableKey })
+        assertTrue(firstDayTitles.contains(pinSp.title))
+
+        // Chip reload skips mixedForYou and continuation prefetch
+        moreCalls = 0
+        yt.onHome = { params ->
+            assertEquals("chip=relax", params)
+            YtmParse.YtmHomePage(
+                shelves = listOf(YtmParse.YtmShelf(title = "Для отдыха", playlists = listOf(moodPl), items = listOf(YtmParse.Item.PlaylistItem(moodPl)))),
+                continuation = "chip-cont-1",
+            )
+        }
+        feed.loadHome(force = true, ytmChipParams = "chip=relax")
+        assertEquals(0, moreCalls)
+        assertEquals(listOf("Для отдыха"), feed.homeState.value.ytmShelves.map { it.title })
+        assertEquals("chip-cont-1", feed.homeState.value.ytmContinuation)
+    }
+
+    @Test
+    fun loadHomeLatestGenerationGateDiscardsStaleConcurrentResponse() = runBlocking {
+        val sp = FakeSpotifyFeedAdapter()
+        val yt = FakeYtmFeedAdapter()
+        val firstGate = CompletableDeferred<Unit>()
+        val firstEntered = CompletableDeferred<Unit>()
+        var callCount = 0
+
+        yt.onHome = {
+            callCount++
+            if (callCount == 1) {
+                firstEntered.complete(Unit)
+                firstGate.await()
+                YtmParse.YtmHomePage(
+                    shelves = listOf(
+                        YtmParse.YtmShelf(
+                            title = "Устаревшая полка",
+                            playlists = listOf(Playlist("ytmusic:playlist:PL_OLD", "Old Mix", null, "YTM", emptyList(), 5)),
+                            items = listOf(YtmParse.Item.PlaylistItem(Playlist("ytmusic:playlist:PL_OLD", "Old Mix", null, "YTM", emptyList(), 5))),
+                        ),
+                    ),
+                )
+            } else {
+                YtmParse.YtmHomePage(
+                    shelves = listOf(
+                        YtmParse.YtmShelf(
+                            title = "Актуальная полка",
+                            playlists = listOf(Playlist("ytmusic:playlist:PL_NEW", "New Mix", null, "YTM", emptyList(), 5)),
+                            items = listOf(YtmParse.Item.PlaylistItem(Playlist("ytmusic:playlist:PL_NEW", "New Mix", null, "YTM", emptyList(), 5))),
+                        ),
+                    ),
+                )
+            }
+        }
+
+        val feed = HomeFeed(
+            spotify = sp,
+            ytm = yt,
+            accounts = { AccountStatus(spotifyConnected = false, ytmConnected = true) },
+            epochDay = { 20_000L },
+            ioDispatcher = Dispatchers.Default,
+        )
+
+        val job1 = launch { feed.loadHome(force = true) }
+        firstEntered.await()
+        val job2 = launch { feed.loadHome(force = true) }
+        job2.join()
+        firstGate.complete(Unit)
+        job1.join()
+
+        val state = feed.homeState.value
+        assertFalse(state.loading)
+        assertEquals(listOf("Актуальная полка"), state.ytmShelves.map { it.title })
+    }
+
+    @Test
+    fun loadHomeResetsLoadingFlagWhenAdaptersThrow() = runBlocking {
+        val sp = FakeSpotifyFeedAdapter()
+        val yt = FakeYtmFeedAdapter()
+        sp.onHomeFeed = { _, _ -> throw IllegalStateException("network down") }
+        yt.onHome = { throw IllegalStateException("ytm down") }
+
+        val feed = HomeFeed(
+            spotify = sp,
+            ytm = yt,
+            accounts = { AccountStatus(spotifyConnected = true, ytmConnected = true) },
+            epochDay = { 20_000L },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        feed.loadHome(force = true)
+        assertFalse(feed.homeState.value.loading)
+    }
+
+    @Test
+    fun loadMoreYtmHomeAppendsDeduplicatedShelvesAndVideos() = runBlocking {
+        val sp = FakeSpotifyFeedAdapter()
+        val yt = FakeYtmFeedAdapter()
+        val pl1 = Playlist("ytmusic:playlist:PL1", "Mix 1", null, "YTM", emptyList(), 10)
+        val pl2 = Playlist("ytmusic:playlist:PL2", "Mix 2", null, "YTM", emptyList(), 10)
+        val pl3 = Playlist("ytmusic:playlist:PL3", "Mix 3", null, "YTM", emptyList(), 10)
+
+        yt.onHome = {
+            YtmParse.YtmHomePage(
+                shelves = listOf(YtmParse.YtmShelf("Подборки YouTube Music", playlists = listOf(pl1), items = listOf(YtmParse.Item.PlaylistItem(pl1)))),
+                videos = listOf(YtmParse.YtmVideoCard("v1", "Clip 1", "Art", "https://img/1.jpg")),
+                continuation = "c1",
+            )
+        }
+        yt.onHomeMore = { token ->
+            when (token) {
+                "c1" -> YtmParse.YtmHomePage(
+                    shelves = listOf(YtmParse.YtmShelf("Подборки YouTube Music", playlists = listOf(pl2), items = listOf(YtmParse.Item.PlaylistItem(pl2)))),
+                    continuation = "c2",
+                )
+                "c2" -> YtmParse.YtmHomePage(continuation = "c3")
+                "c3" -> YtmParse.YtmHomePage(
+                    shelves = listOf(
+                        YtmParse.YtmShelf("Подборки YouTube Music", playlists = listOf(pl2), items = listOf(YtmParse.Item.PlaylistItem(pl2))),
+                        YtmParse.YtmShelf("Подборки YouTube Music", playlists = listOf(pl3), items = listOf(YtmParse.Item.PlaylistItem(pl3))),
+                    ),
+                    videos = listOf(
+                        YtmParse.YtmVideoCard("v1", "Clip 1", "Art", "https://img/1.jpg"),
+                        YtmParse.YtmVideoCard("v2", "Clip 2", "Art", "https://img/2.jpg"),
+                    ),
+                    continuation = null,
+                )
+                else -> YtmParse.YtmHomePage()
+            }
+        }
+
+        val feed = HomeFeed(
+            spotify = sp,
+            ytm = yt,
+            accounts = { AccountStatus(spotifyConnected = false, ytmConnected = true) },
+            epochDay = { 20_000L },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        feed.loadHome()
+        assertEquals("c3", feed.homeState.value.ytmContinuation)
+
+        feed.loadMoreYtmHome()
+        val afterMore = feed.homeState.value
+        assertFalse(afterMore.ytmLoadingMore)
+        assertNull(afterMore.ytmContinuation)
+        assertEquals(3, afterMore.ytmShelves.size)
+        val ids = afterMore.ytmShelves.map { it.id }
+        assertEquals(ids.distinct().size, ids.size)
+        assertEquals(listOf("v1", "v2"), afterMore.ytmVideos.map { it.videoId })
+
+        // Calling again with null continuation is a safe no-op
+        feed.loadMoreYtmHome()
+        assertEquals(3, feed.homeState.value.ytmShelves.size)
+    }
+
+    @Test
+    fun loadExploreBuildsSpReleaseCardsInterleavesReleasesAndPopulatesCharts() = runBlocking {
+        val sp = FakeSpotifyFeedAdapter()
+        val yt = FakeYtmFeedAdapter()
+
+        sp.onWhatsNew = {
+            listOf(
+                Album(
+                    uri = "spotify:album:alb1",
+                    name = "WhatsNew Album",
+                    artists = listOf(ArtistRef("spotify:artist:a1", "Artist Sp")),
+                    images = emptyList(),
+                    type = "SINGLE",
+                    releaseDate = "2026-12-01",
+                    trackCount = 1,
+                ),
+            )
+        }
+        sp.onNewReleases = {
+            listOf(
+                // Duplicate of alb1 should be deduplicated by URI
+                AlbumsModel(id = 1, artists = "Artist Sp", coverUri = "", name = "WhatsNew Album", time = "2026", spotifyId = "alb1"),
+                AlbumsModel(id = 2, artists = "Artist Sp 2", coverUri = "https://img/sp2.jpg", name = "New Release 2", time = "2026", spotifyId = "alb2"),
+            )
+        }
+        sp.onCharts = {
+            listOf(spTrack("c1", "Chart Song (ft. X)", "Chart Artist"))
+        }
+
+        yt.onExplore = {
+            YtmParse.YtmExplorePage(
+                newReleases = listOf(
+                    Album("ytmusic:album:MPRE1", "YTM Album", listOf(ArtistRef("ytmusic:artist:UC1", "YT Artist")), emptyList(), "album", "2026", 10),
+                ),
+                moods = listOf(
+                    YtmParse.YtmMoodTile("Synthwave", "FEmusic_moods", "p_synth", 0xFF123456L),
+                ),
+                charts = listOf(ytTrack("yc1", "YTM Chart 1", "YC Artist")),
+                videos = listOf(YtmParse.YtmVideoCard("ev1", "Explore Video", "EV Artist", "https://img/ev1.jpg", "2:45")),
+                sections = listOf(
+                    YtmParse.YtmShelf(
+                        title = "Тренды",
+                        playlists = listOf(Playlist("ytmusic:playlist:PL_TR", "Trending Mix", null, "YTM", emptyList(), 20)),
+                        items = listOf(YtmParse.Item.PlaylistItem(Playlist("ytmusic:playlist:PL_TR", "Trending Mix", null, "YTM", emptyList(), 20))),
+                    ),
+                ),
+                navButtons = listOf(YtmParse.YtmMoodTile("Новые релизы", "FEmusic_new_releases", null, null)),
+            )
+        }
+
+        val feed = HomeFeed(
+            spotify = sp,
+            ytm = yt,
+            accounts = { AccountStatus(spotifyConnected = true, ytmConnected = true) },
+            epochDay = { 20_000L },
+            clockMs = { 100_000L },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        feed.loadExplore()
+        val state = feed.exploreState.value
+
+        assertFalse(state.loading)
+        assertEquals(listOf("WhatsNew Album", "YTM Album", "New Release 2"), state.newReleases.map { it.title })
+        assertEquals("spotify:track:c1|Chart Song Chart Artist", state.spotifyCharts.single().track.playUrl)
+        assertEquals("YTM Chart 1", state.ytmCharts.single().track.title)
+        assertEquals("Explore Video", state.videosAndLives.single().title)
+        assertEquals("Тренды", state.ytmExploreSections.single().title)
+        assertEquals("Новые релизы", state.ytmNavButtons.single().title)
+        assertTrue(state.moods.any { it.title == "Synthwave" })
+    }
+
+    @Test
+    fun sectionsForProvidesServiceFallbackWhenSectionsEmptyButShelfNonEmpty() {
+        val feed = HomeFeed(
+            spotify = FakeSpotifyFeedAdapter(),
+            ytm = FakeYtmFeedAdapter(),
+            accounts = { AccountStatus() },
+            epochDay = { 20_000L },
+        )
+        val spCard = DualRecCard("1", "spotify:playlist:1", "Mix 1", "Spotify", "", ServiceSource.SPOTIFY)
+        val ytCard = DualRecCard("2", "ytmusic:playlist:2", "Mix 2", "YTM", "", ServiceSource.YTM)
+        val state = DualHomeState(
+            spotifyShelf = listOf(spCard),
+            ytmShelf = listOf(ytCard),
+        )
+
+        val spSections = feed.sectionsFor(ServiceSource.SPOTIFY, state)
+        val ytSections = feed.sectionsFor(ServiceSource.YTM, state)
+
+        assertEquals("Рекомендации Spotify", spSections.single().title)
+        assertEquals(listOf(spCard), spSections.single().cards)
+        assertEquals("Подборки YouTube Music", ytSections.single().title)
+        assertEquals(listOf(ytCard), ytSections.single().cards)
+    }
+}
