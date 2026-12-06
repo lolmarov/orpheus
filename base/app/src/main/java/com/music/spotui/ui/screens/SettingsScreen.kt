@@ -712,14 +712,14 @@ fun SettingsScreen(navController: NavController) {
                 else -> stringResource(R.string.settings_check_update_title)
             }
 
-            val showAboutGroup = matchFn(aboutVersionTitle, "$aboutSubtitle 0.1.0-alpha") ||
+            val showAboutGroup = matchFn(aboutVersionTitle, "$aboutSubtitle 0.2.0-alpha") ||
                 matchFn(backupTitle, backupDetail) ||
                 matchFn(stringResource(R.string.settings_group_about), "")
 
             if (showAboutGroup) {
                 SettingsGroupHeader(stringResource(R.string.settings_group_about))
                 SettingsCard {
-                    if (trimmedQuery.isEmpty() || matchFn(aboutVersionTitle, "$aboutSubtitle 0.1.0-alpha")) {
+                    if (trimmedQuery.isEmpty() || matchFn(aboutVersionTitle, "$aboutSubtitle 0.2.0-alpha")) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier

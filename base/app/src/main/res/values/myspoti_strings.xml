@@ -898,7 +898,7 @@
     <string name="settings_refresh_rate_detail">Smooth UI and Canvas frame rate cap</string>
     <string name="settings_refresh_60">60 Hz</string>
     <string name="settings_refresh_120">120 Hz</string>
-    <string name="settings_about_orpheus_version">Orpheus 0.1.0-alpha</string>
+    <string name="settings_about_orpheus_version">Orpheus 0.2.0-alpha</string>
     <string name="settings_backup_logs_title">Backup &amp; logs</string>
     <string name="settings_backup_logs_detail">Settings export and diagnostics</string>
     <string name="settings_backup_export_title">Export settings (JSON)</string>

@@ -35,11 +35,11 @@ android {
     // signed with the first key, as "Orpheus Beta"; releases are "app.myspoti.stable",
     // signed with their own key, as "Orpheus".
     // Local builds (no version given) are on the beta side, like the phone test builds.
-    val version = (findProperty("appVersionName") as String?) ?: "0.1.0-alpha"
+    val version = (findProperty("appVersionName") as String?) ?: "0.2.0-alpha"
     // "-beta" as in UpdateChecker.isBeta, one predicate for the app id, the label and the log stripping.
     val beta = findProperty("appVersionName") == null || version.contains("-beta") || version.contains("-alpha")
     defaultConfig {
-        // Orpheus v0.1.0-alpha uses its own package id: app.orpheus.music.
+        // Orpheus v0.2.0-alpha uses its own package id: app.orpheus.music.
         applicationId = if (automixLab) "app.orpheus.music.automixlab" else "app.orpheus.music"
         manifestPlaceholders["appLabel"] = if (automixLab) "Orpheus Mix Lab" else "Orpheus"
         // The adb command line (com.music.spotui.cli): betas and debug builds only.
@@ -47,7 +47,7 @@ android {
         minSdk = 29
         targetSdk = 36
         // CI release builds pass the tag's version (-PappVersionName / -PappVersionCode).
-        versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 200
+        versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 201
         versionName = version
         // GitHub "owner/repo" whose releases the app checks for updates; empty = off
         // (local builds). CI sets it to the repository it builds.
