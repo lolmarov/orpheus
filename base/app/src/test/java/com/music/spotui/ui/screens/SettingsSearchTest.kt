@@ -1,5 +1,6 @@
 package com.music.spotui.ui.screens
 
+import app.myspoti.engine.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -22,6 +23,20 @@ class SettingsSearchTest {
     }
 
     @Test fun everyPlaceIsReachable() {
-        assertTrue(SettingsSearch.classic.all { it.place == "transitions" || it.place.toIntOrNull() in 0..6 })
+        assertTrue(SettingsSearch.classic.all { it.place == "transitions" || it.place.toIntOrNull() in 0..5 })
+    }
+
+    @Test fun removedLegacyOptionsAreAbsentFromIndex() {
+        val titles = SettingsSearch.classic.map { it.title }.toSet()
+        assertFalse(R.string.settings_amoled_theme in titles)
+        assertFalse(R.string.settings_dynamic_color_title in titles)
+        assertFalse(R.string.settings_solid_nav_title in titles)
+        assertFalse(R.string.settings_hide_dj_title in titles)
+        assertFalse(R.string.settings_player_source_title in titles)
+        assertFalse(R.string.settings_player_lyrics_card_title in titles)
+        assertTrue(R.string.settings_double_like_title in titles)
+        assertTrue(R.string.settings_ai_api_title in titles)
+        assertTrue(R.string.settings_canvas_clips_title in titles)
+        assertTrue(R.string.settings_connect_cast_title in titles)
     }
 }

@@ -868,5 +868,59 @@
     <string name="ytm_account_signed_out">Не подключено · нажмите, чтобы войти</string>
     <string name="ytm_account_sign_out">Выйти из YouTube Music</string>
     <string name="settings_double_like_title">Двойной лайк</string>
-    <string name="settings_double_like_detail">Автоматически лайкать совпадения в Spotify и YT Music</string>
+    <string name="settings_double_like_detail">Автоматически лайкать в Spotify и YT Music</string>
+
+    <!-- Экраны 08 и 09: Настройки и ИИ API -->
+    <string name="settings_group_accounts">Аккаунты и сервисы</string>
+    <string name="settings_group_ai">ИИ-подбор</string>
+    <string name="settings_group_playback_video">Воспроизведение и видео</string>
+    <string name="settings_group_downloads_sources">Загрузки и источники</string>
+    <string name="settings_group_appearance_system">Оформление и система</string>
+    <string name="settings_group_about">О приложении</string>
+
+    <string name="settings_account_tap_to_sign_in">Нажмите для входа</string>
+    <string name="settings_account_connected_suffix">Подключён</string>
+    <string name="settings_ai_api_title">Провайдер, API-ключ и модель</string>
+    <string name="settings_ai_api_not_configured">Не настроен · нажмите для ввода ключа</string>
+    <string name="settings_audio_automix_eq_title">Звук, AutoMix и эквалайзер</string>
+    <string name="settings_audio_automix_eq_detail">Качество звука · переходы · эквалайзер</string>
+    <string name="settings_canvas_clips_title">Canvas и клипы</string>
+    <string name="settings_canvas_clips_detail">Spotify Canvas, клипы Spotify и видео YT</string>
+    <string name="settings_connect_cast_title">Spotify Connect и Cast</string>
+    <string name="settings_connect_cast_detail">Управление с ПК и ТВ</string>
+    <string name="settings_download_quality_row_title">Качество скачивания</string>
+    <string name="settings_extensions_sources_title">Расширения и источники</string>
+    <string name="settings_offline_cache_title">Офлайн и кэш</string>
+    <string name="settings_lyrics_row_title">Текст песен</string>
+    <string name="settings_lyrics_row_detail">Перевод, романизация, размер</string>
+    <string name="lyrics_font_large">Крупный шрифт текста</string>
+    <string name="lyrics_font_large_detail">Увеличенный размер строк в плеере (Aa)</string>
+    <string name="settings_language_refresh_title">Язык и частота экрана</string>
+    <string name="settings_refresh_rate_title">Частота экрана</string>
+    <string name="settings_refresh_rate_detail">Ограничение плавности интерфейса и анимаций</string>
+    <string name="settings_refresh_60">60 Гц</string>
+    <string name="settings_refresh_120">120 Гц</string>
+    <string name="settings_about_orpheus_version">Orpheus 0.1.0-alpha</string>
+    <string name="settings_backup_logs_title">Резервная копия и логи</string>
+    <string name="settings_backup_logs_detail">Экспорт настроек и диагностика</string>
+    <string name="settings_backup_export_title">Экспорт настроек (JSON)</string>
+    <string name="settings_backup_export_detail">Сохраняет параметры без API-ключей и cookie</string>
+    <string name="settings_backup_export_failed">Не удалось экспортировать настройки</string>
+
+    <string name="ai_api_screen_title">ИИ DJ · API и модель</string>
+    <string name="ai_api_provider_label">Провайдер</string>
+    <string name="ai_api_provider_custom">Свой URL</string>
+    <string name="ai_api_base_url_label">Base URL</string>
+    <string name="ai_api_key_label">API-ключ</string>
+    <string name="ai_api_key_show">Показать API-ключ</string>
+    <string name="ai_api_key_hide">Скрыть API-ключ</string>
+    <string name="ai_api_loading_models">Загрузка списка моделей (/models)…</string>
+    <string name="ai_api_models_loaded">Загружено %1$d моделей с сервера</string>
+    <string name="ai_api_models_offline">Офлайн-подсказки (%1$d)</string>
+    <string name="ai_api_refresh_models">Обновить ↻</string>
+    <string name="ai_api_model_picker_label">Выбор модели</string>
+    <string name="ai_api_model_search_hint">Поиск модели…</string>
+    <string name="ai_api_models_empty">Модели не найдены</string>
+    <string name="ai_api_save_button">Сохранить настройки API</string>
+    <string name="ai_api_saved_toast">Сохранено: %1$s</string>
 </resources>

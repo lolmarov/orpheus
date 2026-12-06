@@ -6,68 +6,81 @@ import app.myspoti.engine.R
 internal class SettingsEntry(val title: Int, val detail: Int, val place: String)
 
 /**
- * What the search button of Settings looks through: the rows of every tab, by
- * their title and description in the app's language. A hit opens the tab (its index,
- * or `transitions` for that page) it is on.
- * Kept by hand with the pages: a row added to a page is added here too.
+ * Search index across all 6 Orpheus Settings groups (`0`..`5`) and sub-pages (`transitions`).
+ * Kept in sync with [SettingsScreen] and [SettingsAiApiScreen].
  */
 internal object SettingsSearch {
+    const val GROUP_ACCOUNTS = "0"
+    const val GROUP_AI = "1"
+    const val GROUP_PLAYBACK = "2"
+    const val GROUP_DOWNLOADS = "3"
+    const val GROUP_SYSTEM = "4"
+    const val GROUP_ABOUT = "5"
+    const val PLACE_TRANSITIONS = "transitions"
+
     val classic: List<SettingsEntry> = listOf(
-        SettingsEntry(R.string.settings_autoplay_title, R.string.settings_autoplay_detail, "0"),
-        SettingsEntry(R.string.settings_release_notify, R.string.settings_release_notify_detail, "0"),
-        SettingsEntry(R.string.myspoti_shuffle_title, R.string.myspoti_shuffle_detail, "0"),
-        SettingsEntry(R.string.settings_keep_playing_title, R.string.settings_keep_playing_detail, "0"),
-        SettingsEntry(R.string.settings_headset_skip_title, R.string.settings_headset_skip_detail, "0"),
-        SettingsEntry(R.string.settings_connect_mirror_title, R.string.settings_connect_mirror_detail, "0"),
-        SettingsEntry(R.string.settings_download_sync_title, R.string.settings_download_sync_detail, "0"),
-        SettingsEntry(R.string.live_radio_settings_title, R.string.live_radio_settings_detail, "0"),
-        SettingsEntry(R.string.energy_saver_title, R.string.energy_saver_summary, "0"),
-        SettingsEntry(R.string.data_saver_title, R.string.data_saver_summary, "0"),
-        SettingsEntry(R.string.background_playback_title, 0, "0"),
-        SettingsEntry(R.string.lyrics_word_sync_title, 0, "2"),
-        SettingsEntry(R.string.lyrics_extra_title, R.string.lyrics_extra_summary, "2"),
-        SettingsEntry(R.string.settings_lyrics_keep_awake_title, R.string.settings_lyrics_keep_awake_detail, "2"),
-        SettingsEntry(R.string.lyrics_romanization, R.string.settings_lyrics_romanization_detail, "2"),
-        SettingsEntry(R.string.settings_download_lyrics_title, R.string.settings_download_lyrics_detail, "3"),
-        SettingsEntry(R.string.settings_amoled_theme, R.string.settings_amoled_theme_subtitle, "4"),
-        SettingsEntry(R.string.settings_item_canvas_title, 0, "4"),
-        SettingsEntry(R.string.canvas_wifi_only, R.string.canvas_wifi_only_detail, "4"),
-        SettingsEntry(R.string.settings_music_video_title, R.string.settings_music_video_detail, "4"),
-        SettingsEntry(R.string.settings_player_lyrics_card_title, R.string.settings_player_lyrics_card_detail, "4"),
-        SettingsEntry(R.string.settings_player_source_title, R.string.settings_player_source_detail, "4"),
-        SettingsEntry(R.string.settings_solid_nav_title, R.string.settings_solid_nav_detail, "4"),
-        SettingsEntry(R.string.settings_song_pip_title, R.string.settings_song_pip_detail, "4"),
-        SettingsEntry(R.string.settings_hide_dj_title, R.string.settings_hide_dj_detail, "4"),
-        SettingsEntry(R.string.settings_dynamic_color_title, R.string.settings_dynamic_color_detail, "4"),
-        SettingsEntry(R.string.settings_system_font_title, R.string.settings_system_font_detail, "4"),
-        SettingsEntry(R.string.settings_auto_update_title, R.string.settings_auto_update_detail, "5"),
-        SettingsEntry(R.string.settings_section_playback, 0, "0"),
-        SettingsEntry(R.string.settings_sources_tab, 0, "1"),
-        SettingsEntry(R.string.extensions_title, 0, "1"),
-        SettingsEntry(R.string.settings_section_lyrics, 0, "2"),
-        SettingsEntry(R.string.settings_section_downloads, 0, "3"),
-        SettingsEntry(R.string.settings_section_storage, 0, "3"),
-        SettingsEntry(R.string.settings_tab_appearance, 0, "4"),
-        SettingsEntry(R.string.settings_section_display, 0, "4"),
-        SettingsEntry(R.string.supporter_accent, 0, "4"),
-        SettingsEntry(R.string.settings_rotation_title, 0, "4"),
-        SettingsEntry(R.string.settings_item_app_language_title, 0, "4"),
-        SettingsEntry(R.string.settings_tab_about, 0, "5"),
-        SettingsEntry(R.string.settings_section_app, 0, "5"),
-        SettingsEntry(R.string.accounts_title, 0, "6"),
-        SettingsEntry(R.string.settings_double_like_title, R.string.settings_double_like_detail, "6"),
-        SettingsEntry(R.string.settings_transitions_title, 0, "transitions"),
-        SettingsEntry(R.string.equalizer_title, 0, "0"),
-        SettingsEntry(R.string.settings_section_data, 0, "0"),
-        SettingsEntry(R.string.settings_automix_segue, R.string.settings_automix_segue_detail, "transitions"),
-        SettingsEntry(R.string.settings_automix_session, R.string.settings_automix_session_detail, "transitions"),
-        SettingsEntry(R.string.settings_automix_album_order, R.string.settings_automix_album_order_detail, "transitions"),
-        SettingsEntry(R.string.settings_automix_podcasts, R.string.settings_automix_podcasts_detail, "transitions"),
-        SettingsEntry(R.string.settings_automix_harmonic, R.string.settings_automix_harmonic_detail, "transitions"),
-        SettingsEntry(R.string.settings_automix_eq, R.string.settings_automix_eq_detail, "transitions"),
-        SettingsEntry(R.string.settings_automix_show, R.string.settings_automix_show_detail, "transitions"),
-        SettingsEntry(R.string.settings_automix_mobile_data, R.string.settings_automix_mobile_data_detail, "transitions"),
-        SettingsEntry(R.string.settings_automix_cache, 0, "transitions"),
+        // 0: Accounts & Services
+        SettingsEntry(R.string.settings_group_accounts, 0, GROUP_ACCOUNTS),
+        SettingsEntry(R.string.spotify_account, 0, GROUP_ACCOUNTS),
+        SettingsEntry(R.string.ytm_account_title, 0, GROUP_ACCOUNTS),
+        SettingsEntry(R.string.settings_double_like_title, R.string.settings_double_like_detail, GROUP_ACCOUNTS),
+
+        // 1: AI Selection (Screen 09)
+        SettingsEntry(R.string.settings_group_ai, 0, GROUP_AI),
+        SettingsEntry(R.string.settings_ai_api_title, R.string.ai_api_screen_title, GROUP_AI),
+
+        // 2: Playback & Video + AutoMix/Transitions sub-screen
+        SettingsEntry(R.string.settings_group_playback_video, 0, GROUP_PLAYBACK),
+        SettingsEntry(R.string.settings_audio_automix_eq_title, R.string.settings_audio_automix_eq_detail, GROUP_PLAYBACK),
+        SettingsEntry(R.string.settings_canvas_clips_title, R.string.settings_canvas_clips_detail, GROUP_PLAYBACK),
+        SettingsEntry(R.string.settings_connect_cast_title, R.string.settings_connect_cast_detail, GROUP_PLAYBACK),
+        SettingsEntry(R.string.equalizer_title, R.string.equalizer_settings_detail, GROUP_PLAYBACK),
+        SettingsEntry(R.string.settings_autoplay_title, R.string.settings_autoplay_detail, GROUP_PLAYBACK),
+        SettingsEntry(R.string.myspoti_shuffle_title, R.string.myspoti_shuffle_detail, GROUP_PLAYBACK),
+        SettingsEntry(R.string.settings_keep_playing_title, R.string.settings_keep_playing_detail, GROUP_PLAYBACK),
+        SettingsEntry(R.string.settings_headset_skip_title, R.string.settings_headset_skip_detail, GROUP_PLAYBACK),
+        SettingsEntry(R.string.settings_transitions_title, R.string.settings_transitions_detail, PLACE_TRANSITIONS),
+        SettingsEntry(R.string.settings_automix_segue, R.string.settings_automix_segue_detail, PLACE_TRANSITIONS),
+        SettingsEntry(R.string.settings_automix_session, R.string.settings_automix_session_detail, PLACE_TRANSITIONS),
+        SettingsEntry(R.string.settings_automix_album_order, R.string.settings_automix_album_order_detail, PLACE_TRANSITIONS),
+        SettingsEntry(R.string.settings_automix_podcasts, R.string.settings_automix_podcasts_detail, PLACE_TRANSITIONS),
+        SettingsEntry(R.string.settings_automix_harmonic, R.string.settings_automix_harmonic_detail, PLACE_TRANSITIONS),
+        SettingsEntry(R.string.settings_automix_eq, R.string.settings_automix_eq_detail, PLACE_TRANSITIONS),
+        SettingsEntry(R.string.settings_automix_show, R.string.settings_automix_show_detail, PLACE_TRANSITIONS),
+        SettingsEntry(R.string.settings_automix_mobile_data, R.string.settings_automix_mobile_data_detail, PLACE_TRANSITIONS),
+        SettingsEntry(R.string.settings_automix_cache, 0, PLACE_TRANSITIONS),
+
+        // 3: Downloads & Sources
+        SettingsEntry(R.string.settings_group_downloads_sources, 0, GROUP_DOWNLOADS),
+        SettingsEntry(R.string.settings_download_quality_row_title, R.string.quality_download_detail, GROUP_DOWNLOADS),
+        SettingsEntry(R.string.settings_extensions_sources_title, R.string.extensions_row_detail, GROUP_DOWNLOADS),
+        SettingsEntry(R.string.settings_offline_cache_title, R.string.settings_storage_clear_cache, GROUP_DOWNLOADS),
+        SettingsEntry(R.string.settings_download_lyrics_title, R.string.settings_download_lyrics_detail, GROUP_DOWNLOADS),
+        SettingsEntry(R.string.settings_download_sync_title, R.string.settings_download_sync_detail, GROUP_DOWNLOADS),
+
+        // 4: Appearance & System (lyrics, language, 60/120 Hz, battery)
+        SettingsEntry(R.string.settings_group_appearance_system, 0, GROUP_SYSTEM),
+        SettingsEntry(R.string.settings_lyrics_row_title, R.string.settings_lyrics_row_detail, GROUP_SYSTEM),
+        SettingsEntry(R.string.lyrics_translation_title, R.string.lyrics_translation_detail, GROUP_SYSTEM),
+        SettingsEntry(R.string.lyrics_romanization, R.string.settings_lyrics_romanization_detail, GROUP_SYSTEM),
+        SettingsEntry(R.string.lyrics_word_sync_title, 0, GROUP_SYSTEM),
+        SettingsEntry(R.string.settings_lyrics_keep_awake_title, R.string.settings_lyrics_keep_awake_detail, GROUP_SYSTEM),
+        SettingsEntry(R.string.settings_language_refresh_title, R.string.settings_refresh_rate_detail, GROUP_SYSTEM),
+        SettingsEntry(R.string.settings_item_app_language_title, 0, GROUP_SYSTEM),
+        SettingsEntry(R.string.settings_refresh_rate_title, R.string.settings_refresh_rate_detail, GROUP_SYSTEM),
+        SettingsEntry(R.string.settings_rotation_title, 0, GROUP_SYSTEM),
+        SettingsEntry(R.string.energy_saver_title, R.string.energy_saver_summary, GROUP_SYSTEM),
+        SettingsEntry(R.string.data_saver_title, R.string.data_saver_summary, GROUP_SYSTEM),
+        SettingsEntry(R.string.background_playback_title, 0, GROUP_SYSTEM),
+
+        // 5: About
+        SettingsEntry(R.string.settings_group_about, 0, GROUP_ABOUT),
+        SettingsEntry(R.string.settings_about_orpheus_version, R.string.settings_check_update_title, GROUP_ABOUT),
+        SettingsEntry(R.string.settings_auto_update_title, R.string.settings_auto_update_detail, GROUP_ABOUT),
+        SettingsEntry(R.string.settings_backup_logs_title, R.string.settings_backup_logs_detail, GROUP_ABOUT),
+        SettingsEntry(R.string.settings_backup_export_title, R.string.settings_backup_export_detail, GROUP_ABOUT),
+        SettingsEntry(R.string.diagnostic_export_title, R.string.diagnostic_export_detail, GROUP_ABOUT),
+        SettingsEntry(R.string.restart_player_title, R.string.restart_player_detail, GROUP_ABOUT),
     )
 
     /** Lower case, without accents, so "lecture" finds "Lecture" and "ecran" finds "écran". */

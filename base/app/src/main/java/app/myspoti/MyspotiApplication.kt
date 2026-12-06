@@ -23,6 +23,7 @@ class MyspotiApplication : Application() {
         app.myspoti.power.EnergySettings.init(this)
         // Spotify session (hidden Web Player + API), caches, downloads, data saver.
         Graph.init(this)
+        com.music.spotui.ai.AiConfigStore.init(this)
         com.music.spotui.data.preferences.OfflineModePref.init(this)
         com.music.spotui.data.local.HubRecentOpenedStore.init(this)
         com.music.spotui.data.offline.NetworkMonitor.init(this)

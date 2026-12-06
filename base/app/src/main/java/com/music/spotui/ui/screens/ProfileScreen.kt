@@ -146,10 +146,17 @@ fun ProfileScreen(navController: NavController, userId: String, userName: String
         }
         item {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth().padding(16.dp)) {
-                com.music.spotui.ui.components.ProfileAvatar(
-                    url = spotifyImageUrl(p?.images?.best(300)?.url),
-                    name = p?.name ?: userName, size = 150.dp,
-                )
+                Box(
+                    modifier = if (me) {
+                        Modifier.clip(RoundedCornerShape(75.dp))
+                            .pressable(0.96f) { navController.navigate(com.music.spotui.ui.navigation.Routes.Settings.route) }
+                    } else Modifier,
+                ) {
+                    com.music.spotui.ui.components.ProfileAvatar(
+                        url = spotifyImageUrl(p?.images?.best(300)?.url),
+                        name = p?.name ?: userName, size = 150.dp,
+                    )
+                }
                 Spacer(Modifier.height(14.dp))
                 com.music.spotui.ui.components.FitText(p?.name ?: userName, fontSize = 28.sp, minSize = 18.sp,
                     fontWeight = FontWeight.Bold, maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center)

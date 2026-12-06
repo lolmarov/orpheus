@@ -363,3 +363,44 @@ object DoubleLikePref {
         prefs(c).edit().putBoolean(KEY, value).apply()
     }
 }
+
+/**
+ * "Spotify Connect & Cast" (Settings > Playback & Video): enables Connect mirroring and Cast
+ * control from PC & TV.
+ */
+object ConnectAndCastPref {
+    private const val KEY = "connect_and_cast_enabled"
+    var on by androidx.compose.runtime.mutableStateOf(
+        prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, ConnectMirrorPref.on),
+    )
+        private set
+
+    fun set(c: Context, value: Boolean) {
+        on = value
+        prefs(c).edit().putBoolean(KEY, value).apply()
+        ConnectMirrorPref.set(c, value)
+    }
+}
+
+/**
+ * Preferred display refresh rate cap (Settings > Appearance & System): 60 Hz or 120 Hz.
+ * Applied on the activity window unless Energy Saver forces a 60 Hz cap.
+ */
+object DisplayRefreshRatePref {
+    private const val KEY = "display_refresh_rate_hz"
+    const val HZ_60 = 60
+    const val HZ_120 = 120
+
+    var hzInt by androidx.compose.runtime.mutableStateOf(
+        prefs(com.music.spotui.di.Graph.app).getInt(KEY, HZ_120).let { if (it == HZ_60) HZ_60 else HZ_120 },
+    )
+        private set
+
+    val hz: Float get() = hzInt.toFloat()
+
+    fun set(c: Context, hzValue: Int) {
+        val clean = if (hzValue == HZ_60) HZ_60 else HZ_120
+        hzInt = clean
+        prefs(c).edit().putInt(KEY, clean).apply()
+    }
+}

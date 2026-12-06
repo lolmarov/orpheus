@@ -151,7 +151,12 @@ fun SpotuiTheme(
         val bgArgb = AppBackground.toArgb()
         SideEffect {
             val window = (view.context as Activity).window
-            window.attributes = window.attributes.apply { preferredRefreshRate = policy.displayRefreshCap }
+            val targetRefresh = if (policy.displayRefreshCap > 0f) {
+                policy.displayRefreshCap
+            } else {
+                com.music.spotui.data.preferences.DisplayRefreshRatePref.hz
+            }
+            window.attributes = window.attributes.apply { preferredRefreshRate = targetRefresh }
             window.statusBarColor = Color.Transparent.toArgb()
             WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = false
             window.navigationBarColor = Color.Transparent.toArgb()

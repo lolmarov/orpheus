@@ -3,7 +3,10 @@ package com.music.spotui.di
 import app.myspoti.host.android.Logbook
 import app.myspoti.host.android.MyspotiRuntime
 import app.myspoti.host.android.PlaybackService
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.StateFlow
 
@@ -12,6 +15,13 @@ object SessionActions {
     private val _signedOut = MutableStateFlow(false)
     /** True from a logout until the next sign-in: the activity shows the login page, then starts over. */
     val signedOut: StateFlow<Boolean> = _signedOut
+
+    private val _spotifyLoginRequested = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val spotifyLoginRequested: SharedFlow<Unit> = _spotifyLoginRequested.asSharedFlow()
+
+    fun requestSpotifyLogin() {
+        _spotifyLoginRequested.tryEmit(Unit)
+    }
 
     private val _switching = MutableStateFlow(false)
     /**

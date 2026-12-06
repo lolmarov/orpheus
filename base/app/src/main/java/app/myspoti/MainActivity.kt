@@ -207,11 +207,20 @@ class MainActivity : AppCompatActivity() {
         watchLoginReturn()
         watchLogout()
         watchSwitch()
+        lifecycleScope.launch {
+            com.music.spotui.di.SessionActions.spotifyLoginRequested.collect {
+                showLogin()
+            }
+        }
         // On the sign-in page of an added account (or of one whose session was gone), back goes to
         // the account used before instead of leaving the app on a page with no account.
         // Enabled only then, so back keeps its system behaviour (and its predictive animation) elsewhere.
         val backToAccount = object : androidx.activity.OnBackPressedCallback(false) {
             override fun handleOnBackPressed() {
+                if (enteredApp && showingLogin) {
+                    hideLogin()
+                    return
+                }
                 if (!com.music.spotui.di.SessionActions.backToPreviousAccount(this@MainActivity)) return
                 MyspotiRuntime.host.accounts.list.value.current?.name?.let {
                     android.widget.Toast.makeText(this@MainActivity, getString(R.string.accounts_back_to, it), android.widget.Toast.LENGTH_SHORT).show()
@@ -221,7 +230,8 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, backToAccount)
         lifecycleScope.launch {
             combine(androidx.compose.runtime.snapshotFlow { showingLogin && !connecting }, MyspotiRuntime.host.accounts.list) { login, list ->
-                login && MyspotiRuntime.host.multiProfile && list.others.isNotEmpty()
+                login && ((enteredApp && com.music.spotui.data.repository.AccountRepository.status.value.hasAnyAccount) ||
+                    (MyspotiRuntime.host.multiProfile && list.others.isNotEmpty()))
             }.collect { backToAccount.isEnabled = it }
         }
         // Only on a fresh start: on recreation (theme, locale, process restore)
