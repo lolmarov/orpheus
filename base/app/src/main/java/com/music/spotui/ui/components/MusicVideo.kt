@@ -11,10 +11,13 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,6 +25,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,6 +34,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.myspoti.engine.R
+import com.music.spotui.data.preferences.ClipQuality
 import com.music.spotui.data.preferences.PlayerPreferences
 import com.music.spotui.data.preferences.PreferredMediaMode
 import com.music.spotui.data.repository.ServiceSource
@@ -201,8 +207,81 @@ fun VideoFullscreenButton(modifier: Modifier = Modifier) {
 }
 
 /**
- * Screen 13: Fullscreen landscape clip controls with top metadata + `Аудио | Клип` + `♥` + `+`,
- * central squircle transport, and wide acoustic waveform scrubber.
+ * Shared floating video quality selector popover triggered from the gear icon (`⚙`)
+ * in both vertical clip mode and fullscreen clip mode.
+ */
+@Composable
+fun ClipQualityPopover(
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val selected = MusicVideoController.selectedQuality.value
+    val activeLabel = MusicVideoController.currentQualityLabel()
+    val available = MusicVideoController.availableHeights.value
+
+    Column(
+        modifier = modifier
+            .width(214.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color(0xFA111622))
+            .border(1.dp, Color(0xFF2E3650), RoundedCornerShape(18.dp))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {}
+            .padding(vertical = 10.dp, horizontal = 8.dp),
+    ) {
+        Text(
+            text = "КАЧЕСТВО ВИДЕО",
+            color = OrpheusColors.TextSecondary,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.6.sp,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+        ClipQuality.entries.forEach { option ->
+            val enabled = option.maxHeight == null || available.isEmpty() || available.any { it <= option.maxHeight }
+            if (!enabled) return@forEach
+            val active = option == selected
+            val display = if (option == ClipQuality.AUTO) "Авто ($activeLabel)" else option.label
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (active) OrpheusColors.AccentCoral.copy(alpha = 0.16f) else Color.Transparent)
+                    .clickable {
+                        MusicVideoController.setQuality(context, option)
+                        onDismiss()
+                    }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (active) OrpheusColors.AccentCoral else Color(0xFF2B3246)),
+                )
+                Text(
+                    text = display,
+                    color = if (active) OrpheusColors.TextPrimary else Color(0xFFB4BCD0),
+                    fontSize = 12.5.sp,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Screen 02 & 03 (v0.3.0): Fullscreen landscape clip overlay in strict Fit geometry.
+ * Side controls sit inside black side pillars cleanly separated from video edges,
+ * top/bottom scrims sit underneath all chrome so `Аудио | Клип` stays bright,
+ * and a gear icon opens [ClipQualityPopover].
  */
 @Composable
 fun VideoFullscreenOverlay(
@@ -213,15 +292,20 @@ fun VideoFullscreenOverlay(
     onAddToPlaylist: () -> Unit = {},
     controlsLocked: Boolean = false,
 ) {
-    BackHandler { MusicVideoController.fullscreen.value = false }
     val context = LocalContext.current
     var controls by remember { mutableStateOf(true) }
     var touch by remember { mutableIntStateOf(0) }
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableFloatStateOf(0f) }
+    var showQualityMenu by remember { mutableStateOf(false) }
 
-    LaunchedEffect(controls, touch, dragging, controlsLocked) {
-        if (controls && !dragging && !controlsLocked) {
+    BackHandler {
+        if (showQualityMenu) showQualityMenu = false
+        else MusicVideoController.fullscreen.value = false
+    }
+
+    LaunchedEffect(controls, touch, dragging, controlsLocked, showQualityMenu) {
+        if (controls && !dragging && !controlsLocked && !showQualityMenu) {
             delay(4000)
             controls = false
         }
@@ -231,257 +315,321 @@ fun VideoFullscreenOverlay(
     val playing = state.playingState.value
     val frame = rememberFrameClock(playing && controls, fps = 60, allowHighFps = true)
     val qualityLabel = MusicVideoController.currentQualityLabel()
+    val videoRatio = MusicVideoController.aspect.floatValue.coerceIn(0.8f, 2.5f)
+    val svcLabel = if (service == ServiceSource.YTM) "YouTube Music" else "Spotify"
 
     Box(
         Modifier
             .fillMaxSize()
-            .pointerInput(Unit) { detectTapGestures { controls = !controls } },
+            .pointerInput(Unit) {
+                detectTapGestures {
+                    if (showQualityMenu) {
+                        showQualityMenu = false
+                        touch++
+                    } else {
+                        controls = !controls
+                    }
+                }
+            },
     ) {
         AnimatedVisibility(visible = controls, enter = fadeIn(), exit = fadeOut()) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                Color(0xBD080A10),
-                                Color.Transparent,
-                                Color(0xD1080A10),
-                            )
+            Box(Modifier.fillMaxSize()) {
+                // Scrims drawn FIRST beneath all buttons & pills so nothing is dimmed
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(92.dp)
+                        .align(Alignment.TopCenter)
+                        .background(
+                            Brush.verticalGradient(listOf(Color(0xD905070C), Color.Transparent))
                         )
-                    )
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 24.dp, vertical = 16.dp),
-            ) {
-                // Top bar
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
+                )
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(104.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(listOf(Color.Transparent, Color(0xE605070C)))
+                        )
+                )
+
+                BoxWithConstraints(
+                    Modifier
+                        .fillMaxSize()
+                        .displayCutoutPadding()
+                        .systemBarsPadding(),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    val renderedVideoW = minOf(maxWidth, maxHeight * videoRatio)
+                    val sideZoneW = ((maxWidth - renderedVideoW) / 2f).coerceIn(58.dp, 120.dp)
+
+                    // Left black pillar: [v] Exit fullscreen
+                    Box(
+                        contentAlignment = Alignment.TopCenter,
+                        modifier = Modifier
+                            .width(sideZoneW)
+                            .fillMaxHeight()
+                            .align(Alignment.CenterStart)
+                            .padding(top = 16.dp),
                     ) {
-                        OverlaySquareButton(
+                        OverlayCircleButton(
                             onClick = { MusicVideoController.fullscreen.value = false },
                         ) {
                             Icon(
                                 imageVector = Icons.Default.KeyboardArrowDown,
                                 contentDescription = stringResource(R.string.video_fullscreen_exit),
-                                tint = OrpheusColors.TextPrimary,
+                                tint = Color.White,
                                 modifier = Modifier.size(20.dp),
                             )
                         }
-                        ServiceInlineIcon(service = service, size = 24.dp)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = state.title.value,
-                                color = OrpheusColors.TextPrimary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "${state.singer.value} · $qualityLabel HD",
-                                color = Color(0xFFB4BDD0),
-                                fontSize = 11.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    // Right black pillar: [+], [♥] top stack; [⚙], [⛶] bottom stack
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .width(sideZoneW)
+                            .fillMaxHeight()
+                            .align(Alignment.CenterEnd)
+                            .padding(vertical = 16.dp),
                     ) {
-                        OrpheusMediaSwitchPill(
-                            isClip = true,
-                            onSelectAudio = {
-                                touch++
-                                PlayerPreferences.setPreferredMode(context, PreferredMediaMode.AUDIO)
-                                MusicVideoController.fullscreen.value = false
-                            },
-                            onSelectClip = { touch++ },
-                        )
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xDB0D1018))
-                                .border(1.dp, Color(0xFF31394F), RoundedCornerShape(12.dp))
-                                .doubleLikeHold(
-                                    requestProvider = {
-                                        touch++
-                                        doubleLikeRequestProvider()
-                                    },
-                                    onSingleTap = {
-                                        touch++
-                                        onToggleLike()
-                                    },
-                                ),
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            HeartGlyph(
-                                color = if (liked) OrpheusColors.AccentCoral else OrpheusColors.TextMuted,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                        OverlaySquareButton(
-                            onClick = {
-                                touch++
-                                onAddToPlaylist()
-                            },
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = stringResource(R.string.context_menu_add_to_another_playlist),
-                                tint = OrpheusColors.TextPrimary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                }
-
-                // Center transport
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(26.dp),
-                    modifier = Modifier.align(Alignment.Center),
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0xDB0D1018))
-                            .border(1.dp, Color(0xFF31394F), RoundedCornerShape(16.dp))
-                            .pressable(0.92f) {
-                                touch++
-                                SongPlayer.previous()
-                            },
-                    ) {
-                        Icon(
-                            painterResource(R.drawable.ic_player_skip),
-                            contentDescription = stringResource(R.string.np_content_desc_prev),
-                            tint = OrpheusColors.TextPrimary,
-                            modifier = Modifier.size(20.dp).graphicsLayer { scaleX = -1f },
-                        )
-                    }
-
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(width = 82.dp, height = 60.dp)
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(OrpheusColors.TextPrimary)
-                            .pressable(0.94f) {
-                                touch++
-                                if (playing) SongPlayer.pause() else SongPlayer.play()
-                            },
-                    ) {
-                        PlayPauseIcon(
-                            playing = playing,
-                            contentDescription = if (playing) stringResource(R.string.content_description_pause_button)
-                            else stringResource(R.string.content_description_play_button),
-                            tint = OrpheusColors.Background,
-                            modifier = Modifier.size(28.dp),
-                        )
-                    }
-
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0xDB0D1018))
-                            .border(1.dp, Color(0xFF31394F), RoundedCornerShape(16.dp))
-                            .pressable(0.92f) {
-                                touch++
-                                SongPlayer.next()
-                            },
-                    ) {
-                        Icon(
-                            painterResource(R.drawable.ic_player_skip),
-                            contentDescription = stringResource(R.string.np_content_desc_next),
-                            tint = OrpheusColors.TextPrimary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-
-                // Bottom wide waveform scrubber row
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter),
-                ) {
-                    val totalDur = MusicVideoController.duration().coerceAtLeast(0L)
-                    val shownCur = if (dragging) (dragValue * totalDur).toLong() else MusicVideoController.position().coerceAtLeast(0L)
-                    Text(
-                        text = formatClipTime(shownCur),
-                        color = OrpheusColors.AccentCoral,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    OrpheusWaveformScrubber(
-                        fraction = {
-                            frame.value
-                            if (dragging) dragValue else {
-                                val d = MusicVideoController.duration()
-                                if (d > 0) (MusicVideoController.position().toFloat() / d).coerceIn(0f, 1f) else 0f
+                            OverlayCircleButton(
+                                onClick = {
+                                    touch++
+                                    onAddToPlaylist()
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = stringResource(R.string.context_menu_add_to_another_playlist),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp),
+                                )
                             }
-                        },
-                        onDrag = {
-                            touch++
-                            dragging = true
-                            dragValue = it
-                        },
-                        onRelease = {
-                            MusicVideoController.seekTo((dragValue * MusicVideoController.duration()).toLong())
-                            dragging = false
-                        },
-                        unplayedColor = Color(0xFF343C54),
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = formatClipTime(totalDur),
-                        color = Color(0xFFB4BDD0),
-                        fontSize = 11.5.sp,
-                    )
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF171B28))
-                            .border(1.dp, Color(0xFF2B334B), RoundedCornerShape(8.dp))
-                            .padding(horizontal = 9.dp, vertical = 5.dp),
-                    ) {
-                        Text(
-                            text = qualityLabel,
-                            color = Color(0xFFDCE2F0),
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xEB121622))
+                                    .border(1.dp, Color(0x2AFFFFFF), CircleShape)
+                                    .doubleLikeHold(
+                                        requestProvider = {
+                                            touch++
+                                            doubleLikeRequestProvider()
+                                        },
+                                        onSingleTap = {
+                                            touch++
+                                            onToggleLike()
+                                        },
+                                    ),
+                            ) {
+                                HeartGlyph(
+                                    color = if (liked) OrpheusColors.AccentCoral else OrpheusColors.TextMuted,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OverlaySquareButton(
+                                selected = showQualityMenu,
+                                onClick = {
+                                    touch++
+                                    showQualityMenu = !showQualityMenu
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Settings,
+                                    contentDescription = "Качество видео",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            OverlaySquareButton(
+                                onClick = { MusicVideoController.fullscreen.value = false },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.FullscreenExit,
+                                    contentDescription = stringResource(R.string.video_fullscreen_exit),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
                     }
+
+                    // Video safe content area (20dp inset inside rendered video boundaries)
                     Box(
-                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF171B28))
-                            .border(1.dp, Color(0xFF2B334B), RoundedCornerShape(12.dp))
-                            .clickable { MusicVideoController.fullscreen.value = false },
+                            .fillMaxSize()
+                            .padding(
+                                start = sideZoneW + 20.dp,
+                                end = sideZoneW + 20.dp,
+                                top = 16.dp,
+                                bottom = 16.dp,
+                            ),
                     ) {
-                        Icon(
-                            Icons.Default.FullscreenExit,
-                            contentDescription = stringResource(R.string.video_fullscreen_exit),
-                            tint = OrpheusColors.TextPrimary,
-                            modifier = Modifier.size(18.dp),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 14.dp)) {
+                                Text(
+                                    text = state.title.value,
+                                    color = Color.White,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "$svcLabel · ${state.singer.value} · $qualityLabel",
+                                    color = Color(0xFFCFD6E6),
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            OrpheusMediaSwitchPill(
+                                isClip = true,
+                                onSelectAudio = {
+                                    touch++
+                                    PlayerPreferences.setPreferredMode(context, PreferredMediaMode.AUDIO)
+                                    MusicVideoController.fullscreen.value = false
+                                },
+                                onSelectClip = { touch++ },
+                            )
+                        }
+
+                        // Center transport
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(26.dp),
+                            modifier = Modifier.align(Alignment.Center),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color(0xD80D1018))
+                                    .border(1.dp, Color(0x2AFFFFFF), RoundedCornerShape(16.dp))
+                                    .pressable(0.92f) {
+                                        touch++
+                                        SongPlayer.previous()
+                                    },
+                            ) {
+                                Icon(
+                                    painterResource(R.drawable.ic_player_skip),
+                                    contentDescription = stringResource(R.string.np_content_desc_prev),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp).graphicsLayer { scaleX = -1f },
+                                )
+                            }
+
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(Color.White)
+                                    .pressable(0.94f) {
+                                        touch++
+                                        if (playing) SongPlayer.pause() else SongPlayer.play()
+                                    },
+                            ) {
+                                PlayPauseIcon(
+                                    playing = playing,
+                                    contentDescription = if (playing) stringResource(R.string.content_description_pause_button)
+                                    else stringResource(R.string.content_description_play_button),
+                                    tint = OrpheusColors.Background,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color(0xD80D1018))
+                                    .border(1.dp, Color(0x2AFFFFFF), RoundedCornerShape(16.dp))
+                                    .pressable(0.92f) {
+                                        touch++
+                                        SongPlayer.next()
+                                    },
+                            ) {
+                                Icon(
+                                    painterResource(R.drawable.ic_player_skip),
+                                    contentDescription = stringResource(R.string.np_content_desc_next),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+
+                        // Bottom scrubber strictly inside video boundaries (no 1080p text duplicate!)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter),
+                        ) {
+                            val totalDur = MusicVideoController.duration().coerceAtLeast(0L)
+                            val shownCur = if (dragging) (dragValue * totalDur).toLong() else MusicVideoController.position().coerceAtLeast(0L)
+                            Text(
+                                text = formatClipTime(shownCur),
+                                color = OrpheusColors.AccentCoral,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            OrpheusWaveformScrubber(
+                                fraction = {
+                                    frame.value
+                                    if (dragging) dragValue else {
+                                        val d = MusicVideoController.duration()
+                                        if (d > 0) (MusicVideoController.position().toFloat() / d).coerceIn(0f, 1f) else 0f
+                                    }
+                                },
+                                onDrag = {
+                                    touch++
+                                    dragging = true
+                                    dragValue = it
+                                },
+                                onRelease = {
+                                    MusicVideoController.seekTo((dragValue * MusicVideoController.duration()).toLong())
+                                    dragging = false
+                                },
+                                unplayedColor = Color(0xFF343C54),
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = formatClipTime(totalDur),
+                                color = Color(0xFFCFD6E6),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+
+                    if (showQualityMenu) {
+                        ClipQualityPopover(
+                            onDismiss = {
+                                showQualityMenu = false
+                                touch++
+                            },
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = sideZoneW + 12.dp, bottom = 16.dp),
                         )
                     }
                 }
@@ -491,7 +639,30 @@ fun VideoFullscreenOverlay(
 }
 
 @Composable
+private fun OverlayCircleButton(
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(Color(0xEB121622))
+            .border(1.dp, Color(0x2AFFFFFF), CircleShape)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            ),
+    ) {
+        content()
+    }
+}
+
+@Composable
 private fun OverlaySquareButton(
+    selected: Boolean = false,
     onClick: () -> Unit,
     content: @Composable () -> Unit,
 ) {
@@ -500,8 +671,8 @@ private fun OverlaySquareButton(
         modifier = Modifier
             .size(36.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xDB0D1018))
-            .border(1.dp, Color(0xFF31394F), RoundedCornerShape(12.dp))
+            .background(if (selected) OrpheusColors.AccentCoral else Color(0xEB121622))
+            .border(1.dp, Color(0x2AFFFFFF), RoundedCornerShape(12.dp))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,

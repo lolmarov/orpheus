@@ -135,6 +135,8 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
 
     suspend fun homeMore(continuation: String): YtmHomePage = YtmParse.homePage(api.browseMore(continuation))
 
+    suspend fun mixedForYou(): YtmParse.YtmShelf = YtmParse.mixedForYou(api.browse(MIXED_FOR_YOU))
+
     suspend fun browseSection(browseId: String, params: String? = null): YtmHomePage =
         YtmParse.homePage(api.browse(browseId, params))
 
@@ -222,6 +224,7 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
 
     companion object {
         const val HOME = "FEmusic_home"
+        const val MIXED_FOR_YOU = "FEmusic_mixed_for_you"
         const val SAMPLES = "FEmusic_immersive"
         const val EXPLORE = "FEmusic_explore"
         const val CHARTS = "FEmusic_charts"

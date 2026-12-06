@@ -71,11 +71,37 @@ object YtmParse {
     private fun videoType(watch: JsonObject?): String? =
         watch?.o("watchEndpointMusicSupportedConfigs")?.o("watchEndpointMusicConfig")?.s("musicVideoType")
 
+    private val W_H_PARAM = Regex("""=w\d+-h\d+[^&?\s]*""")
+    private val S_PARAM = Regex("""=s\d+[^&?\s]*""")
+
+    /** Upgrades Google / YTM artwork URLs from blurry `w120-h120` thumbnails to crisp 600px / 16:9 covers. */
+    fun upgradeThumbnailUrl(rawUrl: String, isWide: Boolean = false): String {
+        val normalized = rawUrl.trim().let { if (it.startsWith("//")) "https:$it" else it }
+        if (!normalized.contains("googleusercontent.com", ignoreCase = true) &&
+            !normalized.contains("ggpht.com", ignoreCase = true)
+        ) {
+            return normalized
+        }
+        val targetWh = if (isWide) "=w640-h360-l90-rj" else "=w600-h600-l90-rj"
+        return when {
+            W_H_PARAM.containsMatchIn(normalized) -> W_H_PARAM.replace(normalized, targetWh)
+            S_PARAM.containsMatchIn(normalized) -> S_PARAM.replace(normalized, "=s600-c-k-c0x00ffffff-no-rj")
+            else -> normalized
+        }
+    }
+
+    private fun fallbackVideoThumb(videoId: String): Image =
+        Image("https://i.ytimg.com/vi/$videoId/hqdefault.jpg", 480, 360)
+
     fun images(o: JsonObject?): List<Image> {
         val list = o?.let { deep(it, "thumbnail").firstNotNullOfOrNull { t -> t.a("thumbnails") } ?: it.a("thumbnails") }
         return list?.mapNotNull { it.o() }?.mapNotNull { t ->
-            t.s("url")?.let { Image(it, (t["width"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull(), (t["height"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()) }
-        }.orEmpty()
+            val raw = t.s("url")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val w = (t["width"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+            val h = (t["height"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+            val isWide = w != null && h != null && h > 0 && w.toFloat() / h.toFloat() >= 1.3f
+            Image(upgradeThumbnailUrl(raw, isWide), w, h)
+        }?.sortedByDescending { (it.width ?: 0) * (it.height ?: 0) }.orEmpty()
     }
 
     /** "3:45" or "1:02:03" in ms; null when it is not a length. */
@@ -132,12 +158,13 @@ object YtmParse {
         val browse = browseOf(r) ?: browseOf(titleRuns.firstOrNull())
         if (videoId != null && (browse == null || browse.second == null)) {
             if (videoType(watch) == EPISODE) return null
+            val resolvedImgs = imgs.ifEmpty { listOf(fallbackVideoThumb(videoId)) }
             val length = (fixed.mapNotNull(::text) + rest.mapNotNull { it.s("text") }).firstNotNullOfOrNull(::lengthMs) ?: 0L
             var artists = artistsIn(rest)
             // A row of an album page or a playlist made by the account may name its artist without a link.
             if (artists.isEmpty()) rest.firstOrNull()?.s("text")?.takeIf { it.isNotBlank() && lengthMs(it) == null }?.let { artists = listOf(ArtistRef("", it)) }
             val greyed = r.s("musicItemRendererDisplayPolicy") == "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT"
-            return Item.Song(Track(uri("track", videoId), title, length, artists, albumIn(rest, imgs), explicit(r), playable = !greyed,
+            return Item.Song(Track(uri("track", videoId), title, length, artists, albumIn(rest, resolvedImgs), explicit(r), playable = !greyed,
                 uid = r.o("playlistItemData")?.s("playlistSetVideoId")))
         }
         val (id, type) = browse ?: return null
@@ -155,7 +182,8 @@ object YtmParse {
             val watch = watchOf(c) ?: return null
             val videoId = watch.s("videoId") ?: return null
             if (videoType(watch) == EPISODE) return null
-            return Item.Song(Track(uri("track", videoId), title, 0, artistsIn(sub), albumIn(sub, imgs), explicit(c)))
+            val resolvedImgs = imgs.ifEmpty { listOf(fallbackVideoThumb(videoId)) }
+            return Item.Song(Track(uri("track", videoId), title, 0, artistsIn(sub), albumIn(sub, resolvedImgs) ?: AlbumRef("", "", resolvedImgs), explicit(c)))
         }
         return card(title, id, type, sub, imgs)
     }
@@ -293,7 +321,7 @@ object YtmParse {
     fun watchNextTrack(videoId: String, answer: JsonElement): Track? {
         val r = deep(answer, "playlistPanelVideoRenderer").firstOrNull { it.s("videoId") == videoId } ?: return null
         val byline = runs(r.o("longBylineText"))
-        val imgs = images(r.o("thumbnail"))
+        val imgs = images(r.o("thumbnail")).ifEmpty { listOf(fallbackVideoThumb(videoId)) }
         return Track(
             uri("track", videoId), text(r.o("title")).orEmpty(), lengthMs(text(r.o("lengthText"))) ?: 0L,
             artistsIn(byline).ifEmpty { byline.firstOrNull()?.s("text")?.let { listOf(ArtistRef("", it)) }.orEmpty() },
@@ -387,7 +415,8 @@ object YtmParse {
 
     private fun isListenAgainTitle(title: String): Boolean {
         val t = title.trim().lowercase()
-        return "listen again" in t || "послушайте снова" in t || "слушать снова" in t || "повторить" in t
+        return "listen again" in t || "послушайте снова" in t || "послушать ещё раз" in t ||
+            "послушать еще раз" in t || "слушать снова" in t || "повторить" in t
     }
 
     private fun isQuickPicksTitle(title: String): Boolean {
@@ -395,8 +424,14 @@ object YtmParse {
         return "quick picks" in t || "быстрый выбор" in t
     }
 
+    private fun isPodcastChipOrShelf(title: String): Boolean {
+        val t = title.trim().lowercase()
+        return "подкаст" in t || "podcast" in t || "эпизод" in t || "episode" in t
+    }
+
     private fun parseShelf(s: JsonObject, quickPicksFound: Boolean): YtmShelf? {
         val title = shelfTitle(s)
+        if (isPodcastChipOrShelf(title)) return null
         val rowItems = deep(s, "musicResponsiveListItemRenderer").mapNotNull(::row)
         val rowSongs = rowItems.filterIsInstance<Item.Song>().map { it.track }
         val twoRows = deep(s, "musicTwoRowItemRenderer")
@@ -404,13 +439,9 @@ object YtmParse {
         val videos = ArrayList<YtmVideoCard>()
         for (c in twoRows) {
             val v = videoCard(c)
-            if (v != null) {
-                videos += v
-                val parsed = twoRow(c)
-                if (parsed != null && parsed !is Item.Song) cardItems += parsed
-            } else {
-                twoRow(c)?.let { cardItems += it }
-            }
+            if (v != null) videos += v
+            // Keep both playlists/albums AND individual song cards (e.g. mixed shelves like «Находки дня»).
+            twoRow(c)?.let { cardItems += it }
         }
         val allItems = (rowItems + cardItems).distinctBy(::key)
         val playlists = allItems.filterIsInstance<Item.PlaylistItem>().map { it.playlist }
@@ -437,7 +468,7 @@ object YtmParse {
     }
 
     private fun chips(answer: JsonElement): List<YtmChip> = deep(answer, "chipCloudChipRenderer").mapNotNull { chip ->
-        val label = text(chip.o("text"))?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val label = text(chip.o("text"))?.takeIf { it.isNotBlank() && !isPodcastChipOrShelf(it) } ?: return@mapNotNull null
         val ep = chip.o("navigationEndpoint")?.o("browseEndpoint") ?: return@mapNotNull null
         val id = ep.s("browseId") ?: return@mapNotNull null
         YtmChip(label, id, ep.s("params"), chip.b("isSelected") == true)
@@ -447,6 +478,7 @@ object YtmParse {
         val watch = watchOf(c) ?: c.o("thumbnailOverlay")?.let { deep(it, "watchEndpoint").firstOrNull() } ?: return null
         val videoId = watch.s("videoId") ?: return null
         val type = videoType(watch)
+        if (type == EPISODE) return null
         val thumbRenderer = c.o("thumbnailRenderer")?.o("musicThumbnailRenderer")
         val crop = thumbRenderer?.s("thumbnailCrop")
         val aspect = c.s("aspectRatio")
@@ -460,8 +492,28 @@ object YtmParse {
         val subRuns = runs(c.o("subtitle")).mapNotNull { it.s("text")?.trim() }.filter { it.isNotEmpty() && it != "•" }
         val duration = subRuns.firstOrNull { LENGTH.matches(it) }
         val sub = subRuns.filterNot { LENGTH.matches(it) }.joinToString(" · ")
-        val thumb = imgs.maxByOrNull { it.width ?: 0 }?.url.orEmpty()
+        val thumb = (imgs.firstOrNull()?.url?.takeIf { it.isNotBlank() }) ?: fallbackVideoThumb(videoId).url
         return YtmVideoCard(videoId, title, sub, thumb, duration)
+    }
+
+    /** Parses `FEmusic_mixed_for_you` ("Миксы для вас"): Мой супермикс, Мой микс 1..6, и mood supermixes without duplicating `LM`. */
+    fun mixedForYou(answer: JsonElement): YtmShelf {
+        val title = header(answer)?.title?.takeIf { it.isNotBlank() }
+            ?: collectShelvesInOrder(answer).firstNotNullOfOrNull { shelfTitle(it).takeIf(String::isNotBlank) }
+            ?: "Миксы для вас"
+        val items = cards(answer)
+            .filterIsInstance<Item.PlaylistItem>()
+            .map { it.playlist }
+            .filter { pl ->
+                val rawId = pl.uri.substringAfterLast(':').uppercase()
+                rawId != "LM" && rawId != "VLLM"
+            }
+            .distinctBy { it.uri }
+        return YtmShelf(
+            title = title,
+            playlists = items,
+            items = items.map { Item.PlaylistItem(it) },
+        )
     }
 
     /** Parses `FEmusic_home` (and its `continuation` pages): chips, Quick Picks, Listen Again, ordered shelves, 16:9 videos, and continuation token. */

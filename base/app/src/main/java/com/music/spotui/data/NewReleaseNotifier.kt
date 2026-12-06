@@ -70,6 +70,7 @@ object NewReleaseNotifier {
         val now = System.currentTimeMillis()
         if (now - prefs.getLong(KEY_AT, 0L) in 0 until GAP_MS) return
         val feed = MyspotiRuntime.api.home.whatsNew(0, 30).items
+            .filter { it.uri.startsWith("spotify:album:") }
         val seen = prefs.getString(KEY_SEEN, null)?.split('\n')?.filter { it.isNotBlank() }
         val fresh = if (seen == null) emptyList() else feed.filter { it.uri !in seen }
         prefs.edit()

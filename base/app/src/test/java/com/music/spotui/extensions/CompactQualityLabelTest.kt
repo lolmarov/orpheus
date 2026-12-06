@@ -60,4 +60,29 @@ class CompactQualityLabelTest {
             ),
         )
     }
+
+    @Test fun streamLossyIncludesCodecAndBitrate() {
+        assertEquals(
+            "YM · OPUS 131 kbit/s",
+            ExtensionAudio.compactStreamLabel(
+                providerName = "YouTube Music",
+                qualityLabel = "WEBM",
+                exoBitrateKbps = 131,
+            ),
+        )
+        assertEquals(
+            "YM · OPUS 128 kbit/s",
+            ExtensionAudio.compactStreamLabel(
+                providerName = "YouTube Music",
+                qualityLabel = "OPUS · YouTube Music · 128 kbit/s",
+            ),
+        )
+        assertEquals(
+            "YM · AAC 128 kbit/s",
+            ExtensionAudio.compactStreamLabel(
+                providerName = "YouTube Music",
+                qualityLabel = "AAC 128 kbit/s",
+            ),
+        )
+    }
 }

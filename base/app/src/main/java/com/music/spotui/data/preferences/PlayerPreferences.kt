@@ -21,6 +21,22 @@ enum class PreferredMediaMode {
 }
 
 /**
+ * Preferred maximum video resolution for music video playback.
+ */
+enum class ClipQuality(val maxHeight: Int?, val label: String) {
+    AUTO(null, "Авто"),
+    P1080(1080, "1080p HD"),
+    P720(720, "720p HD"),
+    P480(480, "480p"),
+    P360(360, "360p");
+
+    companion object {
+        fun parse(name: String?): ClipQuality =
+            entries.firstOrNull { it.name.equals(name?.trim(), ignoreCase = true) } ?: AUTO
+    }
+}
+
+/**
  * Sound-bar / progress scrubber visual style in the Orpheus player (Settings > Appearance & System):
  * - [WAVE_64]: 64 dense micro-bars with continuous subpixel fill and sliding white playhead
  * - [CLEAN_RAIL]: smooth gradient rail with a white vertical needle and zero top tick marks
@@ -146,6 +162,7 @@ object PlayerModeLogic {
 object PlayerPreferences {
     private const val PREF = "settings_prefs"
     private const val KEY_MEDIA_MODE = "preferred_media_mode"
+    private const val KEY_CLIP_QUALITY = "preferred_clip_quality"
 
     private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
@@ -156,10 +173,22 @@ object PlayerPreferences {
     )
         private set
 
+    var clipQuality by mutableStateOf(
+        ClipQuality.parse(
+            prefs(com.music.spotui.di.Graph.app).getString(KEY_CLIP_QUALITY, ClipQuality.AUTO.name)
+        )
+    )
+        private set
+
     fun setPreferredMode(context: Context, mode: PreferredMediaMode) {
         preferredMode = mode
         prefs(context).edit().putString(KEY_MEDIA_MODE, mode.name).apply()
         com.music.spotui.video.MusicVideoController.syncPreferredMode(mode)
+    }
+
+    fun setClipQuality(context: Context, quality: ClipQuality) {
+        clipQuality = quality
+        prefs(context).edit().putString(KEY_CLIP_QUALITY, quality.name).apply()
     }
 
     fun resolveMediaState(

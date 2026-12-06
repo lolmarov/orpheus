@@ -52,11 +52,13 @@ import app.myspoti.engine.R
 import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
+import androidx.compose.material.icons.filled.MoreVert
 import com.music.spotui.data.repository.DualHomeRepository
 import com.music.spotui.data.repository.DualRecCard
 import com.music.spotui.data.repository.DualRecSection
 import com.music.spotui.data.repository.DualTrackItem
 import com.music.spotui.data.repository.ServiceSource
+import com.music.spotui.data.repository.ShelfLayoutKind
 import com.music.spotui.di.YtmPlayback
 import com.music.spotui.ui.components.DualCoverBox
 import com.music.spotui.ui.components.ServiceCornerBadge
@@ -196,53 +198,16 @@ fun AllRecommendationsScreen(
                     else "Пока нет рекомендаций — потяните или обновите главную ленту",
                 )
             } else {
-                val listState = rememberLazyListState()
-                val nearEnd by remember(sections.size, homeState.ytmContinuation) {
-                    derivedStateOf {
-                        val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                        service == "ytm" &&
-                            homeState.ytmContinuation != null &&
-                            !homeState.ytmLoadingMore &&
-                            sections.isNotEmpty() &&
-                            last >= sections.lastIndex - 1
-                    }
-                }
-                LaunchedEffect(nearEnd) {
-                    if (nearEnd) DualHomeRepository.loadMoreYtmHome()
-                }
-
-                LazyColumn(
-                    state = listState,
-                    contentPadding = PaddingValues(bottom = bottomBarsSpace() + 16.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(sections, key = { it.id }) { section ->
-                        CategorizedShelfBlock(
-                            section = section,
-                            onCardClick = { YtmPlayback.openRecCard(navController, it) },
-                            onTrackClick = { track ->
-                                YtmPlayback.playDualTrack(track, section.tracks, contextName = section.title)
-                            },
-                            onVideoClick = { YtmPlayback.playVideo(it) },
-                        )
-                    }
-                    if (service == "ytm" && homeState.ytmLoadingMore) {
-                        item(key = "ytm-loading-more") {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 16.dp),
-                            ) {
-                                CircularProgressIndicator(
-                                    color = OrpheusColors.TextSecondary,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            }
-                        }
-                    }
-                }
+                ServiceCatalogShelvesList(
+                    sections = sections,
+                    service = service,
+                    homeState = homeState,
+                    onCardClick = { YtmPlayback.openRecCard(navController, it) },
+                    onTrackClick = { section, track ->
+                        YtmPlayback.playDualTrack(track, section.tracks, contextName = section.title)
+                    },
+                    onVideoClick = { YtmPlayback.playVideo(it) },
+                )
             }
         } else if (service == "videos") {
             val videos = exploreState.videosAndLives
@@ -339,25 +304,116 @@ fun AllRecommendationsScreen(
     }
 }
 
+/**
+ * Reusable categorized visual shelf list shared between [AllRecommendationsScreen] ("Все ›")
+ * and Step 2 of [HubFeedEditorSheet] (where [headerAction] renders `+ Добавить` / `✓ В ленте`).
+ */
 @Composable
-private fun CategorizedShelfBlock(
+internal fun ServiceCatalogShelvesList(
+    sections: List<DualRecSection>,
+    service: String,
+    homeState: com.music.spotui.data.repository.DualHomeState,
+    onCardClick: (DualRecCard) -> Unit,
+    onTrackClick: (DualRecSection, DualTrackItem) -> Unit,
+    onVideoClick: (com.music.spotui.data.repository.VideoClipItem) -> Unit,
+    headerAction: (@Composable (DualRecSection) -> Unit)? = null,
+    topBanner: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val listState = rememberLazyListState()
+    val nearEnd by remember(sections.size, homeState.ytmContinuation) {
+        derivedStateOf {
+            val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            service == "ytm" &&
+                homeState.ytmContinuation != null &&
+                !homeState.ytmLoadingMore &&
+                sections.isNotEmpty() &&
+                last >= sections.lastIndex - 1
+        }
+    }
+    LaunchedEffect(nearEnd) {
+        if (nearEnd) DualHomeRepository.loadMoreYtmHome()
+    }
+
+    LazyColumn(
+        state = listState,
+        contentPadding = PaddingValues(bottom = bottomBarsSpace() + 16.dp),
+        modifier = modifier.fillMaxSize(),
+    ) {
+        if (topBanner != null) {
+            item(key = "catalog-top-banner") { topBanner() }
+        }
+        items(sections, key = { it.id }) { section ->
+            CategorizedShelfBlock(
+                section = section,
+                headerAction = headerAction?.let { act -> { act(section) } },
+                onCardClick = onCardClick,
+                onTrackClick = { track -> onTrackClick(section, track) },
+                onVideoClick = onVideoClick,
+            )
+        }
+        if (service == "ytm" && homeState.ytmLoadingMore) {
+            item(key = "ytm-loading-more") {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 16.dp),
+                ) {
+                    CircularProgressIndicator(
+                        color = OrpheusColors.TextSecondary,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CategorizedShelfBlock(
     section: DualRecSection,
+    headerAction: (@Composable () -> Unit)? = null,
     onCardClick: (DualRecCard) -> Unit,
     onTrackClick: (DualTrackItem) -> Unit,
     onVideoClick: (com.music.spotui.data.repository.VideoClipItem) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text = section.title,
-            color = OrpheusColors.TextPrimary,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.2).sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 10.dp),
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 10.dp),
+        ) {
+            Text(
+                text = section.title,
+                color = OrpheusColors.TextPrimary,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.2).sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(end = 10.dp),
+            )
+            headerAction?.invoke()
+        }
         when {
+            section.layoutKind == ShelfLayoutKind.VIDEOS_16_9 && section.videos.isNotEmpty() -> {
+                VideosShelf16x9(
+                    videos = section.videos,
+                    showCornerBadge = true,
+                    cornerRadius = 14.dp,
+                    onClick = onVideoClick,
+                )
+            }
+            section.layoutKind == ShelfLayoutKind.TRACKS_4ROW && section.tracks.isNotEmpty() -> {
+                CompactFourRowTrackColumns(
+                    tracks = section.tracks,
+                    onTrackClick = onTrackClick,
+                )
+            }
             section.cards.isNotEmpty() -> {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 20.dp),
@@ -384,24 +440,78 @@ private fun CategorizedShelfBlock(
                 )
             }
             section.tracks.isNotEmpty() -> {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(section.tracks, key = { "${it.service}:${it.uri.ifBlank { it.id }}" }) { track ->
-                        CategorizedCarouselCard(
-                            title = track.title,
-                            subtitle = track.artist,
-                            coverUri = track.coverUri,
-                            fallbackColorArgb = 0xFF20222EL,
-                            service = track.service,
-                            onClick = { onTrackClick(track) },
+                CompactFourRowTrackColumns(
+                    tracks = section.tracks,
+                    onTrackClick = onTrackClick,
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+    }
+}
+
+@Composable
+private fun CompactFourRowTrackColumns(
+    tracks: List<DualTrackItem>,
+    onTrackClick: (DualTrackItem) -> Unit,
+) {
+    val cols = remember(tracks) { YtmNativeLogic.quickPickColumns(tracks, rowsPerColumn = 4) }
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        items(cols.size, key = { "col-$it" }) { cIdx ->
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.width(292.dp),
+            ) {
+                cols[cIdx].forEach { t ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .pressable(0.97f) { onTrackClick(t) }
+                            .padding(vertical = 3.dp, horizontal = 2.dp),
+                    ) {
+                        DualCoverBox(
+                            coverUri = t.coverUri,
+                            fallbackColorArgb = 0xFF1F2333L,
+                            fallbackTitle = t.title,
+                            cornerRadius = 8.dp,
+                            modifier = Modifier.size(44.dp),
+                            badge = { ServiceCornerBadge(t.service) },
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = t.title,
+                                color = OrpheusColors.TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (t.artist.isNotBlank()) {
+                                Text(
+                                    text = t.artist,
+                                    color = OrpheusColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = null,
+                            tint = OrpheusColors.TextMuted,
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                 }
             }
         }
-        Spacer(Modifier.height(6.dp))
     }
 }
 

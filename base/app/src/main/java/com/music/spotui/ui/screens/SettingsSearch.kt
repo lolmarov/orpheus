@@ -43,7 +43,9 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_automix_segue, R.string.settings_automix_segue_detail, PLACE_TRANSITIONS),
         SettingsEntry(R.string.settings_automix_session, R.string.settings_automix_session_detail, PLACE_TRANSITIONS),
         SettingsEntry(R.string.settings_automix_album_order, R.string.settings_automix_album_order_detail, PLACE_TRANSITIONS),
+    ) + (if (com.music.spotui.data.api.Features.PODCASTS) listOf(
         SettingsEntry(R.string.settings_automix_podcasts, R.string.settings_automix_podcasts_detail, PLACE_TRANSITIONS),
+    ) else emptyList()) + listOf(
         SettingsEntry(R.string.settings_automix_harmonic, R.string.settings_automix_harmonic_detail, PLACE_TRANSITIONS),
         SettingsEntry(R.string.settings_automix_eq, R.string.settings_automix_eq_detail, PLACE_TRANSITIONS),
         SettingsEntry(R.string.settings_automix_show, R.string.settings_automix_show_detail, PLACE_TRANSITIONS),

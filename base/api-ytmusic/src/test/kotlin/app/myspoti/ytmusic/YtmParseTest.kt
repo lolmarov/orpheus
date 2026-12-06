@@ -496,4 +496,124 @@ class YtmParseTest {
         assertEquals("ytmusic:album:MPREb_saved1", YtmParse.libraryAlbums(Json.parseToJsonElement(libAlbumsRaw)).single().uri)
         assertEquals("ytmusic:artist:UCsavedArtist1", YtmParse.libraryArtists(Json.parseToJsonElement(libArtistsRaw)).single().uri)
     }
+
+    @Test fun `v0_3 thumbnail upgrade, mixed shelf retention, podcast filter, and mixedForYou parsing`() {
+        val rawHome = """
+            {
+              "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                  "tabs": [{
+                    "tabRenderer": {
+                      "content": {
+                        "sectionListRenderer": {
+                          "header": {
+                            "chipCloudRenderer": {
+                              "chips": [
+                                { "chipCloudChipRenderer": { "text": { "runs": [{ "text": "Подкасты" }] }, "navigationEndpoint": { "browseEndpoint": { "browseId": "FEmusic_home", "params": "pod" } } } },
+                                { "chipCloudChipRenderer": { "text": { "runs": [{ "text": "Заряд энергии" }] }, "navigationEndpoint": { "browseEndpoint": { "browseId": "FEmusic_home", "params": "en" } } } }
+                              ]
+                            }
+                          },
+                          "contents": [
+                            {
+                              "musicCarouselShelfRenderer": {
+                                "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [{ "text": "Послушать ещё раз" }] } } },
+                                "contents": [
+                                  {
+                                    "musicTwoRowItemRenderer": {
+                                      "title": { "runs": [{ "text": "LowRes Thumb Song" }] },
+                                      "subtitle": { "runs": [{ "text": "Artist" }] },
+                                      "navigationEndpoint": { "watchEndpoint": { "videoId": "vidLowRes01" } },
+                                      "thumbnailRenderer": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://lh3.googleusercontent.com/abc=w120-h120-l90-rj", "width": 120, "height": 120 }] } } }
+                                    }
+                                  }
+                                ]
+                              }
+                            },
+                            {
+                              "musicCarouselShelfRenderer": {
+                                "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [{ "text": "Находки дня" }] } } },
+                                "contents": [
+                                  {
+                                    "musicTwoRowItemRenderer": {
+                                      "title": { "runs": [{ "text": "Рекомендации для вас" }] },
+                                      "subtitle": { "runs": [{ "text": "YouTube Music" }] },
+                                      "navigationEndpoint": { "browseEndpoint": { "browseId": "VLRDTMAK5uy_disc", "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_PLAYLIST" } } } },
+                                      "thumbnailRenderer": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [] } } }
+                                    }
+                                  },
+                                  {
+                                    "musicTwoRowItemRenderer": {
+                                      "title": { "runs": [{ "text": "DEMON'S SHOT" }] },
+                                      "subtitle": { "runs": [{ "text": "Artist X" }] },
+                                      "navigationEndpoint": { "watchEndpoint": { "videoId": "vidDemonShot1", "watchEndpointMusicSupportedConfigs": { "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_OMV" } } } },
+                                      "thumbnailRenderer": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [] } } }
+                                    }
+                                  }
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }]
+                }
+              }
+            }
+        """.trimIndent()
+        val home = YtmParse.homePage(Json.parseToJsonElement(rawHome))
+        assertEquals(listOf("Заряд энергии"), home.chips.map { it.title })
+        assertTrue(home.listenAgain != null)
+        assertEquals(
+            "https://lh3.googleusercontent.com/abc=w600-h600-l90-rj",
+            home.listenAgain!!.tracks.single().album?.images?.firstOrNull()?.url,
+        )
+        val picks = home.shelves.first { it.title == "Находки дня" }
+        assertEquals(1, picks.playlists.size)
+        assertEquals(1, picks.tracks.size)
+        assertEquals(
+            "https://i.ytimg.com/vi/vidDemonShot1/hqdefault.jpg",
+            picks.tracks.single().album?.images?.firstOrNull()?.url,
+        )
+
+        val mixedRaw = """
+            {
+              "header": { "musicResponsiveHeaderRenderer": { "title": { "runs": [{ "text": "Миксы для вас" }] } } },
+              "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                  "tabs": [{
+                    "tabRenderer": {
+                      "content": {
+                        "sectionListRenderer": {
+                          "contents": [{
+                            "gridRenderer": {
+                              "items": [
+                                {
+                                  "musicTwoRowItemRenderer": {
+                                    "title": { "runs": [{ "text": "Понравившаяся музыка" }] },
+                                    "navigationEndpoint": { "browseEndpoint": { "browseId": "VLLM", "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_PLAYLIST" } } } }
+                                  }
+                                },
+                                {
+                                  "musicTwoRowItemRenderer": {
+                                    "title": { "runs": [{ "text": "Мой супермикс" }] },
+                                    "navigationEndpoint": { "browseEndpoint": { "browseId": "VLRDTMAK5uy_kset8DisdE7LSD4TNjEVvrKRTmG7a56sY", "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_PLAYLIST" } } } }
+                                  }
+                                }
+                              ]
+                            }
+                          }]
+                        }
+                      }
+                    }
+                  }]
+                }
+              }
+            }
+        """.trimIndent()
+        val mixed = YtmParse.mixedForYou(Json.parseToJsonElement(mixedRaw))
+        assertEquals("Миксы для вас", mixed.title)
+        assertEquals(listOf("Мой супермикс"), mixed.playlists.map { it.name })
+    }
 }

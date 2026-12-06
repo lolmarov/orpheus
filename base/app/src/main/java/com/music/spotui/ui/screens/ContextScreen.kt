@@ -971,6 +971,81 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
     ) {
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize().nestedScroll(revealPull)) {
         item {
+            val uniqueSongs = remember(p.tracks) {
+                p.tracks.filter { com.music.spotui.data.offline.downloadKeyOf(it).isNotBlank() }
+                    .distinctBy { com.music.spotui.data.offline.downloadKeyOf(it) }
+            }
+            val ids = remember(uniqueSongs) { uniqueSongs.map { com.music.spotui.data.offline.downloadKeyOf(it) } }
+            val downloadedCount = uniqueSongs.count { s ->
+                val k = com.music.spotui.data.offline.downloadKeyOf(s)
+                com.music.spotui.data.offline.OfflineStore.isDownloaded(s) ||
+                    com.music.spotui.data.offline.OfflineStore.status[k] == com.music.spotui.data.offline.OfflineStatus.Unavailable
+            }
+            val busy = ids.any {
+                val st = com.music.spotui.data.offline.OfflineStore.status[it]
+                st == com.music.spotui.data.offline.OfflineStatus.Queued || st is com.music.spotui.data.offline.OfflineStatus.Downloading
+            }
+            val listKept = com.music.spotui.data.offline.OfflineCollections.isDownloaded(p.uri)
+            LaunchedEffect(listKept, p.complete, p.tracks.size) { if (listKept && p.complete) com.music.spotui.data.offline.OfflineCollections.sync(p) }
+            val triggerDownload: () -> Unit = {
+                if (busy) {
+                    com.music.spotui.data.offline.OfflineDownloader.cancelMany(ids)
+                    android.widget.Toast.makeText(context, context.getString(R.string.download_cancelled),
+                        android.widget.Toast.LENGTH_SHORT).show()
+                } else {
+                    com.music.spotui.ui.components.DownloadAsk.start(context) { q ->
+                        com.music.spotui.di.Haptics.confirm()
+                        com.music.spotui.data.offline.OfflineCollections.download(p, q)
+                        android.widget.Toast.makeText(context, context.getString(R.string.download_notification_downloading), android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            val isHubMode = com.music.spotui.data.preferences.AppModePref.mode == com.music.spotui.data.preferences.AppMode.HUB
+            val canAddSongs = p.type == "playlist" && vm.editableContext.value && !p.isBlend
+            val canSearchList = findable && all.isNotEmpty()
+            val preferOffline = com.music.spotui.data.preferences.OfflineModePref.isPreferOffline(p.uri)
+            val onlineAvailable = com.music.spotui.data.offline.NetworkMonitor.online.value && !com.music.spotui.data.DataSaver.active
+
+            if (isHubMode) {
+                val isLikedPage = p.type == "liked" || p.type == "liked-artist" || p.type == "liked-ytm"
+                com.music.spotui.ui.components.HubCinemaPlaylistHeader(
+                    page = p,
+                    trackCount = all.size,
+                    downloadedCount = downloadedCount,
+                    totalDownloadable = ids.size,
+                    downloadBusy = busy,
+                    listKeptOffline = listKept,
+                    preferOffline = preferOffline,
+                    onlineAvailable = onlineAvailable,
+                    playingThisContext = isThisContext && playing,
+                    searchActive = extrasShown,
+                    canAddSongs = canAddSongs,
+                    canSearch = canSearchList,
+                    showSaveHeart = !isLikedPage && !(p.type == "playlist" && ownPlaylist),
+                    isSaved = SongPlayer.library[p.uri] ?: contextSaved,
+                    // Never show confusing ⋮ menu on «Любимые треки»; keep only for editable/custom playlists & albums
+                    showMoreMenu = p.type == "playlist" || p.type == "album",
+                    onBack = { navController.navigateUp() },
+                    onToggleOffline = { nextOffline ->
+                        com.music.spotui.di.Haptics.click()
+                        com.music.spotui.data.preferences.OfflineModePref.setPreferOffline(p.uri, nextOffline)
+                        com.music.spotui.di.OfflineSwitchController.onPlaylistModeToggled(p.uri, p.name, sort.apply(p.tracks), nextOffline)
+                    },
+                    onPlayPause = {
+                        when {
+                            isThisContext && playing -> SongPlayer.pause()
+                            isThisContext -> SongPlayer.play()
+                            p.tracks.isNotEmpty() -> vm.play(p, sort.apply(p.tracks).first(), sort)
+                        }
+                    },
+                    onDownloadClick = triggerDownload,
+                    onDeleteDownloadsClick = { askRemoveDownloads = true },
+                    onSearchClick = { extrasShown = !extrasShown },
+                    onAddSongsClick = { addingSongs = true },
+                    onSaveClick = { vm.toggleContextSaved(p) },
+                    onMoreClick = { if (p.type == "playlist") playlistMenu = true else albumMenu = true },
+                )
+            } else {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1085,41 +1160,8 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                         .fillMaxWidth()
                         .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp)
                 ) {
-                    val uniqueSongs = remember(p.tracks) {
-                        p.tracks.filter { com.music.spotui.data.offline.downloadKeyOf(it).isNotBlank() }
-                            .distinctBy { com.music.spotui.data.offline.downloadKeyOf(it) }
-                    }
-                    val ids = remember(uniqueSongs) { uniqueSongs.map { com.music.spotui.data.offline.downloadKeyOf(it) } }
-                    val downloadedCount = uniqueSongs.count { s ->
-                        val k = com.music.spotui.data.offline.downloadKeyOf(s)
-                        com.music.spotui.data.offline.OfflineStore.isDownloaded(s) ||
-                            com.music.spotui.data.offline.OfflineStore.status[k] == com.music.spotui.data.offline.OfflineStatus.Unavailable
-                    }
-                    val busy = ids.any {
-                        val st = com.music.spotui.data.offline.OfflineStore.status[it]
-                        st == com.music.spotui.data.offline.OfflineStatus.Queued || st is com.music.spotui.data.offline.OfflineStatus.Downloading
-                    }
-                    val listKept = com.music.spotui.data.offline.OfflineCollections.isDownloaded(p.uri)
-                    LaunchedEffect(listKept, p.complete, p.tracks.size) { if (listKept && p.complete) com.music.spotui.data.offline.OfflineCollections.sync(p) }
-                    val triggerDownload: () -> Unit = {
-                        if (busy) {
-                            com.music.spotui.data.offline.OfflineDownloader.cancelMany(ids)
-                            android.widget.Toast.makeText(context, context.getString(R.string.download_cancelled),
-                                android.widget.Toast.LENGTH_SHORT).show()
-                        } else {
-                            com.music.spotui.ui.components.DownloadAsk.start(context) { q ->
-                                com.music.spotui.di.Haptics.confirm()
-                                com.music.spotui.data.offline.OfflineCollections.download(p, q)
-                                android.widget.Toast.makeText(context, context.getString(R.string.download_notification_downloading), android.widget.Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }
-
-                    val isHubMode = com.music.spotui.data.preferences.AppModePref.mode == com.music.spotui.data.preferences.AppMode.HUB
-                    if (isHubMode || p.uri.startsWith("ytmusic:")) {
+                    if (p.uri.startsWith("ytmusic:")) {
                         // Screens 17 & 18 (DESIGN.md): unified soft matte action capsule #141824 without neon borders.
-                        val canAddSongs = p.type == "playlist" && vm.editableContext.value && !p.isBlend
-                        val canSearchList = findable && all.isNotEmpty()
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
@@ -1280,8 +1322,6 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                     }
                 }
                 if (p.type == "playlist" || p.type == "album" || p.type == "liked" || p.type == "liked-artist") {
-                    val preferOffline = com.music.spotui.data.preferences.OfflineModePref.isPreferOffline(p.uri)
-                    val onlineAvailable = com.music.spotui.data.offline.NetworkMonitor.online.value && !com.music.spotui.data.DataSaver.active
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -1299,6 +1339,7 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                         }
                     }
                 }
+            }
             }
         }
         // Liked Songs: a track unliked anywhere leaves the list right away.

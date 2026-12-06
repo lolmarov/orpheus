@@ -265,7 +265,7 @@ internal fun whatsNewDate(item: WhatsNewItem): String {
  */
 @Composable
 fun WhatsNewScreen(navController: NavController) {
-    var content by remember { mutableStateOf(WhatsNewContent.ALL) }
+    var content by remember { mutableStateOf(if (com.music.spotui.data.api.Features.PODCASTS) WhatsNewContent.ALL else WhatsNewContent.MUSIC) }
     var attempt by remember { mutableStateOf(0) }
     val feed = rememberWhatsNewFeed(content, attempt)
 
@@ -291,15 +291,17 @@ fun WhatsNewScreen(navController: NavController) {
             stringResource(R.string.whats_new_subtitle),
             color = AppMuted, fontSize = 13.sp, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp),
         )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-        ) {
-            FilterPill(stringResource(R.string.recents_filter_music), content == WhatsNewContent.MUSIC) {
-                content = content.toggled(WhatsNewContent.MUSIC)
-            }
-            FilterPill(stringResource(R.string.recents_filter_podcasts), content == WhatsNewContent.PODCASTS) {
-                content = content.toggled(WhatsNewContent.PODCASTS)
+        if (com.music.spotui.data.api.Features.PODCASTS) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+                FilterPill(stringResource(R.string.recents_filter_music), content == WhatsNewContent.MUSIC) {
+                    content = content.toggled(WhatsNewContent.MUSIC)
+                }
+                FilterPill(stringResource(R.string.recents_filter_podcasts), content == WhatsNewContent.PODCASTS) {
+                    content = content.toggled(WhatsNewContent.PODCASTS)
+                }
             }
         }
         val sections = feed.sections

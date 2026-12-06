@@ -117,9 +117,13 @@ object ExtensionAudio {
         val providerName = s.source?.takeIf { providerAbbr(it) != null }
             ?: extensionName(s.providerId)
             ?: if (s.providerId == "ytmusic") "YouTube Music" else s.providerId
+        val combinedQuality = listOfNotNull(
+            s.qualityLabel()?.takeIf { it.isNotBlank() },
+            s.source?.takeIf { it.isNotBlank() && it != s.qualityLabel() },
+        ).joinToString(" · ")
         return compactStreamLabel(
             providerName = providerName,
-            qualityLabel = s.qualityLabel(),
+            qualityLabel = combinedQuality,
             exoBitDepth = exoDepth,
             exoSampleRateHz = exoRate,
             exoBitrateKbps = exoBitrateKbps,
@@ -200,13 +204,18 @@ object ExtensionAudio {
         val rateText = exoRateFromText(raw) ?: exoSampleRateHz?.takeIf { it > 0 }?.let(::formatSampleRateKhz)
         val kbps = Regex("(\\d{2,4})\\s*(?:kbit/s|kbps)", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.toIntOrNull()
             ?: exoBitrateKbps?.takeIf { it > 0 }
+        val codec = Regex("\\b(OPUS|AAC|OGG|VORBIS|MP3|ALAC|WEBM)\\b", RegexOption.IGNORE_CASE)
+            .find(raw)?.groupValues?.get(1)?.uppercase()
+            ?.let { if (it == "WEBM") "OPUS" else it }
         val quality = when {
             isFlac -> when {
                 depth != null && rateText != null -> "FLAC $depth/$rateText"
                 depth != null -> "FLAC ${depth}-bit"
                 else -> "FLAC"
             }
+            codec != null && kbps != null -> "$codec $kbps kbit/s"
             kbps != null -> "$kbps kbit/s"
+            codec != null -> codec
             raw.isNotBlank() -> raw
             else -> ""
         }

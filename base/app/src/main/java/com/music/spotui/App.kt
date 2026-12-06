@@ -94,13 +94,15 @@ fun App() {
         com.music.spotui.data.api.InviteLinks.page.value = null
         val id = uri.substringAfterLast(':')
         com.music.spotui.ui.navigation.PlayerSheet.close()
-        runCatching {
-            navController.navigateSingleTop(when (uri.split(':')[1]) {
-                "playlist" -> com.music.spotui.ui.navigation.playlistRoute(id)
-                "album" -> com.music.spotui.ui.navigation.albumRoute("", "", id)
-                "artist" -> com.music.spotui.ui.navigation.artistRoute("artist", id)
-                else -> com.music.spotui.ui.navigation.showRoute(id)
-            })
+        val route = when (uri.split(':')[1]) {
+            "playlist" -> com.music.spotui.ui.navigation.playlistRoute(id)
+            "album" -> com.music.spotui.ui.navigation.albumRoute("", "", id)
+            "artist" -> com.music.spotui.ui.navigation.artistRoute("artist", id)
+            "show", "episode" -> if (com.music.spotui.data.api.Features.PODCASTS) com.music.spotui.ui.navigation.showRoute(id) else null
+            else -> null
+        }
+        if (route != null) {
+            runCatching { navController.navigateSingleTop(route) }
         }
     }
     val shareTarget by com.music.spotui.ui.components.SpotifyCode.request.collectAsState()

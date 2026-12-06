@@ -147,7 +147,16 @@ object YtmAudioResolver {
                 .maxByOrNull { it.averageBitrate }
                 ?: return@YtmResolverEngine null
             val kbps = best.averageBitrate.takeIf { it > 0 }
-            val codec = best.format?.suffix?.lowercase()?.takeIf { it.matches(Regex("[a-z0-9.+-]{1,16}")) }
+            val rawCodec = best.codec?.lowercase().orEmpty()
+            val mime = best.format?.mimeType?.lowercase().orEmpty()
+            val suffix = best.format?.suffix?.lowercase().orEmpty()
+            val codec = when {
+                "opus" in rawCodec || "opus" in mime || suffix == "webm" -> "opus"
+                "mp4a" in rawCodec || "aac" in rawCodec || "mp4a" in mime || suffix == "m4a" -> "aac"
+                "vorbis" in rawCodec || suffix == "ogg" -> "ogg"
+                rawCodec.isNotBlank() -> rawCodec.substringBefore('.').takeIf { it.matches(Regex("[a-z0-9.+-]{1,16}")) }
+                else -> suffix.takeIf { it.matches(Regex("[a-z0-9.+-]{1,16}")) }
+            }
             AudioStream(
                 url = best.content,
                 headers = emptyMap(),

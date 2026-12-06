@@ -355,6 +355,7 @@ class Api constructor(
      * is read and its shows kept: the unfiltered list carries them whatever the filters are called.
      */
     suspend fun followedShows(): Result<List<LibraryEntry>> {
+        if (!Features.PODCASTS) return Result.success(emptyList())
         if (!ready()) return Result.failure(IllegalStateException(notSignedIn()))
         val filtered = readShows(LibraryFilter.PODCASTS)
         val shows = if (filtered.getOrNull().isNullOrEmpty()) readShows(LibraryFilter.ALL).takeIf { it.isSuccess || filtered.isFailure } ?: filtered else filtered
@@ -1117,7 +1118,7 @@ class Api constructor(
         MediaKind.ALBUM -> LibraryEntry(item.uri.substringAfterLast(':'), item.name,
             context.getString(R.string.album_type_album) + (item.subtitle?.let { " • $it" } ?: ""), cover(item.images), isPlaylist = false, artists = item.subtitle.orEmpty(),
             uri = item.uri, pinned = item.pinned, addedAt = item.addedAt.orEmpty())
-        MediaKind.COLLECTION -> if (item.uri == "spotify:collection:tracks") null
+        MediaKind.COLLECTION -> if (item.uri == "spotify:collection:tracks" || !Features.PODCASTS) null
             else LibraryEntry(EPISODES_ID, item.name, "Podcast", cover(item.images), isPlaylist = true)
         else -> null
     }

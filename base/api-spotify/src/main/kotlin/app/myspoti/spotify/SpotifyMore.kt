@@ -129,7 +129,15 @@ class SpotifyHome(private val gql: Gql) : Home {
         }
 
     override suspend fun whatsNew(offset: Int, limit: Int): Page<app.myspoti.api.Album> {
-        val feed = gql.query("queryWhatsNewFeed", vars("offset" to offset, "limit" to limit, "onlyUnPlayedItems" to false))
+        val feed = gql.query(
+            "queryWhatsNewFeed",
+            vars(
+                "offset" to offset,
+                "limit" to limit,
+                "onlyUnPlayedItems" to false,
+                "includedContentTypes" to listOf("ALBUM"),
+            ),
+        )
             .at("data.whatsNewFeedItems")
         return page(feed, offset) { item ->
             val d = item.at("content.data")

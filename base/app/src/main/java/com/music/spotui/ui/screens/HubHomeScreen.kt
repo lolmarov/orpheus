@@ -55,7 +55,9 @@ import androidx.navigation.NavController
 import com.music.spotui.data.api.ProfileCache
 import com.music.spotui.data.offline.OfflineCollections
 import com.music.spotui.data.offline.OfflineStatus
+import com.music.spotui.data.preferences.HubFeedPrefs
 import com.music.spotui.data.repository.AccountRepository
+import com.music.spotui.data.repository.DualHomeMerge
 import com.music.spotui.data.repository.DualHomeRepository
 import com.music.spotui.data.repository.DualHomeState
 import com.music.spotui.data.repository.DualRecCard
@@ -69,6 +71,7 @@ import com.music.spotui.ui.components.DualCoverBox
 import com.music.spotui.ui.components.HeartGlyph
 import com.music.spotui.ui.components.OrpheusHeader
 import com.music.spotui.ui.components.ServiceCornerBadge
+import com.music.spotui.ui.components.ServiceInlineIcon
 import com.music.spotui.ui.components.YtmSignInDialog
 import com.music.spotui.ui.components.bottomBarsSpace
 import com.music.spotui.ui.components.pressable
@@ -77,6 +80,7 @@ import com.music.spotui.ui.navigation.TabReselect
 import com.music.spotui.ui.navigation.allRecsRoute
 import com.music.spotui.ui.theme.OrpheusColors
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 
 /**
  * Screen 01: Orpheus Hub Home.
@@ -94,6 +98,27 @@ fun HubHomeScreen(navController: NavController) {
     var refreshing by remember { mutableStateOf(false) }
     var showAiSheet by remember { mutableStateOf(false) }
     var showYtmLogin by remember { mutableStateOf(false) }
+    var showFeedEditor by remember { mutableStateOf(false) }
+    val pinnedRefs by HubFeedPrefs.pinned.collectAsState()
+
+    val pinnedSections = remember(pinnedRefs, state.spotifySections, state.ytmShelves) {
+        val byKey = (state.spotifySections + state.ytmShelves)
+            .associateBy { "${it.service.name}:${it.stableKey.lowercase()}" }
+        pinnedRefs.mapNotNull { ref ->
+            byKey["${ref.service.name}:${ref.key.trim().lowercase()}"]
+        }
+    }
+
+    val dailyTodayShelves = remember(state.spotifySections, state.ytmShelves, pinnedRefs) {
+        val pinnedKeys = pinnedRefs.mapTo(HashSet()) { it.key.trim().lowercase() }
+        DualHomeMerge.selectDailyTodayShelves(
+            spotifySections = state.spotifySections,
+            ytmSections = state.ytmShelves,
+            pinnedKeys = pinnedKeys,
+            epochDay = LocalDate.now().toEpochDay(),
+            maxRows = 4,
+        )
+    }
 
     val listState = rememberLazyListState()
     LaunchedEffect(Unit) {
@@ -116,6 +141,15 @@ fun HubHomeScreen(navController: NavController) {
     )
     if (showYtmLogin) {
         YtmSignInDialog(onDismiss = { showYtmLogin = false })
+    }
+    if (showFeedEditor) {
+        HubFeedEditorDialog(
+            navController = navController,
+            homeState = state,
+            spotifyConnected = account.spotifyConnected,
+            ytmConnected = account.ytmConnected,
+            onDismiss = { showFeedEditor = false },
+        )
     }
 
     PullToRefreshBox(
@@ -250,6 +284,130 @@ fun HubHomeScreen(navController: NavController) {
                         title = "Подключить YouTube Music",
                         subtitle = "Супермикс, ремиксы, каверы и клипы 16:9",
                         onClick = { showYtmLogin = true },
+                    )
+                }
+            }
+
+            // Middle Tier: User-pinned categories + «✎ Редактировать»
+            if (account.spotifyConnected || account.ytmConnected) {
+                item(key = "my-cats-hdr") {
+                    Column(Modifier.fillMaxWidth().padding(top = 22.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp)
+                                .height(1.dp)
+                                .background(Color(0x14FFFFFF)),
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 6.dp),
+                        ) {
+                            Text(
+                                text = "Мои категории",
+                                color = OrpheusColors.TextPrimary,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.2).sp,
+                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xFF161B2B))
+                                    .border(1.dp, OrpheusColors.AccentCoral.copy(alpha = 0.42f), RoundedCornerShape(14.dp))
+                                    .clickable { showFeedEditor = true }
+                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                            ) {
+                                Text(
+                                    text = "✎ Редактировать",
+                                    color = OrpheusColors.TextPrimary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (pinnedSections.isEmpty()) {
+                    item(key = "my-cats-empty") {
+                        Text(
+                            text = "Нажми «Редактировать», чтобы закрепить нужные полки из Spotify или YouTube Music",
+                            color = OrpheusColors.TextSecondary,
+                            fontSize = 12.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showFeedEditor = true }
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                        )
+                    }
+                } else {
+                    items(pinnedSections, key = { "pin-${it.service}-${it.id}" }) { section ->
+                        CategorizedShelfBlock(
+                            section = section,
+                            headerAction = {
+                                ServiceInlineIcon(service = section.service, size = 15.dp)
+                            },
+                            onCardClick = { YtmPlayback.openRecCard(navController, it) },
+                            onTrackClick = { track ->
+                                YtmPlayback.playDualTrack(track, section.tracks, contextName = section.title)
+                            },
+                            onVideoClick = { YtmPlayback.playVideo(it) },
+                        )
+                    }
+                }
+            }
+
+            // Bottom Tier: Multi-Row Daily-Rotating «Сегодня» (меняется каждый день)
+            if (dailyTodayShelves.isNotEmpty()) {
+                item(key = "today-hdr") {
+                    Column(Modifier.fillMaxWidth().padding(top = 18.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp)
+                                .height(1.dp)
+                                .background(Color(0x14FFFFFF)),
+                        )
+                        Row(
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 2.dp),
+                        ) {
+                            Text(
+                                text = "Сегодня",
+                                color = OrpheusColors.TextPrimary,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.2).sp,
+                            )
+                            Text(
+                                text = "меняется каждый день",
+                                color = OrpheusColors.TextMuted,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(bottom = 1.dp),
+                            )
+                        }
+                    }
+                }
+
+                items(dailyTodayShelves, key = { "today-${it.service}-${it.id}" }) { section ->
+                    CategorizedShelfBlock(
+                        section = section,
+                        headerAction = {
+                            ServiceInlineIcon(service = section.service, size = 15.dp)
+                        },
+                        onCardClick = { YtmPlayback.openRecCard(navController, it) },
+                        onTrackClick = { track ->
+                            YtmPlayback.playDualTrack(track, section.tracks, contextName = section.title)
+                        },
+                        onVideoClick = { YtmPlayback.playVideo(it) },
                     )
                 }
             }

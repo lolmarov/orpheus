@@ -902,7 +902,9 @@ private fun SettingsSubPage(
                     Text(stringResource(R.string.hidden_songs_title), color = AppText, fontSize = 16.sp)
                     Text(stringResource(R.string.hidden_songs_detail), color = AppMuted, fontSize = 12.sp)
                 }
-                SponsorBlockSettings()
+                if (com.music.spotui.data.api.Features.PODCASTS) {
+                    SponsorBlockSettings()
+                }
             }
 
             SUB_DOWNLOAD_QUALITY -> {
@@ -1490,12 +1492,14 @@ private fun TransitionsRow() {
             checked = automix.albumOrder,
             onChecked = automix::changeAlbumOrder,
         )
-        OptionRow(
-            stringResource(R.string.settings_automix_podcasts),
-            stringResource(R.string.settings_automix_podcasts_detail),
-            checked = automix.mixPodcasts,
-            onChecked = automix::changeMixPodcasts,
-        )
+        if (com.music.spotui.data.api.Features.PODCASTS) {
+            OptionRow(
+                stringResource(R.string.settings_automix_podcasts),
+                stringResource(R.string.settings_automix_podcasts_detail),
+                checked = automix.mixPodcasts,
+                onChecked = automix::changeMixPodcasts,
+            )
+        }
         OptionRow(
             stringResource(R.string.settings_automix_harmonic),
             stringResource(R.string.settings_automix_harmonic_detail),

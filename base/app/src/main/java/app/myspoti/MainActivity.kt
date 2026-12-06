@@ -655,6 +655,12 @@ class MainActivity : AppCompatActivity() {
                 // A collaborative-playlist invitation (…?pt=) or a spotify.link short link: kept / resolved there.
                 if (com.music.spotui.data.api.InviteLinks.handle(link)) return
                 val uri = spotifyUri(link) ?: return
+                if (!com.music.spotui.data.api.Features.PODCASTS &&
+                    (uri.startsWith("spotify:show:") || uri.startsWith("spotify:episode:"))
+                ) {
+                    android.widget.Toast.makeText(this, "Подкасты временно отключены", android.widget.Toast.LENGTH_SHORT).show()
+                    return
+                }
                 // A shared list (or artist, podcast) opens on its page, as in the official app
                 // (reported: a shared playlist started playing and was never shown). A song or an
                 // episode still plays.

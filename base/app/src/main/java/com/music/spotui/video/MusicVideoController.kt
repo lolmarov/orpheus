@@ -7,7 +7,10 @@ import android.util.Log
 import android.util.AtomicFile
 import app.myspoti.power.EnergySettings
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import com.music.spotui.data.preferences.ClipQuality
+import com.music.spotui.data.preferences.PlayerPreferences
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -243,10 +246,26 @@ object MusicVideoController {
         return SongPlayer.currentTrackId
     }
 
+    val selectedQuality = mutableStateOf(PlayerPreferences.clipQuality)
+    val activeHeight = mutableIntStateOf(0)
+    val availableHeights = mutableStateOf<List<Int>>(emptyList())
+
     fun currentQualityLabel(): String {
-        val maxHeight = EnergySettings.state.value.policy.videoMaxHeight
-        val preferredHeight = minOf(if (com.music.spotui.data.DataSaver.metered) 720 else 1080, maxHeight)
-        return "${preferredHeight}p"
+        val h = activeHeight.intValue.takeIf { it > 0 }
+            ?: selectedQuality.value.maxHeight
+            ?: minOf(if (com.music.spotui.data.DataSaver.metered) 720 else 1080, EnergySettings.state.value.policy.videoMaxHeight)
+        return "${h}p"
+    }
+
+    fun setQuality(context: Context, quality: ClipQuality) {
+        PlayerPreferences.setClipQuality(context, quality)
+        selectedQuality.value = quality
+        val st = state.value as? State.Ready ?: return
+        sources.remove(st.videoUrl)
+        warmedFor = null
+        preloadStream(st.videoUrl) {
+            if (on.value && st.trackId == currentTrackId) start(st)
+        }
     }
 
     init {
@@ -687,7 +706,17 @@ object MusicVideoController {
     // and buffered as soon as the Now Playing screen shows (paused, at the mapped time),
     // so "Passer à la vidéo" only attaches the surface and plays.
 
-    private data class VideoSource(val url: String, val source: androidx.media3.exoplayer.source.MediaSource, val durationMs: Long, val at: Long, val maxHeight: Int, val audio: androidx.media3.exoplayer.source.MediaSource? = null)
+    private data class VideoSource(
+        val url: String,
+        val source: androidx.media3.exoplayer.source.MediaSource,
+        val durationMs: Long,
+        val at: Long,
+        val maxHeight: Int,
+        val audio: androidx.media3.exoplayer.source.MediaSource? = null,
+        val selectedMaxHeight: Int? = null,
+        val actualHeight: Int = 0,
+        val heights: List<Int> = emptyList(),
+    )
     private val sources = java.util.concurrent.ConcurrentHashMap<String, VideoSource>()
     private val resolving = java.util.Collections.synchronizedSet(HashSet<String>())
     @Volatile private var warmedFor: String? = null
@@ -696,7 +725,9 @@ object MusicVideoController {
 
     private fun freshSource(url: String): VideoSource? =
         sources[url]?.takeIf {
-            SystemClock.elapsedRealtime() - it.at < 4 * 3_600_000L && it.maxHeight == EnergySettings.state.value.policy.videoMaxHeight
+            SystemClock.elapsedRealtime() - it.at < 4 * 3_600_000L &&
+                it.maxHeight == EnergySettings.state.value.policy.videoMaxHeight &&
+                it.selectedMaxHeight == selectedQuality.value.maxHeight
         }
 
     /** Resolve the playable stream of [url] in the background (no-op when cached). */
@@ -817,9 +848,9 @@ object MusicVideoController {
     private fun ensurePlayer(): ExoPlayer = player ?: ExoPlayer.Builder(app)
         .setLoadControl(
             androidx.media3.exoplayer.DefaultLoadControl.Builder()
-                // Start fast: half a second of video is enough to show frames.
-                .setBufferDurationsMs(4_000, 20_000, 400, 1_000)
-                .setBackBuffer(5_000, true)
+                // Generous buffer prevents VPN / DASH micro-stuttering during clip playback.
+                .setBufferDurationsMs(15_000, 45_000, 1_200, 2_500)
+                .setBackBuffer(8_000, true)
                 .build()
         )
         .build().also { np ->
@@ -850,6 +881,8 @@ object MusicVideoController {
         val t0 = SystemClock.elapsedRealtime()
         val vs = freshSource(s.videoUrl)
         if (vs == null) { preloadStream(s.videoUrl) { if (on.value && s.trackId == currentTrackId) start(s) }; return }
+        if (vs.actualHeight > 0) activeHeight.intValue = vs.actualHeight
+        if (vs.heights.isNotEmpty()) availableHeights.value = vs.heights
         val p = ensurePlayer()
         val withSound = clipSound.value && vs.audio != null
         val key = s.videoUrl + if (withSound) SOUND_KEY else ""
@@ -907,10 +940,13 @@ object MusicVideoController {
             val lowestHeight = allStreams.minOfOrNull { it.height }
             allStreams.filter { it.height == lowestHeight }
         }
-        // The sharpest picture the network allows (reported: "rather mediocre" at 720p H.264):
-        // 1080p on Wi-Fi, 720p on mobile data, the saver cap below both. At a height, VP9 when the
-        // phone decodes it in hardware (sharper than H.264 at the same size), else H.264.
-        val preferredHeight = minOf(if (com.music.spotui.data.DataSaver.metered) 720 else 1080, maxHeight)
+        val heights = streams.map { it.height }.distinct().sortedDescending()
+        val chosenCap = selectedQuality.value.maxHeight
+        val preferredHeight = if (chosenCap != null) {
+            minOf(chosenCap, maxHeight)
+        } else {
+            minOf(if (com.music.spotui.data.DataSaver.metered) 720 else 1080, maxHeight)
+        }
         val fits = streams.filter { it.height <= preferredHeight }.ifEmpty { streams.filter { it.height == streams.minOf { s -> s.height } } }
         val vp9 = hardwareDecodes("video/x-vnd.on2.vp9")
         fun rank(st: org.schabi.newpipe.extractor.stream.VideoStream): Int {
@@ -924,6 +960,10 @@ object MusicVideoController {
         val v = fits.filter { rank(it) > 0 }.maxWithOrNull(compareBy({ it.height }, { rank(it) }))
             ?: fits.maxByOrNull { it.height }
             ?: error("no video stream")
+        scope.launch(Dispatchers.Main) {
+            activeHeight.intValue = v.height
+            availableHeights.value = heights
+        }
         Log.i(TAG, "video ${v.height}p ${v.codec}")
         val headers = streamHeaders(v.content)
         val http = DefaultHttpDataSource.Factory()
@@ -956,7 +996,17 @@ object MusicVideoController {
                 } else ProgressiveMediaSource.Factory(ahttp).createMediaSource(MediaItem.fromUri(st.content))
             }.getOrNull()
         }
-        return VideoSource(url, source, info.duration * 1000, SystemClock.elapsedRealtime(), maxHeight, audio)
+        return VideoSource(
+            url = url,
+            source = source,
+            durationMs = info.duration * 1000,
+            at = SystemClock.elapsedRealtime(),
+            maxHeight = maxHeight,
+            audio = audio,
+            selectedMaxHeight = chosenCap,
+            actualHeight = v.height,
+            heights = heights,
+        )
     }
 
     private const val SOUND_KEY = "#sound"
@@ -1006,24 +1056,25 @@ object MusicVideoController {
     private fun sync(p: ExoPlayer, initial: AudioAlign.TimeMap) {
         syncJob?.cancel()
         syncJob = scope.launch {
+            var lastSeekAt = 0L
+            fun setSpeed(target: Float) {
+                if (abs(p.playbackParameters.speed - target) >= 0.01f) {
+                    p.playbackParameters = PlaybackParameters(target)
+                }
+            }
             while (isActive && on.value) {
-                // The full map replaces the quick one when [refine] finishes.
                 val map = (state.value as? State.Ready)?.map ?: initial
                 val playing = SongPlayer.isPlaying()
                 val shown = playing && !SongPlayer.isBuffering && appVisible && surfaces > 0 && SongPlayer.activeDevice.value == null
                 if (p.playWhenReady != shown) p.playWhenReady = shown
-                // Clip sound: the song goes unheard only while the clip is really playing with its
-                // sound; buffering, paused, an ad or anything else, the song is heard again at once.
                 val sounding = shown && clipSound.value && warmedFor?.endsWith(SOUND_KEY) == true &&
                     p.isPlaying && activeMediaTrackKey() == currentTrackId && !SongPlayer.adPlaying &&
-                    // The extension's own sound plays, not the engine's: nothing to hush.
                     !com.music.spotui.di.LocalPlayer.active.value
                 hush(sounding)
                 p.volume = if (hushed) 1f else 0f
-                // The song's own speed (the local player's setting; Spotify's songs play at 1×): the clip keeps up with it.
                 val rate = if (com.music.spotui.di.LocalPlayer.active.value) com.music.spotui.di.LocalPlayer.rate() else 1f
                 if (!shown) {
-                    if (p.playbackParameters.speed != rate) p.playbackParameters = PlaybackParameters(rate)
+                    setSpeed(rate)
                     delay(500)
                     continue
                 }
@@ -1031,19 +1082,19 @@ object MusicVideoController {
                     if (p.duration > 0) videoDurationMs = p.duration
                     val target = map.toVideo((SongPlayer.getCurrentPosition() - outputLagMs()).coerceAtLeast(0))
                     val drift = p.currentPosition - target
+                    val now = SystemClock.elapsedRealtime()
                     when {
-                        // A seek holds the picture until the frame is decoded (a visible freeze,
-                        // reported): seen only, a drift under 2.5 s is caught up by speed instead.
-                        (if (hushed) abs(drift) > 600 else abs(drift) > 2_500) -> {
+                        (if (hushed) abs(drift) > 600 else abs(drift) > 2_500) && now - lastSeekAt > 2_000L -> {
+                            lastSeekAt = now
                             Logbook.log("clip: ${drift} ms off at ${SongPlayer.getCurrentPosition()} ms of the song, put back")
-                            p.seekTo(target); p.playbackParameters = PlaybackParameters(rate)
+                            p.seekTo(target)
+                            setSpeed(rate)
                         }
-                        // Heard, the clip is corrected gently (a 10 % change is heard); seen only, firmly.
-                        hushed && abs(drift) > 120 -> p.playbackParameters = PlaybackParameters(rate * (1f - drift / 4000f).coerceIn(0.97f, 1.03f))
-                        hushed -> if (p.playbackParameters.speed != rate && abs(drift) < 40) p.playbackParameters = PlaybackParameters(rate)
-                        playing && abs(drift) > 600 -> p.playbackParameters = PlaybackParameters(rate * (1f - drift / 2000f).coerceIn(0.6f, 1.5f))
-                        playing && abs(drift) > 40 -> p.playbackParameters = PlaybackParameters(rate * (1f - drift / 2000f).coerceIn(0.9f, 1.1f))
-                        p.playbackParameters.speed != rate -> p.playbackParameters = PlaybackParameters(rate)
+                        hushed && abs(drift) > 120 -> setSpeed(rate * (1f - drift / 4000f).coerceIn(0.97f, 1.03f))
+                        hushed -> if (abs(drift) < 50) setSpeed(rate)
+                        playing && abs(drift) > 700 -> setSpeed(rate * (1f - drift / 2200f).coerceIn(0.7f, 1.35f))
+                        playing && abs(drift) > 120 -> setSpeed(rate * (1f - drift / 2400f).coerceIn(0.92f, 1.08f))
+                        abs(drift) < 60 -> setSpeed(rate)
                     }
                 }
                 delay(150)

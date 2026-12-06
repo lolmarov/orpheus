@@ -189,4 +189,97 @@ class DualHomeMergeTest {
         val merged = DualHomeMerge.mergeYtmShelves(built, DualHomeMerge.buildYtmSections(contShelves))
         assertEquals(listOf("Послушайте снова", "Быстрый выбор", "Любимые артисты", "Миксы для вас"), merged.map { it.title })
     }
+
+    @Test
+    fun buildMainRecommendationsRejectsUserPlaylistsAndReplayMixOverSupermix() {
+        val spCards = listOf(
+            DualRecCard(
+                id = "everyday",
+                uri = "spotify:playlist:0L3fzoI99l3d9ctiUVQRmx",
+                title = "EveryDayMix",
+                subtitle = "lolMarov",
+                coverUri = "",
+                service = ServiceSource.SPOTIFY,
+            ),
+            spCard("37i9dQZEVXc123", "Открытия недели"),
+            spCard("37i9dQZEVX999", "Радар новинок"),
+        )
+        val ytCards = listOf(
+            ytmCard("RDTMAK5uy_replay", "Риплей Микс"),
+            ytmCard("RDTMAK5uy_super", "Мой супермикс"),
+            ytmCard("RDTMAK5uy_disc", "Рекомендации для вас"),
+        )
+
+        val recs = DualHomeMerge.buildMainRecommendations(
+            spotifyConnected = true,
+            ytmConnected = true,
+            spotifyCards = spCards,
+            ytmCards = ytCards,
+        )
+        assertEquals(listOf("Мой супермикс", "Рекомендации для вас", "Открытия недели", "Радар новинок"), recs.map { it.title })
+
+        // Even when Discover Weekly / Release Radar are missing, EveryDayMix must NEVER leak into main recommendations
+        val noOfficialSp = DualHomeMerge.buildMainRecommendations(
+            spotifyConnected = true,
+            ytmConnected = false,
+            spotifyCards = listOf(spCards[0]),
+            ytmCards = emptyList(),
+        )
+        assertTrue(noOfficialSp.none { it.title == "EveryDayMix" })
+    }
+
+    @Test
+    fun buildSpotifySectionsExcludesPersonalHistoryAndSortsUniversalFirst() {
+        val raw = listOf(
+            Shelf(
+                uri = "spotify:section:genre",
+                title = "Мои миксы: жанры",
+                items = listOf(MediaCard("spotify:playlist:37i9dQZF1EIx", MediaKind.PLAYLIST, "Indie Mix", "Spotify", emptyList())),
+                total = 1,
+            ),
+            Shelf(
+                uri = "spotify:section:0JQ5DAnM3wGh0gz1MXnu4d",
+                title = "Твои плейлисты",
+                items = listOf(MediaCard("spotify:playlist:0L3fzo", MediaKind.PLAYLIST, "EveryDayMix", "lolMarov", emptyList())),
+                total = 1,
+            ),
+            Shelf(
+                uri = "spotify:section:0JQ5DAUnp4wcj0bCb3wh3S",
+                title = "Только для тебя, lolMarov",
+                items = listOf(MediaCard("spotify:playlist:37i9dQZEVXc1", MediaKind.PLAYLIST, "Открытия недели", "Spotify", emptyList())),
+                total = 1,
+            ),
+            Shelf(
+                uri = "spotify:section:wrapped2026",
+                title = "Итоги года 2026",
+                items = listOf(MediaCard("spotify:playlist:37i9dQZF1Fa1", MediaKind.PLAYLIST, "Твой 2026", "Spotify", emptyList())),
+                total = 1,
+            ),
+        )
+        val built = DualHomeMerge.sortSectionsUniversalFirst(
+            DualHomeMerge.buildSpotifySections(raw, excludePersonalHistory = true),
+        )
+        assertEquals(listOf("Только для тебя, lolMarov", "Итоги года 2026", "Мои миксы: жанры"), built.map { it.title })
+    }
+
+    @Test
+    fun selectDailyTodayShelvesSkipsPinnedAndRotatesAcrossDays() {
+        val spSections = listOf(
+            DualRecSection("sp1", "Персональные подборки", ServiceSource.SPOTIFY, cards = listOf(spCard("p1", "daylist"))),
+            DualRecSection("sp2", "Миксы дня", ServiceSource.SPOTIFY, cards = listOf(spCard("d1", "Daily Mix 1"))),
+            DualRecSection("sp3", "Новые релизы", ServiceSource.SPOTIFY, cards = listOf(spCard("n1", "Friday"))),
+        )
+        val ytSections = listOf(
+            DualRecSection("yt1", "Видеоклипы для вас", ServiceSource.YTM, videos = listOf(VideoClipItem("v1", "Clip", "Art", "", "")), layoutKind = ShelfLayoutKind.VIDEOS_16_9),
+            DualRecSection("yt2", "Миксы из треков", ServiceSource.YTM, tracks = listOf(DualTrackItem("t1", "ytmusic:track:t1", "Song", "Art", service = ServiceSource.YTM, playUrl = "ytmusic:track:t1")), layoutKind = ShelfLayoutKind.TRACKS_4ROW),
+            DualRecSection("yt3", "Вы давно не слушали", ServiceSource.YTM, cards = listOf(ytmCard("o1", "Archive"))),
+        )
+        val pinnedKeys = setOf(spSections[0].stableKey.lowercase())
+        val day1 = DualHomeMerge.selectDailyTodayShelves(spSections, ytSections, pinnedKeys, epochDay = 20000L, maxRows = 4)
+        val day2 = DualHomeMerge.selectDailyTodayShelves(spSections, ytSections, pinnedKeys, epochDay = 20001L, maxRows = 4)
+
+        assertTrue(day1.none { it.title == "Персональные подборки" })
+        assertEquals(4, day1.size)
+        assertTrue(day1.map { it.title } != day2.map { it.title })
+    }
 }

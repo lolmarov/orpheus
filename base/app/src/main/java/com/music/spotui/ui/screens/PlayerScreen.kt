@@ -2,6 +2,7 @@ package com.music.spotui.ui.screens
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -9,6 +10,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -52,8 +55,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -525,6 +530,10 @@ fun PlayerScreen(navController: NavController) {
                 fallbackName = playerViewModel.currentSongAlbum.value,
                 overCanvas = mediaState.effectiveIsCanvas,
                 aiDjState = aiDjState,
+                showClipSwitch = mediaState.effectiveIsClip && mediaState.showClipSwitch,
+                isClip = mediaState.effectiveIsClip,
+                onSelectAudio = { PlayerPreferences.setPreferredMode(context, PreferredMediaMode.AUDIO) },
+                onSelectClip = {},
                 onAddClick = { showAddToPlaylist = true },
                 modifier = Modifier.graphicsLayer { alpha = chromeAlpha },
             )
@@ -539,86 +548,109 @@ fun PlayerScreen(navController: NavController) {
                 val maxH = maxHeight
                 when {
                     mediaState.effectiveIsClip -> {
-                        val videoWidth = minOf(350.dp, maxW)
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.width(videoWidth),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(16f / 9f)
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(Color.Black)
-                                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(20.dp)),
-                            ) {
-                                if (showVideo) {
-                                    VideoSurface(
-                                        modifier = Modifier.fillMaxSize(),
-                                        onTap = { mv.fullscreen.value = true },
-                                    )
-                                }
-                                // Resolution badge (TopStart)
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopStart)
-                                        .padding(12.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(Color(0xDB0D1018))
-                                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                                ) {
-                                    Text(
-                                        text = mv.currentQualityLabel(),
-                                        color = Color(0xFFDCE2F0),
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                                // Audio | Clip switch (TopEnd)
-                                if (mediaState.showClipSwitch) {
-                                    OrpheusMediaSwitchPill(
-                                        isClip = true,
-                                        onSelectAudio = { PlayerPreferences.setPreferredMode(context, PreferredMediaMode.AUDIO) },
-                                        onSelectClip = {},
-                                        modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
-                                    )
-                                }
-                                // 28×28 service badge (BottomStart)
-                                PlayerServiceBadge(
-                                    service = service,
-                                    modifier = Modifier.align(Alignment.BottomStart).padding(12.dp),
-                                )
-                                // Fullscreen button (BottomEnd)
-                                VideoFullscreenButton(modifier = Modifier.align(Alignment.BottomEnd))
+                        var clipOverlayVisible by remember { mutableStateOf(true) }
+                        var showVerticalQualityMenu by remember { mutableStateOf(false) }
+                        LaunchedEffect(clipOverlayVisible, showVerticalQualityMenu, activeVideoTrackKey) {
+                            if (clipOverlayVisible && !showVerticalQualityMenu) {
+                                delay(3000)
+                                clipOverlayVisible = false
                             }
-
-                            Spacer(Modifier.height(10.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 2.dp),
-                            ) {
-                                Text(
-                                    text = "Режим «Клип» сохранён",
-                                    color = OrpheusColors.TextSecondary,
-                                    fontSize = 11.sp,
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(16f / 10f)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(Color.Black)
+                                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp)),
+                        ) {
+                            if (showVideo) {
+                                VideoSurface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onTap = {
+                                        if (showVerticalQualityMenu) showVerticalQualityMenu = false
+                                        else clipOverlayVisible = !clipOverlayVisible
+                                    },
                                 )
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(OrpheusColors.OrbBackground)
-                                        .border(1.dp, OrpheusColors.SwitcherBorder, RoundedCornerShape(10.dp))
-                                        .clickable { mv.fullscreen.value = true }
-                                        .padding(horizontal = 11.dp, vertical = 5.dp),
-                                ) {
-                                    Text(
-                                        text = "Во весь экран ↗",
-                                        color = Color(0xFFDCE2F0),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
+                            }
+                            // Compact bottom-right frosted pill [⚙ 1080p | ⛶] visible on tap
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = clipOverlayVisible || showVerticalQualityMenu,
+                                enter = fadeIn(),
+                                exit = fadeOut(),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(12.dp),
+                            ) {
+                                Box {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .height(32.dp)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(Color(0xDC0D1018))
+                                            .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(16.dp))
+                                            .padding(horizontal = 4.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable { showVerticalQualityMenu = !showVerticalQualityMenu }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Settings,
+                                                contentDescription = "Качество видео",
+                                                tint = OrpheusColors.TextPrimary,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Text(
+                                                text = mv.currentQualityLabel(),
+                                                color = OrpheusColors.TextPrimary,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .width(1.dp)
+                                                .height(16.dp)
+                                                .background(Color(0x24FFFFFF)),
+                                        )
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable {
+                                                    showVerticalQualityMenu = false
+                                                    mv.fullscreen.value = true
+                                                },
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Fullscreen,
+                                                contentDescription = stringResource(R.string.video_fullscreen_enter),
+                                                tint = OrpheusColors.TextPrimary,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                    if (showVerticalQualityMenu) {
+                                        androidx.compose.ui.window.Popup(
+                                            alignment = Alignment.BottomEnd,
+                                            onDismissRequest = { showVerticalQualityMenu = false },
+                                        ) {
+                                            Box(Modifier.padding(bottom = 38.dp)) {
+                                                com.music.spotui.ui.components.ClipQualityPopover(
+                                                    onDismiss = { showVerticalQualityMenu = false },
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -748,38 +780,55 @@ fun PlayerScreen(navController: NavController) {
 
         val controlsBlock: @Composable ColumnScope.() -> Unit = {
             val overCanvas = mediaState.effectiveIsCanvas
-            // Track Title + Artist + open ♥ button (short tap = native service, hold = Double Like)
-            OrpheusTrackInfoRow(
-                songTitle = outgoing?.title ?: songTitle,
-                songSinger = outgoing?.artist ?: songSinger,
-                wordsAlpha = { blend?.wordsAlpha() ?: 1f },
-                explicit = outgoing == null && (np.explicit || currentTrack?.explicit == true),
-                liked = isLiked.value,
-                onLikeClick = { playerViewModel.updateLikeState(!isLiked.value) },
-                doubleLikeRequestProvider = {
-                    DualCatalogService.resolveNowPlayingRequest(nowPlayingSong(playerViewModel), isLiked.value)
-                },
-                adPlaying = adPlaying,
-                service = service,
-                showCleanServiceBadge = mediaState.canvasClean,
-                overCanvas = overCanvas,
-                heartAlpha = chromeAlpha,
-                onTitleClick = { openNowPlayingAlbum(playerViewModel, songSinger, titleScope) { navController.navigate(it) } },
-                onArtistClick = {
-                    val trackKey = com.music.spotui.di.LocalPlayer.ytmVideoIdOf(com.music.spotui.di.LocalPlayer.current())
-                        ?.let { "ytmusic:track:$it" } ?: SongPlayer.currentTrackId
-                    playerViewModel.goToArtist(trackKey, songSinger) { route ->
-                        navController.navigate(route)
-                    }
-                },
-                artistCredit = rememberArtistCredit(
-                    displayedTrackId,
-                    outgoing?.artist ?: songSinger,
-                    if (overCanvas) Color.White.copy(alpha = 0.80f) else OrpheusColors.TextSecondary,
-                ) { a ->
-                    navController.navigate(ArtistChooser.routeOf(a))
-                },
-            )
+            if (mediaState.effectiveIsClip) {
+                val (_, ctxName) = orpheusContextHeader(np, playerViewModel.currentSongAlbum.value, service)
+                val svcText = if (service == ServiceSource.YTM) "YouTube Music" else "Spotify"
+                Text(
+                    text = "$ctxName · $svcText",
+                    color = OrpheusColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                )
+            }
+            // Track Title + Artist + open ♥ button; hides cleanly with chromeAlpha in pure Canvas mode
+            Box(Modifier.graphicsLayer { alpha = chromeAlpha }) {
+                OrpheusTrackInfoRow(
+                    songTitle = outgoing?.title ?: songTitle,
+                    songSinger = outgoing?.artist ?: songSinger,
+                    wordsAlpha = { blend?.wordsAlpha() ?: 1f },
+                    explicit = outgoing == null && (np.explicit || currentTrack?.explicit == true),
+                    liked = isLiked.value,
+                    onLikeClick = { playerViewModel.updateLikeState(!isLiked.value) },
+                    doubleLikeRequestProvider = {
+                        DualCatalogService.resolveNowPlayingRequest(nowPlayingSong(playerViewModel), isLiked.value)
+                    },
+                    adPlaying = adPlaying,
+                    service = service,
+                    showCleanServiceBadge = false,
+                    overCanvas = overCanvas,
+                    heartAlpha = chromeAlpha,
+                    onTitleClick = { if (chromeAlpha > 0.2f) openNowPlayingAlbum(playerViewModel, songSinger, titleScope) { navController.navigate(it) } },
+                    onArtistClick = {
+                        if (chromeAlpha > 0.2f) {
+                            val trackKey = com.music.spotui.di.LocalPlayer.ytmVideoIdOf(com.music.spotui.di.LocalPlayer.current())
+                                ?.let { "ytmusic:track:$it" } ?: SongPlayer.currentTrackId
+                            playerViewModel.goToArtist(trackKey, songSinger) { route ->
+                                navController.navigate(route)
+                            }
+                        }
+                    },
+                    artistCredit = rememberArtistCredit(
+                        displayedTrackId,
+                        outgoing?.artist ?: songSinger,
+                        if (overCanvas) Color.White.copy(alpha = 0.80f) else OrpheusColors.TextSecondary,
+                    ) { a ->
+                        if (chromeAlpha > 0.2f) navController.navigate(ArtistChooser.routeOf(a))
+                    },
+                )
+            }
 
             // Chrome controls hidden in Canvas Clean mode (14)
             Column(
@@ -1010,6 +1059,10 @@ private fun OrpheusPlayerHeader(
     fallbackName: String,
     overCanvas: Boolean,
     aiDjState: AiDjSessionState = AiDjSessionState(),
+    showClipSwitch: Boolean = false,
+    isClip: Boolean = false,
+    onSelectAudio: () -> Unit = {},
+    onSelectClip: () -> Unit = {},
     onAddClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1047,47 +1100,60 @@ private fun OrpheusPlayerHeader(
             )
         }
 
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 12.dp)
-                .clickable(
-                    enabled = route != null,
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { route?.let { navController.navigate(it) } },
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+        if (showClipSwitch) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(dotColor),
-                )
-                Text(
-                    text = kicker,
-                    color = kickerColor,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.8.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                OrpheusMediaSwitchPill(
+                    isClip = isClip,
+                    onSelectAudio = onSelectAudio,
+                    onSelectClip = onSelectClip,
                 )
             }
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = title,
-                color = OrpheusColors.TextPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.titleMarquee(iterations = 3),
-            )
+        } else {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 12.dp)
+                    .clickable(
+                        enabled = route != null,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { route?.let { navController.navigate(it) } },
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(dotColor),
+                    )
+                    Text(
+                        text = kicker,
+                        color = kickerColor,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = title,
+                    color = OrpheusColors.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.titleMarquee(iterations = 3),
+                )
+            }
         }
 
         HeaderIconButton(

@@ -127,11 +127,19 @@ fun MyNavHost(
         }
 
         page(Routes.Episodes.route) {
-            com.music.spotui.ui.screens.EpisodesScreen(navHostController)
+            if (com.music.spotui.data.api.Features.PODCASTS) {
+                com.music.spotui.ui.screens.EpisodesScreen(navHostController)
+            } else {
+                PodcastDisabledRedirect(navHostController)
+            }
         }
 
         page(Routes.NewEpisodes.route) {
-            com.music.spotui.ui.screens.NewEpisodesScreen(navHostController)
+            if (com.music.spotui.data.api.Features.PODCASTS) {
+                com.music.spotui.ui.screens.NewEpisodesScreen(navHostController)
+            } else {
+                PodcastDisabledRedirect(navHostController)
+            }
         }
 
         page(Routes.Recap.route) {
@@ -249,18 +257,26 @@ fun MyNavHost(
             "${Routes.Show.route}/{sId}?name={name}",
             arguments = listOf(navArgument("name") { defaultValue = "" }),
         ) { navBackStackEntry ->
-            val sId = navBackStackEntry.arguments?.getString("sId")
-            val name = navBackStackEntry.arguments?.getString("name").orEmpty()
-            sId?.let { ShowScreen(navHostController, showId = it, showName = name) }
+            if (!com.music.spotui.data.api.Features.PODCASTS) {
+                PodcastDisabledRedirect(navHostController)
+            } else {
+                val sId = navBackStackEntry.arguments?.getString("sId")
+                val name = navBackStackEntry.arguments?.getString("name").orEmpty()
+                sId?.let { ShowScreen(navHostController, showId = it, showName = name) }
+            }
         }
 
         page(
             "${Routes.Episode.route}/{eId}?name={name}",
             arguments = listOf(navArgument("name") { defaultValue = "" }),
         ) { navBackStackEntry ->
-            val eId = navBackStackEntry.arguments?.getString("eId")
-            val name = navBackStackEntry.arguments?.getString("name").orEmpty()
-            eId?.let { com.music.spotui.ui.screens.EpisodeScreen(navHostController, episodeId = it, fallbackName = name) }
+            if (!com.music.spotui.data.api.Features.PODCASTS) {
+                PodcastDisabledRedirect(navHostController)
+            } else {
+                val eId = navBackStackEntry.arguments?.getString("eId")
+                val name = navBackStackEntry.arguments?.getString("name").orEmpty()
+                eId?.let { com.music.spotui.ui.screens.EpisodeScreen(navHostController, episodeId = it, fallbackName = name) }
+            }
         }
 
         page(
@@ -403,4 +419,14 @@ private val FullWidthRoutes = setOf(
  */
 val LocalPageSettled = androidx.compose.runtime.staticCompositionLocalOf<androidx.compose.runtime.State<Boolean>> {
     androidx.compose.runtime.mutableStateOf(true)
+}
+
+@Composable
+private fun PodcastDisabledRedirect(navController: NavHostController) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        android.widget.Toast.makeText(context, "Подкасты временно отключены", android.widget.Toast.LENGTH_SHORT).show()
+        navController.popBackStack()
+    }
+    Box(Modifier.fillMaxSize().background(AppBackground))
 }

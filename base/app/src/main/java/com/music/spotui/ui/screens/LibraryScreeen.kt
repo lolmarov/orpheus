@@ -356,10 +356,19 @@ fun LibraryScreen(navController: NavController) {
                         com.music.spotui.radio.RadioFeaturePref.LIBRARY_ENTRY_ID),
                     myId, followedShows, setOf(Api.HomeCache.EPISODES_ID),
                 )
-                val filteredEntries = if (searchQuery.isBlank()) chipEntries
-                    else chipEntries.filter {
-                        it.name.contains(searchQuery, ignoreCase = true) ||
-                        it.subtitle.contains(searchQuery, ignoreCase = true)
+                val filteredEntries = chipEntries
+                    .filter {
+                        com.music.spotui.data.api.Features.PODCASTS ||
+                            (it.spotifyId != Api.HomeCache.EPISODES_ID &&
+                                it.spotifyId != Api.HomeCache.NEW_EPISODES_ID &&
+                                !it.spotifyId.startsWith(Api.HomeCache.SHOW_PREFIX))
+                    }
+                    .let { list ->
+                        if (searchQuery.isBlank()) list
+                        else list.filter {
+                            it.name.contains(searchQuery, ignoreCase = true) ||
+                                it.subtitle.contains(searchQuery, ignoreCase = true)
+                        }
                     }
                 val filteredArtists = LibraryOrder.arrangeArtists(chipArtists, LibraryOrder.sort).let { sorted ->
                     if (searchQuery.isBlank()) sorted else sorted.filter { it.name.contains(searchQuery, ignoreCase = true) }
@@ -397,7 +406,7 @@ private fun LibraryChipRow(chosen: com.music.spotui.data.local.LibraryChip, onTa
         com.music.spotui.data.local.LibraryChip.ALBUMS to R.string.library_chip_albums,
         com.music.spotui.data.local.LibraryChip.PODCASTS to R.string.library_chip_podcasts,
         com.music.spotui.data.local.LibraryChip.SONGS to R.string.library_chip_songs,
-    )
+    ).filter { (c, _) -> com.music.spotui.data.api.Features.PODCASTS || c != com.music.spotui.data.local.LibraryChip.PODCASTS }
     Row(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier
