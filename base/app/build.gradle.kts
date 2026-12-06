@@ -234,7 +234,7 @@ dependencies {
  */
 tasks.register("collectApks") {
     mustRunAfter("assembleRelease")
-    val version = (findProperty("appVersionName") as String?) ?: "0.2.0-alpha"
+    val version = (findProperty("appVersionName") as String?) ?: "0.3.0-alpha"
     val beta = findProperty("appVersionName") == null || version.contains("-beta") || version.contains("-alpha")
     val app = when { findProperty("overDev") != null -> "Orpheus-dev"; else -> "Orpheus" }
     // Copies: the configuration cache cannot keep a reference to the script's own values.
