@@ -98,7 +98,7 @@ internal class YtmResolverEngine(
             if (hasAudioExtension() && request.title.isNotBlank()) {
                 val extStream = runCatching {
                     askExtension(request.copy(videoId = cleanId), ahead)
-                }.getOrNull()?.takeIf { it.url.isNotBlank() }
+                }.getOrNull()?.takeIf { it.url.isNotBlank() || !it.manifest.isNullOrBlank() }
                 if (extStream != null) {
                     cache[cleanId] = CachedStream(extStream, fromExtension = true, atMs = clockMs())
                     return@synchronized extStream

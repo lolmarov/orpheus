@@ -133,4 +133,32 @@ class YtmAudioResolverTest {
         assertNull(engine.streamOf("v2"))
         assertEquals(listOf<String?>(null), evictedAll)
     }
+
+    @Test
+    fun `extension returning DASH manifest with empty url is accepted without YouTube fallback`() {
+        var youtubeCalled = false
+        val dash = AudioStream(
+            url = "",
+            headers = emptyMap(),
+            mimeType = "application/dash+xml",
+            durationMs = 210_000L,
+            manifest = "PFhNTD4=",
+            providerId = "tidal-rhy",
+            source = "Tidal FLAC",
+        )
+        val engine = YtmResolverEngine(
+            hasAudioExtension = { true },
+            askExtension = { _, _ -> dash },
+            fetchYoutube = { _, _, _ ->
+                youtubeCalled = true
+                stream("https://yt.example/fallback.m4a", "ytmusic")
+            },
+        )
+
+        val res = engine.resolveBlocking(YtmTrackRequest(videoId = "ytmusic:track:dash1", title = "Dash Song", artist = "Artist"))
+        assertEquals("", res?.url)
+        assertEquals("PFhNTD4=", res?.manifest)
+        assertEquals("Tidal FLAC", res?.source)
+        assertEquals(false, youtubeCalled)
+    }
 }

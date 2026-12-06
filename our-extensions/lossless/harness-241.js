@@ -52,7 +52,7 @@ function request(spec) {
 }
 
 const store = new Map();
-const FEATURES = ['http.all', 'download.transform', 'status', 'results', 'util.sleep', 'settings.section'];
+const FEATURES = ['http.all', 'download.transform', 'audio.manifest', 'audio.expires', 'audio.quality', 'audio.source', 'audio.ahead', 'status', 'results', 'util.sleep', 'settings.section'];
 
 const hooks = {};
 const events = {};
@@ -84,7 +84,11 @@ const myspoti = {
       return specs.map(s => { requests++; return request(s); });
     },
   },
-  util: { sleep() {} },
+  util: {
+    sleep() {},
+    base64Encode(s) { return Buffer.from(String(s), 'utf8').toString('base64'); },
+    base64Decode(s) { return Buffer.from(String(s), 'base64').toString('utf8'); },
+  },
 };
 
 global.myspoti = myspoti;

@@ -12,10 +12,12 @@ API_VERSION = 1
 WHY_MAX = 80
 
 ACTIONS = {
-    "audio.source", "download.source", "home.sections", "library.read", "library.write",
-    "lyrics.provide", "menu.album", "menu.artist", "menu.items", "menu.playlist", "menu.track",
-    "network", "playback.control", "playback.events", "playback.mirror", "playback.queue",
-    "player.buttons", "player.control", "player.read", "settings.page",
+    "attest", "audio.source", "download.source", "home.sections", "library.read", "library.write",
+    "lyrics.provide", "lyrics.romanize", "menu.album", "menu.artist", "menu.items", "menu.playlist",
+    "menu.track", "network", "notify", "playback.control", "playback.events", "playback.mirror",
+    "playback.queue", "player.buttons", "player.control", "player.read", "playlists.write",
+    "search.provide", "settings.page", "spotify.catalog", "spotify.raw", "storage",
+    "trackinfo.provide", "ui.style", "webview.auth", "webview.page",
 }
 # действия, которым можно перечислять hosts / writes
 NETWORK = "network"

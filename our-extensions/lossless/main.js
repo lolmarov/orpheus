@@ -29,9 +29,11 @@
 // Everything goes through log(): an empty answer with no reason is what made the last rounds hard.
 
 var BUDGET_MS = 24000;
+var AUDIO_BUDGET_MS = 13500;
+var activeBudgetMs = BUDGET_MS;
 var startedAt = 0;
 function now() { return new Date().getTime(); }
-function left() { return BUDGET_MS - (now() - startedAt); }
+function left() { return activeBudgetMs - (now() - startedAt); }
 
 var MONO = 'https://tracks.monochrome.st';
 var RHYTHMAX = 'https://hifi.odskyler.com';
@@ -91,17 +93,17 @@ function get(spec) {
           { headers: spec.headers || {}, timeout: spec.timeout || 10000 })
       : myspoti.http.get(spec.url,
           { headers: spec.headers || {}, timeout: spec.timeout || 10000 });
-    if (!r) { callNetErrors++; monoFailed(spec.what); log(spec.what + ': no answer'); return null; }
+    if (!r) { callNetErrors++; sourceFailed(spec.what); log(spec.what + ': no answer'); return null; }
     if (typeof r.status === 'number') callAnswered = true;
     if (r.status === 429) { throttled(spec.what); return null; }
-    if (r.status >= 500) { monoFailed(spec.what); log(spec.what + ': http ' + r.status); return null; }
+    if (r.status >= 500) { sourceFailed(spec.what); log(spec.what + ': http ' + r.status); return null; }
     if (r.status < 200 || r.status > 299) { log(spec.what + ': http ' + r.status); return null; }
-    monoSucceeded(spec.what);
+    sourceSucceeded(spec.what);
     return r;
   } catch (e) {
     var msg = String(e || '');
     if (msg.indexOf('in a minute') >= 0 || msg.indexOf('quota') >= 0) callQuotaHit = true;
-    else { callNetErrors++; monoFailed(spec.what); }
+    else { callNetErrors++; sourceFailed(spec.what); }
     log(spec.what + ': ' + msg);
     return null;
   }
@@ -143,7 +145,7 @@ function getAll(specs) {
       if (a && a.error != null) {
         var err = String(a.error);
         if (err.indexOf('in a minute') >= 0 || err.indexOf('quota') >= 0) callQuotaHit = true;
-        else { callNetErrors++; monoFailed(chunk[i].what); }
+        else { callNetErrors++; sourceFailed(chunk[i].what); }
         log(chunk[i].what + ': ' + err);
         out.push(null);
         continue;
@@ -151,15 +153,15 @@ function getAll(specs) {
       if (a && typeof a.status === 'number') callAnswered = true;
       if (a && a.status === 429) { throttled(chunk[i].what); out.push(null); continue; }
       if (a && a.status >= 200 && a.status <= 299) {
-        monoSucceeded(chunk[i].what);
+        sourceSucceeded(chunk[i].what);
         out.push(a);
       } else {
         if (chunk[i] && a) {
-          if (a.status >= 500) monoFailed(chunk[i].what);
+          if (a.status >= 500) sourceFailed(chunk[i].what);
           log(chunk[i].what + ': http ' + a.status);
         } else if (chunk[i] && !a) {
           callNetErrors++;
-          monoFailed(chunk[i].what);
+          sourceFailed(chunk[i].what);
         }
         out.push(null);
       }
@@ -178,14 +180,32 @@ function textOf(r) {
   try { return typeof r.text === 'function' ? r.text() : ''; } catch (e) { return ''; }
 }
 
-// ── Monochrome's rate limit ─────────────────────────────────────────────────────────────
+// ── Monochrome & Deezer cooldowns ──────────────────────────────────────────────────────
 
 var monoBlockedUntil = 0;
 var monoDownUntil = 0;
 var monoDownStreak = 0;
 var monoFailedThisCall = false;
+var deezerDownUntil = 0;
+var deezerDownStreak = 0;
 function isMonoWhat(what) {
   return !!what && what.indexOf('mono') === 0;
+}
+function sourceFailed(what) {
+  if (isMonoWhat(what)) monoFailed(what);
+  else if (what === 'deezer.find') {
+    deezerDownStreak++;
+    var waitMs = deezerDownStreak >= 2 ? 300000 : 60000;
+    deezerDownUntil = now() + waitMs;
+    log('deezer: unreachable/timeout, skipped for ' + Math.round(waitMs / 1000) + ' s');
+  }
+}
+function sourceSucceeded(what) {
+  if (isMonoWhat(what)) monoSucceeded(what);
+  else if (what === 'deezer.find') {
+    deezerDownStreak = 0;
+    deezerDownUntil = 0;
+  }
 }
 function monoFailed(what) {
   if (!isMonoWhat(what)) return;
@@ -960,6 +980,7 @@ function ytFile(found, wide, tier) {
     headers: { 'User-Agent': UA },
     bitDepth: 16, sampleRate: 48000,
     bitrate: found.format.bitrate ? Number(found.format.bitrate) : null,
+    durationMs: found.ms ? Number(found.ms) : null,
     sizeHint: found.format.contentLength ? Number(found.format.contentLength) : null,
     provider: wide ? 'YouTube (other cut)' : 'YouTube Music',
     isrcMatched: false,
@@ -1063,7 +1084,21 @@ function score(file, want) {
 
 // ── The answer ─────────────────────────────────────────────────────────────────────────
 
-function files(track) {
+function parseYtmVideoId(track) {
+  var id = String((track && track.id) || '').trim();
+  if (id.indexOf('ytm:') === 0) return id.slice(4).split('|')[0].trim();
+  if (id.indexOf('ytm_') === 0) return id.slice(4).split('|')[0].trim();
+  if (id.indexOf('ytmusic:track:') === 0) return id.slice(14).split('|')[0].trim();
+  var uri = String((track && track.uri) || '').trim();
+  if (uri.indexOf('ytmusic:track:') === 0) return uri.slice(14).split('|')[0].trim();
+  return '';
+}
+
+function files(track, opts) {
+  opts = opts || {};
+  var isAudio = opts.mode === 'audio';
+  var skipMono = !!opts.skipMono;
+  activeBudgetMs = isAudio ? AUDIO_BUDGET_MS : BUDGET_MS;
   startedAt = now();
   callQuotaHit = false;
   callNetErrors = 0;
@@ -1076,97 +1111,122 @@ function files(track) {
     return { outcome: 'rate-limited', retryAfterMs: waitMs, detail: 'pacing HTTP quota' };
   }
 
-  var want = String(track.quality || 'cd');
+  var want = String((track && track.quality) || 'cd');
   var lossyWanted = (want === 'small' || want === 'lossy' || want === 'aac320');
-  if (!lossyWanted && now() < monoBlockedUntil && now() < rhyDownUntil) {
-    var monoWait = Math.max(5000, monoBlockedUntil - now());
+  var monoAvail = !skipMono && now() >= monoBlockedUntil && now() >= monoDownUntil;
+  if (!lossyWanted && !monoAvail && now() < rhyDownUntil) {
+    var monoWait = Math.max(5000, Math.min(
+      now() < monoBlockedUntil ? monoBlockedUntil - now() : 60000,
+      rhyDownUntil - now()
+    ));
     log('monochrome: cooling down, waiting ' + Math.round(monoWait / 1000) + ' s before FLAC');
     return { outcome: 'rate-limited', retryAfterMs: monoWait, detail: 'Monochrome rate-limited (429)' };
   }
-  var isrc = String(track.isrc || '').trim();
+  var isrc = String((track && track.isrc) || '').trim();
+  var ytmVideoId = parseYtmVideoId(track);
+  var artistStr = (track && track.artist)
+    ? String(track.artist)
+    : ((track && Array.isArray(track.artists) && track.artists.length) ? track.artists.join(', ') : '');
+  var normTrack = Object.assign({}, track || {}, { artist: artistStr });
 
-  // One round, up to four at once: Deezer's ISRC (only when Spotify lacked one), YouTube search,
-  // Monochrome search, and song.link for Tidal ID resolution.
+  // One round, up to four at once: Deezer's ISRC (only when Spotify lacked one), YouTube search
+  // (or visitor_id for direct ytm:<videoId> fast-path), Monochrome search, and song.link (/y/ for
+  // YouTube Music tracks, /s/ for Spotify tracks) for Tidal ID resolution.
   var round = [
-    !isrc ? { what: 'deezer.find',
+    (!isrc && now() >= deezerDownUntil) ? { what: 'deezer.find',
       url: DEEZER_API + '/search?q=' +
-        encodeURIComponent(coreTitle(track.title || '') + ' ' + (track.artist || '')) + '&limit=25',
-      timeout: 6000 } : null,
-    { what: 'youtube.search', method: 'POST',
-      url: MUSIC + '/youtubei/v1/search?prettyPrint=false',
-      headers: ytHeaders(),
-      body: {
-        context: { client: { clientName: 'WEB_REMIX', clientVersion: '1.20250101.01.00', hl: 'en', gl: 'US' } },
-        query: coreTitle(track.title || '') +
-          (track.artist ? ' ' + String(track.artist).split(',')[0] : ''),
-        // Plain base64: this travels inside a JSON body, where a percent-encoded value is a
-        // different string. That is what the phone choked on while the server accepted it.
-        params: 'EgWKAQIIAWoKEAkQChAFEAMQBA=='
-      },
-      timeout: 12000 },
-    (now() >= monoBlockedUntil && now() >= monoDownUntil) ? {
+        encodeURIComponent(coreTitle(normTrack.title || '') + ' ' + artistStr) + '&limit=25',
+      timeout: 3500 } : null,
+    ytmVideoId
+      ? (!visitor ? { what: 'youtube.visitor', method: 'POST',
+          url: MUSIC + '/youtubei/v1/visitor_id?prettyPrint=false',
+          headers: ytHeaders(),
+          body: { context: { client: YT_CLIENT } },
+          timeout: isAudio ? 5000 : 7000 } : null)
+      : { what: 'youtube.search', method: 'POST',
+          url: MUSIC + '/youtubei/v1/search?prettyPrint=false',
+          headers: ytHeaders(),
+          body: {
+            context: { client: { clientName: 'WEB_REMIX', clientVersion: '1.20250101.01.00', hl: 'en', gl: 'US' } },
+            query: coreTitle(normTrack.title || '') +
+              (artistStr ? ' ' + artistStr.split(',')[0] : ''),
+            // Plain base64: this travels inside a JSON body, where a percent-encoded value is a
+            // different string. That is what the phone choked on while the server accepted it.
+            params: 'EgWKAQIIAWoKEAkQChAFEAMQBA=='
+          },
+          timeout: isAudio ? 7000 : 12000 },
+    monoAvail ? {
       what: 'mono.find',
-      url: MONO + '/search/tracks?q=' + encodeURIComponent(coreTitle(track.title || '')) + '&limit=25',
+      url: MONO + '/search/tracks?q=' + encodeURIComponent(coreTitle(normTrack.title || '')) + '&limit=25',
       headers: { 'User-Agent': UA, 'Accept': 'application/json' },
-      timeout: 7000 } : null,
-    (!lossyWanted && track.id && now() >= rhyDownUntil) ? {
+      timeout: isAudio ? 5000 : 7000 } : null,
+    (!lossyWanted && (ytmVideoId || normTrack.id) && now() >= rhyDownUntil) ? {
       what: 'songlink.find',
-      url: SONGLINK + '/s/' + encodeURIComponent(track.id),
+      url: SONGLINK + (ytmVideoId ? '/y/' + encodeURIComponent(ytmVideoId) : '/s/' + encodeURIComponent(normTrack.id)),
       headers: { 'User-Agent': UA, 'Accept': 'text/html' },
-      timeout: 7000 } : null
+      timeout: isAudio ? 5000 : 7000 } : null
   ];
   var answers = getAll(round);
 
-  // The visitor id travels in the search answer; the player is useless without it.
+  // The visitor id travels in the search or visitor_id answer; the player is useless without it.
   if (answers[1]) visitorFrom(textOf(answers[1]));
 
   // The ISRC: the page's own, else Deezer's. It is what proves a recording.
   if (!isrc && answers[0]) {
     var dz = jsonOf(answers[0]);
     var rows = (dz && dz.data) || [];
-    var lead = artists(track.artist || '');
+    var lead = artists(artistStr);
     for (var i = 0; i < rows.length && !isrc; i++) {
       var row = rows[i];
       if (!row || !row.id || !row.isrc) continue;
-      if (!titleOk(row.title, track.title)) continue;
+      if (!titleOk(row.title, normTrack.title)) continue;
       if (!sameArtist(lead, artists((row.artist && row.artist.name) || ''))) continue;
-      if (!nearMs(msFrom(row), track.durationMs)) continue;
+      if (!nearMs(msFrom(row), normTrack.durationMs)) continue;
       isrc = String(row.isrc);
     }
   }
 
   var out = [];
+  var titleQuery = coreTitle(normTrack.title || '');
+  var leadArtist = artistStr ? artistStr.split(',')[0].trim() : '';
 
-  var monoBody = jsonOf(answers[2]);
-  var mono = monoFromRows((monoBody && monoBody.tracks) || [], track, isrc);
-  var titleQuery = coreTitle(track.title || '');
-  var leadArtist = track.artist ? String(track.artist).split(',')[0].trim() : '';
-  if (!mono && now() >= monoBlockedUntil && now() >= monoDownUntil && !monoFailedThisCall && left() >= 6000 && leadArtist) {
-    var fb1 = get({
-      what: 'mono.find.artist_title',
-      url: MONO + '/search/tracks?q=' + encodeURIComponent(leadArtist + ' ' + titleQuery) + '&limit=25',
-      headers: { 'User-Agent': UA, 'Accept': 'application/json' },
-      timeout: 6000
-    });
-    var fb1Body = jsonOf(fb1);
-    mono = monoFromRows((fb1Body && fb1Body.tracks) || [], track, isrc);
+  var mono = null;
+  if (monoAvail) {
+    var monoBody = jsonOf(answers[2]);
+    mono = monoFromRows((monoBody && monoBody.tracks) || [], normTrack, isrc);
+    if (!mono && now() >= monoBlockedUntil && now() >= monoDownUntil && !monoFailedThisCall && left() >= 4500 && leadArtist) {
+      var fb1 = get({
+        what: 'mono.find.artist_title',
+        url: MONO + '/search/tracks?q=' + encodeURIComponent(leadArtist + ' ' + titleQuery) + '&limit=25',
+        headers: { 'User-Agent': UA, 'Accept': 'application/json' },
+        timeout: isAudio ? 4500 : 6000
+      });
+      var fb1Body = jsonOf(fb1);
+      mono = monoFromRows((fb1Body && fb1Body.tracks) || [], normTrack, isrc);
+    }
+    if (!mono && titleQuery.length <= 4 && now() >= monoBlockedUntil && now() >= monoDownUntil && !monoFailedThisCall && left() >= 4500 && leadArtist) {
+      var fb2 = get({
+        what: 'mono.find.artist',
+        url: MONO + '/search/tracks?q=' + encodeURIComponent(leadArtist) + '&limit=25',
+        headers: { 'User-Agent': UA, 'Accept': 'application/json' },
+        timeout: isAudio ? 4500 : 6000
+      });
+      var fb2Body = jsonOf(fb2);
+      mono = monoFromRows((fb2Body && fb2Body.tracks) || [], normTrack, isrc);
+    }
+    if (mono) out.push(mono);
   }
-  if (!mono && titleQuery.length <= 4 && now() >= monoBlockedUntil && now() >= monoDownUntil && !monoFailedThisCall && left() >= 6000 && leadArtist) {
-    var fb2 = get({
-      what: 'mono.find.artist',
-      url: MONO + '/search/tracks?q=' + encodeURIComponent(leadArtist) + '&limit=25',
-      headers: { 'User-Agent': UA, 'Accept': 'application/json' },
-      timeout: 6000
-    });
-    var fb2Body = jsonOf(fb2);
-    mono = monoFromRows((fb2Body && fb2Body.tracks) || [], track, isrc);
-  }
-  if (mono) out.push(mono);
 
-  if (!lossyWanted && !mono && now() >= rhyDownUntil && left() >= 5000) {
+  // Do not skip Tidal (Rhythmax) FLAC when Monochrome answered in download-source mode:
+  // both FLAC providers are returned in priority order so 429/500/404 from Monochrome falls back
+  // to Tidal FLAC instead of dropping directly to YouTube 128k AAC.
+  // In audio-source mode, if Monochrome succeeded on first try, return immediately for low latency;
+  // if Monochrome missed or failed on open (skipMono), resolve Tidal FLAC here.
+  var shouldTryTidal = !lossyWanted && now() >= rhyDownUntil && left() >= (isAudio ? 4000 : 5000) && (!isAudio || !mono);
+  if (shouldTryTidal) {
     var tidalHit = tidalIdFromSongLink(answers[3]);
-    if (!tidalHit) tidalHit = tidalFindViaApi(track, isrc);
-    var rhy = tidalHit ? rhythmaxFetchFlac(tidalHit, track) : null;
+    if (!tidalHit) tidalHit = tidalFindViaApi(normTrack, isrc);
+    var rhy = tidalHit ? rhythmaxFetchFlac(tidalHit, normTrack) : null;
     if (rhy) out.push(rhy);
   }
 
@@ -1175,21 +1235,36 @@ function files(track) {
     return { outcome: 'rate-limited', retryAfterMs: monoWait2, detail: 'Monochrome rate-limited (429)' };
   }
 
-  var yts = ytFromAnswer(answers[1], track, false, out.length ? 1 : 4);
+  var yts = [];
+  if (ytmVideoId) {
+    // Fast-path for ytm:<videoId> / ytm_<videoId>: probe the exact videoId directly via ytPlayer
+    // unless audio-source already has a FLAC candidate ready to stream immediately.
+    if (!isAudio || !out.length || lossyWanted) {
+      if (!visitor) visitorAsk();
+      var directYt = left() >= 3500 ? ytPlayer(ytmVideoId) : null;
+      if (directYt) {
+        log('youtube: direct ' + ytmVideoId + ' AAC ' + Math.round((directYt.format.bitrate || 0) / 1000) + ' kbps');
+        yts.push(ytFile(directYt, false, 3));
+      }
+    }
+  } else if (!isAudio || !out.length || lossyWanted) {
+    yts = ytFromAnswer(answers[1], normTrack, false, out.length ? 1 : 4);
+  }
+
   var bestYtTier = yts.length ? yts[0]._tier : 0;
-  if ((!yts.length || bestYtTier < 2) && (!out.length || lossyWanted) && left() >= 6000) {
+  if ((!yts.length || bestYtTier < 2) && (!out.length || lossyWanted) && left() >= 5000) {
     var ytAll = get({
       what: 'youtube.search.all', method: 'POST',
       url: MUSIC + '/youtubei/v1/search?prettyPrint=false',
       headers: ytHeaders(),
       body: {
         context: { client: { clientName: 'WEB_REMIX', clientVersion: '1.20250101.01.00', hl: 'en', gl: 'US' } },
-        query: titleQuery + (track.artist ? ' ' + String(track.artist).replace(/,\s*/g, ' ') : '')
+        query: titleQuery + (artistStr ? ' ' + artistStr.replace(/,\s*/g, ' ') : '')
       },
-      timeout: 10000
+      timeout: isAudio ? 6000 : 10000
     });
     if (ytAll) {
-      var ytsAll = ytFromAnswer(ytAll, track, true);
+      var ytsAll = ytFromAnswer(ytAll, normTrack, true);
       if (ytsAll.length) {
         yts = ytsAll.concat(yts);
       }
@@ -1213,7 +1288,7 @@ function files(track) {
     return (b.isrcMatched ? 1 : 0) - (a.isrcMatched ? 1 : 0);
   });
 
-  log((track.title || '?') + ': ' + out.length + ' file(s) — ' +
+  log((normTrack.title || '?') + ': ' + out.length + ' file(s) — ' +
     (out.length ? out.map(function (f) { return f.provider; }).join(', ') : 'nothing matched') +
     ', isrc=' + (isrc || '-') + ' (' + Math.round(now() - startedAt) + ' ms)');
 
@@ -1226,9 +1301,77 @@ function files(track) {
   return { files: out.slice(0, 10) };
 }
 
+var recentAudioPick = {};
+function audioStreamFor(track) {
+  var t = track || {};
+  var trackKey = String(t.id || ((t.title || '') + '|' + (t.artist || '')));
+  var rec = trackKey ? recentAudioPick[trackKey] : null;
+  var skipMono = !!(rec && !t.ahead && (now() - rec.at) < 30000 && rec.provider === 'Monochrome');
+  if (skipMono) delete recentAudioPick[trackKey];
+
+  var res = files(Object.assign({}, t, { quality: t.quality || 'hi-res' }), { mode: 'audio', skipMono: skipMono });
+  if (res && res.outcome) return res;
+  var list = (res && res.files) || [];
+  var best = list[0];
+  if (!best) return null;
+
+  if (trackKey) {
+    var keys = Object.keys(recentAudioPick);
+    if (keys.length >= 32) delete recentAudioPick[keys[0]];
+    recentAudioPick[trackKey] = { at: now(), provider: best.provider };
+  }
+
+  var dur = t.durationMs > 0 ? Number(t.durationMs) : (best.durationMs > 0 ? Number(best.durationMs) : undefined);
+  if (best.format === 'dash-flac') {
+    return {
+      manifest: best.manifest,
+      headers: best.headers || {},
+      mimeType: 'application/dash+xml',
+      durationMs: dur,
+      expiresInMs: 5 * 60 * 1000,
+      bitDepth: best.bitDepth || 16,
+      sampleRate: best.sampleRate || 44100,
+      codec: 'flac',
+      source: best.provider || 'Tidal (Rhythmax)'
+    };
+  }
+  if (best.format === 'flac') {
+    return {
+      url: best.url,
+      headers: best.headers || {},
+      mimeType: 'audio/flac',
+      durationMs: dur,
+      expiresInMs: 10 * 60 * 1000,
+      bitDepth: best.bitDepth || 24,
+      sampleRate: best.sampleRate || 44100,
+      codec: 'flac',
+      source: best.provider || 'Monochrome'
+    };
+  }
+  var kbps = best.bitrate ? Math.round(best.bitrate / 1000) : 0;
+  return {
+    url: best.url,
+    headers: best.headers || {},
+    mimeType: 'audio/mp4',
+    durationMs: dur,
+    expiresInMs: 60 * 60 * 1000,
+    codec: 'aac',
+    source: 'YouTube Music' + (kbps ? ' · ' + kbps + ' kbit/s' : '')
+  };
+}
+
+myspoti.provide('audio-source', function (track) {
+  try {
+    return audioStreamFor(track);
+  } catch (e) {
+    log('audio-source failed: ' + e);
+    return null;
+  }
+});
+
 myspoti.provide('download-source', function (track) {
   try {
-    return files(track);
+    return files(track, { mode: 'download' });
   } catch (e) {
     log('failed: ' + e);
     return { files: [] };

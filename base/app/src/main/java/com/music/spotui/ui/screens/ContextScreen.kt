@@ -275,14 +275,19 @@ class ContextViewModel(
             // Fetched ahead (PagePrefetch) or opened before, on storage: shown whole at once.
             var fromDisk = false
             // A list downloaded as a whole opens offline: its kept page, the network refreshing it behind.
-            val offlineUri = when (type) { "album", "playlist" -> "spotify:$type:$id"; "liked" -> "spotify:collection:tracks"; else -> null }
+            val offlineUri = when (type) {
+                "album", "playlist" -> if (id.startsWith("ytmusic:")) id else "spotify:$type:$id"
+                "liked" -> "spotify:collection:tracks"
+                "liked-ytm" -> "ytmusic:collection:liked"
+                else -> null
+            }
             if (_page.value !is Response.Success && offlineUri != null)
                 com.music.spotui.data.offline.OfflineCollections.offlinePage(offlineUri)?.let {
                     fromDisk = true
                     _page.value = Response.Success(it)
                     com.music.spotui.di.OfflineSwitchController.registerContextTracks(it.uri, it.tracks)
                 }
-            if (_page.value !is Response.Success && type == "playlist")
+            if (_page.value !is Response.Success && type == "playlist" && !id.startsWith("ytmusic:"))
                 com.music.spotui.data.api.ScreenCache.page(id).read()?.let {
                     fromDisk = true
                     _page.value = Response.Success(it)
@@ -301,7 +306,7 @@ class ContextViewModel(
                     },
                     onFailure = { err ->
                         if (err is kotlinx.coroutines.CancellationException) throw err
-                        _page.value = Response.Error(err.message ?: "error")
+                        if (!fromDisk) _page.value = Response.Error(err.message ?: "error")
                     },
                 )
                 return@launch
@@ -613,19 +618,18 @@ class ContextViewModel(
             val offline = !store.isOnline(app) || com.music.spotui.data.DataSaver.active
             val preferOffline = com.music.spotui.data.preferences.OfflineModePref.isPreferOffline(p.uri)
             if (offline) {
-                val pickedKey = com.music.spotui.data.offline.downloadKeyOf(song)
-                if (!store.isDownloaded(pickedKey)) {
+                if (!store.isDownloaded(song)) {
                     android.widget.Toast.makeText(app, app.getString(R.string.offline_track_not_downloaded), android.widget.Toast.LENGTH_SHORT).show()
                     return
                 }
-                val downloaded = ordered.filter { store.isDownloaded(com.music.spotui.data.offline.downloadKeyOf(it)) }
+                val downloaded = ordered.filter { store.isDownloaded(it) }
                 val idx = downloaded.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
                 com.music.spotui.di.YtmPlayback.playYtmSongs(downloaded, idx, p.name, p.uri)
                 return
             }
             if (preferOffline) {
-                val downloaded = ordered.filter { store.isDownloaded(com.music.spotui.data.offline.downloadKeyOf(it)) }
-                if (downloaded.isNotEmpty() && store.isDownloaded(com.music.spotui.data.offline.downloadKeyOf(song))) {
+                val downloaded = ordered.filter { store.isDownloaded(it) }
+                if (downloaded.isNotEmpty() && store.isDownloaded(song)) {
                     val idx = downloaded.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
                     com.music.spotui.di.YtmPlayback.playYtmSongs(downloaded, idx, p.name, p.uri)
                     return
@@ -666,21 +670,23 @@ class ContextViewModel(
         val offline = !store.isOnline(app)
         val dataSaver = com.music.spotui.data.DataSaver.active
         val preferOffline = com.music.spotui.data.preferences.OfflineModePref.isPreferOffline(p.uri)
+        val dlBySong = ordered.associate { s -> s.spotifyTrackId to store.findDownloaded(s) }
         when (val outcome = com.music.spotui.data.offline.LocalPlayPlan.planForToggle(
             ordered = ordered.map { it.spotifyTrackId },
             picked = song.spotifyTrackId,
             offline = offline,
             dataSaver = dataSaver,
             preferOffline = preferOffline,
-            isDownloaded = store::isDownloaded,
+            isDownloaded = { id -> id.isNotBlank() && dlBySong[id] != null },
         )) {
             com.music.spotui.data.offline.LocalPlayPlan.ToggleOutcome.UnavailableOffline -> {
                 android.widget.Toast.makeText(app, app.getString(R.string.offline_track_not_downloaded), android.widget.Toast.LENGTH_SHORT).show()
                 return
             }
             is com.music.spotui.data.offline.LocalPlayPlan.ToggleOutcome.OfflineOnly -> {
-                val local = outcome.downloadedIds.mapNotNull { store.tracks[it] }
-                val at = local.indexOfFirst { it.trackId == song.spotifyTrackId }.coerceAtLeast(0)
+                val local = outcome.downloadedIds.mapNotNull { dlBySong[it] }
+                val pickedTrackId = dlBySong[song.spotifyTrackId]?.trackId ?: song.spotifyTrackId
+                val at = local.indexOfFirst { it.trackId == pickedTrackId }.coerceAtLeast(0)
                 com.music.spotui.di.OfflineSwitchController.markAutoOffline()
                 com.music.spotui.di.LocalPlayer.play(local.map(store::toLocalTrack), at, shuffle = state.shuffle.value, context = p.name, contextUri = p.uri)
                 return
@@ -1079,10 +1085,15 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                         .fillMaxWidth()
                         .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp)
                 ) {
-                    val ids = remember(p.tracks) { p.tracks.map { com.music.spotui.data.offline.downloadKeyOf(it) }.filter { it.isNotBlank() }.distinct() }
-                    val downloadedCount = ids.count {
-                        com.music.spotui.data.offline.OfflineStore.isDownloaded(it) ||
-                            com.music.spotui.data.offline.OfflineStore.status[it] == com.music.spotui.data.offline.OfflineStatus.Unavailable
+                    val uniqueSongs = remember(p.tracks) {
+                        p.tracks.filter { com.music.spotui.data.offline.downloadKeyOf(it).isNotBlank() }
+                            .distinctBy { com.music.spotui.data.offline.downloadKeyOf(it) }
+                    }
+                    val ids = remember(uniqueSongs) { uniqueSongs.map { com.music.spotui.data.offline.downloadKeyOf(it) } }
+                    val downloadedCount = uniqueSongs.count { s ->
+                        val k = com.music.spotui.data.offline.downloadKeyOf(s)
+                        com.music.spotui.data.offline.OfflineStore.isDownloaded(s) ||
+                            com.music.spotui.data.offline.OfflineStore.status[k] == com.music.spotui.data.offline.OfflineStatus.Unavailable
                     }
                     val busy = ids.any {
                         val st = com.music.spotui.data.offline.OfflineStore.status[it]
@@ -1331,7 +1342,7 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
         val onlineAvailable = com.music.spotui.data.offline.NetworkMonitor.online.value && !com.music.spotui.data.DataSaver.active
         itemsIndexed(listed, key = { i, _ -> keys[i] }) { _, song ->
             val dlKey = com.music.spotui.data.offline.downloadKeyOf(song)
-            val dimOffline = !onlineAvailable && dlKey.isNotBlank() && !com.music.spotui.data.offline.OfflineStore.isDownloaded(dlKey)
+            val dimOffline = !onlineAvailable && dlKey.isNotBlank() && !com.music.spotui.data.offline.OfflineStore.isDownloaded(song)
             val isYtmRow = song.url.startsWith("ytmusic:track:")
             val rowService = if (isYtmRow) com.music.spotui.data.repository.ServiceSource.YTM else com.music.spotui.data.repository.ServiceSource.SPOTIFY
             val rowTrackId = if (isYtmRow) song.url.removePrefix("ytmusic:track:").substringBefore('|') else song.spotifyTrackId
@@ -1342,7 +1353,7 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                 isCurrent = song.id == currentSongId,
                 saved = rowSaved,
                 showLikeButton = rowTrackId.isNotBlank(),
-                offline = com.music.spotui.data.offline.OfflineStore.statusOf(dlKey),
+                offline = com.music.spotui.data.offline.OfflineStore.statusOf(song),
                 addedBy = vm.adders.value.let { a -> a["row:" + song.rowUid] ?: a["song:" + song.spotifyTrackId] },
                 onClick = { dismissKeyboard(); if (SmartShuffle.on.value == p.uri) vm.playSmart(p, song) else vm.play(p, song, sort) },
                 onMore = { menuSong = song },

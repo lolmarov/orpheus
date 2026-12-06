@@ -43,6 +43,28 @@ object YtmPlayback {
                     durationMs = t.durationMs.toInt(),
                 )
             }
+            if (!OfflineStore.isOnline(Graph.app) || com.music.spotui.data.DataSaver.active) {
+                val pickedSong = songs.firstOrNull { it.spotifyTrackId == track.id } ?: SongsModel(
+                    id = track.uri.hashCode() and 0x7fffffff,
+                    title = track.title,
+                    album = track.album,
+                    singer = track.artist,
+                    coverUri = track.coverUri,
+                    url = track.playUrl,
+                    spotifyTrackId = track.id,
+                    explicit = track.explicit,
+                    durationMs = track.durationMs.toInt(),
+                )
+                val pickedDl = OfflineStore.findDownloaded(pickedSong)
+                if (pickedDl == null) {
+                    android.widget.Toast.makeText(Graph.app, Graph.app.getString(app.myspoti.engine.R.string.offline_track_not_downloaded), android.widget.Toast.LENGTH_SHORT).show()
+                    return
+                }
+                val localTracks = songs.mapNotNull { OfflineStore.findDownloaded(it) }.ifEmpty { listOf(pickedDl) }
+                val idx = localTracks.indexOfFirst { it.trackId == pickedDl.trackId }.coerceAtLeast(0)
+                LocalPlayer.play(localTracks.map(OfflineStore::toLocalTrack), idx, shuffle = false, context = contextName, contextUri = contextUri)
+                return
+            }
             SongPlayer.playSong(track.playUrl, contextUri = contextUri.ifBlank { null }, songs = songs.ifEmpty { null }, alone = contextUri.isBlank())
             return
         }
@@ -113,26 +135,29 @@ object YtmPlayback {
         val localTracks = tracks.map { item ->
             val videoId = item.id.removePrefix("ytmusic:track:").substringBefore('|')
             val offlineKey = "$YTM_PREFIX$videoId"
-            val downloaded = OfflineStore.tracks[offlineKey]?.takeIf { OfflineStore.audioFile(it).isFile }
-            val uri = downloaded?.let { Uri.fromFile(OfflineStore.audioFile(it)) } ?: YtmAudioResolver.uri(
-                videoId = videoId,
-                title = item.title,
-                artist = item.artist,
-                album = item.album,
-                durationMs = item.durationMs,
-                cover = item.coverUri,
-            )
-            val artUri = downloaded?.let { OfflineStore.coverFile(it)?.let(Uri::fromFile) } ?: Uri.parse(item.coverUri)
-            LocalTrack(
-                id = OfflineStore.localIdOf(offlineKey),
-                uri = uri,
-                title = item.title,
-                artist = item.artist.ifBlank { "YouTube Music" },
-                album = item.album,
-                durationMs = item.durationMs,
-                artUri = artUri,
-                trackNo = 0,
-            )
+            val downloaded = OfflineStore.findDownloaded(item.title, item.artist, item.durationMs, offlineKey)
+                ?.takeIf { OfflineStore.audioFile(it).isFile }
+            if (downloaded != null) {
+                OfflineStore.toLocalTrack(downloaded)
+            } else {
+                LocalTrack(
+                    id = OfflineStore.localIdOf(offlineKey),
+                    uri = YtmAudioResolver.uri(
+                        videoId = videoId,
+                        title = item.title,
+                        artist = item.artist,
+                        album = item.album,
+                        durationMs = item.durationMs,
+                        cover = item.coverUri,
+                    ),
+                    title = item.title,
+                    artist = item.artist.ifBlank { "YouTube Music" },
+                    album = item.album,
+                    durationMs = item.durationMs,
+                    artUri = Uri.parse(item.coverUri),
+                    trackNo = 0,
+                )
+            }
         }
         LocalPlayer.play(
             list = localTracks,

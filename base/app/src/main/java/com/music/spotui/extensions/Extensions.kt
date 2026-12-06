@@ -1391,8 +1391,15 @@ object Extensions {
 
     fun trackInfo(trackId: String, title: String, artist: String, album: String, durationMs: Long, cover: String?): TrackInfo {
         val artists = artist.split(", ").map { it.trim() }.filter { it.isNotEmpty() }
+        val uri = when {
+            trackId.isBlank() -> ""
+            trackId.startsWith("ytm:") -> "ytmusic:track:${trackId.removePrefix("ytm:")}"
+            trackId.startsWith("ytm_") -> "ytmusic:track:${trackId.removePrefix("ytm_")}"
+            trackId.startsWith("ytmusic:") || trackId.startsWith("spotify:") || trackId.startsWith("episode:") -> trackId
+            else -> "spotify:track:$trackId"
+        }
         return TrackInfo(
-            id = trackId, uri = if (trackId.isBlank()) "" else "spotify:track:$trackId", title = title,
+            id = trackId, uri = uri, title = title,
             artist = artists.firstOrNull().orEmpty(), artists = artists, album = album, durationMs = durationMs,
             cover = cover?.takeIf { it.startsWith("http") },
         )

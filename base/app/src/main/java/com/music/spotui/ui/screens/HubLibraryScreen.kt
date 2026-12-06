@@ -36,6 +36,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -227,15 +228,17 @@ fun HubLibraryScreen(navController: NavController) {
         loadItems()
     }
 
-    val shown = remember(rawItems, filter, sort, query, storeVersion) {
-        // Refresh lastOpenedAt & downloaded flags from stores on version bump
-        val updated = rawItems.map { item ->
-            item.copy(
-                lastOpenedAt = HubRecentOpenedStore.lastOpenedAt(item.uri),
-                isDownloaded = OfflineCollections.isDownloaded(item.uri),
-            )
+    val shown by remember(rawItems, filter, sort, query, storeVersion) {
+        derivedStateOf {
+            // Refresh lastOpenedAt & downloaded flags from stores reactively
+            val updated = rawItems.map { item ->
+                item.copy(
+                    lastOpenedAt = HubRecentOpenedStore.lastOpenedAt(item.uri),
+                    isDownloaded = OfflineCollections.isDownloaded(item.uri),
+                )
+            }
+            HubLibrarySortEngine.arrange(updated, filter, sort, query)
         }
-        HubLibrarySortEngine.arrange(updated, filter, sort, query)
     }
 
     if (sortSheetOpen) {

@@ -1,11 +1,11 @@
 {
   "id": "dev.mark.lossless",
   "name": "Lossless sources",
-  "version": "4.1.1",
-  "versionCode": 38,
+  "version": "4.2.0",
+  "versionCode": 39,
   "apiVersion": 1,
   "author": "Mark",
-  "description": "FLAC from Monochrome (24-bit) and Tidal via Rhythmax (16-bit DASH-FLAC), with YouTube Music AAC fallback — free, no account required. Matches by ISRC or Spotify track link, else by title, artist and length.",
+  "description": "FLAC from Monochrome (24-bit) and Tidal via Rhythmax (16-bit DASH-FLAC), with YouTube Music AAC fallback — free, no account required. Streams live audio and downloads across Spotify and YouTube Music.",
   "main": "main.js",
   "category": "tools",
   "tags": [
@@ -14,9 +14,14 @@
     "youtube",
     "flac",
     "lossless",
-    "download"
+    "download",
+    "audio"
   ],
   "actions": [
+    {
+      "name": "audio.source",
+      "why": "Streams FLAC from Monochrome/Tidal and AAC from YouTube Music"
+    },
     {
       "name": "download.source",
       "why": "Gives the file a download is saved from"
@@ -60,5 +65,5 @@
       "description": "Asks Monochrome and YouTube Music for a test song and says which of them answer."
     }
   ],
-  "changelog": "Retry transient Rhythmax HTTP 500 once and require 3 consecutive errors before cooling down (prevents a single 500 from dropping Tidal FLAC to YouTube for 60s), and limit YouTube backup checks to 1 candidate when FLAC is already found."
+  "changelog": "Added live audio.source streaming (Monochrome FLAC, Tidal DASH-FLAC, YouTube AAC), fixed YouTube Music track Songlink /y/ resolution and direct videoId fast-path, and always include Tidal FLAC alongside Monochrome as lossless fallback."
 }

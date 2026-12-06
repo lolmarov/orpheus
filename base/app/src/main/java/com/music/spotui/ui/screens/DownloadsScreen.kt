@@ -241,9 +241,12 @@ fun DownloadsScreen(navController: NavController) {
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = animatedRow().fillMaxWidth().pressable(0.97f) {
                         val id = c.uri.substringAfterLast(":")
-                        navController.navigate(when (c.type) {
-                            "album" -> com.music.spotui.ui.navigation.albumRoute(c.name, mine.first().artist, id)
-                            "liked" -> com.music.spotui.ui.navigation.Routes.Liked.route
+                        navController.navigate(when {
+                            c.uri == "ytmusic:collection:liked" -> com.music.spotui.ui.navigation.Routes.LikedYtm.route
+                            c.uri.startsWith("ytmusic:album:") -> com.music.spotui.ui.navigation.albumRoute(c.name, mine.first().artist, c.uri)
+                            c.uri.startsWith("ytmusic:playlist:") -> com.music.spotui.ui.navigation.playlistRoute(c.uri, c.name)
+                            c.type == "album" -> com.music.spotui.ui.navigation.albumRoute(c.name, mine.first().artist, id)
+                            c.type == "liked" -> com.music.spotui.ui.navigation.Routes.Liked.route
                             else -> com.music.spotui.ui.navigation.playlistRoute(id, c.name)
                         })
                     }.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -270,7 +273,12 @@ fun DownloadsScreen(navController: NavController) {
             if (lists.isNotEmpty() && singles.isNotEmpty()) item(key = "singles_title") { SectionTitle(stringResource(R.string.downloads_singles)) }
             itemsIndexed(singles, key = { _, t -> t.trackId }) { _, t ->
                 val i = tracks.indexOf(t)
-                val current = LocalPlayer.active.value && np.uri == "spotify:track:${t.trackId}"
+                val trackUri = if (com.music.spotui.data.offline.isYtmKey(t.trackId)) {
+                    "ytmusic:track:${t.trackId.removePrefix(com.music.spotui.data.offline.YTM_PREFIX)}"
+                } else {
+                    "spotify:track:${t.trackId}"
+                }
+                val current = LocalPlayer.active.value && np.uri == trackUri
                 com.music.spotui.ui.components.SwipeToRemove(t.trackId, onRemove = {
                     val gone = com.music.spotui.data.offline.OfflineCollections.removeSong(t.trackId)
                     android.widget.Toast.makeText(context, if (gone) context.getString(R.string.toast_undownload) else com.music.spotui.data.offline.OfflineCollections.keptMessage(context, t.trackId), android.widget.Toast.LENGTH_SHORT).show()

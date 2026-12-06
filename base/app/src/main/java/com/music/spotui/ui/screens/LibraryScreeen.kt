@@ -584,6 +584,11 @@ fun SumUpLibraryScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (entry.pinned) Icon(Icons.Default.PushPin, null, tint = com.music.spotui.ui.theme.AppAccent,
                             modifier = Modifier.padding(end = 4.dp).size(12.dp))
+                        val entryColUri = libraryEntryCollectionUri(entry)
+                        if (entryColUri != null && com.music.spotui.data.offline.OfflineCollections.isDownloaded(entryColUri)) {
+                            com.music.spotui.ui.components.DownloadBadge(com.music.spotui.data.offline.OfflineStatus.Done, size = 14.dp)
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
                         Text(text = entry.subtitle, color = AppMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
@@ -650,6 +655,23 @@ fun LibraryEntryCover(entry: LibraryEntry, modifier: Modifier) {
 
 /** Library ids of the phone's own playlists (see LocalPlaylists). */
 const val LOCAL_PLAYLIST_PREFIX = "local-playlist:"
+
+private fun libraryEntryCollectionUri(entry: LibraryEntry): String? {
+    if (entry.isFolder) return null
+    if (entry.spotifyId == Api.HomeCache.LIKED_SONGS_ID) return "spotify:collection:tracks"
+    if (entry.spotifyId.startsWith(LOCAL_PLAYLIST_PREFIX) ||
+        entry.spotifyId.startsWith(Api.HomeCache.SHOW_PREFIX) ||
+        entry.spotifyId == Api.HomeCache.LOCAL_FILES_ID ||
+        entry.spotifyId == Api.HomeCache.DOWNLOADS_ID ||
+        entry.spotifyId == Api.HomeCache.EPISODES_ID ||
+        entry.spotifyId == Api.HomeCache.NEW_EPISODES_ID ||
+        entry.spotifyId == com.music.spotui.radio.RadioFeaturePref.LIBRARY_ENTRY_ID
+    ) return null
+    val uri = entry.uri.trim()
+    if (uri.isNotBlank()) return com.music.spotui.data.offline.OfflineCollections.canonicalUri(uri)
+    if (entry.spotifyId.isBlank()) return null
+    return if (entry.isPlaylist) "spotify:playlist:${entry.spotifyId}" else "spotify:album:${entry.spotifyId}"
+}
 
 private fun prefetchLibraryEntry(entry: LibraryEntry) = when {
     LibraryEdits.isPending(entry.spotifyId) -> Unit
@@ -823,7 +845,14 @@ fun LibraryGridScreen(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(text = entry.name, color = AppText, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(text = entry.subtitle, color = AppMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val entryColUri = libraryEntryCollectionUri(entry)
+                    if (entryColUri != null && com.music.spotui.data.offline.OfflineCollections.isDownloaded(entryColUri)) {
+                        com.music.spotui.ui.components.DownloadBadge(com.music.spotui.data.offline.OfflineStatus.Done, size = 12.dp)
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
+                    Text(text = entry.subtitle, color = AppMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
         if (followedArtists.isNotEmpty()) {

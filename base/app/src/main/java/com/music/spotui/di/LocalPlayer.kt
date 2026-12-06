@@ -231,6 +231,16 @@ object LocalPlayer {
             if (item.scheme == YtmAudioResolver.SCHEME) {
                 val t = current() ?: return
                 val videoId = YtmAudioResolver.videoIdFromUri(item)
+                val exactKey = if (videoId.isNotBlank()) "${com.music.spotui.data.offline.YTM_PREFIX}$videoId" else ""
+                val dl = com.music.spotui.data.offline.OfflineStore.findDownloaded(t.title, t.artist, t.durationMs, exactKey)
+                if (dl != null && !com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)) {
+                    val atIdx = tracks.indexOfFirst { it.uri == item }.coerceAtLeast(0)
+                    val replacement = com.music.spotui.data.offline.OfflineStore.toLocalTrack(dl)
+                    tracks[atIdx] = replacement
+                    p.replaceMediaItem(atIdx, item(replacement))
+                    p.prepare(); p.seekTo(p.currentPosition); p.play()
+                    return
+                }
                 val again = errors.alreadyRetried(item.toString())
                 if (!again && videoId.isNotBlank()) {
                     log("${t.title}: ytmusic stream failed, refreshing URL once")
@@ -273,7 +283,7 @@ object LocalPlayer {
                 return
             }
             val id = spotifyId(t)
-            val dl = id.takeIf { it.isNotBlank() }?.let { com.music.spotui.data.offline.OfflineStore.tracks[it] }
+            val dl = com.music.spotui.data.offline.OfflineStore.findDownloaded(t.title, t.artist, t.durationMs, id)
             if (dl != null && !com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)) {
                 val at = tracks.indexOfFirst { spotifyId(it) == id }.coerceAtLeast(0)
                 val replacement = com.music.spotui.data.offline.OfflineStore.toLocalTrack(dl)
@@ -449,7 +459,7 @@ object LocalPlayer {
         if (!active.value || tracks.isEmpty()) return
         deletedDownloads.putAll(gone)
         val cur = p.currentMediaItemIndex
-        val plan = DeletedDownloads.plan(tracks.map { t -> gone[t.uri.toString()]?.spotifyTrackId }, cur,
+        val plan = DeletedDownloads.plan(tracks.map { t -> gone[t.uri.toString()]?.let { com.music.spotui.data.offline.downloadKeyOf(it).ifBlank { null } } }, cur,
             com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app))
         if (plan.all { it == DeletedDownloads.Fix.KEEP }) return
         var streamed = 0; var dropped = 0; var droppedBefore = 0
@@ -491,7 +501,7 @@ object LocalPlayer {
         val i = p.currentMediaItemIndex
         val t = tracks.getOrNull(i) ?: return
         val song = deletedDownloads[uri.toString()]
-            ?.takeIf { it.spotifyTrackId.isNotBlank() && com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app) }
+            ?.takeIf { com.music.spotui.data.offline.downloadKeyOf(it).isNotBlank() && com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app) }
         if (song != null) {
             log("${t.title}: its download was deleted, it plays from its source")
             // From where it was (a seek into a song whose file went reopens it).

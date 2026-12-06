@@ -233,7 +233,9 @@ fun SongOptionsSheet(
                     onOpenQueue()
                 }
             }
-            val offline = com.music.spotui.data.offline.OfflineStore.statusOf(downloadKey)
+            val matchedDownload = com.music.spotui.data.offline.OfflineStore.findDownloaded(song)
+            val offline = com.music.spotui.data.offline.OfflineStore.statusOf(song)
+            val effectiveKey = matchedDownload?.trackId ?: downloadKey
             when {
                 offline == com.music.spotui.data.offline.OfflineStatus.Done -> MenuRow(
                     null, stringResource(R.string.context_menu_undownload),
@@ -243,8 +245,8 @@ fun SongOptionsSheet(
                     val gone = if (episodeKey != null) {
                         com.music.spotui.data.offline.PodcastDownloader.remove(downloadKey)
                         true
-                    } else com.music.spotui.data.offline.OfflineCollections.removeSong(downloadKey)
-                    toast(if (gone) context.getString(R.string.toast_undownload) else com.music.spotui.data.offline.OfflineCollections.keptMessage(context, downloadKey))
+                    } else com.music.spotui.data.offline.OfflineCollections.removeSong(effectiveKey)
+                    toast(if (gone) context.getString(R.string.toast_undownload) else com.music.spotui.data.offline.OfflineCollections.keptMessage(context, effectiveKey))
                     onDismiss()
                 }
                 offline == com.music.spotui.data.offline.OfflineStatus.Queued ||

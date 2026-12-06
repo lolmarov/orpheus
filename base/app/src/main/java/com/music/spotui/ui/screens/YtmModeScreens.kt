@@ -73,9 +73,12 @@ import app.myspoti.api.MediaKind
 import app.myspoti.api.best
 import app.myspoti.ytmusic.YtmLibrarySnapshot
 import com.music.spotui.data.entity.SongsModel
+import androidx.compose.runtime.derivedStateOf
 import com.music.spotui.data.offline.OfflineCollections
+import com.music.spotui.data.offline.OfflineStatus
 import com.music.spotui.data.offline.OfflineStore
 import com.music.spotui.data.offline.isYtmKey
+import com.music.spotui.ui.components.DownloadBadge
 import com.music.spotui.data.repository.AccountRepository
 import com.music.spotui.data.repository.DoubleLikeRequest
 import com.music.spotui.data.repository.DualCatalogService
@@ -505,6 +508,9 @@ private fun YtmQuickPickTrackRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+        if (OfflineStore.isDownloaded(DualCatalogService.toSongsModel(track))) {
+            DownloadBadge(OfflineStatus.Done, size = 14.dp)
         }
         Icon(
             imageVector = Icons.Default.MoreVert,
@@ -1188,34 +1194,52 @@ fun YtmLibraryScreen(navController: NavController) {
         }
     }
 
-    val downloadedYtmTracks = remember(OfflineStore.tracks.size, sort) {
-        val raw = OfflineStore.tracks.values.filter { isYtmKey(it.trackId) }.sortedByDescending { it.addedAt }
-        when (sort) {
-            YtmLibrarySort.TITLE_ASC -> raw.sortedBy { it.title.lowercase() }
-            YtmLibrarySort.TITLE_DESC -> raw.sortedByDescending { it.title.lowercase() }
-            YtmLibrarySort.DEFAULT, YtmLibrarySort.DOWNLOADED_FIRST -> raw
+    val downloadedYtmTracks by remember(sort) {
+        derivedStateOf {
+            val raw = OfflineStore.tracks.values.filter { isYtmKey(it.trackId) }.sortedByDescending { it.addedAt }
+            when (sort) {
+                YtmLibrarySort.TITLE_ASC -> raw.sortedBy { it.title.lowercase() }
+                YtmLibrarySort.TITLE_DESC -> raw.sortedByDescending { it.title.lowercase() }
+                YtmLibrarySort.DEFAULT, YtmLibrarySort.DOWNLOADED_FIRST -> raw
+            }
         }
     }
-    val sortedPlaylists = remember(snapshot.playlists, sort, OfflineCollections.collections.size) {
-        YtmNativeLogic.sortPlaylists(snapshot.playlists, sort) { pl ->
-            val id = pl.uri.substringAfterLast(':').removePrefix("VL")
-            OfflineCollections.isDownloaded("ytmusic:playlist:$id")
+    val sortedPlaylists by remember(snapshot.playlists, sort) {
+        derivedStateOf {
+            YtmNativeLogic.sortPlaylists(snapshot.playlists, sort) { pl ->
+                val id = pl.uri.substringAfterLast(':').removePrefix("VL")
+                OfflineCollections.isDownloaded("ytmusic:playlist:$id")
+            }
         }
     }
-    val likedSongsModels = remember(snapshot.tracks, sort, OfflineStore.tracks.size) {
-        val raw = snapshot.tracks.map(YtmNativeLogic::trackToSongsModel)
-        YtmNativeLogic.sortSongs(raw, sort) { s ->
-            OfflineStore.isDownloaded("ytm:${s.url.removePrefix("ytmusic:track:")}")
+    val likedSongsModels by remember(snapshot.tracks, sort) {
+        derivedStateOf {
+            val raw = snapshot.tracks.map(YtmNativeLogic::trackToSongsModel)
+            YtmNativeLogic.sortSongs(raw, sort) { s ->
+                OfflineStore.isDownloaded(s)
+            }
         }
     }
-    val sortedAlbums = remember(snapshot, sort, OfflineCollections.collections.size) {
-        YtmNativeLogic.mergeAndSortAlbums(snapshot, sort) { al ->
-            val albumId = al.uri.substringAfterLast(':')
-            OfflineCollections.isDownloaded("ytmusic:album:$albumId")
+    val sortedAlbums by remember(snapshot, sort) {
+        derivedStateOf {
+            YtmNativeLogic.mergeAndSortAlbums(snapshot, sort) { al ->
+                val albumId = al.uri.substringAfterLast(':')
+                OfflineCollections.isDownloaded("ytmusic:album:$albumId")
+            }
         }
     }
     val sortedArtists = remember(snapshot, sort) {
         YtmNativeLogic.mergeAndSortArtists(snapshot, sort)
+    }
+    val dlCollections by remember(sort) {
+        derivedStateOf {
+            val raw = OfflineCollections.collections.values.filter { it.uri.startsWith("ytmusic:") }
+            when (sort) {
+                YtmLibrarySort.TITLE_ASC -> raw.sortedBy { it.name.lowercase() }
+                YtmLibrarySort.TITLE_DESC -> raw.sortedByDescending { it.name.lowercase() }
+                else -> raw
+            }
+        }
     }
 
     PullToRefreshBox(
@@ -1442,7 +1466,7 @@ fun YtmLibraryScreen(navController: NavController) {
                         items(likedSongsModels.size, key = { "song:${likedSongsModels[it].url}" }) { idx ->
                             val s = likedSongsModels[idx]
                             val vid = s.url.removePrefix("ytmusic:track:")
-                            val isDl = OfflineStore.isDownloaded("ytm:$vid")
+                            val isDl = OfflineStore.isDownloaded(s)
                             val liked = rememberSaved("ytmusic:track:$vid")
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1582,12 +1606,6 @@ fun YtmLibraryScreen(navController: NavController) {
                     }
                 }
                 YtmLibraryFilter.DOWNLOADED -> {
-                    val dlCollectionsRaw = OfflineCollections.collections.values.filter { it.uri.startsWith("ytmusic:") }
-                    val dlCollections = when (sort) {
-                        YtmLibrarySort.TITLE_ASC -> dlCollectionsRaw.sortedBy { it.name.lowercase() }
-                        YtmLibrarySort.TITLE_DESC -> dlCollectionsRaw.sortedByDescending { it.name.lowercase() }
-                        else -> dlCollectionsRaw
-                    }
                     items(dlCollections.size, key = { "dl-col:${dlCollections[it].uri}" }) { idx ->
                         val col = dlCollections[idx]
                         Row(

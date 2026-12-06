@@ -77,9 +77,26 @@ object OfflineSwitchController {
         hybridTracks.isNotEmpty() && hybridRange != IntRange.EMPTY &&
             (hybridRange.first > 0 || hybridRange.last < hybridTracks.lastIndex)
 
+    private fun trackIdForOfflineLookup(trackId: String): OfflineTrack? {
+        if (trackId.isBlank()) return null
+        OfflineStore.tracks[trackId]?.let { return it }
+        val song = hybridTracks.firstOrNull { it.spotifyTrackId == trackId }
+            ?: contextTracksMap.values.asSequence().flatten().firstOrNull { it.spotifyTrackId == trackId }
+            ?: SongPlayer.queueSongsSnapshot().firstOrNull { it.spotifyTrackId == trackId }
+        return song?.let { OfflineStore.findDownloaded(it) }
+    }
+
+    private fun offlineTrackForSong(song: SongsModel): OfflineTrack? = OfflineStore.findDownloaded(song)
+    private fun isSongDownloaded(song: SongsModel): Boolean = OfflineStore.isDownloaded(song)
+    private fun isTrackIdDownloaded(trackId: String): Boolean = trackIdForOfflineLookup(trackId) != null
+
     private fun hybridIndexFor(trackId: String): Int =
         if (hybridCurrentIndex in hybridTracks.indices && hybridTracks[hybridCurrentIndex].spotifyTrackId == trackId) hybridCurrentIndex
-        else hybridTracks.indexOfFirst { it.spotifyTrackId == trackId }
+        else hybridTracks.indexOfFirst { it.spotifyTrackId == trackId }.let { idx ->
+            if (idx >= 0) idx else LocalPlayer.current()?.let { cur ->
+                hybridTracks.indexOfFirst { OfflineStore.findDownloaded(it)?.let { dl -> OfflineStore.localIdOf(dl.trackId) == cur.id } == true }
+            } ?: -1
+        }
 
     private val probeOnStall = Runnable {
         if (!LocalPlayer.active.value && !SongPlayer.adPlaying && !MusicVideoController.on.value && SongPlayer.isPlayingStateOrBuffering()) {
@@ -90,7 +107,7 @@ object OfflineSwitchController {
     private val fallbackOnStall = Runnable {
         if (LocalPlayer.active.value || SongPlayer.adPlaying || MusicVideoController.on.value) return@Runnable
         val curId = stuckTrackId
-        if (curId.isBlank() || !OfflineStore.isDownloaded(curId)) return@Runnable
+        if (curId.isBlank() || !isTrackIdDownloaded(curId)) return@Runnable
         if (!NetworkMonitor.online.value || SongPlayer.isPlayingStateOrBuffering()) {
             log("track $curId stuck buffering/stalled, switching to downloaded file")
             enterAutoOffline(curId, SongPlayer.currentSeekTargetOrPosition(), paused = !SongPlayer.isPlaying())
@@ -162,7 +179,7 @@ object OfflineSwitchController {
         if (LocalPlayer.active.value && curLocal != null) {
             if (curLocal.uri.scheme == ExtensionAudio.SCHEME) {
                 val curId = SongPlayer.trackIdForLocalTrack(curLocal)
-                if (curId.isNotBlank() && OfflineStore.isDownloaded(curId)) {
+                if (curId.isNotBlank() && isTrackIdDownloaded(curId)) {
                     autoOfflineFallback = true
                     val pos = SongPlayer.getCurrentPosition()
                     log("connectivity lost during ext stream -> local FLAC $curId at $pos ms")
@@ -186,7 +203,7 @@ object OfflineSwitchController {
         if (!SongPlayer.isPlayingStateOrBuffering()) return
         val ctx = SongPlayer.currentContextUriValue()
         val name = SongPlayer.nowPlaying.value.contextName.ifBlank { SongPlayer.knownContextName(ctx) }
-        if (curId.isNotBlank() && OfflineStore.isDownloaded(curId)) {
+        if (curId.isNotBlank() && isTrackIdDownloaded(curId)) {
             val targetPos = OfflineSwitchLogic.effectiveSwitchPositionMs(
                 SongPlayer.getCurrentPosition(),
                 SongPlayer.activeSeekTargetMs(),
@@ -222,7 +239,7 @@ object OfflineSwitchController {
         cancelStallWatchdog()
         stuckTrackId = trackId
         main.postDelayed(probeOnStall, STALL_PROBE_MS)
-        if (OfflineStore.isDownloaded(trackId)) {
+        if (isTrackIdDownloaded(trackId)) {
             main.postDelayed(fallbackOnStall, STALL_FALLBACK_MS)
         }
     }
@@ -231,7 +248,7 @@ object OfflineSwitchController {
     fun onSeekAttempt(targetMs: Long): Boolean {
         if (LocalPlayer.active.value || OfflineStore.isOnline(Graph.app)) return false
         val curId = SongPlayer.currentTrackIdOrUri()
-        if (curId.isBlank() || !OfflineStore.isDownloaded(curId)) return false
+        if (curId.isBlank() || !isTrackIdDownloaded(curId)) return false
         log("seek $targetMs ms while offline -> switching $curId to local player")
         enterAutoOffline(curId, targetMs, paused = !SongPlayer.isPlaying())
         return true
@@ -241,7 +258,7 @@ object OfflineSwitchController {
     fun onSeekUnlanded(targetMs: Long) {
         if (LocalPlayer.active.value) return
         val curId = SongPlayer.currentTrackIdOrUri()
-        if (curId.isNotBlank() && OfflineStore.isDownloaded(curId) && !OfflineStore.isOnline(Graph.app)) {
+        if (curId.isNotBlank() && isTrackIdDownloaded(curId) && !OfflineStore.isOnline(Graph.app)) {
             log("online seek unlanded on $curId -> local fallback at $targetMs ms")
             enterAutoOffline(curId, targetMs, paused = !SongPlayer.isPlaying())
             return
@@ -251,13 +268,13 @@ object OfflineSwitchController {
 
     fun onOnlinePlayFailed(trackId: String, startMs: Long = 0L) {
         NetworkMonitor.probeSpotifyNow(force = true)
-        if (trackId.isBlank() || !OfflineStore.isDownloaded(trackId)) return
+        if (trackId.isBlank() || !isTrackIdDownloaded(trackId)) return
         log("online play of $trackId failed -> falling back to downloaded file")
         enterAutoOffline(trackId, startMs)
     }
 
     fun onOnlineTrackChanged(trackId: String, contextUri: String, playing: Boolean): Boolean {
-        if (trackId.isBlank() || !OfflineStore.isDownloaded(trackId)) return false
+        if (trackId.isBlank() || !isTrackIdDownloaded(trackId)) return false
         val hybKey = OfflineModePref.canonicalKey(hybridContextUri)
         val nowKey = OfflineModePref.canonicalKey(contextUri)
         val useHybrid = hybridTracks.isNotEmpty() && hybKey.isNotBlank() && hybKey == nowKey &&
@@ -327,7 +344,7 @@ object OfflineSwitchController {
                             repeatAll -> cand % total
                             else -> null
                         }
-                    }.firstOrNull { OfflineStore.isDownloaded(hybridTracks[it].spotifyTrackId) }
+                    }.firstOrNull { isSongDownloaded(hybridTracks[it]) }
                     if (nextDlIdx != null) {
                         val nextTrack = hybridTracks[nextDlIdx]
                         if (localNextId.isBlank() || localNextId != nextTrack.spotifyTrackId) {
@@ -359,7 +376,7 @@ object OfflineSwitchController {
                     val nextTrack = hybridTracks[nextIdx]
                     if (localNextId.isBlank() ||
                         localNextId != nextTrack.spotifyTrackId ||
-                        !OfflineStore.isDownloaded(nextTrack.spotifyTrackId) ||
+                        !isSongDownloaded(nextTrack) ||
                         MusicVideoController.on.value
                     ) {
                         if (switchPending) return true
@@ -393,7 +410,7 @@ object OfflineSwitchController {
                             repeatAll -> (cand % total + total) % total
                             else -> null
                         }
-                    }.firstOrNull { OfflineStore.isDownloaded(hybridTracks[it].spotifyTrackId) }
+                    }.firstOrNull { isSongDownloaded(hybridTracks[it]) }
                     if (prevDlIdx != null) {
                         val prevTrack = hybridTracks[prevDlIdx]
                         if (localPrevId.isBlank() || localPrevId != prevTrack.spotifyTrackId) {
@@ -422,7 +439,7 @@ object OfflineSwitchController {
                 val prevTrack = hybridTracks[prevIdx]
                 if (localPrevId.isBlank() ||
                     localPrevId != prevTrack.spotifyTrackId ||
-                    !OfflineStore.isDownloaded(prevTrack.spotifyTrackId) ||
+                    !isSongDownloaded(prevTrack) ||
                     MusicVideoController.on.value
                 ) {
                     if (switchPending) return true
@@ -495,7 +512,7 @@ object OfflineSwitchController {
             hybridContextName = contextName
             hybridRange = IntRange.EMPTY
             hybridCurrentIndex = list.indexOfFirst { it.spotifyTrackId == curId }.coerceAtLeast(0)
-            if (!MusicVideoController.on.value && !LocalPlayer.active.value && OfflineStore.isDownloaded(curId)) {
+            if (!MusicVideoController.on.value && !LocalPlayer.active.value && isTrackIdDownloaded(curId)) {
                 startHybridSliceAt(hybridCurrentIndex, startMs = pos, paused = !wasPlaying)
             }
         } else {
@@ -527,7 +544,7 @@ object OfflineSwitchController {
         videoSwitchedFromLocal = false
         if (LocalPlayer.ytmVideoIdOf(LocalPlayer.current()) != null) return
         val curId = SongPlayer.currentTrackIdOrUri()
-        if (curId.isBlank() || !OfflineStore.isDownloaded(curId)) return
+        if (curId.isBlank() || !isTrackIdDownloaded(curId)) return
         val ctx = SongPlayer.currentContextUriValue().ifBlank { hybridContextUri }
         if (!OfflineModePref.isPreferOffline(ctx) && OfflineStore.isOnline(Graph.app)) return
         val pos = SongPlayer.getCurrentPosition()
@@ -546,9 +563,9 @@ object OfflineSwitchController {
         val curId = SongPlayer.currentTrackIdOrUri().ifBlank { qSongs.firstOrNull()?.spotifyTrackId.orEmpty() }
         val ctx = SongPlayer.currentContextUriValue().ifBlank { SongPlayer.nowPlaying.value.contextUri }
         val name = SongPlayer.nowPlaying.value.contextName.ifBlank { SongPlayer.knownContextName(ctx) }
-        val startId = if (curId.isNotBlank() && OfflineStore.isDownloaded(curId)) curId
+        val startId = if (curId.isNotBlank() && isTrackIdDownloaded(curId)) curId
             else findDownloadedTracksForContext(ctx).firstOrNull()?.trackId
-            ?: qSongs.firstOrNull { OfflineStore.isDownloaded(it.spotifyTrackId) }?.spotifyTrackId
+            ?: qSongs.firstOrNull { isSongDownloaded(it) }?.let { offlineTrackForSong(it)?.trackId ?: it.spotifyTrackId }
             ?: return false
         val startMs = if (startId == curId) SongPlayer.getCurrentPosition() else 0L
         autoOfflineFallback = true
@@ -577,12 +594,12 @@ object OfflineSwitchController {
         val id = target.spotifyTrackId
         val videoActive = MusicVideoController.on.value
         val online = OfflineStore.isOnline(Graph.app)
-        if (!videoActive && id.isNotBlank() && OfflineStore.isDownloaded(id)) {
+        if (!videoActive && id.isNotBlank() && isSongDownloaded(target)) {
             startHybridSliceAt(index, startMs = startMs, paused = paused)
             return
         }
         if (!online) {
-            val dl = list.indices.firstOrNull { OfflineStore.isDownloaded(list[it].spotifyTrackId) }
+            val dl = list.indices.firstOrNull { isSongDownloaded(list[it]) }
             if (dl != null) startHybridSliceAt(dl, startMs = 0L, paused = paused)
             else Toast.makeText(Graph.app, app.myspoti.engine.R.string.offline_track_not_downloaded, Toast.LENGTH_SHORT).show()
             return
@@ -595,11 +612,11 @@ object OfflineSwitchController {
         val list = hybridTracks
         hybridCurrentIndex = index
         var from = index
-        while (from > 0 && OfflineStore.isDownloaded(list[from - 1].spotifyTrackId)) from--
+        while (from > 0 && isSongDownloaded(list[from - 1])) from--
         var to = index
-        while (to < list.lastIndex && OfflineStore.isDownloaded(list[to + 1].spotifyTrackId)) to++
+        while (to < list.lastIndex && isSongDownloaded(list[to + 1])) to++
         hybridRange = from..to
-        val slice = list.subList(from, to + 1).mapNotNull { OfflineStore.tracks[it.spotifyTrackId] }.map(OfflineStore::toLocalTrack)
+        val slice = list.subList(from, to + 1).mapNotNull { offlineTrackForSong(it) }.map(OfflineStore::toLocalTrack)
         if (slice.isEmpty()) return
         val at = (index - from).coerceIn(0, slice.lastIndex)
         LocalPlayer.play(slice, at, shuffle = SongPlayer.isShuffleOn(), context = hybridContextName, contextUri = hybridContextUri, startMs = startMs, paused = paused)
@@ -608,19 +625,20 @@ object OfflineSwitchController {
     private fun findDownloadedTracksForContext(ctx: String): List<OfflineTrack> {
         val ctxTracks = contextTracksMap[OfflineModePref.canonicalKey(ctx)].orEmpty()
         if (ctxTracks.isNotEmpty()) {
-            val fromCtx = ctxTracks.mapNotNull { OfflineStore.tracks[it.spotifyTrackId] }
+            val fromCtx = ctxTracks.mapNotNull { offlineTrackForSong(it) }
             if (fromCtx.isNotEmpty()) return fromCtx
         }
-        val qTracks = SongPlayer.queueSongsSnapshot().mapNotNull { OfflineStore.tracks[it.spotifyTrackId] }
+        val qTracks = SongPlayer.queueSongsSnapshot().mapNotNull { offlineTrackForSong(it) }
         return if (qTracks.isNotEmpty()) qTracks else OfflineStore.list().filter { !it.isEpisode }
     }
 
     private fun startOfflinePlaylistAround(trackId: String, contextName: String?, contextUri: String, startMs: Long, paused: Boolean) {
         val base = findDownloadedTracksForContext(contextUri).toMutableList()
-        val chosen = OfflineStore.tracks[trackId]
-        if (chosen != null && base.none { it.trackId == trackId }) base.add(0, chosen)
+        val chosen = trackIdForOfflineLookup(trackId)
+        val chosenKey = chosen?.trackId ?: trackId
+        if (chosen != null && base.none { it.trackId == chosenKey }) base.add(0, chosen)
         if (base.isEmpty()) return
-        val at = base.indexOfFirst { it.trackId == trackId }.coerceAtLeast(0)
+        val at = base.indexOfFirst { it.trackId == chosenKey }.coerceAtLeast(0)
         LocalPlayer.play(base.map(OfflineStore::toLocalTrack), at, shuffle = SongPlayer.isShuffleOn(), context = contextName?.ifBlank { null }, contextUri = contextUri, startMs = startMs, paused = paused)
     }
 }

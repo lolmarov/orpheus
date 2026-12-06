@@ -53,6 +53,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import com.music.spotui.data.api.ProfileCache
+import com.music.spotui.data.offline.OfflineCollections
+import com.music.spotui.data.offline.OfflineStatus
 import com.music.spotui.data.repository.AccountRepository
 import com.music.spotui.data.repository.DualHomeRepository
 import com.music.spotui.data.repository.DualHomeState
@@ -62,6 +64,7 @@ import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.di.YtmPlayback
 import com.music.spotui.ui.components.AiDjLaunchHost
 import com.music.spotui.ui.components.AiWaveformGlyph
+import com.music.spotui.ui.components.DownloadBadge
 import com.music.spotui.ui.components.DualCoverBox
 import com.music.spotui.ui.components.HeartGlyph
 import com.music.spotui.ui.components.OrpheusHeader
@@ -307,6 +310,7 @@ private fun HubBentoBlock(
                     bgColor = if (spotifyConnected) Color(0xFF111B16) else OrpheusColors.Surface,
                     heartColor = OrpheusColors.SpotifyBrand,
                     subtitleColor = if (spotifyConnected) Color(0xFF4ADE80) else OrpheusColors.TextSecondary,
+                    downloaded = spotifyConnected && OfflineCollections.isDownloaded("spotify:collection:tracks"),
                     onClick = onSpotifyLiked,
                 )
                 BentoLikedTile(
@@ -319,6 +323,7 @@ private fun HubBentoBlock(
                     bgColor = if (ytmConnected) Color(0xFF1D1318) else OrpheusColors.Surface,
                     heartColor = OrpheusColors.YouTubeMusicBrand,
                     subtitleColor = if (ytmConnected) Color(0xFFF06277) else OrpheusColors.TextSecondary,
+                    downloaded = ytmConnected && OfflineCollections.isDownloaded("ytmusic:collection:liked"),
                     onClick = onYtmLiked,
                 )
             }
@@ -420,6 +425,7 @@ private fun BentoLikedTile(
     bgColor: Color,
     heartColor: Color,
     subtitleColor: Color,
+    downloaded: Boolean = false,
     onClick: () -> Unit,
 ) {
     Row(
@@ -451,6 +457,9 @@ private fun BentoLikedTile(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+        if (downloaded) {
+            DownloadBadge(OfflineStatus.Done, size = 14.dp)
         }
     }
 }

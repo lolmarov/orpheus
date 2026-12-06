@@ -105,6 +105,8 @@ object OfflineStore {
 
     /** Downloaded songs by Spotify track id; every screen reads this. */
     val tracks: SnapshotStateMap<String, OfflineTrack> = mutableStateMapOf()
+    /** Normalized-title index for fast cross-service offline matching, rebuilt under [lock]. */
+    @Volatile private var titleIndex: Map<String, List<OfflineTrack>> = emptyMap()
     /** Songs in the download queue, or whose last attempt did not succeed. */
     val status: SnapshotStateMap<String, OfflineStatus> = mutableStateMapOf()
     /** The download sources a [OfflineStatus.Failed] song waits for (not answering, inactive, still starting), by track id. */
@@ -186,6 +188,7 @@ object OfflineStore {
             if (aside > 0) runCatching { app.myspoti.host.android.Logbook.log("offline: download index not read in full; $aside files the index does not list kept in ${recoveredDir.name}/") }
             if (read != null && read.complete) writeIndex()
         }
+        rebuildIndexLocked()
         kept.map { File(audioDir, it.file) }
     }
 
@@ -232,10 +235,123 @@ object OfflineStore {
     fun statusOf(trackId: String): OfflineStatus? =
         if (isDownloaded(trackId)) OfflineStatus.Done else status[trackId]
 
+    private val EXTRA_VARIANT_PATTERNS: List<Regex> = listOf(
+        Regex("""\bremix(?:ed)?\b"""),
+        Regex("""\blive\b"""),
+        Regex("""\bacoustic\b"""),
+        Regex("""\bdemo\b"""),
+        Regex("""\bvip\b"""),
+        Regex("""\bfull\s+ver(?:sion)?\b"""),
+        Regex("""\btv\s+size\b"""),
+    )
+
+    private const val CROSS_SERVICE_DURATION_TOLERANCE_MS = 4_000L
+
+    private fun rebuildIndexLocked() {
+        val map = HashMap<String, MutableList<OfflineTrack>>(tracks.size)
+        for (t in tracks.values) {
+            if (t.isEpisode) continue
+            val key = com.music.spotui.data.repository.TrackMatcher.normalizeTitle(t.title)
+            if (key.isNotBlank()) map.getOrPut(key) { ArrayList(2) }.add(t)
+        }
+        titleIndex = map
+    }
+
+    /**
+     * Looks up a downloaded track by exact [exactKey], or falls back to a cross-service metadata
+     * match (normalized title + primary artist + `±4s` duration tolerance, rejecting mismatched
+     * variants/editions). Reads [tracks] so Compose observers recompose on changes.
+     */
+    fun findDownloaded(
+        title: String,
+        artist: String,
+        durationMs: Long,
+        exactKey: String = "",
+    ): OfflineTrack? {
+        if (tracks.isEmpty()) return null
+        if (exactKey.isNotBlank()) {
+            tracks[exactKey]?.let { return it }
+        }
+        val normTitle = com.music.spotui.data.repository.TrackMatcher.normalizeTitle(title)
+        if (normTitle.isBlank()) return null
+        if (titleIndex.isEmpty() && tracks.isNotEmpty()) {
+            synchronized(lock) {
+                if (titleIndex.isEmpty() && tracks.isNotEmpty()) rebuildIndexLocked()
+            }
+        }
+        val candidates = titleIndex[normTitle] ?: return null
+        val srcArtists = com.music.spotui.data.repository.TrackMatcher.normalizeArtists(artist)
+        val srcPrimary = srcArtists.firstOrNull().orEmpty()
+        if (srcPrimary.isBlank()) return null
+
+        val sourceMatchable = com.music.spotui.data.repository.MatchableTrack(
+            id = exactKey,
+            title = title,
+            artist = artist,
+            durationMs = durationMs,
+        )
+        val srcFolded = com.music.spotui.data.repository.TrackMatcher.fold("$title $artist")
+
+        var best: OfflineTrack? = null
+        var bestDiff = Long.MAX_VALUE
+        for (c in candidates) {
+            if (c.isEpisode) continue
+            if (durationMs > 0L && c.durationMs > 0L && kotlin.math.abs(durationMs - c.durationMs) > CROSS_SERVICE_DURATION_TOLERANCE_MS) {
+                continue
+            }
+            val candArtists = com.music.spotui.data.repository.TrackMatcher.normalizeArtists(c.artist)
+            val candPrimary = candArtists.firstOrNull().orEmpty()
+            val primaryOk = candPrimary == srcPrimary || candPrimary in srcArtists || srcPrimary in candArtists
+            if (!primaryOk) continue
+
+            val candMatchable = com.music.spotui.data.repository.MatchableTrack(
+                id = c.trackId,
+                title = c.title,
+                artist = c.artist,
+                album = c.album,
+                durationMs = c.durationMs,
+            )
+            if (com.music.spotui.data.repository.TrackMatcher.hasDisallowedVariant(sourceMatchable, candMatchable)) continue
+            if (com.music.spotui.data.repository.TrackMatcher.hasDisallowedVariant(candMatchable, sourceMatchable)) continue
+
+            val candFolded = com.music.spotui.data.repository.TrackMatcher.fold("${c.title} ${c.artist}")
+            val variantMismatch = EXTRA_VARIANT_PATTERNS.any { pat ->
+                pat.containsMatchIn(srcFolded) != pat.containsMatchIn(candFolded)
+            }
+            if (variantMismatch) continue
+
+            val diff = if (durationMs > 0L && c.durationMs > 0L) kotlin.math.abs(durationMs - c.durationMs) else 1_000L
+            if (best == null || diff < bestDiff) {
+                best = c
+                bestDiff = diff
+            }
+        }
+        return best
+    }
+
+    fun findDownloaded(song: SongsModel): OfflineTrack? {
+        val exactKey = episodeKeyOf(song) ?: downloadKeyOf(song)
+        return findDownloaded(
+            title = song.title,
+            artist = song.singer,
+            durationMs = song.durationMs.toLong(),
+            exactKey = exactKey,
+        )
+    }
+
+    fun isDownloaded(song: SongsModel): Boolean = findDownloaded(song) != null
+
+    fun statusOf(song: SongsModel): OfflineStatus? {
+        if (findDownloaded(song) != null) return OfflineStatus.Done
+        val key = episodeKeyOf(song) ?: downloadKeyOf(song)
+        return if (key.isBlank()) null else status[key]
+    }
+
     fun add(t: OfflineTrack) {
         synchronized(lock) {
             tracks[t.trackId] = t
             status.remove(t.trackId)
+            rebuildIndexLocked()
             writeIndex()
         }
     }
@@ -244,6 +360,7 @@ object OfflineStore {
         synchronized(folderLock) {
             synchronized(lock) {
                 val t = tracks.remove(trackId) ?: return
+                rebuildIndexLocked()
                 File(audioDir, t.file).delete()
                 if (t.cover.isNotBlank()) File(coverDir, t.cover).delete()
                 lyricsFile(trackId)?.delete()
@@ -259,6 +376,7 @@ object OfflineStore {
                 val all = tracks.values.toList()
                 tracks.clear()
                 status.clear()
+                rebuildIndexLocked()
                 audioDir.listFiles()?.forEach { it.delete() }
                 coverDir.listFiles()?.forEach { it.delete() }
                 lyricsDir.listFiles()?.forEach { it.delete() }
@@ -274,8 +392,9 @@ object OfflineStore {
      */
     private fun deleted(gone: List<OfflineTrack>) {
         if (gone.isEmpty()) return
+        val looper = runCatching { android.os.Looper.getMainLooper() }.getOrNull() ?: return
         val songs = gone.associate { Uri.fromFile(audioFile(it)).toString() to toSong(it) }
-        android.os.Handler(android.os.Looper.getMainLooper()).post { com.music.spotui.di.LocalPlayer.downloadsDeleted(songs) }
+        android.os.Handler(looper).post { com.music.spotui.di.LocalPlayer.downloadsDeleted(songs) }
     }
 
     fun totalBytes(): Long = tracks.values.sumOf { it.bytes }

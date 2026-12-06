@@ -24,7 +24,12 @@ object OfflineModePref {
 
     internal fun canonicalKey(contextUri: String): String {
         val trimmed = contextUri.trim()
-        return if (trimmed.startsWith("spotify:") && trimmed.contains(":collection")) "spotify:collection" else trimmed
+        return when {
+            trimmed.startsWith("spotify:") && trimmed.contains(":collection") -> "spotify:collection"
+            trimmed == "ytmusic:collection:liked" || trimmed == "ytmusic:playlist:LM" || trimmed == "ytmusic:playlist:VLLM" -> "ytmusic:collection:liked"
+            trimmed.startsWith("ytmusic:playlist:") -> "ytmusic:playlist:" + trimmed.removePrefix("ytmusic:playlist:").removePrefix("VL")
+            else -> trimmed
+        }
     }
 
     fun isPreferOffline(contextUri: String): Boolean {
