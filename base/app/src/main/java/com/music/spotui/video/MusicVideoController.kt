@@ -109,7 +109,7 @@ object MusicVideoController {
             ?.forEach { it.deleteRecursively() }
         File(app.filesDir, CACHE_DIR)
     }
-    private fun cacheFile(trackId: String) = File(cacheDir, "$trackId.json").also { it.parentFile?.mkdirs() }
+    private fun cacheFile(trackId: String) = File(cacheDir, "${trackId.replace(':', '_')}.json").also { it.parentFile?.mkdirs() }
 
     // The answers of the last songs only (a time map or "none", a few KB each): coming back to a
     // song shows its answer at once, with no disk and no job. No audio, no features, no decoder.
@@ -227,6 +227,27 @@ object MusicVideoController {
         }
     }
 
+    private val isClipPreferred: Boolean
+        get() = runCatching {
+            com.music.spotui.data.preferences.PlayerPreferences.preferredMode ==
+                com.music.spotui.data.preferences.PreferredMediaMode.CLIP
+        }.getOrDefault(false)
+
+    private fun activeMediaTrackKey(): String {
+        val uri = SongPlayer.nowPlaying.value.uri
+        if (uri.startsWith("ytmusic:track:")) {
+            val vid = uri.removePrefix("ytmusic:track:").substringBefore('|').trim()
+            if (vid.isNotBlank()) return "ytm:$vid"
+        }
+        return SongPlayer.currentTrackId
+    }
+
+    fun currentQualityLabel(): String {
+        val maxHeight = EnergySettings.state.value.policy.videoMaxHeight
+        val preferredHeight = minOf(if (com.music.spotui.data.DataSaver.metered) 720 else 1080, maxHeight)
+        return "${preferredHeight}p"
+    }
+
     init {
         // Once per start, a little after it, so it never competes with the first screen.
         scope.launch(Dispatchers.IO) { delay(15_000); runCatching { housekeeping() } }
@@ -306,7 +327,7 @@ object MusicVideoController {
         prepareJob?.cancel()
         refineJob?.cancel()
         discardRetained()
-        wantVideo = wantVideo || on.value
+        wantVideo = wantVideo || on.value || isClipPreferred
         if (on.value) { on.value = false; fullscreen.value = false; syncJob?.cancel() }
         warmedFor = null
         player?.let { it.stop(); it.clearMediaItems() }
@@ -371,7 +392,105 @@ object MusicVideoController {
      *   the start of the clip (100 s), which also gives the time offset.
      * null = could not decide (network / decoding error): not cached, retried later.
      */
-    private suspend fun resolve(trackId: String, title: String, artist: String, durationMs: Long, request: Long): State? = resolveLock.withLock {
+    private suspend fun resolve(trackId: String, title: String, artist: String, durationMs: Long, request: Long): State? {
+        if (trackId.startsWith("ytm:")) {
+            return resolveYtm(trackId.removePrefix("ytm:"), trackId, title, artist, durationMs, request)
+        }
+        return resolveSpotify(trackId, title, artist, durationMs, request)
+    }
+
+    private suspend fun resolveYtm(
+        videoId: String,
+        trackKey: String,
+        title: String,
+        artist: String,
+        durationMs: Long,
+        request: Long,
+    ): State? = resolveLock.withLock {
+        val t0 = SystemClock.elapsedRealtime()
+        val ytmUrl = "https://www.youtube.com/watch?v=$videoId"
+        val token = java.util.UUID.randomUUID().toString()
+        val refFile = File(app.cacheDir, "mv_ref_${trackKey.replace(':', '_')}_$token")
+        val candidateFiles = mutableListOf<File>()
+        try {
+            val type = withContext(Dispatchers.IO) { runInterruptible { YouTubeSource.musicVideoType(ytmUrl) } }
+            val info = withContext(Dispatchers.IO) { runCatching { runInterruptible { YouTubeSource.info(ytmUrl) } }.getOrNull() }
+            val effectiveDurationMs = durationMs.takeIf { it > 0L } ?: ((info?.duration ?: 0L) * 1000L)
+            if (type != "MUSIC_VIDEO_TYPE_ATV" && info != null && info.videoOnlyStreams.isNotEmpty()) {
+                val still = withContext(Dispatchers.IO) { runInterruptible { YouTubeSource.isStatic(info) } }
+                val isDirectClip = still == false || (still == null && (type == "MUSIC_VIDEO_TYPE_OMV" || type == "MUSIC_VIDEO_TYPE_UGC"))
+                if (isDirectClip) {
+                    val map = AudioAlign.TimeMap(listOf(AudioAlign.Segment(0L, Long.MAX_VALUE, 0L)), 1.0)
+                    Log.i(TAG, "$title (YTM $videoId): direct video clip in ${SystemClock.elapsedRealtime() - t0} ms ($type)")
+                    return@withLock State.Ready(trackKey, ytmUrl, map, mapComplete = true)
+                }
+            }
+            if (title.isBlank()) return@withLock State.Unavailable
+            coroutineScope {
+                val candidates = withContext(Dispatchers.IO) {
+                    YouTubeSource.videoCandidates(title, artist, effectiveDurationMs)
+                }.take(6)
+                val referenceFeatures = async(Dispatchers.Default, start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                    downloadAudioFile(ytmUrl, refFile)
+                    runInterruptible { AudioAlign.features(AudioAlign.decode(refFile, 45)) }
+                }
+                val result = firstVerifiedClip(
+                    candidates,
+                    accepts = { it == "MUSIC_VIDEO_TYPE_OMV" },
+                    classify = { c -> withContext(Dispatchers.IO) { runInterruptible { YouTubeSource.musicVideoType(c.url) } } },
+                    verify = { c ->
+                        val candFile = File(app.cacheDir, "mv_cand_${trackKey.replace(':', '_')}_${candidateFiles.size}_$token")
+                        candidateFiles.add(candFile)
+                        try {
+                            val candInfo = withContext(Dispatchers.IO) { runInterruptible { YouTubeSource.info(c.url) } }
+                            val trusted = YouTubeSource.isTrustedClip(candInfo, artist, spotifyHasVideo = false)
+                            val still = if (trusted) withContext(Dispatchers.IO) { runInterruptible { YouTubeSource.isStatic(candInfo) } } else false
+                            when {
+                                !trusted -> ClipVerification<State>()
+                                still == null -> ClipVerification<State>(failed = true)
+                                still -> ClipVerification<State>()
+                                YouTubeUrlKey.canonicalUrl(c.url) == ytmUrl -> ClipVerification<State>()
+                                else -> {
+                                    referenceFeatures.start()
+                                    downloadAudioFile(c.url, candFile)
+                                    val candidate = withContext(Dispatchers.Default) {
+                                        runInterruptible { AudioAlign.features(AudioAlign.decode(candFile, 100)) }
+                                    }
+                                    val reference = referenceFeatures.await()
+                                    val map = withContext(Dispatchers.Default) { AudioAlign.align(reference, candidate) }
+                                    if (map.score >= MIN_SCORE && map.segments.isNotEmpty()) {
+                                        val files = RefinementFiles.retain(refFile, candFile, app.cacheDir)
+                                        val id = files?.reference?.name
+                                        if (files != null && id != null) retained[id] = Retained(request, files)
+                                        ClipVerification(State.Ready(trackKey, c.url, map, refinementToken = id))
+                                    } else ClipVerification<State>()
+                                }
+                            }
+                        } catch (t: kotlinx.coroutines.CancellationException) {
+                            throw t
+                        } catch (_: Throwable) {
+                            currentCoroutineContext().ensureActive()
+                            ClipVerification<State>(failed = true)
+                        } finally {
+                            candFile.delete()
+                        }
+                    },
+                )
+                referenceFeatures.cancel()
+                result.value ?: if (result.failed) null else State.Unavailable
+            }
+        } catch (t: kotlinx.coroutines.CancellationException) {
+            throw t
+        } catch (t: Throwable) {
+            Log.w(TAG, "YTM video resolution failed: ${t.javaClass.simpleName}")
+            null
+        } finally {
+            refFile.delete()
+            candidateFiles.forEach { it.delete() }
+        }
+    }
+
+    private suspend fun resolveSpotify(trackId: String, title: String, artist: String, durationMs: Long, request: Long): State? = resolveLock.withLock {
         val t0 = SystemClock.elapsedRealtime()
         val token = java.util.UUID.randomUUID().toString()
         val refFile = File(app.cacheDir, "mv_ref_${trackId}_$token")
@@ -485,11 +604,15 @@ object MusicVideoController {
                     val target = RefinementFiles.empty(app.cacheDir)
                     files = target
                     withContext(Dispatchers.IO) {
-                        val song = runInterruptible {
-                            YouTubeSource.findSong(title, artist, duration) ?: YouTubeSource.findAudio(title, artist, duration)
-                        } ?: error("No reference audio for refinement")
+                        val refUrl = if (s.trackId.startsWith("ytm:")) {
+                            "https://www.youtube.com/watch?v=${s.trackId.removePrefix("ytm:")}"
+                        } else {
+                            runInterruptible {
+                                YouTubeSource.findSong(title, artist, duration) ?: YouTubeSource.findAudio(title, artist, duration)
+                            }?.url ?: error("No reference audio for refinement")
+                        }
                         coroutineScope {
-                            val reference = async { downloadAudioFile(song.url, target.reference) }
+                            val reference = async { downloadAudioFile(refUrl, target.reference) }
                             val candidate = async { downloadAudioFile(s.videoUrl, target.candidate) }
                             reference.await(); candidate.await()
                         }
@@ -620,7 +743,7 @@ object MusicVideoController {
     }
 
     /** The user is in video mode (kept across tracks and app switches). */
-    @Volatile var wantVideo = false
+    @Volatile var wantVideo = isClipPreferred
         private set
     /** Surfaces showing the video right now (player screen, full screen). */
     @Volatile var surfaces = 0
@@ -656,11 +779,22 @@ object MusicVideoController {
     fun detachPlayerScreen() { playerScreens = (playerScreens - 1).coerceAtLeast(0) }
 
     private fun resumeWanted() {
-        if (wantVideo && !on.value && SongPlayer.activeDevice.value == null) {
+        if ((wantVideo || isClipPreferred) && !on.value && SongPlayer.activeDevice.value == null) {
             val s = state.value as? State.Ready ?: return
             on.value = true
             start(s)
         }
+    }
+
+    fun syncPreferredMode(mode: com.music.spotui.data.preferences.PreferredMediaMode) {
+        val want = mode == com.music.spotui.data.preferences.PreferredMediaMode.CLIP
+        wantVideo = want
+        if (!want) {
+            if (on.value || fullscreen.value) setOn(false)
+            return
+        }
+        val ready = state.value as? State.Ready ?: return
+        if (!on.value && ready.trackId == activeMediaTrackKey()) setOn(true)
     }
 
     fun setOn(value: Boolean) {
@@ -846,7 +980,7 @@ object MusicVideoController {
     private val hushLock = kotlinx.coroutines.sync.Mutex()
 
     private fun hush(on: Boolean) {
-        val track = SongPlayer.currentTrackId
+        val track = activeMediaTrackKey()
         if (on == hushed && (!on || hushedFor == track)) return
         hushed = on
         hushedFor = if (on) track else ""
@@ -880,7 +1014,7 @@ object MusicVideoController {
                 // Clip sound: the song goes unheard only while the clip is really playing with its
                 // sound; buffering, paused, an ad or anything else, the song is heard again at once.
                 val sounding = shown && clipSound.value && warmedFor?.endsWith(SOUND_KEY) == true &&
-                    p.isPlaying && SongPlayer.currentTrackId == currentTrackId && !SongPlayer.adPlaying &&
+                    p.isPlaying && activeMediaTrackKey() == currentTrackId && !SongPlayer.adPlaying &&
                     // The extension's own sound plays, not the engine's: nothing to hush.
                     !com.music.spotui.di.LocalPlayer.active.value
                 hush(sounding)
@@ -972,7 +1106,7 @@ object MusicVideoController {
             discardRetained()
             currentTrackId = trackId
             nextPrepareAt = 0L
-            wantVideo = wantVideo || on.value
+            wantVideo = wantVideo || on.value || isClipPreferred
             on.value = false
             fullscreen.value = false
             syncJob?.cancel()
@@ -1028,8 +1162,8 @@ object MusicVideoController {
     fun onForeground() {
         appVisible = true
         if (SongPlayer.isBuffering || !videoLookupOnResumeAllowed(
-                EnergySettings.state.value.policy.allowBackgroundLookups, wantVideo, on.value, playerScreens > 0)) return
-        val actual = SongPlayer.currentTrackId
+                EnergySettings.state.value.policy.allowBackgroundLookups, wantVideo || isClipPreferred, on.value, playerScreens > 0)) return
+        val actual = activeMediaTrackKey()
         if (actual.isNotBlank() && actual != currentTrackId) {
             prepare(actual, Graph.currentSongState.title.value, Graph.currentSongState.singer.value, SongPlayer.getDuration())
         } else if (state.value is State.Idle && currentTrackId.isNotBlank()) {

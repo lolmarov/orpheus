@@ -3365,6 +3365,14 @@ object SongPlayer {
             }
             pushNotification(song.copy(coverUri = cover), liked)
             if (songChanged) refreshCurrentLiked()
+            val mv = com.music.spotui.video.MusicVideoController
+            val mediaKey = if (ytmVid != null) "ytm:$ytmVid" else trackId
+            if (mediaKey.isNotBlank()) {
+                mv.onAudioBuffering(LocalPlayer.isBuffering(), mediaKey)
+                if (!LocalPlayer.isBuffering() && isPlaying && mv.inForeground && (mv.wantVideo || mv.hasPlayerScreen)) {
+                    mv.prepare(mediaKey, song.title, song.singer, dur)
+                }
+            }
             com.music.spotui.extensions.Extensions.mirrorTick(isPlaying, uri)
             ConnectMirror.onLocal(t, isPlaying, pos, dur)
             val source = if (t.uri.scheme == "file") com.music.spotui.data.local.ListenHistory.Source.DOWNLOAD

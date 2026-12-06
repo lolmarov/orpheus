@@ -511,6 +511,7 @@ object OfflineSwitchController {
 
     fun switchToOnlineForVideo() {
         if (!LocalPlayer.active.value || !OfflineStore.isOnline(Graph.app)) return
+        if (LocalPlayer.ytmVideoIdOf(LocalPlayer.current()) != null) return
         val curId = SongPlayer.currentTrackIdOrUri()
         if (curId.isBlank()) return
         val pos = SongPlayer.getCurrentPosition()
@@ -524,6 +525,7 @@ object OfflineSwitchController {
     fun returnFromVideo() {
         if (!videoSwitchedFromLocal) return
         videoSwitchedFromLocal = false
+        if (LocalPlayer.ytmVideoIdOf(LocalPlayer.current()) != null) return
         val curId = SongPlayer.currentTrackIdOrUri()
         if (curId.isBlank() || !OfflineStore.isDownloaded(curId)) return
         val ctx = SongPlayer.currentContextUriValue().ifBlank { hybridContextUri }
