@@ -135,6 +135,9 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
 
     suspend fun homeMore(continuation: String): YtmHomePage = YtmParse.homePage(api.browseMore(continuation))
 
+    suspend fun browseSection(browseId: String, params: String? = null): YtmHomePage =
+        YtmParse.homePage(api.browse(browseId, params))
+
     suspend fun samples(continuation: String? = null): YtmSamplesPage {
         if (!continuation.isNullOrBlank()) {
             return YtmParse.samplesPage(api.browseMore(continuation))

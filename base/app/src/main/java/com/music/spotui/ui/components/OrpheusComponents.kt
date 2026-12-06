@@ -153,12 +153,12 @@ fun OrpheusHeader(
                     OrpheusLyreMark(modifier = Modifier.size(19.dp), strokeWidth = 32f)
                 }
             } else if (showYtmLogo) {
-                YouTubeMusicBadge(modifier = Modifier.size(24.dp))
+                YouTubeMusicBadge(modifier = Modifier.size(28.dp))
             }
             Text(
                 text = title,
                 color = textColor,
-                fontSize = 23.sp,
+                fontSize = if (showYtmLogo) 21.sp else 23.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-0.4).sp,
                 maxLines = 1,

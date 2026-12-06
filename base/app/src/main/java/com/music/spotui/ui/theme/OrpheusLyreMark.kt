@@ -97,17 +97,23 @@ private fun buildOrpheusLyrePaths(): List<Path> = listOf(
     },
 )
 
-/** Compact YouTube Music badge icon for the floating mode switcher. */
+/** Authentic YouTube Music circular icon (red outer disc, white concentric inner ring, white Play triangle). */
 @Composable
 fun YouTubeMusicBadge(modifier: Modifier = Modifier.size(22.dp)) {
     Canvas(modifier = modifier) {
-        drawCircle(color = OrpheusColors.YouTubeMusicBrand)
         val w = size.width
         val h = size.height
+        val d = size.minDimension
+        drawCircle(color = Color(0xFFFF0000))
+        drawCircle(
+            color = Color.White,
+            radius = d * 0.29f,
+            style = Stroke(width = (d * 0.058f).coerceAtLeast(1.1f)),
+        )
         val tri = Path().apply {
-            moveTo(w * 0.40f, h * 0.28f)
-            lineTo(w * 0.72f, h * 0.50f)
-            lineTo(w * 0.40f, h * 0.72f)
+            moveTo(w * 0.43f, h * 0.36f)
+            lineTo(w * 0.66f, h * 0.50f)
+            lineTo(w * 0.43f, h * 0.64f)
             close()
         }
         drawPath(tri, color = Color.White)

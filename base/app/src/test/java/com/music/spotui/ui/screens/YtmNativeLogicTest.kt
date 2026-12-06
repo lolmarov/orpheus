@@ -1,0 +1,178 @@
+package com.music.spotui.ui.screens
+
+import app.myspoti.api.Album
+import app.myspoti.api.AlbumRef
+import app.myspoti.api.Artist
+import app.myspoti.api.ArtistRef
+import app.myspoti.api.MediaKind
+import app.myspoti.api.Playlist
+import app.myspoti.api.Track
+import app.myspoti.ytmusic.YtmLibrarySnapshot
+import app.myspoti.ytmusic.YtmParse
+import com.music.spotui.data.repository.DualHomeState
+import com.music.spotui.data.repository.DualRecCard
+import com.music.spotui.data.repository.DualRecSection
+import com.music.spotui.data.repository.DualTrackItem
+import com.music.spotui.data.repository.ServiceSource
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class YtmNativeLogicTest {
+
+    private fun track(i: Int) = DualTrackItem(
+        id = "v$i",
+        uri = "ytmusic:track:v$i",
+        title = "Song $i",
+        artist = "Artist $i",
+        service = ServiceSource.YTM,
+        playUrl = "ytmusic:track:v$i",
+    )
+
+    private fun card(id: String, title: String) = DualRecCard(
+        id = id,
+        uri = "ytmusic:playlist:$id",
+        title = title,
+        subtitle = "YouTube Music",
+        coverUri = "",
+        service = ServiceSource.YTM,
+        kind = MediaKind.PLAYLIST,
+    )
+
+    @Test
+    fun quickPickColumnsChunksIntoFourPerColumnWithoutTruncation() {
+        val tracks = (1..10).map(::track)
+        val cols = YtmNativeLogic.quickPickColumns(tracks)
+
+        assertEquals(3, cols.size)
+        assertEquals(4, cols[0].size)
+        assertEquals(4, cols[1].size)
+        assertEquals(2, cols[2].size)
+        assertEquals("v5", cols[1].first().id)
+        assertEquals("v10", cols[2].last().id)
+    }
+
+    @Test
+    fun dynamicHomeShelvesSkipsDedicatedQuickPicksAndListenAgainWhilePreservingOrder() {
+        val qpShelf = DualRecSection(
+            id = "qp",
+            title = "Быстрый выбор",
+            service = ServiceSource.YTM,
+            tracks = listOf(track(1)),
+            isQuickPicks = true,
+        )
+        val laShelf = DualRecSection(
+            id = "la",
+            title = "Послушайте снова",
+            service = ServiceSource.YTM,
+            cards = listOf(card("la1", "Currents")),
+            isListenAgain = true,
+        )
+        val mixes = DualRecSection(
+            id = "mixes",
+            title = "Миксы для вас",
+            service = ServiceSource.YTM,
+            cards = listOf(card("m1", "My Mix 1")),
+        )
+        val forgotten = DualRecSection(
+            id = "forgotten",
+            title = "Забытые любимые",
+            service = ServiceSource.YTM,
+            cards = listOf(card("f1", "OutRun")),
+        )
+
+        val state = DualHomeState(
+            ytmQuickPicks = listOf(track(1)),
+            ytmListenAgain = listOf(card("la1", "Currents")),
+            ytmShelves = listOf(qpShelf, laShelf, mixes, forgotten),
+        )
+
+        val shown = YtmNativeLogic.dynamicHomeShelves(state)
+        assertEquals(listOf("Миксы для вас", "Забытые любимые"), shown.map { it.title })
+    }
+
+    @Test
+    fun paginationTriggersOnlyNearEndWithTokenAndNotLoading() {
+        assertTrue(YtmNativeLogic.shouldLoadMoreHome(lastVisibleIndex = 7, totalItemsCount = 10, continuation = "tok", loadingMore = false))
+        assertFalse(YtmNativeLogic.shouldLoadMoreHome(lastVisibleIndex = 3, totalItemsCount = 10, continuation = "tok", loadingMore = false))
+        assertFalse(YtmNativeLogic.shouldLoadMoreHome(lastVisibleIndex = 9, totalItemsCount = 10, continuation = null, loadingMore = false))
+        assertFalse(YtmNativeLogic.shouldLoadMoreHome(lastVisibleIndex = 9, totalItemsCount = 10, continuation = "tok", loadingMore = true))
+
+        assertTrue(YtmNativeLogic.shouldLoadMoreSamples(currentPage = 7, totalPages = 10, continuation = "tok", loadingMore = false))
+        assertFalse(YtmNativeLogic.shouldLoadMoreSamples(currentPage = 5, totalPages = 10, continuation = "tok", loadingMore = false))
+    }
+
+    @Test
+    fun sortPlaylistsExcludesLikedMusicAndSupportsAllModes() {
+        val lm = Playlist("ytmusic:playlist:LM", "Your Likes", null, null, emptyList(), 10)
+        val p1 = Playlist("ytmusic:playlist:p1", "Zeta Mix", null, null, emptyList(), 20)
+        val p2 = Playlist("ytmusic:playlist:p2", "Alpha Mix", null, null, emptyList(), 15)
+        val p3 = Playlist("ytmusic:playlist:p3", "Middle Mix", null, null, emptyList(), 5)
+        val all = listOf(lm, p1, p2, p3)
+
+        assertEquals(listOf("Zeta Mix", "Alpha Mix", "Middle Mix"), YtmNativeLogic.sortPlaylists(all, YtmLibrarySort.DEFAULT) { false }.map { it.name })
+        assertEquals(listOf("Alpha Mix", "Middle Mix", "Zeta Mix"), YtmNativeLogic.sortPlaylists(all, YtmLibrarySort.TITLE_ASC) { false }.map { it.name })
+        assertEquals(listOf("Zeta Mix", "Middle Mix", "Alpha Mix"), YtmNativeLogic.sortPlaylists(all, YtmLibrarySort.TITLE_DESC) { false }.map { it.name })
+        assertEquals(
+            listOf("Zeta Mix", "Alpha Mix", "Middle Mix"),
+            YtmNativeLogic.sortPlaylists(all, YtmLibrarySort.DOWNLOADED_FIRST) { it.uri.endsWith(":p1") }.map { it.name },
+        )
+    }
+
+    @Test
+    fun mergeAndSortAlbumsAndArtistsCombinesSnapshotAndLikedTracks() {
+        val snapshot = YtmLibrarySnapshot(
+            albums = listOf(
+                Album("ytmusic:album:a2", "Dawn FM", listOf(ArtistRef("ytmusic:artist:ar1", "The Weeknd")), emptyList(), "album", "2022", 16),
+            ),
+            artists = listOf(
+                Artist("ytmusic:artist:ar2", "Kavinsky", emptyList()),
+            ),
+            tracks = listOf(
+                Track(
+                    uri = "ytmusic:track:v1",
+                    name = "Borderline",
+                    durationMs = 237_000,
+                    artists = listOf(ArtistRef("ytmusic:artist:ar3", "Tame Impala")),
+                    album = AlbumRef("ytmusic:album:a1", "Currents", emptyList()),
+                    explicit = false,
+                ),
+                Track(
+                    uri = "ytmusic:track:v2",
+                    name = "Sacrifice",
+                    durationMs = 188_000,
+                    artists = listOf(ArtistRef("ytmusic:artist:ar1", "The Weeknd")),
+                    album = AlbumRef("ytmusic:album:a2", "Dawn FM", emptyList()),
+                    explicit = false,
+                ),
+            ),
+        )
+
+        val albums = YtmNativeLogic.mergeAndSortAlbums(snapshot, YtmLibrarySort.TITLE_ASC) { false }
+        assertEquals(listOf("Currents", "Dawn FM"), albums.map { it.name })
+
+        val artists = YtmNativeLogic.mergeAndSortArtists(snapshot, YtmLibrarySort.TITLE_ASC)
+        assertEquals(listOf("Kavinsky", "Tame Impala", "The Weeknd"), artists.map { it.name })
+    }
+
+    @Test
+    fun sampleHelpersBuildValidShareTextAndSongsModel() {
+        val sample = YtmParse.YtmSampleItem(
+            videoId = "abc123XYZ",
+            title = "Starboy (Live)",
+            artist = "The Weeknd",
+            albumTitle = "Starboy",
+            thumbnailUrl = "https://img.example/1.jpg",
+            durationText = "3:50",
+        )
+        val share = YtmNativeLogic.sampleShareText(sample)
+        assertTrue(share.contains("Starboy (Live) — The Weeknd"))
+        assertTrue(share.contains("https://music.youtube.com/watch?v=abc123XYZ"))
+
+        val model = YtmNativeLogic.sampleToSongsModel(sample)
+        assertEquals("ytmusic:track:abc123XYZ", model.url)
+        assertEquals("The Weeknd", model.singer)
+        assertEquals(230_000, model.durationMs)
+    }
+}
