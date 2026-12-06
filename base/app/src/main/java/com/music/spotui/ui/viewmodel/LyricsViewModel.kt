@@ -13,6 +13,12 @@ import kotlinx.coroutines.withContext
 
 class LyricsViewModel constructor() : ViewModel() {
 
+    enum class TranslationError {
+        FAILED,
+        SAME_LANGUAGE,
+        DATA_SAVER,
+    }
+
     sealed class State {
         object Loading : State()
         data class Loaded(
@@ -26,6 +32,9 @@ class LyricsViewModel constructor() : ViewModel() {
             val translationRequested: Boolean = false,
             /** [translations] are the source's own (human, from the lyrics), not a machine translation. */
             val translationBySource: Boolean = false,
+            val translationProvider: String? = null,
+            val translationError: TranslationError? = null,
+            val translationErrorSeq: Int = 0,
         ) : State()
         object NotFound : State()
     }
@@ -181,32 +190,42 @@ class LyricsViewModel constructor() : ViewModel() {
     fun toggleTranslation(targetLang: String) {
         val cur = _state.value as? State.Loaded ?: return
         if (cur.showTranslation) {
-            _state.value = cur.copy(showTranslation = false)
+            _state.value = cur.copy(showTranslation = false, translationError = null)
             return
         }
-        if (cur.translationLanguage == targetLang) {
-            _state.value = cur.copy(showTranslation = true)
+        if (cur.translations != null && cur.translationLanguage == targetLang) {
+            _state.value = cur.copy(showTranslation = true, translationError = null)
             return
         }
         if (cur.translating) {
-            _state.value = cur.copy(translationRequested = true)
+            _state.value = cur.copy(translationRequested = true, translationError = null)
             return
         }
         translate(cur, targetLang, showWhenDone = true)
     }
 
     private fun translate(cur: State.Loaded, targetLang: String, showWhenDone: Boolean) {
+        if (com.music.spotui.data.DataSaver.active) {
+            _state.value = cur.copy(
+                translating = false,
+                translationRequested = false,
+                translationError = TranslationError.DATA_SAVER,
+                translationErrorSeq = cur.translationErrorSeq + 1,
+            )
+            return
+        }
         _state.value = cur.copy(
             translating = true,
             translationRequested = showWhenDone,
+            translationError = null,
         )
         viewModelScope.launch(Dispatchers.IO) {
             val lines = cur.lyrics.lines.map { it.text }
-            // The lyrics' own translation (from the source, in this language) first; the machine only fills what it lacks.
+            // The lyrics' own translation (from the source, in this language) first; fallback translators fill what it lacks.
             cur.lyrics.translationsFor(targetLang)?.let { own ->
                 val missing = lines.indices.filter { own[it] == null && lines[it].isNotBlank() && lines[it].trim() != "♪" }
-                val filled: Map<Int, String> = if (missing.isEmpty()) emptyMap()
-                else LyricTranslate.translateLines(missing.map { lines[it] }, targetLang)?.lines?.let { missing.zip(it).toMap() } ?: emptyMap()
+                val filledRes = if (missing.isEmpty()) null else LyricTranslate.translateLines(missing.map { lines[it] }, targetLang)
+                val filled: Map<Int, String> = filledRes?.lines?.let { missing.zip(it).toMap() } ?: emptyMap()
                 withContext(Dispatchers.Main) {
                     val latest = _state.value as? State.Loaded ?: return@withContext
                     if (latest.lyrics != cur.lyrics) return@withContext
@@ -218,26 +237,11 @@ class LyricsViewModel constructor() : ViewModel() {
                         translations = lines.indices.map { own[it] ?: filled[it].orEmpty() },
                         translationLanguage = targetLang,
                         translationBySource = true,
+                        translationProvider = cur.lyrics.provider ?: filledRes?.provider,
+                        translationError = null,
                     )
                 }
                 return@launch
-            }
-            val detectedLanguage = cur.sourceLanguage
-                ?: LyricTranslate.detectLanguage(lines, targetLang)
-            if (detectedLanguage != null) {
-                val matchesTarget = sameLanguage(detectedLanguage, targetLang)
-                withContext(Dispatchers.Main) {
-                    val latest = _state.value as? State.Loaded ?: return@withContext
-                    if (latest.lyrics == cur.lyrics) {
-                        _state.value = latest.copy(
-                            translationChecked = true,
-                            sourceLanguage = detectedLanguage,
-                            translating = !matchesTarget,
-                            translationRequested = latest.translationRequested && !matchesTarget,
-                        )
-                    }
-                }
-                if (matchesTarget) return@launch
             }
             val result = LyricTranslate.translateLines(lines, targetLang)
             withContext(Dispatchers.Main) {
@@ -249,19 +253,39 @@ class LyricsViewModel constructor() : ViewModel() {
                         translationChecked = true,
                         showTranslation = false,
                         translationRequested = false,
+                        translationError = TranslationError.FAILED,
+                        translationErrorSeq = latest.translationErrorSeq + 1,
+                    )
+                    return@withContext
+                }
+                val actuallyChanged = lines.indices.any { i ->
+                    val orig = lines[i].trim()
+                    val tr = result.lines.getOrElse(i) { "" }.trim()
+                    orig.isNotEmpty() && orig != "♪" && tr.isNotEmpty() && !tr.equals(orig, ignoreCase = true)
+                }
+                if (!actuallyChanged && sameLanguage(result.sourceLanguage, targetLang)) {
+                    _state.value = latest.copy(
+                        translating = false,
+                        translationChecked = true,
+                        showTranslation = false,
+                        translationRequested = false,
+                        sourceLanguage = result.sourceLanguage,
+                        translationError = TranslationError.SAME_LANGUAGE,
+                        translationErrorSeq = latest.translationErrorSeq + 1,
                     )
                     return@withContext
                 }
                 _state.value = latest.copy(
                     translating = false,
                     translationChecked = true,
-                    showTranslation = latest.translationRequested &&
-                        !sameLanguage(result.sourceLanguage, targetLang),
+                    showTranslation = latest.translationRequested,
                     translationRequested = false,
                     translations = result.lines,
                     translationLanguage = targetLang,
                     translationBySource = false,
                     sourceLanguage = result.sourceLanguage,
+                    translationProvider = result.provider,
+                    translationError = null,
                 )
             }
         }

@@ -576,13 +576,22 @@ fun LyricsScreen(
     }
 
     val loadedState = state as? LyricsViewModel.State.Loaded
-    val sameLanguage = loadedState != null &&
-        loadedState.translationChecked &&
-        LyricsViewModel.sameLanguage(loadedState.sourceLanguage, targetLanguage)
     val translationActive = loadedState?.showTranslation == true
     val translatingNow = loadedState?.translating == true && loadedState.translationRequested
     val baseFontSize = 18.5.sp
     val backdropColor = rememberCoverBackdropColor(coverUri = coverUri, fallbackColor = accentColor)
+
+    LaunchedEffect(loadedState?.translationErrorSeq) {
+        val st = loadedState ?: return@LaunchedEffect
+        val err = st.translationError ?: return@LaunchedEffect
+        if (st.translationErrorSeq <= 0) return@LaunchedEffect
+        val msgRes = when (err) {
+            LyricsViewModel.TranslationError.FAILED -> R.string.lyrics_translate_failed
+            LyricsViewModel.TranslationError.SAME_LANGUAGE -> R.string.lyrics_translate_same_language
+            LyricsViewModel.TranslationError.DATA_SAVER -> R.string.lyrics_translate_data_saver
+        }
+        android.widget.Toast.makeText(context, context.getString(msgRes), android.widget.Toast.LENGTH_SHORT).show()
+    }
 
     if (sourcesOpen) LyricsSourceSheet(onDismiss = { sourcesOpen = false }, vm = vm)
     meaning?.takeIf { !it.about.isNullOrBlank() }?.let { m ->
@@ -699,15 +708,7 @@ fun LyricsScreen(
                         shape = RoundedCornerShape(12.dp),
                     )
                     .clickable(enabled = loadedState != null && !translatingNow) {
-                        if (sameLanguage && !translationActive) {
-                            android.widget.Toast.makeText(
-                                context,
-                                context.getString(R.string.lyrics_fullscreen_translate_button_enabled_readout_value),
-                                android.widget.Toast.LENGTH_SHORT,
-                            ).show()
-                        } else {
-                            vm.toggleTranslation(targetLanguage)
-                        }
+                        vm.toggleTranslation(targetLanguage)
                     }
                     .padding(horizontal = 12.dp),
             ) {
@@ -870,6 +871,17 @@ fun LyricsScreen(
                                             fontSize = 11.5.sp,
                                             modifier = Modifier.clickable { sourcesOpen = true },
                                         )
+                                    }
+                                    if (state.showTranslation) {
+                                        val trProv = state.translationProvider?.takeIf { it.isNotBlank() }
+                                            ?: curLyrics.provider
+                                        trProv?.let { prov ->
+                                            Text(
+                                                text = "· " + stringResource(R.string.lyrics_translated_by, prov),
+                                                color = OrpheusColors.TextMuted,
+                                                fontSize = 11.5.sp,
+                                            )
+                                        }
                                     }
                                     if (!meaning?.about.isNullOrBlank()) {
                                         Text(

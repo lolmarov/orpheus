@@ -41,4 +41,8 @@
     <string name="create_playlist_private_title">Приватный плейлист</string>
     <string name="create_playlist_private_subtitle">Виден только вам</string>
     <string name="create_playlist_public_subtitle">Доступен другим по ссылке</string>
+    <string name="lyrics_translate_failed">Не удалось перевести текст. Проверьте сеть и попробуйте ещё раз</string>
+    <string name="lyrics_translate_same_language">Текст уже на выбранном языке</string>
+    <string name="lyrics_translate_data_saver">Перевод недоступен при включённой экономии трафика</string>
+    <string name="lyrics_translated_by">Перевод: %1$s</string>
 </resources>
