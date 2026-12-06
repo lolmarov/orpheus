@@ -788,9 +788,21 @@ object SongPlayer {
             uri = uri,
             explicit = item?.explicit == true,
             albumUri = item?.album?.uri.orEmpty(),
-            prev = s.previous?.let(::songOf),
-            next = s.next?.let(::songOf),
+            prev = if (com.music.spotui.ai.AiDjSessionManager.isActiveSession()) _nowPlaying.value.prev else s.previous?.let(::songOf),
+            next = if (com.music.spotui.ai.AiDjSessionManager.isActiveSession()) _nowPlaying.value.next else s.next?.let(::songOf),
         )
+        if (item != null && com.music.spotui.ai.AiDjSessionManager.isActiveSession() &&
+            !com.music.spotui.ai.AiDjSessionManager.isSwitchingTrack && !LocalPlayer.active.value
+        ) {
+            val activeAiTrack = com.music.spotui.ai.AiDjSessionManager.state.value.currentTrack
+            if (activeAiTrack != null && activeAiTrack.service == com.music.spotui.data.repository.ServiceSource.SPOTIFY) {
+                val expectedUri = SPOTIFY_TRACK_PREFIX + activeAiTrack.id
+                if (uri != expectedUri && (item.provider == "autoplay" || (trackChanged && uri.startsWith(SPOTIFY_TRACK_PREFIX)))) {
+                    main.post { com.music.spotui.ai.AiDjSessionManager.onSpotifyTrackEnded(activeAiTrack.id) }
+                    return
+                }
+            }
+        }
         // Started or moved on without Orpheus asking (another device, a transfer back here): the
         // Connect mirror sends it back through the extensions. After this state's own follow-ups.
         val moved = trackChanged || (!wasPlaying && playing)
@@ -953,12 +965,15 @@ object SongPlayer {
     fun localSnapshot(): Pair<Boolean, String?> = localSnapshot3().let { it.first to it.second }
 
     /** Back from the local player: the Spotify queue again. */
-    fun restoreEngineQueue() = main.post { _queue.value = EngineQueue(); applyQueue(apiQueue) }
+    fun restoreEngineQueue() = main.post {
+        if (com.music.spotui.ai.AiDjSessionManager.isActiveSession()) return@post
+        _queue.value = EngineQueue(); applyQueue(apiQueue)
+    }
 
     private fun applyQueue(q: app.myspoti.api.Queue?) {
         apiQueue = q
-        // While a downloaded or local file plays, the queue shown is the local player's.
-        if (q == null || LocalPlayer.active.value) return
+        // While a downloaded or local file plays, or AI DJ owns the queue, keep that queue.
+        if (q == null || LocalPlayer.active.value || com.music.spotui.ai.AiDjSessionManager.isActiveSession()) return
         // A move is under way: its steps are not shown, the order dropped stays (see [queueMove]).
         if (queueMovesInFlight.get() > 0) return
         if (SystemClock.elapsedRealtime() < staleUntil && order(q) in staleOrders) return
@@ -1030,6 +1045,20 @@ object SongPlayer {
         }
         listenTickAt = now
         listenWasPlaying = isPlaying
+        if (song != null) {
+            val telemetryId = song.spotifyTrackId.ifBlank { song.url }.ifBlank { key }
+            val telemetryDuration = song.durationMs.toLong().takeIf { it > 0L } ?: durationMs
+            com.music.spotui.ai.PlaybackTelemetry.onPlaybackTick(
+                trackKey = key,
+                trackId = telemetryId,
+                artist = song.singer,
+                title = song.title,
+                durationMs = telemetryDuration,
+                isPlaying = isPlaying,
+                positionMs = getCurrentPosition(),
+                isEpisode = song.isEpisode || key.startsWith("spotify:episode:"),
+            )
+        }
     }
 
     // ── Commands ──
@@ -1255,9 +1284,12 @@ object SongPlayer {
     fun playSong(
         song: String, context: Context? = null, contextUri: String? = null, order: List<String>? = null, positionMs: Long? = null,
         songs: List<SongsModel>? = null, askExtensions: Boolean = true, alone: Boolean = false, keepHybrid: Boolean = false,
-        startPaused: Boolean = false,
+        startPaused: Boolean = false, fromAiDj: Boolean = false,
     ) {
         userActed()
+        if (!fromAiDj) {
+            com.music.spotui.ai.AiDjSessionManager.deactivate()
+        }
         if (!keepHybrid) {
             OfflineSwitchController.clearHybridState()
         }
@@ -1272,7 +1304,7 @@ object SongPlayer {
         if (askExtensions && com.music.spotui.extensions.AudioRoute.asks(routedId, com.music.spotui.extensions.Extensions.hasAudioSource())) {
             val ctx = if (alone) "" else (contextUri ?: contextRegistry[song]).orEmpty()
             val shuffle = isShuffleOn()
-            playThroughExtensions(routedId!!, songs?.firstOrNull { it.spotifyTrackId == routedId }, knownContextName(ctx), { playSong(song, context, contextUri, order, positionMs, askExtensions = false, alone = alone, keepHybrid = keepHybrid, startPaused = startPaused) }) { isLatest, shown ->
+            playThroughExtensions(routedId!!, songs?.firstOrNull { it.spotifyTrackId == routedId }, knownContextName(ctx), { playSong(song, context, contextUri, order, positionMs, askExtensions = false, alone = alone, keepHybrid = keepHybrid, startPaused = startPaused, fromAiDj = fromAiDj) }) { isLatest, shown ->
                 com.music.spotui.extensions.ExtensionAudio.route(routedId, songs, knownContextName(ctx), shuffle, ctx, isLatest, shown, positionMs ?: 0L)
             }
             return
@@ -1881,6 +1913,11 @@ object SongPlayer {
         app.myspoti.host.android.Logbook.log("next asked by $by")
         userActed()
         Haptics.click()
+        com.music.spotui.ai.PlaybackTelemetry.onUserSkip()
+        if (com.music.spotui.ai.AiDjSessionManager.isActiveSession()) {
+            com.music.spotui.ai.AiDjSessionManager.playNext()
+            return
+        }
         if (LocalPlayer.active.value) { LocalPlayer.next(); return }
         if (!com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)) return
         cancelRepeatOnce("next")
@@ -2086,6 +2123,16 @@ object SongPlayer {
         app.myspoti.host.android.Logbook.log("previous asked by $by")
         userActed()
         Haptics.click()
+        if (com.music.spotui.ai.AiDjSessionManager.isActiveSession()) {
+            val pos = getCurrentPosition()
+            if (pos > 3_000L) {
+                com.music.spotui.ai.PlaybackTelemetry.onSeek(fromPositionMs = pos, toPositionMs = 0L)
+                seekTo(0L)
+            } else {
+                com.music.spotui.ai.AiDjSessionManager.playPrevious()
+            }
+            return
+        }
         if (LocalPlayer.active.value) { LocalPlayer.previous(); return }
         if (!com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)) return
         cancelRepeatOnce("previous")
@@ -2149,6 +2196,7 @@ object SongPlayer {
     fun shufflePlay(songs: List<SongsModel>, askExtensions: Boolean = true) {
         if (songs.isEmpty()) return
         userActed()
+        com.music.spotui.ai.AiDjSessionManager.deactivate()
         OfflineSwitchController.clearHybridState()
         if (com.music.spotui.data.DataSaver.active) {
             main.post {
@@ -2461,6 +2509,7 @@ object SongPlayer {
     private fun seekHeld(uri: String) = uri == seekUri && SystemClock.elapsedRealtime() < seekUntil
 
     fun seekTo(ms: Long) {
+        com.music.spotui.ai.PlaybackTelemetry.onSeek(fromPositionMs = getCurrentPosition(), toPositionMs = ms)
         if (LocalPlayer.active.value) { LocalPlayer.seekTo(ms); return }
         if (OfflineSwitchController.onSeekAttempt(ms)) return
         cancelBurst()
@@ -2574,6 +2623,16 @@ object SongPlayer {
         onLibraryItem(uri, on)
         val track = uri.startsWith(SPOTIFY_TRACK_PREFIX)
         if (track) likedTaps.tryEmit(trackIdOf(uri) to on)
+        if (track) {
+            val st = boundState
+            val curId = trackIdOf(uri)
+            val match = st?.takeIf { currentTrackId == curId || _nowPlaying.value.uri == uri }
+            val songMatch = match?.let { it.singer.value to it.title.value }
+                ?: (_queue.value.current?.takeIf { it.spotifyTrackId == curId }?.let { it.singer to it.title })
+            if (songMatch != null) {
+                com.music.spotui.ai.PlaybackTelemetry.onExplicitLike(curId, songMatch.first, songMatch.second, on)
+            }
+        }
         if (on && track && allowDoubleLike && com.music.spotui.data.preferences.DoubleLikePref.on) {
             com.music.spotui.data.repository.DualCatalogService.doubleLikeFromSpotify(trackIdOf(uri))
         }
@@ -3088,6 +3147,11 @@ object SongPlayer {
     }
 
     fun skipTo(item: QueueItem) {
+        if (item.provider == com.music.spotui.ai.AiDjSessionManager.AI_DJ_PROVIDER) {
+            com.music.spotui.ai.PlaybackTelemetry.onUserSkip()
+            com.music.spotui.ai.AiDjSessionManager.skipToUid(item.uid)
+            return
+        }
         // Its index found now: a row shown in a just-dragged order carries the index it had before (see localIndex).
         if (item.provider == LOCAL) { localIndex(item)?.let(LocalPlayer::skipTo); return }
         val target = apiItem(item) ?: return
@@ -3103,6 +3167,10 @@ object SongPlayer {
 
     /** "Clear queue": drops the tracks the user queued (not the context's next ones). */
     fun clearQueue() {
+        if (com.music.spotui.ai.AiDjSessionManager.isActiveSession()) {
+            com.music.spotui.ai.AiDjSessionManager.clearUpcoming()
+            return
+        }
         if (LocalPlayer.active.value) { LocalPlayer.clearQueued(); return }
         _queue.value = _queue.value.copy(queued = emptyList())
         command { api.player.clearQueue() }
@@ -3169,6 +3237,10 @@ object SongPlayer {
 
     /** Move [item] just before / after [target]; a Spotify row stays in its section (see [moveIntoQueue]), a local one goes into [target]'s. */
     fun reorder(item: QueueItem, target: QueueItem, after: Boolean) {
+        if (item.provider == com.music.spotui.ai.AiDjSessionManager.AI_DJ_PROVIDER) {
+            com.music.spotui.ai.AiDjSessionManager.reorderByUid(item.uid, target.uid, after)
+            return
+        }
         if (item.provider == LOCAL) {
             val from = localIndex(item) ?: return
             val t = localIndex(target) ?: return
@@ -3217,6 +3289,10 @@ object SongPlayer {
     }
 
     fun removeFromQueue(item: QueueItem) {
+        if (item.provider == com.music.spotui.ai.AiDjSessionManager.AI_DJ_PROVIDER) {
+            com.music.spotui.ai.AiDjSessionManager.removeByUid(item.uid)
+            return
+        }
         // Found now, as for skipTo: with the index the row was reported with, a swipe right after a
         // drag removed whichever song had taken that place.
         if (item.provider == LOCAL) { localIndex(item)?.let(LocalPlayer::remove); return }
@@ -3530,9 +3606,60 @@ object SongPlayer {
      */
     fun onLocalQueue(current: com.music.spotui.data.local.LocalTrack, upcoming: List<Pair<Int, com.music.spotui.data.local.LocalTrack>>, queuedCount: Int = 0) {
         main.post {
-            if (!LocalPlayer.active.value) return@post
+            if (!LocalPlayer.active.value || com.music.spotui.ai.AiDjSessionManager.isActiveSession()) return@post
             val items = upcoming.map { (i, t) -> QueueItem(localSong(t), "local:${t.id}", i.toString(), LOCAL) }
             _queue.value = EngineQueue(current = localSong(current), queued = items.take(queuedCount), nextUp = items.drop(queuedCount))
+        }
+    }
+
+    internal fun updateAiDjQueue(entries: List<com.music.spotui.ai.AiDjQueueEntry>, currentIndex: Int) {
+        val apply = {
+            val currentEntry = entries.getOrNull(currentIndex)
+            val prevEntry = entries.getOrNull(currentIndex - 1)
+            val nextEntry = entries.getOrNull(currentIndex + 1)
+            val toModel: (com.music.spotui.ai.AiDjQueueEntry) -> SongsModel = { entry ->
+                with(com.music.spotui.ai.AndroidAiDjPlaybackBridge) { entry.track.toSongsModel() }
+            }
+            val currentSong = currentEntry?.let(toModel)
+            val upcoming = if (currentIndex in entries.indices) {
+                entries.drop(currentIndex + 1).map { entry ->
+                    QueueItem(
+                        song = toModel(entry),
+                        uri = entry.track.uri,
+                        uid = entry.uid,
+                        provider = com.music.spotui.ai.AiDjSessionManager.AI_DJ_PROVIDER,
+                    )
+                }
+            } else emptyList()
+            _queue.value = EngineQueue(current = currentSong, queued = emptyList(), nextUp = upcoming)
+            _nowPlaying.value = _nowPlaying.value.copy(
+                prev = prevEntry?.let(toModel),
+                next = nextEntry?.let(toModel),
+            )
+            main.removeCallbacks(aiDjEndWatch)
+            if (currentEntry?.track?.service == com.music.spotui.data.repository.ServiceSource.SPOTIFY) {
+                main.postDelayed(aiDjEndWatch, 500L)
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) apply() else main.post(apply)
+    }
+
+    private val aiDjEndWatch = object : Runnable {
+        override fun run() {
+            if (!com.music.spotui.ai.AiDjSessionManager.isActiveSession()) return
+            val cur = com.music.spotui.ai.AiDjSessionManager.state.value.currentTrack ?: return
+            if (cur.service != com.music.spotui.data.repository.ServiceSource.SPOTIFY) return
+            if (!LocalPlayer.active.value && !com.music.spotui.ai.AiDjSessionManager.isSwitchingTrack) {
+                val expectedUri = SPOTIFY_TRACK_PREFIX + cur.id
+                val dur = getDuration()
+                if (_nowPlaying.value.uri == expectedUri && dur > 10_000L && isPlaying() && !isBuffering) {
+                    if (getCurrentPosition() >= dur - END_OF_TRACK_MARGIN_MS) {
+                        com.music.spotui.ai.AiDjSessionManager.onSpotifyTrackEnded(cur.id)
+                        return
+                    }
+                }
+            }
+            main.postDelayed(this, 400L)
         }
     }
 

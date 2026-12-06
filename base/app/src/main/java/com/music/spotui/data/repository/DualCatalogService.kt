@@ -308,6 +308,7 @@ object DualCatalogService {
     ) {
         val cleanId = videoId.removePrefix("ytmusic:track:").substringBefore('|').trim()
         if (cleanId.isBlank()) return
+        com.music.spotui.ai.PlaybackTelemetry.onExplicitLike(cleanId, artist, title, liked)
         val uri = "ytmusic:track:$cleanId"
         main.post {
             SongPlayer.library[uri] = liked

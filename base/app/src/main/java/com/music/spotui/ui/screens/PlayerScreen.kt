@@ -43,11 +43,17 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.AddCircleOutline
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -77,6 +83,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -105,6 +112,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -121,6 +129,8 @@ import app.myspoti.power.EnergySettings
 import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
+import com.music.spotui.ai.AiDjSessionManager
+import com.music.spotui.ai.AiDjSessionState
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.PlayerModeLogic
 import com.music.spotui.data.preferences.PlayerPreferences
@@ -203,6 +213,7 @@ fun PlayerScreen(navController: NavController) {
     val songId = playerViewModel.currentSongId.value
     val context = LocalContext.current
     val energy by EnergySettings.state.collectAsStateWithLifecycle()
+    val aiDjState by AiDjSessionManager.state.collectAsStateWithLifecycle()
     val isLiked = playerViewModel.likeState
     val titleScope = rememberCoroutineScope()
 
@@ -524,6 +535,7 @@ fun PlayerScreen(navController: NavController) {
                 service = service,
                 fallbackName = playerViewModel.currentSongAlbum.value,
                 overCanvas = mediaState.effectiveIsCanvas,
+                aiDjState = aiDjState,
                 onAddClick = { showAddToPlaylist = true },
                 modifier = Modifier.graphicsLayer { alpha = chromeAlpha },
             )
@@ -857,16 +869,28 @@ fun PlayerScreen(navController: NavController) {
                     repeat = repeat,
                     queueSongs = queueSongs,
                     enabled = !mediaState.canvasClean,
+                    isAiDj = aiDjState.active,
+                    onQueueClick = { showQueue = true },
                 )
 
                 Spacer(Modifier.height(18.dp))
 
-                // 2-button utility dock: Текст | Очередь (strictly NO "Устройства")
-                OrpheusUtilityDock(
-                    enabled = !mediaState.canvasClean,
-                    onLyricsClick = { showLyrics = true },
-                    onQueueClick = { showQueue = true },
-                )
+                if (aiDjState.active) {
+                    // Screen 07: Unified AI DJ bottom dock (djLine + ↻ Новая волна + Направить ИИ…)
+                    OrpheusAiDjDock(
+                        state = aiDjState,
+                        enabled = !mediaState.canvasClean,
+                        onShiftWave = { AiDjSessionManager.launchShiftWave() },
+                        onRedirect = { prompt -> AiDjSessionManager.launchRedirect(prompt) },
+                    )
+                } else {
+                    // 2-button utility dock: Текст | Очередь (strictly NO "Устройства")
+                    OrpheusUtilityDock(
+                        enabled = !mediaState.canvasClean,
+                        onLyricsClick = { showLyrics = true },
+                        onQueueClick = { showQueue = true },
+                    )
+                }
 
                 // Extension buttons if present
                 val extTrack = remember(songTitle, songSinger) { com.music.spotui.extensions.Extensions.currentTrack() }
@@ -986,12 +1010,24 @@ private fun OrpheusPlayerHeader(
     service: ServiceSource,
     fallbackName: String,
     overCanvas: Boolean,
+    aiDjState: AiDjSessionState = AiDjSessionState(),
     onAddClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val (kicker, title) = orpheusContextHeader(np, fallbackName, service)
-    val route = contextRoute(np)
-    val dotColor = if (service == ServiceSource.YTM) OrpheusColors.YouTubeMusicBrand else OrpheusColors.SpotifyBrand
+    val isAiDj = aiDjState.active
+    val (kicker, title) = if (isAiDj) {
+        val prov = aiDjState.providerLabel.ifBlank { "AI" }
+        "ИИ DJ · $prov" to aiDjState.sessionTitle.ifBlank { "Живая сессия" }
+    } else {
+        orpheusContextHeader(np, fallbackName, service)
+    }
+    val route = if (isAiDj) null else contextRoute(np)
+    val dotColor = when {
+        isAiDj -> Color(0xFF4ADE80)
+        service == ServiceSource.YTM -> OrpheusColors.YouTubeMusicBrand
+        else -> OrpheusColors.SpotifyBrand
+    }
+    val kickerColor = if (isAiDj) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary
     val btnBg = if (overCanvas) Color(0xD60D1018) else OrpheusColors.Surface
     val btnBorder = if (overCanvas) Color(0xFF31394F) else OrpheusColors.HairlineBorder
 
@@ -1038,7 +1074,7 @@ private fun OrpheusPlayerHeader(
                 )
                 Text(
                     text = kicker,
-                    color = OrpheusColors.TextSecondary,
+                    color = kickerColor,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.8.sp,
@@ -1372,6 +1408,8 @@ private fun OrpheusTransportRow(
     repeat: Boolean,
     queueSongs: List<SongsModel>,
     enabled: Boolean,
+    isAiDj: Boolean = false,
+    onQueueClick: () -> Unit = {},
 ) {
     val smartOn = SmartShuffle.on.value != null && SmartShuffle.on.value == SongPlayer.nowPlaying.value.contextUri
     val smartScope = rememberCoroutineScope()
@@ -1510,25 +1548,222 @@ private fun OrpheusTransportRow(
             )
         }
 
-        Icon(
-            imageVector = when (SongPlayer.repeatMode.value) {
-                2 -> PlayerIcons.repeatOne
-                3 -> RepeatIcons.once
-                else -> PlayerIcons.repeat
-            },
-            contentDescription = when (SongPlayer.repeatMode.value) {
-                1 -> stringResource(R.string.repeat_on)
-                2 -> stringResource(R.string.repeat_one)
-                3 -> stringResource(R.string.repeat_once)
-                else -> stringResource(R.string.repeat_off)
-            },
-            tint = if (repeat) OrpheusColors.AccentCoral else OrpheusColors.TextMuted,
-            modifier = Modifier
-                .size(24.dp)
-                .pressable {
-                    if (enabled) SongPlayer.cycleRepeat()
+        if (isAiDj) {
+            Icon(
+                imageVector = PlayerIcons.queue,
+                contentDescription = stringResource(R.string.action_queue_label),
+                tint = OrpheusColors.TextSecondary,
+                modifier = Modifier
+                    .size(24.dp)
+                    .pressable {
+                        if (enabled) onQueueClick()
+                    },
+            )
+        } else {
+            Icon(
+                imageVector = when (SongPlayer.repeatMode.value) {
+                    2 -> PlayerIcons.repeatOne
+                    3 -> RepeatIcons.once
+                    else -> PlayerIcons.repeat
                 },
+                contentDescription = when (SongPlayer.repeatMode.value) {
+                    1 -> stringResource(R.string.repeat_on)
+                    2 -> stringResource(R.string.repeat_one)
+                    3 -> stringResource(R.string.repeat_once)
+                    else -> stringResource(R.string.repeat_off)
+                },
+                tint = if (repeat) OrpheusColors.AccentCoral else OrpheusColors.TextMuted,
+                modifier = Modifier
+                    .size(24.dp)
+                    .pressable {
+                        if (enabled) SongPlayer.cycleRepeat()
+                    },
+            )
+        }
+    }
+}
+
+/**
+ * Screen 07: Unified AI DJ bottom dock combining the 4-bar coral badge + live `djLine`,
+ * divider, `↻ Новая волна` button, and `Направить ИИ…` prompt steer box with coral `↑` send button.
+ */
+@Composable
+private fun OrpheusAiDjDock(
+    state: AiDjSessionState,
+    enabled: Boolean,
+    onShiftWave: () -> Unit,
+    onRedirect: (String) -> Unit,
+) {
+    var steerText by rememberSaveable { mutableStateOf("") }
+    fun submitSteer() {
+        val clean = steerText.trim()
+        if (!enabled || state.shifting || clean.isEmpty()) return
+        steerText = ""
+        onRedirect(clean)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(OrpheusColors.Surface)
+            .border(1.dp, Color(0xFF262D42), RoundedCornerShape(22.dp))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            )
+            .padding(14.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF261622)),
+            ) {
+                Canvas(modifier = Modifier.size(13.dp)) {
+                    val heights = floatArrayOf(0.45f, 0.92f, 0.62f, 0.35f)
+                    val xs = floatArrayOf(0.10f, 0.37f, 0.63f, 0.90f)
+                    val w = 2.dp.toPx()
+                    heights.forEachIndexed { idx, frac ->
+                        val x = size.width * xs[idx]
+                        val top = size.height * (1f - frac) / 2f
+                        drawLine(
+                            color = OrpheusColors.AccentCoral,
+                            start = Offset(x, top),
+                            end = Offset(x, size.height - top),
+                            strokeWidth = w,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
+            }
+            Text(
+                text = state.djLine.ifBlank { "ИИ DJ собирает живую волну…" },
+                color = Color(0xFFDCE2F0),
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(Color(0xFF20273B)),
         )
+        Spacer(Modifier.height(12.dp))
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                modifier = Modifier
+                    .height(46.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(Color(0xFF1D2336))
+                    .border(1.dp, Color(0xFF313B57), RoundedCornerShape(15.dp))
+                    .pressable(0.95f) {
+                        if (enabled && !state.shifting) onShiftWave()
+                    }
+                    .padding(horizontal = 14.dp),
+            ) {
+                if (state.shifting) {
+                    CircularProgressIndicator(
+                        color = OrpheusColors.AccentCoral,
+                        strokeWidth = 1.8.dp,
+                        modifier = Modifier.size(13.dp),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Новая волна",
+                        tint = OrpheusColors.AccentCoral,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+                Text(
+                    text = "Новая волна",
+                    color = OrpheusColors.TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(46.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(Color(0xFF0B0D14))
+                    .border(1.dp, Color(0xFF232A3D), RoundedCornerShape(15.dp))
+                    .padding(start = 12.dp, end = 7.dp),
+            ) {
+                BasicTextField(
+                    value = steerText,
+                    onValueChange = { steerText = it },
+                    enabled = enabled && !state.shifting,
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        color = OrpheusColors.TextPrimary,
+                        fontSize = 12.sp,
+                    ),
+                    cursorBrush = SolidColor(OrpheusColors.AccentCoral),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { submitSteer() }),
+                    decorationBox = { innerTextField ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (steerText.isEmpty()) {
+                                Text(
+                                    text = "Направить ИИ…",
+                                    color = OrpheusColors.TextSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            innerTextField()
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(
+                            if (steerText.isNotBlank() && !state.shifting) OrpheusColors.AccentCoral
+                            else OrpheusColors.AccentCoral.copy(alpha = 0.72f),
+                        )
+                        .pressable(0.92f) { submitSteer() },
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ArrowUpward,
+                        contentDescription = "Отправить",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
     }
 }
 

@@ -60,7 +60,7 @@ import com.music.spotui.data.repository.DualRecCard
 import com.music.spotui.data.repository.DualRecentItem
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.di.YtmPlayback
-import com.music.spotui.ui.components.AiDjPromptSheet
+import com.music.spotui.ui.components.AiDjLaunchHost
 import com.music.spotui.ui.components.AiWaveformGlyph
 import com.music.spotui.ui.components.DualCoverBox
 import com.music.spotui.ui.components.HeartGlyph
@@ -106,20 +106,11 @@ fun HubHomeScreen(navController: NavController) {
         DualHomeRepository.loadHome(force = true)
     }
 
-    if (showAiSheet) {
-        AiDjPromptSheet(
-            onDismiss = { showAiSheet = false },
-            onLaunch = { prompt ->
-                showAiSheet = false
-                val msg = if (prompt.isBlank()) {
-                    "ИИ DJ: поток будет запущен в Тикете 09 (настройки API в Профиле)"
-                } else {
-                    "ИИ DJ: «$prompt» — движок подключится в Тикете 09"
-                }
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-            },
-        )
-    }
+    AiDjLaunchHost(
+        open = showAiSheet,
+        navController = navController,
+        onDismiss = { showAiSheet = false },
+    )
     if (showYtmLogin) {
         YtmSignInDialog(onDismiss = { showYtmLogin = false })
     }

@@ -23,18 +23,29 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
+import com.music.spotui.ai.AiConfigStore
+import com.music.spotui.ai.AiDjSessionManager
+import com.music.spotui.ai.AiNotConfiguredException
+import com.music.spotui.ui.navigation.Routes
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -278,14 +289,113 @@ fun AiWaveformGlyph(color: Color = OrpheusColors.AccentCoral, modifier: Modifier
 }
 
 /**
- * Quick-launch prompt sheet for AI DJ (Bento card & YTM Quick Picks).
- * The full 4-stage AI DJ engine arrives in Ticket 09; this dialog captures the user's prompt
- * and routes cleanly.
+ * Handles tapping the AI DJ trigger across Hub Home, Explore, and YTM Home:
+ * - If no BYOK AI API key is configured, opens a clean dialog routing straight to Screen 09.
+ * - Otherwise opens [AiDjPromptSheet] and launches a live ephemeral [AiDjSessionManager] stream.
+ */
+@Composable
+fun AiDjLaunchHost(
+    open: Boolean,
+    navController: NavController,
+    initialPrompt: String = "",
+    onDismiss: () -> Unit,
+) {
+    if (!open) return
+    val scope = rememberCoroutineScope()
+    val aiConfig by AiConfigStore.config.collectAsStateWithLifecycle()
+    var launching by remember { mutableStateOf(false) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var forceSetupDialog by remember { mutableStateOf(false) }
+
+    if (!aiConfig.isConfigured || forceSetupDialog) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            containerColor = OrpheusColors.SurfaceRaised,
+            title = {
+                Text(
+                    text = "Настройте ИИ API",
+                    color = OrpheusColors.TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    text = "Чтобы ИИ DJ запускал живой поток из Spotify и YouTube Music, укажите API-ключ и модель в настройках.",
+                    color = OrpheusColors.TextSecondary,
+                    fontSize = 13.5.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDismiss()
+                        navController.navigate(Routes.SettingsAiApi.route)
+                    },
+                ) {
+                    Text(
+                        text = "Настройки ИИ API",
+                        color = OrpheusColors.AccentCoral,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismiss) {
+                    Text(
+                        text = "Отмена",
+                        color = OrpheusColors.TextSecondary,
+                    )
+                }
+            },
+        )
+        return
+    }
+
+    val providerBadge = "${aiConfig.provider.displayName} · ${aiConfig.modelId}"
+    AiDjPromptSheet(
+        initialPrompt = initialPrompt,
+        providerBadge = providerBadge,
+        isLoading = launching,
+        errorMessage = errorText,
+        onDismiss = {
+            if (!launching) onDismiss()
+        },
+        onLaunch = { prompt ->
+            if (launching) return@AiDjPromptSheet
+            launching = true
+            errorText = null
+            scope.launch {
+                val res = if (prompt.isBlank()) {
+                    AiDjSessionManager.startOpenFlowSession()
+                } else {
+                    AiDjSessionManager.startPromptSession(prompt)
+                }
+                launching = false
+                if (res.isSuccess) {
+                    onDismiss()
+                } else {
+                    val err = res.exceptionOrNull()
+                    if (err is AiNotConfiguredException) {
+                        forceSetupDialog = true
+                    } else {
+                        errorText = err?.message ?: "Не удалось запустить ИИ DJ"
+                    }
+                }
+            }
+        },
+    )
+}
+
+/**
+ * Quick-launch prompt sheet for AI DJ (Bento card, Explore moods & YTM Quick Picks).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AiDjPromptSheet(
     initialPrompt: String = "",
+    providerBadge: String = "ИИ DJ · BYOK API",
+    isLoading: Boolean = false,
+    errorMessage: String? = null,
     onDismiss: () -> Unit,
     onLaunch: (String) -> Unit,
 ) {
@@ -326,22 +436,25 @@ fun AiDjPromptSheet(
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                 ) {
                     Text(
-                        text = "ИИ DJ · BYOK API",
+                        text = providerBadge,
                         color = Color(0xFF4ADE80),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
             Text(
-                text = "Напиши настроение, игру, жанр или оставь пустым — ИИ соберёт поток из Spotify и YT Music.",
+                text = "Напиши настроение, игру, жанр или оставь пустым — ИИ сразу запустит живой поток из Spotify и YT Music.",
                 color = OrpheusColors.TextSecondary,
                 fontSize = 12.sp,
                 lineHeight = 16.sp,
             )
             OutlinedTextField(
                 value = prompt,
-                onValueChange = { prompt = it },
+                onValueChange = { if (!isLoading) prompt = it },
+                enabled = !isLoading,
                 minLines = 3,
                 maxLines = 4,
                 placeholder = {
@@ -375,7 +488,7 @@ fun AiDjPromptSheet(
                             .clip(RoundedCornerShape(16.dp))
                             .background(OrpheusColors.SurfaceRaised)
                             .border(1.dp, OrpheusColors.HairlineBorder, RoundedCornerShape(16.dp))
-                            .clickable { prompt = full }
+                            .clickable(enabled = !isLoading) { prompt = full }
                             .padding(horizontal = 13.dp, vertical = 7.dp),
                     ) {
                         Text(
@@ -387,22 +500,47 @@ fun AiDjPromptSheet(
                     }
                 }
             }
+            if (!errorMessage.isNullOrBlank()) {
+                Text(
+                    text = errorMessage,
+                    color = OrpheusColors.AccentCoral,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                )
+            }
             Button(
                 onClick = { onLaunch(prompt.trim()) },
+                enabled = !isLoading,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = OrpheusColors.AccentCoral,
                     contentColor = Color.White,
+                    disabledContainerColor = OrpheusColors.AccentCoral.copy(alpha = 0.65f),
+                    disabledContentColor = Color.White,
                 ),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp),
             ) {
-                Text(
-                    text = "Запустить ИИ DJ",
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.Bold,
-                )
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "Собираем живую волну…",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                } else {
+                    Text(
+                        text = "Запустить поток",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(4.dp))
         }

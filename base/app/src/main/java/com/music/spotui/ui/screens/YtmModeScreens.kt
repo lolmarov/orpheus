@@ -69,7 +69,7 @@ import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.di.LocalPlayer
 import com.music.spotui.di.YtmPlayback
 import com.music.spotui.di.YtmSessionManager
-import com.music.spotui.ui.components.AiDjPromptSheet
+import com.music.spotui.ui.components.AiDjLaunchHost
 import com.music.spotui.ui.components.DualCoverBox
 import com.music.spotui.ui.components.OrpheusHeader
 import com.music.spotui.ui.components.SongOptionsSheet
@@ -125,16 +125,11 @@ fun YtmHomeScreen(navController: NavController) {
             onDismiss = { menuSong = null },
         )
     }
-    if (showAiSheet) {
-        AiDjPromptSheet(
-            onDismiss = { showAiSheet = false },
-            onLaunch = { prompt ->
-                showAiSheet = false
-                val msg = if (prompt.isBlank()) "ИИ DJ: поток будет запущен в Тикете 09" else "ИИ DJ: «$prompt»"
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-            },
-        )
-    }
+    AiDjLaunchHost(
+        open = showAiSheet,
+        navController = navController,
+        onDismiss = { showAiSheet = false },
+    )
     if (showYtmLogin) {
         YtmSignInDialog(onDismiss = { showYtmLogin = false })
     }

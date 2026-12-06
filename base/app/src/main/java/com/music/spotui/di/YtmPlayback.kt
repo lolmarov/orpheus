@@ -28,6 +28,7 @@ import kotlin.math.absoluteValue
 object YtmPlayback {
 
     fun playDualTrack(track: DualTrackItem, queue: List<DualTrackItem> = listOf(track), contextName: String = "", contextUri: String = "") {
+        com.music.spotui.ai.AiDjSessionManager.deactivate()
         if (track.service == ServiceSource.SPOTIFY) {
             val songs = queue.filter { it.service == ServiceSource.SPOTIFY }.map { t ->
                 SongsModel(
@@ -57,6 +58,7 @@ object YtmPlayback {
     }
 
     fun playYtmSongs(songs: List<SongsModel>, startIndex: Int, contextName: String, contextUri: String) {
+        com.music.spotui.ai.AiDjSessionManager.deactivate()
         val dual = songs.map { s ->
             val vid = s.url.removePrefix("ytmusic:track:").substringBefore('|')
             DualTrackItem(
@@ -76,6 +78,7 @@ object YtmPlayback {
     }
 
     fun playVideo(clip: VideoClipItem) {
+        com.music.spotui.ai.AiDjSessionManager.deactivate()
         val track = DualTrackItem(
             id = clip.videoId,
             uri = "ytmusic:track:${clip.videoId}",

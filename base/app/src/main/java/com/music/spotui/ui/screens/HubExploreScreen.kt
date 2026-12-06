@@ -72,7 +72,7 @@ import com.music.spotui.data.repository.MoodItem
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.data.repository.VideoClipItem
 import com.music.spotui.di.YtmPlayback
-import com.music.spotui.ui.components.AiDjPromptSheet
+import com.music.spotui.ui.components.AiDjLaunchHost
 import com.music.spotui.ui.components.DualCoverBox
 import com.music.spotui.ui.components.OrpheusHeader
 import com.music.spotui.ui.components.ServiceCornerBadge
@@ -135,17 +135,12 @@ fun HubExploreScreen(navController: NavController) {
         DualHomeRepository.loadExplore(force = true)
     }
 
-    aiPromptSeed?.let { seed ->
-        AiDjPromptSheet(
-            initialPrompt = seed,
-            onDismiss = { aiPromptSeed = null },
-            onLaunch = { prompt ->
-                aiPromptSeed = null
-                val msg = if (prompt.isBlank()) "ИИ DJ: поток настроен" else "ИИ DJ: «$prompt» — движок подключится в Тикете 09"
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-            },
-        )
-    }
+    AiDjLaunchHost(
+        open = aiPromptSeed != null,
+        navController = navController,
+        initialPrompt = aiPromptSeed.orEmpty(),
+        onDismiss = { aiPromptSeed = null },
+    )
     if (showYtmLogin) {
         YtmSignInDialog(onDismiss = { showYtmLogin = false })
     }

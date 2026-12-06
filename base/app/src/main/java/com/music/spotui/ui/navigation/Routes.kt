@@ -43,6 +43,7 @@ sealed class Routes(
     object WhatsNew : Routes(0, "WhatsNew", "whatsnew")
     object Friends : Routes(icon = R.drawable.ic_friends_big, label = "Amis", route = "friends", labelRes = R.string.friends_tab)
     object Settings : Routes(0, "Settings", "settings")
+    object SettingsAiApi : Routes(0, "SettingsAiApi", "settings-ai-api")
     object Extensions : Routes(0, "Extensions", "extensions")
     object Extension : Routes(0, "Extension", "extension")
     /** A repository's extension, before it is installed (by id). */

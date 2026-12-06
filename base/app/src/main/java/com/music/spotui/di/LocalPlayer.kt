@@ -209,6 +209,11 @@ object LocalPlayer {
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && wentPastRepeat(p, p.previousMediaItemIndex)) return
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) startsAtZero(p)
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && OfflineSwitchController.onLocalAutoAdvanced(prevId, spotifyId(current()))) return
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && com.music.spotui.ai.AiDjSessionManager.isActiveSession()) {
+                val curTrack = current()
+                val curAiId = ytmVideoIdOf(curTrack) ?: spotifyId(curTrack)
+                com.music.spotui.ai.AiDjSessionManager.onLocalAutoAdvanced(curAiId)
+            }
             if (skipHidden(p, reason)) return
             prefetchNext(p); continueIfLast(p)
         }
@@ -530,9 +535,10 @@ object LocalPlayer {
         forgetRadio(); this.continues = continues
         // A station is a queue of its own: no Spotify songs after it, and its reconnect tries start afresh.
         val isStation = list.singleOrNull()?.isRadio == true
+        val isAiDj = contextUri == com.music.spotui.ai.AiDjSessionManager.AI_DJ_CONTEXT_URI
         radioRetries = 0; handler.removeCallbacks(radioSteady)
         // Spotify's queued songs (the account's: maybe queued on another device or install) play first.
-        val (all, fromSpotify) = if (isStation) list to emptyList<LocalTrack>() else QueueSync.withSpotifyQueue(list, index.coerceIn(0, list.lastIndex))
+        val (all, fromSpotify) = if (isStation || isAiDj) list to emptyList<LocalTrack>() else QueueSync.withSpotifyQueue(list, index.coerceIn(0, list.lastIndex))
         tracks.clear(); tracks.addAll(all); unshuffled = null
         // An index kept from fading belonged to the list before: this one fades from its first song.
         noFadeFor = -1
@@ -1569,6 +1575,13 @@ object LocalPlayer {
     fun setGain(gain: Float) { if (outgoing == null && mix == null) exo?.volume = gain }
     fun pause() { if (CastPlayback.active) CastPlayback.pause() else exo?.pause() }
     fun next() {
+        com.music.spotui.ai.PlaybackTelemetry.onUserSkip()
+        if (com.music.spotui.ai.AiDjSessionManager.isActiveSession()) {
+            endFade()
+            cancelOnce("next")
+            com.music.spotui.ai.AiDjSessionManager.playNext()
+            return
+        }
         // In the first half of a crossfade the main player is on the next song already, while the
         // screens (and the ear) are still on the one going out: a skip there went two songs on.
         // It lands on the song coming in, at full volume.
@@ -1605,8 +1618,12 @@ object LocalPlayer {
         endFade()
         cancelOnce("previous")
         exo?.let {
-            if (position() > 3000) seekTo(0)
-            else {
+            if (position() > 3000) {
+                com.music.spotui.ai.PlaybackTelemetry.onSeek(fromPositionMs = position(), toPositionMs = 0L)
+                seekTo(0)
+            } else if (com.music.spotui.ai.AiDjSessionManager.isActiveSession()) {
+                com.music.spotui.ai.AiDjSessionManager.playPrevious()
+            } else {
                 val curId = spotifyId(current())
                 val prevId = neighbourIds().first
                 if (OfflineSwitchController.onLocalPrevious(curId, prevId)) {
@@ -1642,6 +1659,7 @@ object LocalPlayer {
     }
 
     fun seekTo(ms: Long) {
+        com.music.spotui.ai.PlaybackTelemetry.onSeek(fromPositionMs = position(), toPositionMs = ms)
         endFade()
         exo?.let { p ->
             // A seek into the tail of a song is the user's choice: that song then ends as usual.
@@ -1837,6 +1855,7 @@ object LocalPlayer {
      * extensions when it plays as any other, so the queue goes on as Spotify's would.
      */
     private fun continueIfLast(p: ExoPlayer) {
+        if (com.music.spotui.ai.AiDjSessionManager.isActiveSession()) return
         if (p.mediaItemCount == 0 || p.currentMediaItemIndex != p.mediaItemCount - 1) return
         val id = spotifyId(current())
         if (id == radioOf || !com.music.spotui.extensions.AudioRoute.continues(continues, id,
@@ -1876,6 +1895,7 @@ object LocalPlayer {
      */
     private fun atEnd(p: ExoPlayer): Boolean {
         if (OfflineSwitchController.onLocalFinished(spotifyId(current()))) return true
+        if (com.music.spotui.ai.AiDjSessionManager.isActiveSession() && com.music.spotui.ai.AiDjSessionManager.onLocalSliceEnded()) return true
         continueIfLast(p)
         if (radioOf == null || radioOf != spotifyId(current())) return false
         if (radioEmpty) spotifyContinues() else moveOnWhenReady = true
@@ -1986,6 +2006,7 @@ object LocalPlayer {
         p.seekTo(index, 0L)
         p.play()
         log("repeat: ${current()?.title} plays again from ${p.currentPosition} ms (it ended at $endedAt ms)")
+        com.music.spotui.ai.PlaybackTelemetry.onTrackRepeated()
         ConnectMirror.onLocalRepeat()
     }
 

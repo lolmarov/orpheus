@@ -161,6 +161,9 @@ fun MyNavHost(
         page(Routes.Settings.route){
             com.music.spotui.ui.screens.SettingsScreen(navHostController)
         }
+        page(Routes.SettingsAiApi.route){
+            com.music.spotui.ui.screens.SettingsAiApiScreen(onBack = { navHostController.popBackStack() })
+        }
 
         // Extensions: the Store and Installed tabs; one installed extension's page; a repository's extension before install.
         page(Routes.Extensions.route){
