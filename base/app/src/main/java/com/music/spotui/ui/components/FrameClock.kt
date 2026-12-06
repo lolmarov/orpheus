@@ -16,11 +16,15 @@ import kotlinx.coroutines.isActive
 
 /** A draw invalidation clock; reads in draw lambdas avoid screen recomposition. */
 @Composable
-fun rememberFrameClock(running: Boolean, fps: Int = 60): State<Long> {
+fun rememberFrameClock(running: Boolean, fps: Int = 60, allowHighFps: Boolean = false): State<Long> {
     val clock = remember { mutableLongStateOf(0L) }
     val energy by app.myspoti.power.EnergySettings.state.collectAsStateWithLifecycle()
     val requestedFps = fps.coerceIn(1, 120)
-    val effectiveFps = minOf(requestedFps, energy.policy.progressFps.coerceIn(1, 120))
+    val effectiveFps = if (allowHighFps && !energy.policy.saverEnabled) {
+        requestedFps
+    } else {
+        minOf(requestedFps, energy.policy.progressFps.coerceIn(1, 120))
+    }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(running, effectiveFps, lifecycle) {
         if (!running) return@LaunchedEffect

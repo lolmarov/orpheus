@@ -95,7 +95,9 @@ import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.components.PlayPauseIcon
 import com.music.spotui.ui.components.QueueDragMath
 import com.music.spotui.ui.components.RepeatIcons
+import com.music.spotui.ui.components.orpheusCoverBackdrop
 import com.music.spotui.ui.components.pressable
+import com.music.spotui.ui.components.rememberCoverBackdropColor
 import com.music.spotui.ui.components.rememberFrameClock
 import com.music.spotui.ui.look.rememberReduceMotion
 import com.music.spotui.ui.theme.OrpheusColors
@@ -339,10 +341,13 @@ fun QueueScreen(onClose: () -> Unit) {
         }
     }
 
+    val coverUri = songState.coverUri.value.ifBlank { q.current?.coverUri.orEmpty() }
+    val backdropColor = rememberCoverBackdropColor(coverUri = coverUri)
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(OrpheusColors.Background)
+            .orpheusCoverBackdrop(backdropColor = backdropColor)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
             .statusBarsPadding()
             .navigationBarsPadding(),
@@ -358,17 +363,15 @@ fun QueueScreen(onClose: () -> Unit) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(OrpheusColors.Surface)
-                    .border(1.dp, OrpheusColors.HairlineBorder, RoundedCornerShape(12.dp))
-                    .pressable(0.92f, onClick = onClose),
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .pressable(0.90f, onClick = onClose),
             ) {
                 Icon(
                     imageVector = Icons.Default.KeyboardArrowDown,
                     contentDescription = stringResource(R.string.bottom_actions_close),
                     tint = OrpheusColors.TextPrimary,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(24.dp),
                 )
             }
 
@@ -830,7 +833,7 @@ private fun OrpheusQueueBottomControls(
     onCycleRepeat: () -> Unit,
 ) {
     val durationMs = SongPlayer.getDuration().coerceAtLeast(0L)
-    val frame = rememberFrameClock(playing && !SongPlayer.isBuffering, fps = 12)
+    val frame = rememberFrameClock(playing && !SongPlayer.isBuffering, fps = 60, allowHighFps = true)
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableFloatStateOf(0f) }
 
@@ -840,8 +843,8 @@ private fun OrpheusQueueBottomControls(
             .padding(horizontal = 20.dp)
             .padding(top = 6.dp, bottom = 12.dp)
             .clip(RoundedCornerShape(22.dp))
-            .background(OrpheusColors.Surface)
-            .border(1.dp, Color(0xFF242B40), RoundedCornerShape(22.dp))
+            .background(Color(0xCC131620))
+            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(22.dp))
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
         OrpheusWaveformScrubber(
@@ -858,8 +861,7 @@ private fun OrpheusQueueBottomControls(
                 if (durationMs > 0) SongPlayer.seekTo((dragValue * durationMs).toLong())
                 dragging = false
             },
-            barCount = 30,
-            modifier = Modifier.fillMaxWidth().height(26.dp),
+            modifier = Modifier.fillMaxWidth().height(28.dp),
         )
 
         Spacer(Modifier.height(4.dp))
@@ -889,49 +891,41 @@ private fun OrpheusQueueBottomControls(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(36.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(if (shuffle) Color(0xFF261622) else OrpheusColors.SurfaceRaised)
-                    .border(
-                        width = 1.dp,
-                        color = if (shuffle) OrpheusColors.AccentCoral else OrpheusColors.SwitcherBorder,
-                        shape = RoundedCornerShape(11.dp),
-                    )
-                    .pressable(0.92f, onClick = onToggleShuffle),
+                    .clip(CircleShape)
+                    .pressable(0.90f, onClick = onToggleShuffle),
             ) {
                 Icon(
                     imageVector = Icons.Default.Shuffle,
                     contentDescription = stringResource(R.string.play_mode_item_shuffle_title),
                     tint = if (shuffle) OrpheusColors.AccentCoral else OrpheusColors.TextMuted,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(19.dp),
                 )
             }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(OrpheusColors.SurfaceRaised)
-                        .border(1.dp, OrpheusColors.SwitcherBorder, RoundedCornerShape(13.dp))
-                        .pressable(0.92f, onClick = onPrevious),
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .pressable(0.90f, onClick = onPrevious),
                 ) {
                     Icon(
                         painter = painterResource(id = R.drawable.ic_player_back),
                         contentDescription = stringResource(R.string.np_content_desc_prev),
                         tint = OrpheusColors.TextPrimary,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
 
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(width = 58.dp, height = 42.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .size(54.dp)
+                        .clip(CircleShape)
                         .background(OrpheusColors.TextPrimary)
                         .pressable(0.94f, onClick = onPlayPause),
                 ) {
@@ -939,24 +933,22 @@ private fun OrpheusQueueBottomControls(
                         playing = playing,
                         contentDescription = if (playing) stringResource(R.string.content_description_pause_button) else stringResource(R.string.content_description_play_button),
                         tint = OrpheusColors.Background,
-                        modifier = Modifier.size(21.dp),
+                        modifier = Modifier.size(22.dp),
                     )
                 }
 
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(OrpheusColors.SurfaceRaised)
-                        .border(1.dp, OrpheusColors.SwitcherBorder, RoundedCornerShape(13.dp))
-                        .pressable(0.92f, onClick = onNext),
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .pressable(0.90f, onClick = onNext),
                 ) {
                     Icon(
                         painter = painterResource(id = R.drawable.ic_player_skip),
                         contentDescription = stringResource(R.string.np_content_desc_next),
                         tint = OrpheusColors.TextPrimary,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
@@ -966,14 +958,8 @@ private fun OrpheusQueueBottomControls(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(36.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(if (repeatActive) Color(0xFF261622) else OrpheusColors.SurfaceRaised)
-                    .border(
-                        width = 1.dp,
-                        color = if (repeatActive) OrpheusColors.AccentCoral else OrpheusColors.SwitcherBorder,
-                        shape = RoundedCornerShape(11.dp),
-                    )
-                    .pressable(0.92f, onClick = onCycleRepeat),
+                    .clip(CircleShape)
+                    .pressable(0.90f, onClick = onCycleRepeat),
             ) {
                 Icon(
                     imageVector = when (repeatMode) {
@@ -983,7 +969,7 @@ private fun OrpheusQueueBottomControls(
                     },
                     contentDescription = stringResource(R.string.np_content_desc_repeat),
                     tint = if (repeatActive) OrpheusColors.AccentCoral else OrpheusColors.TextMuted,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(19.dp),
                 )
             }
         }

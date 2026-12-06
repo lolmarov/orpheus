@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
@@ -49,6 +50,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
@@ -82,17 +84,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -101,6 +102,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -135,6 +137,9 @@ import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.PlayerModeLogic
 import com.music.spotui.data.preferences.PlayerPreferences
 import com.music.spotui.data.preferences.PreferredMediaMode
+import com.music.spotui.data.preferences.ScrubberGeometry
+import com.music.spotui.data.preferences.ScrubberStyle
+import com.music.spotui.data.preferences.ScrubberStylePref
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.di.Palette
 import com.music.spotui.di.SongPlayer
@@ -161,11 +166,14 @@ import com.music.spotui.ui.components.VideoFullscreenOverlay
 import com.music.spotui.ui.components.VideoSurface
 import com.music.spotui.ui.components.activeDeviceIcon
 import com.music.spotui.ui.components.activeDeviceLabel
+import com.music.spotui.ui.components.drawCleanRailScrubber
 import com.music.spotui.ui.components.drawMixZone
+import com.music.spotui.ui.components.drawWave64Scrubber
 import com.music.spotui.ui.components.isPlayingDownloaded
 import com.music.spotui.ui.components.mixBeat
 import com.music.spotui.ui.components.mixSqueeze
 import com.music.spotui.ui.components.mixWave
+import com.music.spotui.ui.components.orpheusCoverBackdrop
 import com.music.spotui.ui.components.playingSourceLabel
 import com.music.spotui.ui.components.pressable
 import com.music.spotui.ui.components.rememberArtistCredit
@@ -288,12 +296,7 @@ fun PlayerScreen(navController: NavController) {
         if (displayedTrackId.isNotBlank()) ArtistChooser.prefetch(displayedTrackId)
     }
 
-    val barFps = run {
-        val d = mv.duration()
-        val widthPx = context.resources.displayMetrics.widthPixels
-        if (d > 0) (widthPx * 1000L / d).toInt().coerceIn(4, 15) else 15
-    }
-    val frame = rememberFrameClock(songPlayingState && !audioBuffering, fps = barFps)
+    val frame = rememberFrameClock(songPlayingState && !audioBuffering, fps = 60, allowHighFps = true)
 
     val artworkPagerState = rememberPagerState(initialPage = 1, pageCount = { 3 })
     LaunchedEffect(songId) {
@@ -434,19 +437,10 @@ fun PlayerScreen(navController: NavController) {
         modifier = Modifier
             .graphicsLayer { translationY = pullToClose.offset }
             .fillMaxSize()
-            .background(OrpheusColors.Background)
-            .drawBehind {
-                // Radial cover-matched glow fading smoothly into matte #0A0C12
-                val topColor = blend?.let { lerp(outgoingBackdrop, backdropColor, it.progress()) } ?: backdropColor
-                val glow = topColor.copy(alpha = 0.72f * (1f - canvasProgress.value * 0.7f))
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(glow, OrpheusColors.Background),
-                        center = Offset(size.width * 0.5f, size.height * 0.22f),
-                        radius = size.maxDimension * 0.65f,
-                    )
-                )
-            }
+            .orpheusCoverBackdrop(
+                backdropColor = blend?.let { lerp(outgoingBackdrop, backdropColor, it.progress()) } ?: backdropColor,
+                washAlpha = { 1f - canvasProgress.value * 0.78f },
+            )
             .then(
                 if (mediaState.effectiveIsCanvas) {
                     Modifier.pointerInput(mediaState.effectiveIsCanvas, canvasCleanRequested) {
@@ -463,14 +457,11 @@ fun PlayerScreen(navController: NavController) {
         val fullHeight = maxHeight
         val isTwoPane = !mediaState.canvasClean && windowSize().twoPane
 
-        // Auto-Canvas motion backdrop (upper ~60% fading to #0A0C12, or full screen in canvasClean)
+        // Fullscreen Canvas motion backdrop (100% height, smooth vertical scrim, no 62% cutoff)
         if (canvasUrl != null && !mediaState.effectiveIsClip) {
-            val backdropFraction = 0.62f + (0.38f * cleanTransition)
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight(backdropFraction)
-                    .align(Alignment.TopCenter)
+                    .fillMaxSize()
                     .graphicsLayer { alpha = canvasProgress.value },
             ) {
                 CanvasVideo(
@@ -479,25 +470,19 @@ fun PlayerScreen(navController: NavController) {
                     playing = songPlayingState && !showLyrics && !showQueue && !audioBuffering,
                     modifier = Modifier.fillMaxSize(),
                 )
-                // Soft gradient blend into #0A0C12
+                // Smooth full-height vertical scrim over video (no hard cutoff or contrast band)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                0.0f to Color(0x550A0C12),
-                                0.45f to Color(0x1A0A0C12),
-                                0.76f to Color(0xD90A0C12),
-                                1.0f to OrpheusColors.Background,
+                                0.0f to Color(0x80080A0F),
+                                0.16f to Color.Transparent,
+                                0.54f to Color.Transparent,
+                                0.78f to Color(0x7A080A0F),
+                                1.0f to Color(0xB8080A0F),
                             )
                         )
-                )
-                // Subtle Orpheus filigree over Canvas backdrop
-                OrpheusFiligree(
-                    color = OrpheusColors.TextPrimary.copy(alpha = 0.16f + 0.08f * cleanTransition),
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(width = 210.dp, height = 128.dp),
                 )
             }
         }
@@ -732,15 +717,6 @@ fun PlayerScreen(navController: NavController) {
                                 }
                             }
 
-                            // Subtle Orpheus lyre motif
-                            OrpheusFiligree(
-                                color = if (songCoverUri.isBlank()) OrpheusColors.AccentCoral.copy(alpha = 0.34f)
-                                else Color.White.copy(alpha = 0.14f),
-                                modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .size(width = 124.dp, height = 76.dp),
-                            )
-
                             // Audio | Clip switch ONLY when track has a video
                             if (mediaState.showClipSwitch) {
                                 OrpheusMediaSwitchPill(
@@ -767,7 +743,8 @@ fun PlayerScreen(navController: NavController) {
         }
 
         val controlsBlock: @Composable ColumnScope.() -> Unit = {
-            // Track Title + Artist + ♥ button (short tap only)
+            val overCanvas = mediaState.effectiveIsCanvas
+            // Track Title + Artist + open ♥ button (short tap only)
             OrpheusTrackInfoRow(
                 songTitle = outgoing?.title ?: songTitle,
                 songSinger = outgoing?.artist ?: songSinger,
@@ -778,6 +755,7 @@ fun PlayerScreen(navController: NavController) {
                 adPlaying = adPlaying,
                 service = service,
                 showCleanServiceBadge = mediaState.canvasClean,
+                overCanvas = overCanvas,
                 heartAlpha = chromeAlpha,
                 onTitleClick = { openNowPlayingAlbum(playerViewModel, songSinger, titleScope) { navController.navigate(it) } },
                 onArtistClick = {
@@ -790,7 +768,7 @@ fun PlayerScreen(navController: NavController) {
                 artistCredit = rememberArtistCredit(
                     displayedTrackId,
                     outgoing?.artist ?: songSinger,
-                    OrpheusColors.TextSecondary,
+                    if (overCanvas) Color.White.copy(alpha = 0.80f) else OrpheusColors.TextSecondary,
                 ) { a ->
                     navController.navigate(ArtistChooser.routeOf(a))
                 },
@@ -802,12 +780,20 @@ fun PlayerScreen(navController: NavController) {
                     .fillMaxWidth()
                     .graphicsLayer { alpha = chromeAlpha },
             ) {
+                if (!adPlaying) {
+                    PlayerQualitySourcePill(
+                        overCanvas = overCanvas,
+                        enabled = !mediaState.canvasClean,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+
                 var isDragging by remember { mutableStateOf(false) }
                 var dragValue by remember { mutableFloatStateOf(0f) }
                 val duration = outgoing?.durationMs ?: mv.duration()
                 val outgoingAt = blend?.takeIf { outgoing != null }
 
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
 
                 OrpheusWaveformScrubber(
                     fraction = {
@@ -831,6 +817,8 @@ fun PlayerScreen(navController: NavController) {
                             isDragging = false
                         }
                     },
+                    playedColor = if (overCanvas) Color.White.copy(alpha = 0.94f) else OrpheusColors.AccentCoral,
+                    unplayedColor = if (overCanvas) Color.White.copy(alpha = 0.28f) else Color(0xFF232A3E),
                     mixZone = { mixCue?.zoneOn(duration, incomingShown = blend != null && outgoing == null) },
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -846,17 +834,18 @@ fun PlayerScreen(navController: NavController) {
                         override = if (isDragging) (dragValue * duration).toLong() else null,
                         position = outgoingAt?.let { o -> { o.positionMs() } } ?: mv::position,
                         format = playerViewModel::formatDuration,
+                        color = if (overCanvas) Color.White.copy(alpha = 0.85f) else OrpheusColors.AccentCoral,
                     )
                     Text(
                         text = playerViewModel.formatDuration(duration.coerceAtLeast(0)),
-                        color = OrpheusColors.TextSecondary,
+                        color = if (overCanvas) Color.White.copy(alpha = 0.60f) else OrpheusColors.TextSecondary,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
                     )
                 }
 
                 PlaybackSpeedNote(
-                    tint = OrpheusColors.TextSecondary,
+                    tint = if (overCanvas) Color.White.copy(alpha = 0.72f) else OrpheusColors.TextSecondary,
                     accent = OrpheusColors.AccentCoral,
                     modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 4.dp),
                 )
@@ -871,6 +860,7 @@ fun PlayerScreen(navController: NavController) {
                     repeat = repeat,
                     queueSongs = queueSongs,
                     enabled = !mediaState.canvasClean,
+                    overCanvas = overCanvas,
                     isAiDj = aiDjState.active,
                     onQueueClick = { showQueue = true },
                 )
@@ -886,9 +876,10 @@ fun PlayerScreen(navController: NavController) {
                         onRedirect = { prompt -> AiDjSessionManager.launchRedirect(prompt) },
                     )
                 } else {
-                    // 2-button utility dock: Текст | Очередь (strictly NO "Устройства")
+                    // Centered 2-button glass dock: Текст | Очередь (strictly NO "Устройства")
                     OrpheusUtilityDock(
                         enabled = !mediaState.canvasClean,
+                        overCanvas = overCanvas,
                         onLyricsClick = { showLyrics = true },
                         onQueueClick = { showQueue = true },
                     )
@@ -970,10 +961,6 @@ fun PlayerScreen(navController: NavController) {
             accentColor = dominantColor,
             onClose = { showLyrics = false },
             coverUri = songCoverUri,
-            onOpenQueue = {
-                showLyrics = false
-                showQueue = true
-            },
         )
 
         // Screen 16: Unified Queue Overlay (Spotify + YT Music)
@@ -1029,9 +1016,8 @@ private fun OrpheusPlayerHeader(
         service == ServiceSource.YTM -> OrpheusColors.YouTubeMusicBrand
         else -> OrpheusColors.SpotifyBrand
     }
-    val kickerColor = if (isAiDj) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary
-    val btnBg = if (overCanvas) Color(0xD60D1018) else OrpheusColors.Surface
-    val btnBorder = if (overCanvas) Color(0xFF31394F) else OrpheusColors.HairlineBorder
+    val kickerColor = if (isAiDj) OrpheusColors.AccentCoral else if (overCanvas) Color.White.copy(alpha = 0.85f) else OrpheusColors.TextSecondary
+    val iconTint = if (overCanvas) Color.White.copy(alpha = 0.90f) else OrpheusColors.TextPrimary
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -1040,16 +1026,14 @@ private fun OrpheusPlayerHeader(
             .fillMaxWidth()
             .padding(vertical = 4.dp),
     ) {
-        HeaderSquareButton(
-            backgroundColor = btnBg,
-            borderColor = btnBorder,
+        HeaderIconButton(
             onClick = { PlayerSheet.close() },
         ) {
             Icon(
                 imageVector = Icons.Default.KeyboardArrowDown,
-                tint = OrpheusColors.TextPrimary,
+                tint = iconTint,
                 contentDescription = stringResource(R.string.a11y_close_player),
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(24.dp),
             )
         }
 
@@ -1096,40 +1080,30 @@ private fun OrpheusPlayerHeader(
             )
         }
 
-        HeaderSquareButton(
-            backgroundColor = btnBg,
-            borderColor = btnBorder,
+        HeaderIconButton(
             onClick = onAddClick,
         ) {
             Icon(
                 imageVector = Icons.Default.Add,
-                tint = OrpheusColors.TextPrimary,
+                tint = iconTint,
                 contentDescription = stringResource(R.string.context_menu_add_to_another_playlist),
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(22.dp),
             )
         }
     }
 }
 
 @Composable
-private fun HeaderSquareButton(
-    backgroundColor: Color,
-    borderColor: Color,
+private fun HeaderIconButton(
     onClick: () -> Unit,
     content: @Composable () -> Unit,
 ) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(36.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(backgroundColor)
-            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            ),
+            .size(38.dp)
+            .clip(CircleShape)
+            .pressable(0.90f, onClick = onClick),
     ) {
         content()
     }
@@ -1156,32 +1130,6 @@ private fun PlayerServiceBadge(
     }
 }
 
-/**
- * Subtle Orpheus lyre motif used on the cover card and Canvas backdrop.
- */
-@Composable
-private fun OrpheusFiligree(
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier = modifier) {
-        val sx = size.width / 124f
-        val sy = size.height / 76f
-        val stroke = Stroke(width = 2.1f * minOf(sx, sy), cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val outer = Path().apply {
-            moveTo(6f * sx, 8f * sy)
-            cubicTo(2f * sx, 46f * sy, 26f * sx, 70f * sy, 62f * sx, 70f * sy)
-            cubicTo(98f * sx, 70f * sy, 122f * sx, 46f * sy, 118f * sx, 8f * sy)
-        }
-        drawPath(outer, color = color, style = stroke)
-        drawLine(color, Offset(28f * sx, 50f * sy), Offset(28f * sx, 24f * sy), strokeWidth = stroke.width, cap = StrokeCap.Round)
-        drawLine(color, Offset(45f * sx, 56f * sy), Offset(45f * sx, 16f * sy), strokeWidth = stroke.width, cap = StrokeCap.Round)
-        drawLine(color, Offset(62f * sx, 60f * sy), Offset(62f * sx, 10f * sy), strokeWidth = stroke.width, cap = StrokeCap.Round)
-        drawLine(color, Offset(79f * sx, 56f * sy), Offset(79f * sx, 16f * sy), strokeWidth = stroke.width, cap = StrokeCap.Round)
-        drawLine(color, Offset(96f * sx, 50f * sy), Offset(96f * sx, 24f * sy), strokeWidth = stroke.width, cap = StrokeCap.Round)
-    }
-}
-
 @Composable
 private fun OrpheusTrackInfoRow(
     songTitle: String,
@@ -1192,6 +1140,7 @@ private fun OrpheusTrackInfoRow(
     adPlaying: Boolean,
     service: ServiceSource,
     showCleanServiceBadge: Boolean,
+    overCanvas: Boolean,
     heartAlpha: Float,
     onArtistClick: (() -> Unit)?,
     artistCredit: AnnotatedString?,
@@ -1235,8 +1184,8 @@ private fun OrpheusTrackInfoRow(
                     .titleMarquee(iterations = 3),
                 text = if (adPlaying) stringResource(R.string.ad_playing) else songTitle,
                 color = OrpheusColors.TextPrimary,
-                fontSize = 20.sp,
-                lineHeight = 24.sp,
+                fontSize = 22.sp,
+                lineHeight = 26.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1251,8 +1200,8 @@ private fun OrpheusTrackInfoRow(
                     }
                     Text(
                         text = artistCredit ?: AnnotatedString(songSinger),
-                        color = OrpheusColors.TextSecondary,
-                        fontSize = 13.5.sp,
+                        color = if (overCanvas) Color.White.copy(alpha = 0.80f) else OrpheusColors.TextSecondary,
+                        fontSize = 14.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = (if (onArtistClick != null) Modifier.clickable(
@@ -1270,14 +1219,12 @@ private fun OrpheusTrackInfoRow(
                 modifier = Modifier
                     .size(42.dp)
                     .graphicsLayer { alpha = heartAlpha }
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(OrpheusColors.OrbBackground)
-                    .border(1.dp, OrpheusColors.SwitcherBorder, RoundedCornerShape(14.dp))
-                    .pressable(0.92f) { onLikeClick() },
+                    .clip(CircleShape)
+                    .pressable(0.90f) { onLikeClick() },
             ) {
                 HeartGlyph(
-                    color = if (liked) OrpheusColors.AccentCoral else OrpheusColors.TextMuted,
-                    modifier = Modifier.size(17.dp),
+                    color = if (liked) OrpheusColors.AccentCoral else Color.White.copy(alpha = if (overCanvas) 0.65f else 0.45f),
+                    modifier = Modifier.size(19.dp),
                 )
             }
         }
@@ -1285,7 +1232,76 @@ private fun OrpheusTrackInfoRow(
 }
 
 /**
- * Orpheus acoustic waveform scrubber (~34 vertical bars by default) with tap & drag scrubbing.
+ * Compact interactive pill showing source & audio quality (`SP · AAC`, `YM · OPUS`, `TD · FLAC 16/44.1`),
+ * with a green download indicator when playing from offline storage.
+ * Short tap opens [QualitySheet]; long press opens [StatsForNerdsSheet].
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun PlayerQualitySourcePill(
+    overCanvas: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val source = playingSourceLabel()
+    val isDownloaded = isPlayingDownloaded()
+    val haptic = LocalHapticFeedback.current
+    var showQuality by remember { mutableStateOf(false) }
+    var showStats by remember { mutableStateOf(false) }
+
+    if (showQuality) QualitySheet { showQuality = false }
+    if (showStats) StatsForNerdsSheet { showStats = false }
+
+    if (source.isBlank() || !com.music.spotui.data.preferences.PlayerSourceLinePref.shown) return
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = modifier
+            .heightIn(min = 22.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(Color.White.copy(alpha = if (overCanvas) 0.12f else 0.08f))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(11.dp))
+            .combinedClickable(
+                enabled = enabled,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    showStats = true
+                },
+                onClick = { showQuality = true },
+            )
+            .padding(horizontal = 8.dp, vertical = 3.5.dp),
+    ) {
+        if (isDownloaded) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(12.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF1E9150)),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.ArrowDownward,
+                    contentDescription = stringResource(R.string.download_badge_downloaded_content_description),
+                    tint = Color.White,
+                    modifier = Modifier.size(8.dp),
+                )
+            }
+        }
+        Text(
+            text = source,
+            color = Color(0xFFE2E8F4),
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.3.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Orpheus continuous 60fps scrubber supporting [ScrubberStyle.WAVE_64] and [ScrubberStyle.CLEAN_RAIL].
  */
 @Composable
 fun OrpheusWaveformScrubber(
@@ -1293,9 +1309,10 @@ fun OrpheusWaveformScrubber(
     onDrag: (Float) -> Unit,
     onRelease: () -> Unit,
     modifier: Modifier = Modifier,
-    barCount: Int = 34,
+    barCount: Int = ScrubberGeometry.WAVE_64_BAR_COUNT,
+    style: ScrubberStyle = ScrubberStylePref.style,
     playedColor: Color = OrpheusColors.AccentCoral,
-    headColor: Color = OrpheusColors.TextPrimary,
+    headColor: Color = Color.White,
     unplayedColor: Color = Color(0xFF232A3E),
     mixZone: () -> ClosedFloatingPointRange<Float>? = { null },
 ) {
@@ -1310,7 +1327,7 @@ fun OrpheusWaveformScrubber(
 
     Canvas(
         modifier = modifier
-            .height(36.dp)
+            .height(34.dp)
             .graphicsLayer()
             .semantics {
                 contentDescription = seekDescription
@@ -1340,33 +1357,23 @@ fun OrpheusWaveformScrubber(
                 }
             },
     ) {
-        val count = barCount.coerceAtLeast(8)
         val f = fraction().coerceIn(0f, 1f)
-        val headIdx = (f * (count - 1)).roundToInt().coerceIn(0, count - 1)
-        val barWidth = (size.width / (count * 2.15f)).coerceIn(2.5.dp.toPx(), 4.dp.toPx())
-        val headWidth = (barWidth * 1.15f).coerceAtLeast(4.dp.toPx())
-        val step = if (count > 1) (size.width - headWidth) / (count - 1) else 0f
         val zone = mixZone()
-        val cy = size.height / 2f
-
-        for (i in 0 until count) {
-            val baseDp = WAVE_HEIGHTS_DP[i % WAVE_HEIGHTS_DP.size]
-            val h = if (i == headIdx) minOf(size.height, 34.dp.toPx()) else minOf(size.height, baseDp.dp.toPx())
-            val w = if (i == headIdx) headWidth else barWidth
-            val cx = i * step + headWidth / 2f
-            val inMix = zone != null && (i.toFloat() / (count - 1)) in zone
-            val color = when {
-                i == headIdx -> headColor
-                i < headIdx -> playedColor
-                inMix -> playedColor.copy(alpha = 0.45f)
-                else -> unplayedColor
-            }
-            val radius = w / 2f
-            drawRoundRect(
-                color = color,
-                topLeft = Offset(cx - w / 2f, cy - h / 2f),
-                size = Size(w, h),
-                cornerRadius = CornerRadius(radius, radius),
+        when (style) {
+            ScrubberStyle.WAVE_64 -> drawWave64Scrubber(
+                fraction = f,
+                barCount = barCount,
+                playedColor = playedColor,
+                headColor = headColor,
+                unplayedColor = unplayedColor,
+                mixZone = zone,
+            )
+            ScrubberStyle.CLEAN_RAIL -> drawCleanRailScrubber(
+                fraction = f,
+                playedColor = playedColor,
+                headColor = headColor,
+                unplayedColor = unplayedColor,
+                mixZone = zone,
             )
         }
     }
@@ -1378,6 +1385,7 @@ private fun OrpheusElapsedLabel(
     override: Long?,
     position: () -> Long,
     format: (Long) -> String,
+    color: Color = OrpheusColors.AccentCoral,
 ) {
     val mv = MusicVideoController
     val at by rememberUpdatedState(position)
@@ -1395,7 +1403,7 @@ private fun OrpheusElapsedLabel(
     LaunchedEffect(override, position) { if (override == null) now = position() }
     Text(
         text = format(override ?: now),
-        color = OrpheusColors.AccentCoral,
+        color = color,
         fontSize = 11.5.sp,
         fontWeight = FontWeight.SemiBold,
     )
@@ -1410,11 +1418,15 @@ private fun OrpheusTransportRow(
     repeat: Boolean,
     queueSongs: List<SongsModel>,
     enabled: Boolean,
+    overCanvas: Boolean = false,
     isAiDj: Boolean = false,
     onQueueClick: () -> Unit = {},
 ) {
     val smartOn = SmartShuffle.on.value != null && SmartShuffle.on.value == SongPlayer.nowPlaying.value.contextUri
     val smartScope = rememberCoroutineScope()
+    val inactiveTint = Color.White.copy(alpha = if (overCanvas) 0.65f else 0.42f)
+    val skipTint = Color.White.copy(alpha = if (overCanvas) 1f else 0.92f)
+    val playBg = if (overCanvas) Color.White.copy(alpha = 0.95f) else Color(0xFFF4F6FA)
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -1432,9 +1444,9 @@ private fun OrpheusTransportRow(
                     else -> R.string.notif_shuffle_enable
                 }
             ),
-            tint = if (shuffle || smartOn) OrpheusColors.AccentCoral else OrpheusColors.TextMuted,
+            tint = if (shuffle || smartOn) OrpheusColors.AccentCoral else inactiveTint,
             modifier = Modifier
-                .size(24.dp)
+                .size(22.dp)
                 .drawWithContent {
                     drawContent()
                     if (shuffle || smartOn) {
@@ -1468,33 +1480,31 @@ private fun OrpheusTransportRow(
                 },
         )
 
-        // Prev (46 dp squircle)
+        // Prev (Editorial Minimal open button)
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(46.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(OrpheusColors.Surface)
-                .border(1.dp, OrpheusColors.HairlineBorder, RoundedCornerShape(16.dp))
-                .pressable(0.92f) {
+                .size(48.dp)
+                .clip(CircleShape)
+                .pressable(0.90f) {
                     if (enabled) playerViewModel.playPreviousSong(queueSongs, context)
                 },
         ) {
             Icon(
                 painter = painterResource(id = R.drawable.ic_player_back),
                 contentDescription = stringResource(R.string.np_content_desc_prev),
-                tint = OrpheusColors.TextPrimary,
-                modifier = Modifier.size(20.dp),
+                tint = skipTint,
+                modifier = Modifier.size(24.dp),
             )
         }
 
-        // Play / Pause Squircle (78×58 dp, r=22 dp)
+        // Play / Pause Circle (Editorial Minimal 66 dp)
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .requiredSize(width = 78.dp, height = 58.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .background(OrpheusColors.TextPrimary)
+                .requiredSize(66.dp)
+                .clip(CircleShape)
+                .background(playBg)
                 .pressable(pressedScale = 0.94f) {
                     if (!enabled) return@pressable
                     if (songPlayingState) {
@@ -1530,23 +1540,21 @@ private fun OrpheusTransportRow(
             )
         }
 
-        // Next (46 dp squircle)
+        // Next (Editorial Minimal open button)
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(46.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(OrpheusColors.Surface)
-                .border(1.dp, OrpheusColors.HairlineBorder, RoundedCornerShape(16.dp))
-                .pressable(0.92f) {
+                .size(48.dp)
+                .clip(CircleShape)
+                .pressable(0.90f) {
                     if (enabled) playerViewModel.playNextSongs(queueSongs, context)
                 },
         ) {
             Icon(
                 painter = painterResource(id = R.drawable.ic_player_skip),
                 contentDescription = stringResource(R.string.np_content_desc_next),
-                tint = OrpheusColors.TextPrimary,
-                modifier = Modifier.size(20.dp),
+                tint = skipTint,
+                modifier = Modifier.size(24.dp),
             )
         }
 
@@ -1554,9 +1562,9 @@ private fun OrpheusTransportRow(
             Icon(
                 imageVector = PlayerIcons.queue,
                 contentDescription = stringResource(R.string.action_queue_label),
-                tint = OrpheusColors.TextSecondary,
+                tint = if (overCanvas) Color.White.copy(alpha = 0.85f) else OrpheusColors.TextSecondary,
                 modifier = Modifier
-                    .size(24.dp)
+                    .size(22.dp)
                     .pressable {
                         if (enabled) onQueueClick()
                     },
@@ -1574,9 +1582,9 @@ private fun OrpheusTransportRow(
                     3 -> stringResource(R.string.repeat_once)
                     else -> stringResource(R.string.repeat_off)
                 },
-                tint = if (repeat) OrpheusColors.AccentCoral else OrpheusColors.TextMuted,
+                tint = if (repeat) OrpheusColors.AccentCoral else inactiveTint,
                 modifier = Modifier
-                    .size(24.dp)
+                    .size(22.dp)
                     .pressable {
                         if (enabled) SongPlayer.cycleRepeat()
                     },
@@ -1770,22 +1778,28 @@ private fun OrpheusAiDjDock(
 }
 
 /**
- * 2-button bottom utility dock: `Текст | Очередь` (no Devices button).
+ * Centered 2-button frosted glass utility dock: `Текст | Очередь` (no Devices button).
+ * Each half centers its `icon + label` pair optically inside `weight(1f)`.
  */
 @Composable
 private fun OrpheusUtilityDock(
     enabled: Boolean,
+    overCanvas: Boolean,
     onLyricsClick: () -> Unit,
     onQueueClick: () -> Unit,
 ) {
+    val tint = Color.White.copy(alpha = 0.90f)
+    val glassBg = if (overCanvas) Color(0x7A141822) else Color(0x8A141822)
+    val borderColor = Color.White.copy(alpha = 0.14f)
+
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .height(54.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(OrpheusColors.Surface)
-            .border(1.dp, OrpheusColors.HairlineBorder, RoundedCornerShape(18.dp)),
+            .height(48.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(glassBg)
+            .border(1.dp, borderColor, RoundedCornerShape(24.dp)),
     ) {
         Box(
             contentAlignment = Alignment.Center,
@@ -1794,18 +1808,30 @@ private fun OrpheusUtilityDock(
                 .fillMaxHeight()
                 .clickable(enabled = enabled) { onLyricsClick() },
         ) {
-            Text(
-                text = "Текст",
-                color = Color(0xFFB4BDD0),
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = PlayerIcons.lyrics,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = "Текст",
+                    color = tint,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
         }
         Box(
             modifier = Modifier
                 .width(1.dp)
-                .height(20.dp)
-                .background(OrpheusColors.HairlineBorder),
+                .height(22.dp)
+                .background(Color.White.copy(alpha = 0.15f)),
         )
         Box(
             contentAlignment = Alignment.Center,
@@ -1814,12 +1840,24 @@ private fun OrpheusUtilityDock(
                 .fillMaxHeight()
                 .clickable(enabled = enabled) { onQueueClick() },
         ) {
-            Text(
-                text = "Очередь",
-                color = Color(0xFFB4BDD0),
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = PlayerIcons.queue,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = "Очередь",
+                    color = tint,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
@@ -2320,11 +2358,6 @@ internal fun CanvasVideo(url: String, playing: Boolean, onFirstFrame: () -> Unit
 
 private const val CANVAS_FADE_MS = 680
 
-private val WAVE_HEIGHTS_DP = intArrayOf(
-    10, 20, 14, 26, 12, 28, 18, 10, 24, 16, 30, 20, 12, 26, 18, 14, 28,
-    22, 12, 26, 18, 10, 24, 16, 30, 18, 12, 22, 14, 26, 18, 10, 22, 14,
-)
-
 private object PlayerIcons {
     private fun stroked(name: String, w: Float = 2f, build: PathBuilder.() -> Unit): ImageVector =
         ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
@@ -2351,6 +2384,11 @@ private object PlayerIcons {
     val repeatOne: ImageVector = stroked("repeatOne") {
         loop()
         moveTo(10.5f, 8.8f); lineTo(12.5f, 7.8f); verticalLineTo(13f)
+    }
+    val lyrics: ImageVector = stroked("lyrics", 2f) {
+        moveTo(4f, 6.5f); horizontalLineTo(20f)
+        moveTo(4f, 12f); horizontalLineTo(16f)
+        moveTo(4f, 17.5f); horizontalLineTo(12f)
     }
     val queue: ImageVector = stroked("queue", 1.8f) {
         moveTo(8.5f, 5f); horizontalLineTo(15.5f)

@@ -58,8 +58,9 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_download_lyrics_title, R.string.settings_download_lyrics_detail, GROUP_DOWNLOADS),
         SettingsEntry(R.string.settings_download_sync_title, R.string.settings_download_sync_detail, GROUP_DOWNLOADS),
 
-        // 4: Appearance & System (lyrics, language, 60/120 Hz, battery)
+        // 4: Appearance & System (scrubber style, lyrics, language, 60/120 Hz, battery)
         SettingsEntry(R.string.settings_group_appearance_system, 0, GROUP_SYSTEM),
+        SettingsEntry(R.string.settings_scrubber_style_title, R.string.settings_scrubber_style_detail, GROUP_SYSTEM),
         SettingsEntry(R.string.settings_lyrics_row_title, R.string.settings_lyrics_row_detail, GROUP_SYSTEM),
         SettingsEntry(R.string.lyrics_translation_title, R.string.lyrics_translation_detail, GROUP_SYSTEM),
         SettingsEntry(R.string.lyrics_romanization, R.string.settings_lyrics_romanization_detail, GROUP_SYSTEM),

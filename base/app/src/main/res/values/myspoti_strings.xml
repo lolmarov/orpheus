@@ -884,7 +884,11 @@
     <string name="settings_extensions_sources_title">Extensions &amp; sources</string>
     <string name="settings_offline_cache_title">Offline &amp; cache</string>
     <string name="settings_lyrics_row_title">Lyrics</string>
-    <string name="settings_lyrics_row_detail">Translation, romanization, size</string>
+    <string name="settings_lyrics_row_detail">Translation, romanization, sync</string>
+    <string name="settings_scrubber_style_title">Player sound bar style</string>
+    <string name="settings_scrubber_style_detail">Switches the progress bar between two smooth styles</string>
+    <string name="settings_scrubber_wave64">Wave 64 (Micro-Wave)</string>
+    <string name="settings_scrubber_clean_rail">Clean rail (Studio Rail)</string>
     <string name="lyrics_font_large">Large lyrics font</string>
     <string name="lyrics_font_large_detail">Increases lyrics size in the player (Aa)</string>
     <string name="settings_language_refresh_title">Language &amp; display rate</string>

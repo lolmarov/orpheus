@@ -8,6 +8,7 @@ import android.provider.Settings
 import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -107,11 +108,12 @@ import com.music.spotui.data.preferences.DoubleLikePref
 import com.music.spotui.data.preferences.DownloadQuality
 import com.music.spotui.data.preferences.DownloadSyncPref
 import com.music.spotui.data.preferences.LyricsKeepAwakePref
-import com.music.spotui.data.preferences.LyricsLargeFontPref
 import com.music.spotui.data.preferences.LyricsOfflinePref
 import com.music.spotui.data.preferences.LyricsRomanizationPref
 import com.music.spotui.data.preferences.MusicVideoPref
 import com.music.spotui.data.preferences.OrientationPref
+import com.music.spotui.data.preferences.ScrubberStyle
+import com.music.spotui.data.preferences.ScrubberStylePref
 import com.music.spotui.data.preferences.SettingsBackup
 import com.music.spotui.data.preferences.TransitionPref
 import com.music.spotui.data.preferences.TransitionPref.Mode as TransitionMode
@@ -138,6 +140,8 @@ import com.music.spotui.ui.components.StreamingQualityPicker
 import com.music.spotui.ui.components.YtmSignInDialog
 import com.music.spotui.ui.components.autoMixReasonText
 import com.music.spotui.ui.components.bottomBarsSpace
+import com.music.spotui.ui.components.drawCleanRailScrubber
+import com.music.spotui.ui.components.drawWave64Scrubber
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.theme.AppAccent
 import com.music.spotui.ui.theme.AppMuted
@@ -645,6 +649,8 @@ fun SettingsScreen(navController: NavController) {
             }
 
             // 5. Оформление и система (без «Тема под сервис»!)
+            val scrubberTitle = stringResource(R.string.settings_scrubber_style_title)
+            val scrubberDetail = stringResource(R.string.settings_scrubber_style_detail)
             val lyricsTitle = stringResource(R.string.settings_lyrics_row_title)
             val lyricsDetail = stringResource(R.string.settings_lyrics_row_detail)
             val sysTitle = stringResource(R.string.settings_language_refresh_title)
@@ -657,27 +663,37 @@ fun SettingsScreen(navController: NavController) {
             }
             val sysDetail = "$langLabel · $rateLabel"
 
-            val showSystemGroup = matchFn(lyricsTitle, lyricsDetail) ||
-                matchFn(sysTitle, "$sysDetail 60 120 Гц Hz") ||
+            val matchScrubber = trimmedQuery.isEmpty() ||
+                matchFn(scrubberTitle, "$scrubberDetail Волна 64 Wave 64 Чистая лента Clean rail Studio Rail")
+            val matchLyrics = trimmedQuery.isEmpty() || matchFn(lyricsTitle, lyricsDetail)
+            val matchSys = trimmedQuery.isEmpty() || matchFn(sysTitle, "$sysDetail 60 120 Гц Hz")
+
+            val showSystemGroup = matchScrubber || matchLyrics || matchSys ||
                 matchFn(stringResource(R.string.settings_group_appearance_system), "")
 
             if (showSystemGroup) {
                 SettingsGroupHeader(stringResource(R.string.settings_group_appearance_system))
-                SettingsCard {
-                    if (trimmedQuery.isEmpty() || matchFn(lyricsTitle, lyricsDetail)) {
-                        SettingsCardRow(
-                            title = lyricsTitle,
-                            subtitle = lyricsDetail,
-                            onClick = { sub = SUB_LYRICS },
-                        )
-                        SettingsCardDivider()
-                    }
-                    if (trimmedQuery.isEmpty() || matchFn(sysTitle, "$sysDetail 60 120 Гц Hz")) {
-                        SettingsCardRow(
-                            title = sysTitle,
-                            subtitle = sysDetail,
-                            onClick = { sub = SUB_SYSTEM },
-                        )
+                if (matchScrubber) {
+                    ScrubberStyleCard()
+                    if (matchLyrics || matchSys) Spacer(Modifier.height(10.dp))
+                }
+                if (matchLyrics || matchSys) {
+                    SettingsCard {
+                        if (matchLyrics) {
+                            SettingsCardRow(
+                                title = lyricsTitle,
+                                subtitle = lyricsDetail,
+                                onClick = { sub = SUB_LYRICS },
+                            )
+                            if (matchSys) SettingsCardDivider()
+                        }
+                        if (matchSys) {
+                            SettingsCardRow(
+                                title = sysTitle,
+                                subtitle = sysDetail,
+                                onClick = { sub = SUB_SYSTEM },
+                            )
+                        }
                     }
                 }
             }
@@ -931,12 +947,6 @@ private fun SettingsSubPage(
                     checked = LyricsRomanizationPref.on,
                     onChecked = { LyricsRomanizationPref.set(ctx, it) },
                 )
-                OptionRow(
-                    label = stringResource(R.string.lyrics_font_large),
-                    detail = stringResource(R.string.lyrics_font_large_detail),
-                    checked = LyricsLargeFontPref.on,
-                    onChecked = { LyricsLargeFontPref.set(ctx, it) },
-                )
                 var wordSync by remember { mutableStateOf(isLyricsWordSync(ctx)) }
                 OptionRow(
                     label = stringResource(R.string.lyrics_word_sync_title),
@@ -972,6 +982,7 @@ private fun SettingsSubPage(
 
             SUB_SYSTEM -> {
                 Section(R.string.settings_group_appearance_system)
+                ScrubberStyleCard(modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
                 LanguageRow()
                 RefreshRateRow()
                 OrientationRow()
@@ -1039,6 +1050,121 @@ private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
             .border(1.dp, OrpheusColors.HairlineBorder, RoundedCornerShape(16.dp)),
         content = content,
     )
+}
+
+/**
+ * Visual radio selector for player scrubber style (`Волна 64` vs `Чистая лента`) in Settings > Оформление и система.
+ */
+@Composable
+private fun ScrubberStyleCard(modifier: Modifier = Modifier) {
+    val ctx = LocalContext.current
+    val current = ScrubberStylePref.style
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(OrpheusColors.Surface)
+            .border(1.dp, OrpheusColors.HairlineBorder, RoundedCornerShape(20.dp))
+            .padding(16.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.settings_scrubber_style_title),
+            color = OrpheusColors.TextPrimary,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = stringResource(R.string.settings_scrubber_style_detail),
+            color = OrpheusColors.TextSecondary,
+            fontSize = 11.5.sp,
+        )
+        Spacer(Modifier.height(12.dp))
+        ScrubberStyleOptionRow(
+            title = stringResource(R.string.settings_scrubber_wave64),
+            style = ScrubberStyle.WAVE_64,
+            selected = current == ScrubberStyle.WAVE_64,
+            onClick = { ScrubberStylePref.set(ctx, ScrubberStyle.WAVE_64) },
+        )
+        Spacer(Modifier.height(10.dp))
+        ScrubberStyleOptionRow(
+            title = stringResource(R.string.settings_scrubber_clean_rail),
+            style = ScrubberStyle.CLEAN_RAIL,
+            selected = current == ScrubberStyle.CLEAN_RAIL,
+            onClick = { ScrubberStylePref.set(ctx, ScrubberStyle.CLEAN_RAIL) },
+        )
+    }
+}
+
+@Composable
+private fun ScrubberStyleOptionRow(
+    title: String,
+    style: ScrubberStyle,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val bg = if (selected) Color(0xFF191E2D) else OrpheusColors.SurfaceElevated
+    val border = if (selected) OrpheusColors.AccentCoral else Color(0xFF262E45)
+    val borderWidth = if (selected) 1.5.dp else 1.dp
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .border(borderWidth, border, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(14.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .border(
+                        width = if (selected) 2.dp else 1.8.dp,
+                        color = if (selected) OrpheusColors.AccentCoral else OrpheusColors.TextMuted,
+                        shape = CircleShape,
+                    ),
+            ) {
+                if (selected) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(OrpheusColors.AccentCoral),
+                    )
+                }
+            }
+            Text(
+                text = title,
+                color = if (selected) OrpheusColors.TextPrimary else Color(0xFFD0D6E4),
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (style == ScrubberStyle.WAVE_64) 28.dp else 24.dp),
+        ) {
+            when (style) {
+                ScrubberStyle.WAVE_64 -> drawWave64Scrubber(
+                    fraction = 0.44f,
+                    unplayedColor = Color(0xFF2B344D),
+                )
+                ScrubberStyle.CLEAN_RAIL -> drawCleanRailScrubber(
+                    fraction = 0.44f,
+                    unplayedColor = Color(0xFF2B344D),
+                )
+            }
+        }
+    }
 }
 
 @Composable

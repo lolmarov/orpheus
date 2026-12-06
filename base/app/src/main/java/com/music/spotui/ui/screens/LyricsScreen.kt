@@ -112,7 +112,6 @@ import com.music.spotui.data.entity.LyricLine
 import com.music.spotui.data.entity.LyricWord
 import com.music.spotui.data.entity.Lyrics
 import com.music.spotui.data.preferences.LyricsKeepAwakePref
-import com.music.spotui.data.preferences.LyricsLargeFontPref
 import com.music.spotui.data.preferences.LyricsRomanizationPref
 import com.music.spotui.data.preferences.getLyricTranslateLang
 import com.music.spotui.di.Graph
@@ -125,8 +124,10 @@ import com.music.spotui.ui.components.NoteSheet
 import com.music.spotui.ui.components.PlayPauseIcon
 import com.music.spotui.ui.components.SkeletonLyrics
 import com.music.spotui.ui.components.notesByLine
+import com.music.spotui.ui.components.orpheusCoverBackdrop
 import com.music.spotui.ui.components.pressable
 import com.music.spotui.ui.components.readerLanguage
+import com.music.spotui.ui.components.rememberCoverBackdropColor
 import com.music.spotui.ui.components.rememberFrameClock
 import com.music.spotui.ui.components.secondaryClick
 import com.music.spotui.ui.components.shareLyricLines
@@ -537,7 +538,6 @@ fun LyricsScreen(
     accentColor: Color,
     onClose: () -> Unit,
     coverUri: String = "",
-    onOpenQueue: () -> Unit = {},
     reveal: (() -> Float)? = null,
 ) {
     val context = LocalContext.current
@@ -581,8 +581,8 @@ fun LyricsScreen(
         LyricsViewModel.sameLanguage(loadedState.sourceLanguage, targetLanguage)
     val translationActive = loadedState?.showTranslation == true
     val translatingNow = loadedState?.translating == true && loadedState.translationRequested
-    val largeFont = LyricsLargeFontPref.on
-    val baseFontSize = if (largeFont) 21.5.sp else 18.5.sp
+    val baseFontSize = 18.5.sp
+    val backdropColor = rememberCoverBackdropColor(coverUri = coverUri, fallbackColor = accentColor)
 
     if (sourcesOpen) LyricsSourceSheet(onDismiss = { sourcesOpen = false }, vm = vm)
     meaning?.takeIf { !it.about.isNullOrBlank() }?.let { m ->
@@ -592,12 +592,10 @@ fun LyricsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .drawBehind {
-                drawRect(
-                    palette.background,
-                    alpha = if (reveal == null) 1f else (reveal() / 0.08f).coerceIn(0f, 1f),
-                )
-            }
+            .orpheusCoverBackdrop(
+                backdropColor = backdropColor,
+                baseAlpha = { if (reveal == null) 1f else (reveal() / 0.08f).coerceIn(0f, 1f) },
+            )
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
             .statusBarsPadding()
             .navigationBarsPadding(),
@@ -614,17 +612,15 @@ fun LyricsScreen(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(OrpheusColors.Surface)
-                    .border(1.dp, OrpheusColors.HairlineBorder, RoundedCornerShape(12.dp))
-                    .pressable(0.92f, onClick = onClose),
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .pressable(0.90f, onClick = onClose),
             ) {
                 Icon(
                     imageVector = Icons.Default.KeyboardArrowDown,
                     contentDescription = stringResource(R.string.lyrics_fullscreen_close_button_readout_value),
                     tint = OrpheusColors.TextPrimary,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(24.dp),
                 )
             }
 
@@ -908,12 +904,9 @@ fun LyricsScreen(
             OrpheusLyricsBottomDock(
                 playing = playing,
                 position = position,
-                largeFont = largeFont,
-                onToggleFontSize = { LyricsLargeFontPref.set(context, !largeFont) },
                 onPrevious = { SongPlayer.previous() },
                 onPlayPause = { if (SongPlayer.isPlaying()) SongPlayer.pause() else SongPlayer.play() },
                 onNext = { SongPlayer.swipeNext() },
-                onOpenQueue = onOpenQueue,
                 modifier = Modifier.revealIn(reveal, 0.5f, 16f, span = 0.5f),
             )
         }
@@ -924,15 +917,13 @@ fun LyricsScreen(
 private fun OrpheusLyricsBottomDock(
     playing: Boolean,
     position: () -> Long,
-    largeFont: Boolean,
-    onToggleFontSize: () -> Unit,
     onPrevious: () -> Unit,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
-    onOpenQueue: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val durationMs = SongPlayer.getDuration().coerceAtLeast(0L)
+    val frame = rememberFrameClock(playing && !SongPlayer.isBuffering, fps = 60, allowHighFps = true)
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableFloatStateOf(0f) }
 
@@ -942,12 +933,13 @@ private fun OrpheusLyricsBottomDock(
             .padding(horizontal = 20.dp)
             .padding(top = 6.dp, bottom = 12.dp)
             .clip(RoundedCornerShape(22.dp))
-            .background(OrpheusColors.Surface)
-            .border(1.dp, Color(0xFF242B40), RoundedCornerShape(22.dp))
+            .background(Color(0xCC131620))
+            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(22.dp))
             .padding(horizontal = 16.dp, vertical = 14.dp),
     ) {
         OrpheusWaveformScrubber(
             fraction = {
+                frame.value
                 if (dragging) dragValue
                 else if (durationMs > 0) (position().toFloat() / durationMs).coerceIn(0f, 1f) else 0f
             },
@@ -959,8 +951,7 @@ private fun OrpheusLyricsBottomDock(
                 if (durationMs > 0) SongPlayer.seekTo((dragValue * durationMs).toLong())
                 dragging = false
             },
-            barCount = 30,
-            modifier = Modifier.fillMaxWidth().height(26.dp),
+            modifier = Modifier.fillMaxWidth().height(28.dp),
         )
 
         Spacer(Modifier.height(4.dp))
@@ -983,99 +974,52 @@ private fun OrpheusLyricsBottomDock(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(if (largeFont) Color(0xFF261622) else OrpheusColors.SurfaceRaised)
-                    .border(
-                        width = 1.dp,
-                        color = if (largeFont) OrpheusColors.AccentCoral else OrpheusColors.SwitcherBorder,
-                        shape = RoundedCornerShape(11.dp),
-                    )
-                    .pressable(0.92f, onClick = onToggleFontSize),
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .pressable(0.90f, onClick = onPrevious),
             ) {
-                Text(
-                    text = "Aa",
-                    color = Color(0xFFDCE2F0),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_player_back),
+                    contentDescription = stringResource(R.string.np_content_desc_prev),
+                    tint = OrpheusColors.TextPrimary,
+                    modifier = Modifier.size(22.dp),
                 )
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(OrpheusColors.SurfaceRaised)
-                        .border(1.dp, OrpheusColors.SwitcherBorder, RoundedCornerShape(13.dp))
-                        .pressable(0.92f, onClick = onPrevious),
-                ) {
-                    Icon(
-                        painter = painterResource(id = R.drawable.ic_player_back),
-                        contentDescription = stringResource(R.string.np_content_desc_prev),
-                        tint = OrpheusColors.TextPrimary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(width = 58.dp, height = 42.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(OrpheusColors.TextPrimary)
-                        .pressable(0.94f, onClick = onPlayPause),
-                ) {
-                    PlayPauseIcon(
-                        playing = playing,
-                        contentDescription = if (playing) stringResource(R.string.content_description_pause_button) else stringResource(R.string.content_description_play_button),
-                        tint = OrpheusColors.Background,
-                        modifier = Modifier.size(21.dp),
-                    )
-                }
-
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(OrpheusColors.SurfaceRaised)
-                        .border(1.dp, OrpheusColors.SwitcherBorder, RoundedCornerShape(13.dp))
-                        .pressable(0.92f, onClick = onNext),
-                ) {
-                    Icon(
-                        painter = painterResource(id = R.drawable.ic_player_skip),
-                        contentDescription = stringResource(R.string.np_content_desc_next),
-                        tint = OrpheusColors.TextPrimary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
             }
 
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(OrpheusColors.SurfaceRaised)
-                    .border(1.dp, OrpheusColors.SwitcherBorder, RoundedCornerShape(11.dp))
-                    .pressable(0.92f, onClick = onOpenQueue),
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(OrpheusColors.TextPrimary)
+                    .pressable(0.94f, onClick = onPlayPause),
+            ) {
+                PlayPauseIcon(
+                    playing = playing,
+                    contentDescription = if (playing) stringResource(R.string.content_description_pause_button) else stringResource(R.string.content_description_play_button),
+                    tint = OrpheusColors.Background,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .pressable(0.90f, onClick = onNext),
             ) {
                 Icon(
-                    imageVector = Icons.Default.Menu,
-                    contentDescription = stringResource(R.string.action_queue_label),
-                    tint = Color(0xFFB4BDD0),
-                    modifier = Modifier.size(18.dp),
+                    painter = painterResource(id = R.drawable.ic_player_skip),
+                    contentDescription = stringResource(R.string.np_content_desc_next),
+                    tint = OrpheusColors.TextPrimary,
+                    modifier = Modifier.size(22.dp),
                 )
             }
         }
@@ -1242,7 +1186,6 @@ fun LyricsOverlay(
     accentColor: Color,
     onClose: () -> Unit,
     coverUri: String = "",
-    onOpenQueue: () -> Unit = {},
 ) {
     val progress = remember { Animatable(0f) }
     var mounted by remember { mutableStateOf(false) }
@@ -1303,7 +1246,6 @@ fun LyricsOverlay(
                 accentColor = accentColor,
                 onClose = onClose,
                 coverUri = coverUri,
-                onOpenQueue = onOpenQueue,
                 reveal = if (window == null) null else ({ progress.value }),
             )
         }

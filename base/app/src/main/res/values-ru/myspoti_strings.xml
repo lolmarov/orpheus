@@ -892,7 +892,11 @@
     <string name="settings_extensions_sources_title">Расширения и источники</string>
     <string name="settings_offline_cache_title">Офлайн и кэш</string>
     <string name="settings_lyrics_row_title">Текст песен</string>
-    <string name="settings_lyrics_row_detail">Перевод, романизация, размер</string>
+    <string name="settings_lyrics_row_detail">Перевод, романизация, синхронизация</string>
+    <string name="settings_scrubber_style_title">Стиль саунд-полосы в плеере</string>
+    <string name="settings_scrubber_style_detail">Переключает полосу прогресса между двумя плавными вариантами</string>
+    <string name="settings_scrubber_wave64">Волна 64 (Micro-Wave)</string>
+    <string name="settings_scrubber_clean_rail">Чистая лента (Studio Rail)</string>
     <string name="lyrics_font_large">Крупный шрифт текста</string>
     <string name="lyrics_font_large_detail">Увеличенный размер строк в плеере (Aa)</string>
     <string name="settings_language_refresh_title">Язык и частота экрана</string>

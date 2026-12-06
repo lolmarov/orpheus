@@ -227,7 +227,7 @@ fun VideoFullscreenOverlay(
 
     val state = Graph.currentSongState
     val playing = state.playingState.value
-    val frame = rememberFrameClock(playing && controls, fps = 30)
+    val frame = rememberFrameClock(playing && controls, fps = 60, allowHighFps = true)
     val qualityLabel = MusicVideoController.currentQualityLabel()
 
     Box(
@@ -431,7 +431,6 @@ fun VideoFullscreenOverlay(
                             MusicVideoController.seekTo((dragValue * MusicVideoController.duration()).toLong())
                             dragging = false
                         },
-                        barCount = 48,
                         unplayedColor = Color(0xFF343C54),
                         modifier = Modifier.weight(1f),
                     )

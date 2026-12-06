@@ -1,5 +1,7 @@
 package com.music.spotui.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,16 +36,26 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.music.spotui.ai.AiConfigStore
 import com.music.spotui.ai.AiDjSessionManager
 import com.music.spotui.ai.AiNotConfiguredException
+import com.music.spotui.data.preferences.ScrubberGeometry
+import com.music.spotui.di.Palette
 import com.music.spotui.ui.navigation.Routes
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
@@ -545,4 +557,211 @@ fun AiDjPromptSheet(
             Spacer(modifier = Modifier.height(4.dp))
         }
     }
+}
+
+/**
+ * Extracts and smoothly animates the cover-matched backdrop tint for Player, Lyrics, and Queue.
+ */
+@Composable
+fun rememberCoverBackdropColor(
+    coverUri: String,
+    fallbackColor: Color = OrpheusColors.Background,
+): Color {
+    val context = LocalContext.current
+    var target by remember(coverUri) {
+        mutableStateOf(
+            if (coverUri.isNotBlank()) Palette.cachedFirst(coverUri) ?: fallbackColor
+            else fallbackColor,
+        )
+    }
+    LaunchedEffect(coverUri, fallbackColor) {
+        if (coverUri.isBlank()) {
+            target = fallbackColor
+            return@LaunchedEffect
+        }
+        Palette.cachedFirst(coverUri)?.let {
+            target = it
+            return@LaunchedEffect
+        }
+        Palette().extractFirstColorFromImageUrl(context, coverUri) { extracted ->
+            target = extracted
+        }
+    }
+    val animated by animateColorAsState(
+        targetValue = target,
+        animationSpec = tween(450),
+        label = "coverBackdrop",
+    )
+    return animated
+}
+
+/**
+ * Shared Editorial Minimal chromatic cover-wash + vertical scrim into [OrpheusColors.Background],
+ * used across Player, Lyrics, and Queue screens.
+ */
+fun Modifier.orpheusCoverBackdrop(
+    backdropColor: Color,
+    washAlpha: () -> Float = { 1f },
+    baseAlpha: () -> Float = { 1f },
+): Modifier = drawBehind {
+    val bgAlpha = baseAlpha().coerceIn(0f, 1f)
+    if (bgAlpha <= 0f) return@drawBehind
+    drawRect(OrpheusColors.Background, alpha = bgAlpha)
+    val wash = (washAlpha().coerceIn(0f, 1f)) * bgAlpha
+    if (wash <= 0.005f) return@drawBehind
+    val topWash = lerp(OrpheusColors.Background, backdropColor, 0.48f * wash)
+    val midWash = lerp(OrpheusColors.Background, backdropColor, 0.22f * wash)
+    drawRect(
+        brush = Brush.verticalGradient(
+            0.0f to topWash,
+            0.42f to midWash,
+            0.84f to OrpheusColors.Background,
+            1.0f to OrpheusColors.Background,
+        ),
+        alpha = bgAlpha,
+    )
+    drawRect(
+        brush = Brush.radialGradient(
+            colors = listOf(backdropColor.copy(alpha = 0.42f * wash), Color.Transparent),
+            center = Offset(size.width * 0.5f, size.height * 0.20f),
+            radius = size.maxDimension * 0.68f,
+        ),
+    )
+}
+
+/**
+ * Draws the 64-bar Micro-Wave scrubber with continuous subpixel fill and sliding white playhead.
+ */
+fun DrawScope.drawWave64Scrubber(
+    fraction: Float,
+    barCount: Int = ScrubberGeometry.WAVE_64_BAR_COUNT,
+    playedColor: Color = OrpheusColors.AccentCoral,
+    headColor: Color = Color.White,
+    unplayedColor: Color = Color(0xFF232A3E),
+    mixZone: ClosedFloatingPointRange<Float>? = null,
+) {
+    val count = barCount.coerceAtLeast(8)
+    val f = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else 0f
+    val headWidth = 2.5.dp.toPx()
+    val glowWidth = 8.dp.toPx()
+    val barWidth = (size.width / (count * 2.65f)).coerceIn(1.75.dp.toPx(), 2.6.dp.toPx())
+    val playheadX = ScrubberGeometry.playheadCenterX(f, size.width, headWidth)
+    val cy = size.height / 2f
+    val maxBarH = size.height * 0.88f
+    val headH = size.height
+    val stepPx = if (count > 1) (size.width - headWidth) / (count - 1).toFloat() else size.width
+
+    for (i in 0 until count) {
+        val baseDp = ScrubberGeometry.barHeightDp(i, count)
+        val h = minOf(maxBarH, baseDp.dp.toPx())
+        val cx = ScrubberGeometry.barCenterX(i, count, size.width, headWidth)
+        val inMix = mixZone != null && (i.toFloat() / (count - 1)) in mixZone
+        val baseUnplayed = if (inMix) playedColor.copy(alpha = 0.45f) else unplayedColor
+        val fill = ScrubberGeometry.barFillFraction(
+            barCenterX = cx,
+            barWidthPx = barWidth,
+            playheadX = playheadX,
+            transitionWidthPx = maxOf(barWidth, stepPx * 0.85f),
+        )
+        val color = lerp(baseUnplayed, playedColor, fill)
+        val radius = barWidth / 2f
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(cx - barWidth / 2f, cy - h / 2f),
+            size = Size(barWidth, h),
+            cornerRadius = CornerRadius(radius, radius),
+        )
+    }
+
+    // Soft glow behind the continuous playhead
+    drawRoundRect(
+        color = headColor.copy(alpha = 0.14f),
+        topLeft = Offset((playheadX - glowWidth / 2f).coerceIn(0f, (size.width - glowWidth).coerceAtLeast(0f)), cy - headH * 0.42f),
+        size = Size(minOf(glowWidth, size.width), headH * 0.84f),
+        cornerRadius = CornerRadius(glowWidth / 2f, glowWidth / 2f),
+    )
+
+    // Crisp continuous playhead
+    drawRoundRect(
+        color = headColor,
+        topLeft = Offset((playheadX - headWidth / 2f).coerceIn(0f, (size.width - headWidth).coerceAtLeast(0f)), cy - headH / 2f),
+        size = Size(headWidth, headH),
+        cornerRadius = CornerRadius(headWidth / 2f, headWidth / 2f),
+    )
+}
+
+/**
+ * Draws the smooth gradient Clean Studio Rail with a continuous white vertical needle and zero top ticks.
+ */
+fun DrawScope.drawCleanRailScrubber(
+    fraction: Float,
+    playedColor: Color = OrpheusColors.AccentCoral,
+    playedEndColor: Color = Color(0xFFF4F6FA),
+    headColor: Color = Color.White,
+    unplayedColor: Color = Color.White.copy(alpha = 0.165f),
+    mixZone: ClosedFloatingPointRange<Float>? = null,
+) {
+    val f = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else 0f
+    val railHeight = 6.dp.toPx().coerceAtMost(size.height * 0.4f)
+    val railTop = (size.height - railHeight) / 2f
+    val railRadius = railHeight / 2f
+    val needleWidth = 3.dp.toPx()
+    val needleHeight = minOf(size.height, 18.dp.toPx().coerceAtLeast(railHeight * 2.5f))
+    val glowWidth = 8.dp.toPx()
+    val glowHeight = minOf(size.height, needleHeight + 4.dp.toPx())
+    val playheadX = ScrubberGeometry.playheadCenterX(f, size.width, needleWidth)
+    val fillWidth = ScrubberGeometry.railFillWidth(f, size.width, needleWidth)
+
+    // Track background
+    drawRoundRect(
+        color = unplayedColor,
+        topLeft = Offset(0f, railTop),
+        size = Size(size.width, railHeight),
+        cornerRadius = CornerRadius(railRadius, railRadius),
+    )
+
+    // Optional AutoMix zone highlight
+    if (mixZone != null && size.width > 0f) {
+        val zoneStart = (mixZone.start.coerceIn(0f, 1f)) * size.width
+        val zoneEnd = (mixZone.endInclusive.coerceIn(0f, 1f)) * size.width
+        val zoneW = (zoneEnd - zoneStart).coerceAtLeast(0f)
+        if (zoneW > 0f) {
+            drawRoundRect(
+                color = playedColor.copy(alpha = 0.42f),
+                topLeft = Offset(zoneStart, railTop),
+                size = Size(zoneW, railHeight),
+                cornerRadius = CornerRadius(railRadius, railRadius),
+            )
+        }
+    }
+
+    // Smooth gradient fill
+    if (fillWidth > 0.5f) {
+        drawRoundRect(
+            brush = Brush.horizontalGradient(
+                colors = listOf(playedColor, playedEndColor),
+                startX = 0f,
+                endX = maxOf(fillWidth, 1f),
+            ),
+            topLeft = Offset(0f, railTop),
+            size = Size(fillWidth, railHeight),
+            cornerRadius = CornerRadius(railRadius, railRadius),
+        )
+    }
+
+    val cy = size.height / 2f
+    // Soft needle glow
+    drawRoundRect(
+        color = headColor.copy(alpha = 0.16f),
+        topLeft = Offset((playheadX - glowWidth / 2f).coerceIn(0f, (size.width - glowWidth).coerceAtLeast(0f)), cy - glowHeight / 2f),
+        size = Size(minOf(glowWidth, size.width), glowHeight),
+        cornerRadius = CornerRadius(glowWidth / 2f, glowWidth / 2f),
+    )
+    // Crisp vertical needle
+    drawRoundRect(
+        color = headColor,
+        topLeft = Offset((playheadX - needleWidth / 2f).coerceIn(0f, (size.width - needleWidth).coerceAtLeast(0f)), cy - needleHeight / 2f),
+        size = Size(needleWidth, needleHeight),
+        cornerRadius = CornerRadius(needleWidth / 2f, needleWidth / 2f),
+    )
 }
