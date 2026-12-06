@@ -555,51 +555,60 @@ object DualHomeMerge {
     fun buildYtmSections(shelves: List<YtmParse.YtmShelf>): List<DualRecSection> =
         shelves.mapIndexedNotNull { sIdx, shelf ->
             val rawTitle = shelf.title.trim()
-            if (isPodcastShelfTitle(rawTitle)) return@mapIndexedNotNull null
-            val lower = rawTitle.lowercase()
-            val hasPlaylistsOrAlbums = shelf.playlists.isNotEmpty() || shelf.albums.isNotEmpty() || shelf.artists.isNotEmpty()
-            val looksVideoShelf = shelf.videos.isNotEmpty() && (
-                (!hasPlaylistsOrAlbums && shelf.tracks.size <= shelf.videos.size) ||
-                    "видеоклип" in lower || "music video" in lower || "клип" in lower ||
-                    "живые выступления" in lower || "live" in lower || "слушать вместе" in lower
-                )
-            val cards = if (shelf.items.isNotEmpty()) {
-                shelf.items.mapIndexedNotNull { i, item ->
-                    val color = ytPalette[(sIdx + i) % ytPalette.size]
-                    when (item) {
-                        is YtmParse.Item.PlaylistItem -> ytmPlaylistToDual(item.playlist, color)
-                        is YtmParse.Item.AlbumItem -> ytmAlbumToDual(item.album, color)
-                        is YtmParse.Item.ArtistItem -> ytmArtistToDual(item.artist, color)
-                        is YtmParse.Item.Song -> if (!looksVideoShelf && (shelf.isListenAgain || (hasPlaylistsOrAlbums && !shelf.isQuickPicks))) {
-                            ytmTrackToRecCard(item.track, color)
-                        } else null
+            val isVideoShelf = shelf.layoutHint == YtmParse.ShelfLayoutHint.VIDEOS_16_9
+            val hasCardContainers = shelf.items.any {
+                it is YtmParse.Item.PlaylistItem || it is YtmParse.Item.AlbumItem || it is YtmParse.Item.ArtistItem
+            }
+            val cards = ArrayList<DualRecCard>()
+            val tracks = ArrayList<DualTrackItem>()
+            val videos = ArrayList<VideoClipItem>()
+
+            shelf.items.forEachIndexed { i, item ->
+                val color = ytPalette[(sIdx + i) % ytPalette.size]
+                when (item) {
+                    is YtmParse.Item.PlaylistItem -> if (!isVideoShelf) cards += ytmPlaylistToDual(item.playlist, color)
+                    is YtmParse.Item.AlbumItem -> if (!isVideoShelf) cards += ytmAlbumToDual(item.album, color)
+                    is YtmParse.Item.ArtistItem -> if (!isVideoShelf) cards += ytmArtistToDual(item.artist, color)
+                    is YtmParse.Item.Song -> {
+                        tracks += ytmTrackToDual(item.track)
+                        if (!isVideoShelf && (shelf.isListenAgain || (hasCardContainers && !shelf.isQuickPicks))) {
+                            cards += ytmTrackToRecCard(item.track, color)
+                        }
+                    }
+                    is YtmParse.Item.Video -> {
+                        val v = item.video
+                        videos += VideoClipItem(
+                            videoId = v.videoId,
+                            title = v.title,
+                            subtitle = v.subtitle,
+                            thumbnailUrl = v.thumbnailUrl,
+                            durationText = v.durationText.orEmpty(),
+                            service = ServiceSource.YTM,
+                        )
                     }
                 }
-            } else {
-                shelf.playlists.mapIndexed { i, p -> ytmPlaylistToDual(p, ytPalette[(sIdx + i) % ytPalette.size]) } +
-                    shelf.albums.mapIndexed { i, a -> ytmAlbumToDual(a, ytPalette[(sIdx + i + 1) % ytPalette.size]) } +
-                    shelf.artists.mapIndexed { i, ar -> ytmArtistToDual(ar, ytPalette[(sIdx + i + 2) % ytPalette.size]) }
-            }.distinctBy { it.uri.ifBlank { it.id } }
-
-            val tracks = shelf.tracks.map(::ytmTrackToDual)
-            val videos = shelf.videos.map { v ->
-                VideoClipItem(v.videoId, v.title, v.subtitle, v.thumbnailUrl, v.durationText.orEmpty(), ServiceSource.YTM)
             }
-            if (cards.isEmpty() && tracks.isEmpty() && videos.isEmpty()) return@mapIndexedNotNull null
+
+            val distinctCards = cards.distinctBy { it.uri.ifBlank { it.id } }
+            val distinctTracks = tracks.distinctBy { it.uri }
+            val distinctVideos = videos.distinctBy { it.videoId }
+            if (distinctCards.isEmpty() && distinctTracks.isEmpty() && distinctVideos.isEmpty()) {
+                return@mapIndexedNotNull null
+            }
             val title = rawTitle.ifBlank { "Подборки YouTube Music" }
-            val layoutKind = when {
-                looksVideoShelf -> ShelfLayoutKind.VIDEOS_16_9
-                cards.isEmpty() && tracks.isNotEmpty() -> ShelfLayoutKind.TRACKS_4ROW
-                cards.isNotEmpty() && videos.isNotEmpty() -> ShelfLayoutKind.MIXED
-                else -> ShelfLayoutKind.CARDS
+            val layoutKind = when (shelf.layoutHint) {
+                YtmParse.ShelfLayoutHint.CARDS -> ShelfLayoutKind.CARDS
+                YtmParse.ShelfLayoutHint.TRACKS_4ROW -> ShelfLayoutKind.TRACKS_4ROW
+                YtmParse.ShelfLayoutHint.VIDEOS_16_9 -> ShelfLayoutKind.VIDEOS_16_9
+                YtmParse.ShelfLayoutHint.MIXED -> ShelfLayoutKind.MIXED
             }
             DualRecSection(
                 id = "ytm-sec-$sIdx-$title",
                 title = title,
                 service = ServiceSource.YTM,
-                cards = if (looksVideoShelf) emptyList() else cards,
-                tracks = tracks,
-                videos = videos,
+                cards = distinctCards,
+                tracks = distinctTracks,
+                videos = distinctVideos,
                 isListenAgain = shelf.isListenAgain,
                 isQuickPicks = shelf.isQuickPicks,
                 layoutKind = layoutKind,
@@ -866,10 +875,13 @@ class HomeFeed(
                     )
                     val ytmListenAgain = DualHomeMerge.buildListenAgainCards(ytmRawShelves)
                     val ytCards = ytmRawShelves.flatMapIndexed { sIdx, s ->
-                        s.playlists.mapIndexed { i, p ->
-                            DualHomeMerge.ytmPlaylistToDual(p, DualHomeMerge.ytPalette[(sIdx + i) % DualHomeMerge.ytPalette.size])
-                        } + s.albums.mapIndexed { i, a ->
-                            DualHomeMerge.ytmAlbumToDual(a, DualHomeMerge.ytPalette[(sIdx + i + 1) % DualHomeMerge.ytPalette.size])
+                        s.items.mapIndexedNotNull { i, item ->
+                            val color = DualHomeMerge.ytPalette[(sIdx + i) % DualHomeMerge.ytPalette.size]
+                            when (item) {
+                                is YtmParse.Item.PlaylistItem -> DualHomeMerge.ytmPlaylistToDual(item.playlist, color)
+                                is YtmParse.Item.AlbumItem -> DualHomeMerge.ytmAlbumToDual(item.album, color)
+                                else -> null
+                            }
                         }
                     }.distinctBy { it.uri }
 
@@ -1172,20 +1184,20 @@ class HomeFeed(
         homeShelvesRaw: List<YtmParse.YtmShelf>,
         ytmMixedShelf: YtmParse.YtmShelf?,
     ): List<YtmParse.YtmShelf> {
-        if (ytmMixedShelf == null || ytmMixedShelf.playlists.isEmpty()) return homeShelvesRaw
+        if (ytmMixedShelf == null || ytmMixedShelf.items.none { it is YtmParse.Item.PlaylistItem }) return homeShelvesRaw
         val existingMixedIdx = homeShelvesRaw.indexOfFirst {
             val t = it.title.lowercase()
             "миксы для вас" in t || "mixed for you" in t
         }
         if (existingMixedIdx < 0) return listOf(ytmMixedShelf) + homeShelvesRaw
         val mergedMixed = homeShelvesRaw[existingMixedIdx].copy(
-            playlists = (ytmMixedShelf.playlists + homeShelvesRaw[existingMixedIdx].playlists).distinctBy { it.uri },
             items = (ytmMixedShelf.items + homeShelvesRaw[existingMixedIdx].items).distinctBy { item ->
                 when (item) {
                     is YtmParse.Item.PlaylistItem -> item.playlist.uri
                     is YtmParse.Item.AlbumItem -> item.album.uri
                     is YtmParse.Item.ArtistItem -> item.artist.uri
                     is YtmParse.Item.Song -> item.track.uri
+                    is YtmParse.Item.Video -> "ytmusic:video:${item.video.videoId}"
                 }
             },
         )

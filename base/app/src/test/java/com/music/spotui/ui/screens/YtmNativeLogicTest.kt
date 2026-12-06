@@ -251,13 +251,10 @@ class YtmNativeLogicTest {
         val shelves = listOf(
             YtmParse.YtmShelf(
                 title = "Shelf A",
-                playlists = listOf(shared, unique1),
                 items = listOf(YtmParse.Item.PlaylistItem(shared), YtmParse.Item.PlaylistItem(unique1)),
             ),
             YtmParse.YtmShelf(
                 title = "Shelf B",
-                playlists = listOf(shared),
-                albums = listOf(unique2),
                 items = listOf(YtmParse.Item.PlaylistItem(shared), YtmParse.Item.AlbumItem(unique2)),
             ),
         )

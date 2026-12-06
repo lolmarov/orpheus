@@ -147,7 +147,6 @@ class HomeFeedTest {
                 shelves = listOf(
                     YtmParse.YtmShelf(
                         title = "Миксы для вас",
-                        playlists = listOf(replayPl, forYouPl),
                         items = listOf(YtmParse.Item.PlaylistItem(replayPl), YtmParse.Item.PlaylistItem(forYouPl)),
                     ),
                 ),
@@ -158,7 +157,6 @@ class HomeFeedTest {
         yt.onMixedForYou = {
             YtmParse.YtmShelf(
                 title = "Миксы для вас",
-                playlists = listOf(supermixPl),
                 items = listOf(YtmParse.Item.PlaylistItem(supermixPl)),
             )
         }
@@ -169,7 +167,6 @@ class HomeFeedTest {
                     shelves = listOf(
                         YtmParse.YtmShelf(
                             title = "Новые релизы",
-                            playlists = listOf(genrePl),
                             items = listOf(YtmParse.Item.PlaylistItem(genrePl)),
                         ),
                     ),
@@ -180,7 +177,6 @@ class HomeFeedTest {
                     shelves = listOf(
                         YtmParse.YtmShelf(
                             title = "Подборки настроения",
-                            playlists = listOf(moodPl),
                             items = listOf(YtmParse.Item.PlaylistItem(moodPl)),
                         ),
                     ),
@@ -247,7 +243,7 @@ class HomeFeedTest {
         yt.onHome = { params ->
             assertEquals("chip=relax", params)
             YtmParse.YtmHomePage(
-                shelves = listOf(YtmParse.YtmShelf(title = "Для отдыха", playlists = listOf(moodPl), items = listOf(YtmParse.Item.PlaylistItem(moodPl)))),
+                shelves = listOf(YtmParse.YtmShelf(title = "Для отдыха", items = listOf(YtmParse.Item.PlaylistItem(moodPl)))),
                 continuation = "chip-cont-1",
             )
         }
@@ -274,7 +270,6 @@ class HomeFeedTest {
                     shelves = listOf(
                         YtmParse.YtmShelf(
                             title = "Устаревшая полка",
-                            playlists = listOf(Playlist("ytmusic:playlist:PL_OLD", "Old Mix", null, "YTM", emptyList(), 5)),
                             items = listOf(YtmParse.Item.PlaylistItem(Playlist("ytmusic:playlist:PL_OLD", "Old Mix", null, "YTM", emptyList(), 5))),
                         ),
                     ),
@@ -284,7 +279,6 @@ class HomeFeedTest {
                     shelves = listOf(
                         YtmParse.YtmShelf(
                             title = "Актуальная полка",
-                            playlists = listOf(Playlist("ytmusic:playlist:PL_NEW", "New Mix", null, "YTM", emptyList(), 5)),
                             items = listOf(YtmParse.Item.PlaylistItem(Playlist("ytmusic:playlist:PL_NEW", "New Mix", null, "YTM", emptyList(), 5))),
                         ),
                     ),
@@ -341,7 +335,7 @@ class HomeFeedTest {
 
         yt.onHome = {
             YtmParse.YtmHomePage(
-                shelves = listOf(YtmParse.YtmShelf("Подборки YouTube Music", playlists = listOf(pl1), items = listOf(YtmParse.Item.PlaylistItem(pl1)))),
+                shelves = listOf(YtmParse.YtmShelf("Подборки YouTube Music", items = listOf(YtmParse.Item.PlaylistItem(pl1)))),
                 videos = listOf(YtmParse.YtmVideoCard("v1", "Clip 1", "Art", "https://img/1.jpg")),
                 continuation = "c1",
             )
@@ -349,14 +343,14 @@ class HomeFeedTest {
         yt.onHomeMore = { token ->
             when (token) {
                 "c1" -> YtmParse.YtmHomePage(
-                    shelves = listOf(YtmParse.YtmShelf("Подборки YouTube Music", playlists = listOf(pl2), items = listOf(YtmParse.Item.PlaylistItem(pl2)))),
+                    shelves = listOf(YtmParse.YtmShelf("Подборки YouTube Music", items = listOf(YtmParse.Item.PlaylistItem(pl2)))),
                     continuation = "c2",
                 )
                 "c2" -> YtmParse.YtmHomePage(continuation = "c3")
                 "c3" -> YtmParse.YtmHomePage(
                     shelves = listOf(
-                        YtmParse.YtmShelf("Подборки YouTube Music", playlists = listOf(pl2), items = listOf(YtmParse.Item.PlaylistItem(pl2))),
-                        YtmParse.YtmShelf("Подборки YouTube Music", playlists = listOf(pl3), items = listOf(YtmParse.Item.PlaylistItem(pl3))),
+                        YtmParse.YtmShelf("Подборки YouTube Music", items = listOf(YtmParse.Item.PlaylistItem(pl2))),
+                        YtmParse.YtmShelf("Подборки YouTube Music", items = listOf(YtmParse.Item.PlaylistItem(pl3))),
                     ),
                     videos = listOf(
                         YtmParse.YtmVideoCard("v1", "Clip 1", "Art", "https://img/1.jpg"),
@@ -435,7 +429,6 @@ class HomeFeedTest {
                 sections = listOf(
                     YtmParse.YtmShelf(
                         title = "Тренды",
-                        playlists = listOf(Playlist("ytmusic:playlist:PL_TR", "Trending Mix", null, "YTM", emptyList(), 20)),
                         items = listOf(YtmParse.Item.PlaylistItem(Playlist("ytmusic:playlist:PL_TR", "Trending Mix", null, "YTM", emptyList(), 20))),
                     ),
                 ),

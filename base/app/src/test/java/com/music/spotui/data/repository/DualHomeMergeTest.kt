@@ -150,21 +150,20 @@ class DualHomeMergeTest {
         val initialShelves = listOf(
             YtmParse.YtmShelf(
                 title = "Послушайте снова",
-                albums = listOf(listenAlbum),
-                tracks = listOf(listenSong),
                 items = listOf(YtmParse.Item.Song(listenSong), YtmParse.Item.AlbumItem(listenAlbum)),
+                layoutHint = YtmParse.ShelfLayoutHint.CARDS,
                 isListenAgain = true,
             ),
             YtmParse.YtmShelf(
                 title = "Быстрый выбор",
-                tracks = qpTracks,
                 items = qpTracks.map { YtmParse.Item.Song(it) },
+                layoutHint = YtmParse.ShelfLayoutHint.TRACKS_4ROW,
                 isQuickPicks = true,
             ),
             YtmParse.YtmShelf(
                 title = "Любимые артисты",
-                artists = listOf(Artist("ytmusic:artist:UCfav", "Fav Artist", emptyList())),
                 items = listOf(YtmParse.Item.ArtistItem(Artist("ytmusic:artist:UCfav", "Fav Artist", emptyList()))),
+                layoutHint = YtmParse.ShelfLayoutHint.CARDS,
             ),
         )
 
@@ -177,13 +176,13 @@ class DualHomeMergeTest {
         val contShelves = listOf(
             YtmParse.YtmShelf(
                 title = "Любимые артисты",
-                artists = listOf(Artist("ytmusic:artist:UCfav", "Fav Artist", emptyList())),
                 items = listOf(YtmParse.Item.ArtistItem(Artist("ytmusic:artist:UCfav", "Fav Artist", emptyList()))),
+                layoutHint = YtmParse.ShelfLayoutHint.CARDS,
             ),
             YtmParse.YtmShelf(
                 title = "Миксы для вас",
-                playlists = listOf(Playlist("ytmusic:playlist:RD1", "Supermix", null, "YTM", emptyList(), 0)),
                 items = listOf(YtmParse.Item.PlaylistItem(Playlist("ytmusic:playlist:RD1", "Supermix", null, "YTM", emptyList(), 0))),
+                layoutHint = YtmParse.ShelfLayoutHint.CARDS,
             ),
         )
         val merged = DualHomeMerge.mergeYtmShelves(built, DualHomeMerge.buildYtmSections(contShelves))
@@ -298,24 +297,27 @@ class DualHomeMergeTest {
         val shelves = listOf(
             YtmParse.YtmShelf(
                 title = "Трендовые треки для вас",
-                tracks = listOf(song),
                 items = listOf(YtmParse.Item.Song(song)),
+                layoutHint = YtmParse.ShelfLayoutHint.TRACKS_4ROW,
             ),
             YtmParse.YtmShelf(
                 title = "Видеоклипы для вас",
-                videos = listOf(video),
+                items = listOf(YtmParse.Item.Video(video)),
+                layoutHint = YtmParse.ShelfLayoutHint.VIDEOS_16_9,
             ),
             YtmParse.YtmShelf(
                 title = "Находки дня",
-                playlists = listOf(playlist),
-                tracks = listOf(song),
-                videos = listOf(video),
-                items = listOf(YtmParse.Item.PlaylistItem(playlist), YtmParse.Item.Song(song)),
+                items = listOf(
+                    YtmParse.Item.PlaylistItem(playlist),
+                    YtmParse.Item.Song(song),
+                    YtmParse.Item.Video(video),
+                ),
+                layoutHint = YtmParse.ShelfLayoutHint.MIXED,
             ),
             YtmParse.YtmShelf(
                 title = "Миксы для вас",
-                playlists = listOf(playlist),
                 items = listOf(YtmParse.Item.PlaylistItem(playlist)),
+                layoutHint = YtmParse.ShelfLayoutHint.CARDS,
             ),
         )
 
@@ -327,6 +329,32 @@ class DualHomeMergeTest {
         assertEquals(2, built[2].cards.size)
         assertEquals(1, built[2].videos.size)
         assertEquals(ShelfLayoutKind.CARDS, built[3].layoutKind)
+    }
+
+    @Test
+    fun buildYtmSectionsTrustsShelfLayoutHintWithoutTitleHeuristics() {
+        val playlist = Playlist("ytmusic:playlist:PL1", "Clip Playlist", null, "YTM", emptyList(), 10)
+        val video = YtmParse.YtmVideoCard("vid1", "Live Clip", "Artist 1", "https://i.ytimg.com/vi/vid1/hqdefault.jpg", "4:00")
+
+        val shelves = listOf(
+            YtmParse.YtmShelf(
+                title = "Видеоклипы для вас",
+                items = listOf(YtmParse.Item.PlaylistItem(playlist)),
+                layoutHint = YtmParse.ShelfLayoutHint.CARDS,
+            ),
+            YtmParse.YtmShelf(
+                title = "Нейтральная полка",
+                items = listOf(YtmParse.Item.Video(video), YtmParse.Item.PlaylistItem(playlist)),
+                layoutHint = YtmParse.ShelfLayoutHint.VIDEOS_16_9,
+            ),
+        )
+
+        val built = DualHomeMerge.buildYtmSections(shelves)
+        assertEquals(ShelfLayoutKind.CARDS, built[0].layoutKind)
+        assertEquals(1, built[0].cards.size)
+        assertEquals(ShelfLayoutKind.VIDEOS_16_9, built[1].layoutKind)
+        assertTrue(built[1].cards.isEmpty())
+        assertEquals(1, built[1].videos.size)
     }
 
     @Test

@@ -168,9 +168,12 @@ class YtmParseTest {
         assertEquals("Энергия", home.chips[0].title)
         assertTrue(home.chips[0].selected)
         assertEquals("ytmusic:track:vidQP1", home.quickPicks.single().uri)
-        assertEquals("ytmusic:playlist:RDsuper1", home.shelves.flatMap { it.playlists }.single().uri)
+        assertEquals("ytmusic:playlist:RDsuper1", home.shelves.flatMap { it.items }.filterIsInstance<Item.PlaylistItem>().single().playlist.uri)
         assertEquals("vidLIVE1", home.videos.single().videoId)
         assertEquals("58:14", home.videos.single().durationText)
+        assertEquals(YtmParse.ShelfLayoutHint.TRACKS_4ROW, home.shelves[0].layoutHint)
+        assertEquals(YtmParse.ShelfLayoutHint.MIXED, home.shelves[1].layoutHint)
+        assertEquals("vidLIVE1", home.shelves[1].items.filterIsInstance<Item.Video>().single().video.videoId)
     }
 
     @Test fun `explorePage parses new releases, mood buttons, charts, and videos`() {
@@ -322,7 +325,7 @@ class YtmParseTest {
         assertEquals(2, home.listenAgain?.items?.size)
         assertTrue(home.shelves[1].isQuickPicks)
         assertEquals(6, home.quickPicks.size)
-        assertEquals("ytmusic:artist:UCfav0001", home.shelves[2].artists.single().uri)
+        assertEquals("ytmusic:artist:UCfav0001", home.shelves[2].items.filterIsInstance<Item.ArtistItem>().single().artist.uri)
     }
 
     @Test fun `homePage parses sectionListContinuation page`() {
@@ -357,7 +360,7 @@ class YtmParseTest {
         val page = YtmParse.homePage(Json.parseToJsonElement(contRaw))
         assertEquals("HOME-CONT-2", page.continuation)
         assertEquals(listOf("Забытые хиты"), page.shelves.map { it.title })
-        assertEquals("ytmusic:playlist:PLforg1", page.shelves.single().playlists.single().uri)
+        assertEquals("ytmusic:playlist:PLforg1", page.shelves.single().items.filterIsInstance<Item.PlaylistItem>().single().playlist.uri)
     }
 
     @Test fun `samplesPage parses immersive renderers and continuation`() {
@@ -567,14 +570,15 @@ class YtmParseTest {
         assertTrue(home.listenAgain != null)
         assertEquals(
             "https://lh3.googleusercontent.com/abc=w600-h600-l90-rj",
-            home.listenAgain!!.tracks.single().album?.images?.firstOrNull()?.url,
+            home.listenAgain!!.items.filterIsInstance<Item.Song>().single().track.album?.images?.firstOrNull()?.url,
         )
         val picks = home.shelves.first { it.title == "Находки дня" }
-        assertEquals(1, picks.playlists.size)
-        assertEquals(1, picks.tracks.size)
+        assertEquals(1, picks.items.filterIsInstance<Item.PlaylistItem>().size)
+        val pickSongs = picks.items.filterIsInstance<Item.Song>().map { it.track }
+        assertEquals(1, pickSongs.size)
         assertEquals(
             "https://i.ytimg.com/vi/vidDemonShot1/hqdefault.jpg",
-            picks.tracks.single().album?.images?.firstOrNull()?.url,
+            pickSongs.single().album?.images?.firstOrNull()?.url,
         )
 
         val mixedRaw = """
@@ -614,6 +618,143 @@ class YtmParseTest {
         """.trimIndent()
         val mixed = YtmParse.mixedForYou(Json.parseToJsonElement(mixedRaw))
         assertEquals("Миксы для вас", mixed.title)
-        assertEquals(listOf("Мой супермикс"), mixed.playlists.map { it.name })
+        assertEquals(listOf("Мой супермикс"), mixed.items.filterIsInstance<Item.PlaylistItem>().map { it.playlist.name })
+    }
+
+    @Test fun `single-pass parseShelf classifies ShelfLayoutHint, Item_Video, and filters podcast shelves`() {
+        val raw = """
+            {
+              "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                  "tabs": [{
+                    "tabRenderer": {
+                      "content": {
+                        "sectionListRenderer": {
+                          "contents": [
+                            {
+                              "musicCarouselShelfRenderer": {
+                                "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [{ "text": "Подкасты и шоу" }] } } },
+                                "contents": [{
+                                  "musicTwoRowItemRenderer": {
+                                    "title": { "runs": [{ "text": "Show 1" }] },
+                                    "navigationEndpoint": { "browseEndpoint": { "browseId": "VLPLpod1", "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_PLAYLIST" } } } }
+                                  }
+                                }]
+                              }
+                            },
+                            {
+                              "musicCarouselShelfRenderer": {
+                                "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [{ "text": "Видеоклипы для вас" }] } } },
+                                "contents": [
+                                  {
+                                    "musicTwoRowItemRenderer": {
+                                      "title": { "runs": [{ "text": "Clip One" }] },
+                                      "subtitle": { "runs": [{ "text": "Band A" }, { "text": "•" }, { "text": "3:42" }] },
+                                      "navigationEndpoint": { "watchEndpoint": { "videoId": "vidCLIP1", "watchEndpointMusicSupportedConfigs": { "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_OMV" } } } },
+                                      "thumbnailRenderer": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://lh3.googleusercontent.com/clip=w320-h180-l90-rj", "width": 320, "height": 180 }] } } }
+                                    }
+                                  },
+                                  {
+                                    "musicTwoRowItemRenderer": {
+                                      "title": { "runs": [{ "text": "Clip Two" }] },
+                                      "subtitle": { "runs": [{ "text": "Band B" }] },
+                                      "navigationEndpoint": { "watchEndpoint": { "videoId": "vidCLIP2" } },
+                                      "thumbnailRenderer": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [] } } }
+                                    }
+                                  }
+                                ]
+                              }
+                            },
+                            {
+                              "musicShelfRenderer": {
+                                "title": { "runs": [{ "text": "Трендовые треки" }] },
+                                "contents": [{
+                                  "musicResponsiveListItemRenderer": {
+                                    "flexColumns": [
+                                      { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Track 1", "navigationEndpoint": { "watchEndpoint": { "videoId": "vidTRK1" } } }] } } },
+                                      { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Artist T" }] } } }
+                                    ],
+                                    "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://img/t1.jpg", "width": 120, "height": 120 }] } } }
+                                  }
+                                }]
+                              }
+                            },
+                            {
+                              "musicCarouselShelfRenderer": {
+                                "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [{ "text": "Находки дня" }] } } },
+                                "contents": [
+                                  {
+                                    "musicTwoRowItemRenderer": {
+                                      "title": { "runs": [{ "text": "Daily Mix" }] },
+                                      "navigationEndpoint": { "browseEndpoint": { "browseId": "VLPLmix1", "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_PLAYLIST" } } } }
+                                    }
+                                  },
+                                  {
+                                    "musicTwoRowItemRenderer": {
+                                      "title": { "runs": [{ "text": "Wide Video" }] },
+                                      "subtitle": { "runs": [{ "text": "Artist V" }, { "text": "•" }, { "text": "4:05" }] },
+                                      "navigationEndpoint": { "watchEndpoint": { "videoId": "vidWIDE1" } },
+                                      "thumbnailRenderer": { "musicThumbnailRenderer": { "thumbnailCrop": "MUSIC_THUMBNAIL_CROP_UNSPECIFIED", "thumbnail": { "thumbnails": [] } } }
+                                    }
+                                  }
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }]
+                }
+              }
+            }
+        """.trimIndent()
+        val home = YtmParse.homePage(Json.parseToJsonElement(raw))
+        assertEquals(listOf("Видеоклипы для вас", "Трендовые треки", "Находки дня"), home.shelves.map { it.title })
+
+        val videoShelf = home.shelves[0]
+        assertEquals(YtmParse.ShelfLayoutHint.VIDEOS_16_9, videoShelf.layoutHint)
+        val videos = videoShelf.items.filterIsInstance<Item.Video>().map { it.video }
+        assertEquals(listOf("vidCLIP1", "vidCLIP2"), videos.map { it.videoId })
+        assertEquals("https://lh3.googleusercontent.com/clip=w640-h360-l90-rj", videos[0].thumbnailUrl)
+        assertEquals("3:42", videos[0].durationText)
+        assertEquals("https://i.ytimg.com/vi/vidCLIP2/hqdefault.jpg", videos[1].thumbnailUrl)
+
+        val trackShelf = home.shelves[1]
+        assertEquals(YtmParse.ShelfLayoutHint.TRACKS_4ROW, trackShelf.layoutHint)
+        assertNull(trackShelf.items.filterIsInstance<Item.Song>().single().track.album)
+
+        val mixedShelf = home.shelves[2]
+        assertEquals(YtmParse.ShelfLayoutHint.MIXED, mixedShelf.layoutHint)
+        assertEquals(2, mixedShelf.items.size)
+        assertTrue(mixedShelf.items[0] is Item.PlaylistItem)
+        assertTrue(mixedShelf.items[1] is Item.Video)
+    }
+
+    @Test fun `searchVideos reads both OMV rows and 16_9 cards through unified RendererReader`() {
+        val searchRaw = """
+            {
+              "contents": {
+                "musicShelfRenderer": {
+                  "title": { "runs": [{ "text": "Видеоклипы" }] },
+                  "contents": [{
+                    "musicResponsiveListItemRenderer": {
+                      "flexColumns": [
+                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Row Video", "navigationEndpoint": { "watchEndpoint": { "videoId": "vidROW1", "watchEndpointMusicSupportedConfigs": { "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_OMV" } } } } }] } } },
+                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Artist R" }, { "text": "•" }, { "text": "4:12" }] } } }
+                      ],
+                      "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://img/rv.jpg", "width": 320, "height": 180 }] } } }
+                    }
+                  }]
+                }
+              }
+            }
+        """.trimIndent()
+        val found = YtmParse.searchVideos(Json.parseToJsonElement(searchRaw))
+        assertEquals(1, found.size)
+        assertEquals("vidROW1", found[0].videoId)
+        assertEquals("Row Video", found[0].title)
+        assertEquals("Artist R", found[0].subtitle)
+        assertEquals("4:12", found[0].durationText)
     }
 }

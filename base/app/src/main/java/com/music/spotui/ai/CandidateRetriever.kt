@@ -416,7 +416,9 @@ class DefaultCatalogGateway : CatalogGateway {
         if (!ytmConnected()) return emptyList()
         val home = runCatching { YtmSessionManager.library.home() }.getOrNull()
         val supermixPl = home?.shelves.orEmpty()
-            .flatMap { it.playlists }
+            .flatMap { it.items }
+            .filterIsInstance<YtmParse.Item.PlaylistItem>()
+            .map { it.playlist }
             .firstOrNull {
                 val n = it.name.lowercase(Locale.ROOT)
                 "supermix" in n || "супермикс" in n
