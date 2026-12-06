@@ -53,16 +53,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import com.music.spotui.data.api.ProfileCache
+import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.offline.OfflineCollections
 import com.music.spotui.data.offline.OfflineStatus
 import com.music.spotui.data.preferences.HubFeedPrefs
 import com.music.spotui.data.repository.AccountRepository
+import com.music.spotui.data.repository.DualCatalogService
 import com.music.spotui.data.repository.DualHomeMerge
 import com.music.spotui.data.repository.DualHomeRepository
 import com.music.spotui.data.repository.DualHomeState
 import com.music.spotui.data.repository.DualRecCard
 import com.music.spotui.data.repository.DualRecentItem
 import com.music.spotui.data.repository.ServiceSource
+import com.music.spotui.di.Haptics
 import com.music.spotui.di.YtmPlayback
 import com.music.spotui.ui.components.AiDjLaunchHost
 import com.music.spotui.ui.components.AiWaveformGlyph
@@ -72,6 +75,7 @@ import com.music.spotui.ui.components.HeartGlyph
 import com.music.spotui.ui.components.OrpheusHeader
 import com.music.spotui.ui.components.ServiceCornerBadge
 import com.music.spotui.ui.components.ServiceInlineIcon
+import com.music.spotui.ui.components.SongOptionsSheet
 import com.music.spotui.ui.components.YtmSignInDialog
 import com.music.spotui.ui.components.bottomBarsSpace
 import com.music.spotui.ui.components.pressable
@@ -99,6 +103,7 @@ fun HubHomeScreen(navController: NavController) {
     var showAiSheet by remember { mutableStateOf(false) }
     var showYtmLogin by remember { mutableStateOf(false) }
     var showFeedEditor by remember { mutableStateOf(false) }
+    var menuSong by remember { mutableStateOf<SongsModel?>(null) }
     val pinnedRefs by HubFeedPrefs.pinned.collectAsState()
 
     val pinnedSections = remember(pinnedRefs, state.spotifySections, state.ytmShelves) {
@@ -141,6 +146,14 @@ fun HubHomeScreen(navController: NavController) {
     )
     if (showYtmLogin) {
         YtmSignInDialog(onDismiss = { showYtmLogin = false })
+    }
+    menuSong?.let { sel ->
+        SongOptionsSheet(
+            song = sel,
+            navController = navController,
+            context = context,
+            onDismiss = { menuSong = null },
+        )
     }
     if (showFeedEditor) {
         HubFeedEditorDialog(
@@ -352,10 +365,15 @@ fun HubHomeScreen(navController: NavController) {
                             headerAction = {
                                 ServiceInlineIcon(service = section.service, size = 15.dp)
                             },
+                            onHeaderLongClick = {
+                                Haptics.click()
+                                showFeedEditor = true
+                            },
                             onCardClick = { YtmPlayback.openRecCard(navController, it) },
                             onTrackClick = { track ->
                                 YtmPlayback.playDualTrack(track, section.tracks, contextName = section.title)
                             },
+                            onTrackMenu = { track -> menuSong = DualCatalogService.toSongsModel(track) },
                             onVideoClick = { YtmPlayback.playVideo(it) },
                         )
                     }
@@ -407,6 +425,7 @@ fun HubHomeScreen(navController: NavController) {
                         onTrackClick = { track ->
                             YtmPlayback.playDualTrack(track, section.tracks, contextName = section.title)
                         },
+                        onTrackMenu = { track -> menuSong = DualCatalogService.toSongsModel(track) },
                         onVideoClick = { YtmPlayback.playVideo(it) },
                     )
                 }

@@ -1,9 +1,14 @@
 package com.music.spotui.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +25,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -27,26 +33,35 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import androidx.navigation.NavController
 import app.myspoti.engine.R
 import com.music.spotui.data.preferences.HubFeedPrefs
@@ -127,7 +142,73 @@ fun HubFeedEditorDialog(
                     }
                 }
 
+                val listState = rememberLazyListState()
+                val density = LocalDensity.current
+                val currentPinned by rememberUpdatedState(pinned)
+                var draggingKey by remember { mutableStateOf<String?>(null) }
+                var dragOffsetY by remember { mutableStateOf(0f) }
+
+                fun followDrag() {
+                    val key = draggingKey ?: return
+                    val items = currentPinned
+                    val from = items.indexOfFirst { pinnedRowKey(it) == key }
+                    if (from < 0) return
+                    val visible = listState.layoutInfo.visibleItemsInfo
+                    val draggedInfo = visible.firstOrNull { it.key == key } ?: return
+                    // Item 0 in LazyColumn is "pinned-hdr", so pinned[from] is at LazyColumn index (from + 1).
+                    if (draggedInfo.index != from + 1) return
+
+                    val centre = draggedInfo.offset + dragOffsetY + draggedInfo.size / 2f
+                    val targetInfo = visible.firstOrNull { info ->
+                        info.key != key &&
+                            info.key is String &&
+                            centre.toInt() in info.offset until (info.offset + info.size)
+                    } ?: return
+                    val to = items.indexOfFirst { pinnedRowKey(it) == targetInfo.key }
+                    if (to < 0 || to == from) return
+
+                    val firstVis = listState.firstVisibleItemIndex
+                    if (firstVis == from + 1 || firstVis == to + 1) {
+                        listState.requestScrollToItem(firstVis, listState.firstVisibleItemScrollOffset)
+                    }
+                    Haptics.click()
+                    HubFeedPrefs.move(context, from, to)
+                    dragOffsetY += draggedInfo.offset - targetInfo.offset
+                }
+
+                fun finishDrag() {
+                    draggingKey = null
+                    dragOffsetY = 0f
+                }
+
+                LaunchedEffect(draggingKey) {
+                    if (draggingKey == null) return@LaunchedEffect
+                    val edgePx = with(density) { 64.dp.toPx() }
+                    while (draggingKey != null) {
+                        val info = listState.layoutInfo
+                        val draggedInfo = info.visibleItemsInfo.firstOrNull { it.key == draggingKey }
+                        if (draggedInfo != null) {
+                            val top = draggedInfo.offset + dragOffsetY
+                            val bottom = top + draggedInfo.size
+                            val delta = when {
+                                bottom > info.viewportEndOffset - edgePx -> 16f
+                                top < info.viewportStartOffset + edgePx -> -16f
+                                else -> 0f
+                            }
+                            if (delta != 0f) {
+                                val scrolled = listState.scrollBy(delta)
+                                if (scrolled != 0f) {
+                                    dragOffsetY += scrolled
+                                    followDrag()
+                                }
+                            }
+                        }
+                        withFrameNanos { }
+                    }
+                }
+
                 LazyColumn(
+                    state = listState,
                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize(),
@@ -161,9 +242,12 @@ fun HubFeedEditorDialog(
                             }
                         }
                     } else {
-                        itemsIndexed(pinned, key = { _, item -> "${item.service}:${item.key}" }) { index, item ->
+                        itemsIndexed(pinned, key = { _, item -> pinnedRowKey(item) }) { index, item ->
+                            val rowKey = pinnedRowKey(item)
+                            val isDragged = draggingKey == rowKey
                             PinnedShelfOrderRow(
                                 item = item,
+                                isDragged = isDragged,
                                 canMoveUp = index > 0,
                                 canMoveDown = index < pinned.lastIndex,
                                 onMoveUp = {
@@ -178,6 +262,45 @@ fun HubFeedEditorDialog(
                                     Haptics.click()
                                     HubFeedPrefs.remove(context, item.service, item.key)
                                 },
+                                modifier = Modifier
+                                    .animateItem(
+                                        fadeInSpec = null,
+                                        fadeOutSpec = null,
+                                        placementSpec = if (isDragged) null else spring(
+                                            stiffness = Spring.StiffnessMediumLow,
+                                            visibilityThreshold = IntOffset.VisibilityThreshold,
+                                        ),
+                                    )
+                                    .zIndex(if (isDragged) 2f else 0f)
+                                    .graphicsLayer {
+                                        translationY = if (isDragged) dragOffsetY else 0f
+                                        if (isDragged) {
+                                            scaleX = 1.02f
+                                            scaleY = 1.02f
+                                        }
+                                    }
+                                    .pointerInput(rowKey) {
+                                        try {
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = {
+                                                    if (currentPinned.size <= 1) return@detectDragGesturesAfterLongPress
+                                                    Haptics.click()
+                                                    draggingKey = rowKey
+                                                    dragOffsetY = 0f
+                                                },
+                                                onDrag = { change, amount ->
+                                                    if (draggingKey != rowKey) return@detectDragGesturesAfterLongPress
+                                                    change.consume()
+                                                    dragOffsetY += amount.y
+                                                    followDrag()
+                                                },
+                                                onDragEnd = { finishDrag() },
+                                                onDragCancel = { finishDrag() },
+                                            )
+                                        } finally {
+                                            if (draggingKey == rowKey) finishDrag()
+                                        }
+                                    },
                             )
                         }
                     }
@@ -351,25 +474,38 @@ fun HubFeedEditorDialog(
     }
 }
 
+private fun pinnedRowKey(item: PinnedShelfRef): String = "${item.service}:${item.key}"
+
 @Composable
 private fun PinnedShelfOrderRow(
     item: PinnedShelfRef,
+    isDragged: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
+    val bgColor = if (isDragged) Color(0xFF1F263B) else Color(0xFF171C2C)
+    val borderColor = if (isDragged) OrpheusColors.AccentCoral else Color(0xFF283148)
+    val borderWidth = if (isDragged) 1.5.dp else 1.dp
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF171C2C))
-            .border(1.dp, Color(0xFF283148), RoundedCornerShape(14.dp))
+            .background(bgColor)
+            .border(borderWidth, borderColor, RoundedCornerShape(14.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
+        Icon(
+            imageVector = Icons.Default.DragHandle,
+            contentDescription = stringResource(R.string.edit_playlist_items_move_chip),
+            tint = if (isDragged) OrpheusColors.AccentCoral else OrpheusColors.TextMuted,
+            modifier = Modifier.size(18.dp),
+        )
         ServiceInlineIcon(service = item.service, size = 18.dp)
         Column(modifier = Modifier.weight(1f)) {
             Text(

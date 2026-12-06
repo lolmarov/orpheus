@@ -2,6 +2,9 @@ package com.music.spotui.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,12 +39,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,16 +59,18 @@ import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import androidx.compose.material.icons.filled.MoreVert
+import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.data.repository.DualCatalogService
 import com.music.spotui.data.repository.DualHomeRepository
 import com.music.spotui.data.repository.DualRecCard
 import com.music.spotui.data.repository.DualRecSection
 import com.music.spotui.data.repository.DualTrackItem
 import com.music.spotui.data.repository.ServiceSource
-import com.music.spotui.data.repository.ShelfLayoutKind
 import com.music.spotui.di.YtmPlayback
 import com.music.spotui.ui.components.DualCoverBox
 import com.music.spotui.ui.components.ServiceCornerBadge
 import com.music.spotui.ui.components.ServiceInlineIcon
+import com.music.spotui.ui.components.SongOptionsSheet
 import com.music.spotui.ui.components.bottomBarsSpace
 import com.music.spotui.ui.components.pressable
 import com.music.spotui.ui.components.wideClickable
@@ -80,8 +88,19 @@ fun AllRecommendationsScreen(
     navController: NavController,
     service: String,
 ) {
+    val context = LocalContext.current
     val homeState by DualHomeRepository.homeState.collectAsState()
     val exploreState by DualHomeRepository.exploreState.collectAsState()
+    var menuSong by remember { mutableStateOf<SongsModel?>(null) }
+
+    menuSong?.let { sel ->
+        SongOptionsSheet(
+            song = sel,
+            navController = navController,
+            context = context,
+            onDismiss = { menuSong = null },
+        )
+    }
 
     LaunchedEffect(service) {
         when (service) {
@@ -206,6 +225,7 @@ fun AllRecommendationsScreen(
                     onTrackClick = { section, track ->
                         YtmPlayback.playDualTrack(track, section.tracks, contextName = section.title)
                     },
+                    onTrackMenu = { track -> menuSong = DualCatalogService.toSongsModel(track) },
                     onVideoClick = { YtmPlayback.playVideo(it) },
                 )
             }
@@ -316,6 +336,7 @@ internal fun ServiceCatalogShelvesList(
     onCardClick: (DualRecCard) -> Unit,
     onTrackClick: (DualRecSection, DualTrackItem) -> Unit,
     onVideoClick: (com.music.spotui.data.repository.VideoClipItem) -> Unit,
+    onTrackMenu: ((DualTrackItem) -> Unit)? = null,
     headerAction: (@Composable (DualRecSection) -> Unit)? = null,
     topBanner: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -349,6 +370,7 @@ internal fun ServiceCatalogShelvesList(
                 headerAction = headerAction?.let { act -> { act(section) } },
                 onCardClick = onCardClick,
                 onTrackClick = { track -> onTrackClick(section, track) },
+                onTrackMenu = onTrackMenu,
                 onVideoClick = onVideoClick,
             )
         }
@@ -375,17 +397,32 @@ internal fun ServiceCatalogShelvesList(
 internal fun CategorizedShelfBlock(
     section: DualRecSection,
     headerAction: (@Composable () -> Unit)? = null,
+    onHeaderLongClick: (() -> Unit)? = null,
     onCardClick: (DualRecCard) -> Unit,
     onTrackClick: (DualTrackItem) -> Unit,
+    onTrackMenu: ((DualTrackItem) -> Unit)? = null,
     onVideoClick: (com.music.spotui.data.repository.VideoClipItem) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
+        val headerModifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (onHeaderLongClick != null) {
+                    Modifier.combinedClickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                        onLongClick = onHeaderLongClick,
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 10.dp)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 10.dp),
+            modifier = headerModifier,
         ) {
             Text(
                 text = section.title,
@@ -399,51 +436,42 @@ internal fun CategorizedShelfBlock(
             )
             headerAction?.invoke()
         }
-        when {
-            section.layoutKind == ShelfLayoutKind.VIDEOS_16_9 && section.videos.isNotEmpty() -> {
-                VideosShelf16x9(
-                    videos = section.videos,
-                    showCornerBadge = true,
-                    cornerRadius = 14.dp,
-                    onClick = onVideoClick,
-                )
-            }
-            section.layoutKind == ShelfLayoutKind.TRACKS_4ROW && section.tracks.isNotEmpty() -> {
-                CompactFourRowTrackColumns(
-                    tracks = section.tracks,
-                    onTrackClick = onTrackClick,
-                )
-            }
-            section.cards.isNotEmpty() -> {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(section.cards, key = { "${it.service}:${it.uri.ifBlank { it.id }}" }) { card ->
-                        CategorizedCarouselCard(
-                            title = card.title,
-                            subtitle = card.subtitle,
-                            coverUri = card.coverUri,
-                            fallbackColorArgb = card.fallbackColorArgb,
-                            service = card.service,
-                            onClick = { onCardClick(card) },
-                        )
+        val blocks = remember(section) { YtmNativeLogic.shelfRenderBlocks(section) }
+        blocks.forEachIndexed { blockIdx, block ->
+            if (blockIdx > 0) Spacer(Modifier.height(12.dp))
+            when (block) {
+                ShelfRenderBlock.VIDEOS_16_9 -> {
+                    VideosShelf16x9(
+                        videos = section.videos,
+                        showCornerBadge = true,
+                        cornerRadius = 14.dp,
+                        onClick = onVideoClick,
+                    )
+                }
+                ShelfRenderBlock.TRACKS_4ROW -> {
+                    CompactFourRowTrackColumns(
+                        tracks = section.tracks,
+                        onTrackClick = onTrackClick,
+                        onTrackMenu = onTrackMenu,
+                    )
+                }
+                ShelfRenderBlock.CARDS -> {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(section.cards, key = { "${it.service}:${it.uri.ifBlank { it.id }}" }) { card ->
+                            CategorizedCarouselCard(
+                                title = card.title,
+                                subtitle = card.subtitle,
+                                coverUri = card.coverUri,
+                                fallbackColorArgb = card.fallbackColorArgb,
+                                service = card.service,
+                                onClick = { onCardClick(card) },
+                            )
+                        }
                     }
                 }
-            }
-            section.videos.isNotEmpty() -> {
-                VideosShelf16x9(
-                    videos = section.videos,
-                    showCornerBadge = true,
-                    cornerRadius = 14.dp,
-                    onClick = onVideoClick,
-                )
-            }
-            section.tracks.isNotEmpty() -> {
-                CompactFourRowTrackColumns(
-                    tracks = section.tracks,
-                    onTrackClick = onTrackClick,
-                )
             }
         }
         Spacer(Modifier.height(6.dp))
@@ -454,6 +482,7 @@ internal fun CategorizedShelfBlock(
 private fun CompactFourRowTrackColumns(
     tracks: List<DualTrackItem>,
     onTrackClick: (DualTrackItem) -> Unit,
+    onTrackMenu: ((DualTrackItem) -> Unit)? = null,
 ) {
     val cols = remember(tracks) { YtmNativeLogic.quickPickColumns(tracks, rowsPerColumn = 4) }
     LazyRow(
@@ -504,9 +533,16 @@ private fun CompactFourRowTrackColumns(
                         }
                         Icon(
                             imageVector = Icons.Default.MoreVert,
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.content_description_context_menu),
                             tint = OrpheusColors.TextMuted,
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .then(
+                                    if (onTrackMenu != null) Modifier.clickable { onTrackMenu(t) }
+                                    else Modifier,
+                                )
+                                .padding(6.dp),
                         )
                     }
                 }

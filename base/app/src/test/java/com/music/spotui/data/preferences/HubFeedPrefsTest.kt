@@ -37,4 +37,26 @@ class HubFeedPrefsTest {
         assertEquals(listOf(sp, yt1), list)
         assertFalse(HubFeedStore.isPinned(list, ServiceSource.YTM, "ytm:видеоклипы для вас"))
     }
+
+    @Test
+    fun moveHandlesBoundaryAndInvalidIndicesSafely() {
+        val sp = PinnedShelfRef(ServiceSource.SPOTIFY, "sp:1", "One")
+        val yt1 = PinnedShelfRef(ServiceSource.YTM, "yt:2", "Two")
+        val yt2 = PinnedShelfRef(ServiceSource.YTM, "yt:3", "Three")
+        val items = listOf(sp, yt1, yt2)
+
+        assertEquals(emptyList<PinnedShelfRef>(), HubFeedStore.move(emptyList(), 0, 0))
+        assertEquals(listOf(sp), HubFeedStore.move(listOf(sp), 0, 0))
+        assertEquals(items, HubFeedStore.move(items, 1, 1))
+        assertEquals(items, HubFeedStore.move(items, -1, 1))
+        assertEquals(items, HubFeedStore.move(items, 1, -1))
+        assertEquals(items, HubFeedStore.move(items, 0, 3))
+        assertEquals(items, HubFeedStore.move(items, 3, 0))
+
+        // First to last and back
+        val firstToLast = HubFeedStore.move(items, 0, 2)
+        assertEquals(listOf(yt1, yt2, sp), firstToLast)
+        val lastToFirst = HubFeedStore.move(firstToLast, 2, 0)
+        assertEquals(items, lastToFirst)
+    }
 }

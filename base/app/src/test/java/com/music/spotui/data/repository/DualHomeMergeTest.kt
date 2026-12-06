@@ -282,4 +282,50 @@ class DualHomeMergeTest {
         assertEquals(4, day1.size)
         assertTrue(day1.map { it.title } != day2.map { it.title })
     }
+
+    @Test
+    fun buildYtmSectionsAssignsExactShelfLayoutKindForTracksVideosMixedAndCards() {
+        val song = Track(
+            uri = "ytmusic:track:s1",
+            name = "Trending Song",
+            durationMs = 190_000L,
+            artists = listOf(ArtistRef("ytmusic:artist:UC1", "Artist 1")),
+            album = null,
+        )
+        val playlist = Playlist("ytmusic:playlist:PL1", "Discover Mix", null, "YTM", emptyList(), 10)
+        val video = YtmParse.YtmVideoCard("vid1", "Live Clip", "Artist 1", "https://i.ytimg.com/vi/vid1/hqdefault.jpg", "4:00")
+
+        val shelves = listOf(
+            YtmParse.YtmShelf(
+                title = "Трендовые треки для вас",
+                tracks = listOf(song),
+                items = listOf(YtmParse.Item.Song(song)),
+            ),
+            YtmParse.YtmShelf(
+                title = "Видеоклипы для вас",
+                videos = listOf(video),
+            ),
+            YtmParse.YtmShelf(
+                title = "Находки дня",
+                playlists = listOf(playlist),
+                tracks = listOf(song),
+                videos = listOf(video),
+                items = listOf(YtmParse.Item.PlaylistItem(playlist), YtmParse.Item.Song(song)),
+            ),
+            YtmParse.YtmShelf(
+                title = "Миксы для вас",
+                playlists = listOf(playlist),
+                items = listOf(YtmParse.Item.PlaylistItem(playlist)),
+            ),
+        )
+
+        val built = DualHomeMerge.buildYtmSections(shelves)
+        assertEquals(4, built.size)
+        assertEquals(ShelfLayoutKind.TRACKS_4ROW, built[0].layoutKind)
+        assertEquals(ShelfLayoutKind.VIDEOS_16_9, built[1].layoutKind)
+        assertEquals(ShelfLayoutKind.MIXED, built[2].layoutKind)
+        assertEquals(2, built[2].cards.size)
+        assertEquals(1, built[2].videos.size)
+        assertEquals(ShelfLayoutKind.CARDS, built[3].layoutKind)
+    }
 }

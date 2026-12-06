@@ -12,6 +12,7 @@ import com.music.spotui.data.repository.DualHomeState
 import com.music.spotui.data.repository.DualRecSection
 import com.music.spotui.data.repository.DualTrackItem
 import com.music.spotui.data.repository.ServiceSource
+import com.music.spotui.data.repository.ShelfLayoutKind
 import com.music.spotui.data.repository.VideoClipItem
 
 enum class YtmLibrarySort(val label: String) {
@@ -21,10 +22,38 @@ enum class YtmLibrarySort(val label: String) {
     DOWNLOADED_FIRST("Сначала скачанные"),
 }
 
+enum class ShelfRenderBlock { CARDS, TRACKS_4ROW, VIDEOS_16_9 }
+
 /**
  * Pure JVM-testable helpers for native YouTube Music Home, Explore, Samples, and Library screens.
  */
 object YtmNativeLogic {
+
+    fun shelfRenderBlocks(section: DualRecSection): List<ShelfRenderBlock> = when (section.layoutKind) {
+        ShelfLayoutKind.VIDEOS_16_9 -> when {
+            section.videos.isNotEmpty() -> listOf(ShelfRenderBlock.VIDEOS_16_9)
+            section.cards.isNotEmpty() -> listOf(ShelfRenderBlock.CARDS)
+            section.tracks.isNotEmpty() -> listOf(ShelfRenderBlock.TRACKS_4ROW)
+            else -> emptyList()
+        }
+        ShelfLayoutKind.TRACKS_4ROW -> when {
+            section.tracks.isNotEmpty() -> listOf(ShelfRenderBlock.TRACKS_4ROW)
+            section.cards.isNotEmpty() -> listOf(ShelfRenderBlock.CARDS)
+            section.videos.isNotEmpty() -> listOf(ShelfRenderBlock.VIDEOS_16_9)
+            else -> emptyList()
+        }
+        ShelfLayoutKind.MIXED -> buildList {
+            if (section.cards.isNotEmpty()) add(ShelfRenderBlock.CARDS)
+            if (section.videos.isNotEmpty()) add(ShelfRenderBlock.VIDEOS_16_9)
+            if (section.videos.isEmpty() && section.tracks.isNotEmpty()) add(ShelfRenderBlock.TRACKS_4ROW)
+        }
+        ShelfLayoutKind.CARDS -> when {
+            section.cards.isNotEmpty() -> listOf(ShelfRenderBlock.CARDS)
+            section.tracks.isNotEmpty() -> listOf(ShelfRenderBlock.TRACKS_4ROW)
+            section.videos.isNotEmpty() -> listOf(ShelfRenderBlock.VIDEOS_16_9)
+            else -> emptyList()
+        }
+    }
 
     fun quickPickColumns(tracks: List<DualTrackItem>, rowsPerColumn: Int = 4): List<List<DualTrackItem>> {
         if (tracks.isEmpty()) return emptyList()

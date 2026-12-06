@@ -128,7 +128,7 @@ fun HubCinemaPlaylistHeader(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .alpha(0.54f)
+                        .alpha(cinemaBackdropAlpha(Build.VERSION.SDK_INT))
                         .then(blurMod),
                 ) {
                     // Left tilted tile
@@ -281,7 +281,7 @@ fun HubCinemaPlaylistHeader(
                             HeartGlyph(color = OrpheusColors.AccentCoral, modifier = Modifier.size(12.dp))
                         }
                         Text(
-                            text = if (isLiked) formatCountWithSpaces(trackCount) else "$trackCount треков",
+                            text = if (isLiked) formatCountWithSpaces(trackCount) else formatRuTrackCount(trackCount),
                             color = OrpheusColors.TextPrimary,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Bold,
@@ -477,5 +477,21 @@ private fun DockDivider() {
     )
 }
 
+internal fun cinemaBackdropAlpha(sdkInt: Int): Float =
+    if (sdkInt >= 31) 0.54f else 0.36f
+
+internal fun formatRuTrackCount(count: Int): String {
+    val safe = count.coerceAtLeast(0)
+    val mod100 = safe % 100
+    val mod10 = safe % 10
+    val noun = when {
+        mod100 in 11..14 -> "треков"
+        mod10 == 1 -> "трек"
+        mod10 in 2..4 -> "трека"
+        else -> "треков"
+    }
+    return "${formatCountWithSpaces(safe)} $noun"
+}
+
 private fun formatCountWithSpaces(n: Int): String =
-    n.toString().reversed().chunked(3).joinToString(" ").reversed()
+    n.coerceAtLeast(0).toString().reversed().chunked(3).joinToString(" ").reversed()

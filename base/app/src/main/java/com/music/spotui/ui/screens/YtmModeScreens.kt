@@ -596,47 +596,51 @@ private fun YtmDynamicShelfBlock(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 12.dp),
         )
-        when {
-            section.videos.isNotEmpty() && section.cards.isEmpty() -> {
-                VideosShelf16x9(
-                    videos = section.videos,
-                    showCornerBadge = false,
-                    cornerRadius = 8.dp,
-                    onClick = onVideoClick,
-                )
-            }
-            section.cards.isNotEmpty() -> {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(section.cards, key = { "${it.kind}:${it.uri.ifBlank { it.id }}" }) { card ->
-                        YtmNativeShelfCard(card = card) { onCardClick(card) }
+        val blocks = remember(section) { YtmNativeLogic.shelfRenderBlocks(section) }
+        blocks.forEachIndexed { blockIdx, block ->
+            if (blockIdx > 0) Spacer(Modifier.height(12.dp))
+            when (block) {
+                ShelfRenderBlock.VIDEOS_16_9 -> {
+                    VideosShelf16x9(
+                        videos = section.videos,
+                        showCornerBadge = false,
+                        cornerRadius = 8.dp,
+                        onClick = onVideoClick,
+                    )
+                }
+                ShelfRenderBlock.CARDS -> {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(section.cards, key = { "${it.kind}:${it.uri.ifBlank { it.id }}" }) { card ->
+                            YtmNativeShelfCard(card = card) { onCardClick(card) }
+                        }
                     }
                 }
-            }
-            section.tracks.isNotEmpty() -> {
-                val trackCols = remember(section.tracks) { YtmNativeLogic.quickPickColumns(section.tracks, 4) }
-                val pagerState = rememberPagerState(pageCount = { trackCols.size })
-                HorizontalPager(
-                    state = pagerState,
-                    contentPadding = PaddingValues(
-                        start = 20.dp,
-                        end = if (trackCols.size > 1) 42.dp else 20.dp,
-                    ),
-                    pageSpacing = 14.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { pageIdx ->
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                ShelfRenderBlock.TRACKS_4ROW -> {
+                    val trackCols = remember(section.tracks) { YtmNativeLogic.quickPickColumns(section.tracks, 4) }
+                    val pagerState = rememberPagerState(pageCount = { trackCols.size })
+                    HorizontalPager(
+                        state = pagerState,
+                        contentPadding = PaddingValues(
+                            start = 20.dp,
+                            end = if (trackCols.size > 1) 42.dp else 20.dp,
+                        ),
+                        pageSpacing = 14.dp,
                         modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        trackCols[pageIdx].forEach { t ->
-                            YtmQuickPickTrackRow(
-                                track = t,
-                                onPlay = { onTrackClick(t) },
-                                onMenu = { onTrackMenu(t) },
-                            )
+                    ) { pageIdx ->
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            trackCols[pageIdx].forEach { t ->
+                                YtmQuickPickTrackRow(
+                                    track = t,
+                                    onPlay = { onTrackClick(t) },
+                                    onMenu = { onTrackMenu(t) },
+                                )
+                            }
                         }
                     }
                 }
