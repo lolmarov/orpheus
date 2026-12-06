@@ -81,6 +81,7 @@ fun MainBottomNavigation(
     navController: NavHostController,
     switcherOpen: Boolean = false,
     onToggleSwitcher: () -> Unit = {},
+    onCreatePlaylist: () -> Unit = {},
 ) {
     val shownRoute = navController.currentBackStackEntryAsState().value?.destination?.route
     val fullScreen = shownRoute == Routes.Player.route || shownRoute == Routes.Queue.route
@@ -144,45 +145,40 @@ fun MainBottomNavigation(
                                 .background(navBg)
                         ) {
                             HorizontalDivider(thickness = 1.dp, color = dividerColor)
-                            // 5 equal slots: Home · Explore · [Center Orpheus Orb] · Search · Library
+                            // 5 equal slots per active mode with [Orpheus] strictly centered at index 2.
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(NavBarHeight),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                val leftTabs = listOf(Routes.Home, Routes.Explore)
-                                val rightTabs = listOf(Routes.Search, Routes.Library)
-
-                                leftTabs.forEach { item ->
-                                    NavBarTab(
-                                        iconRes = item.icon,
-                                        label = if (item.labelRes != 0) stringResource(item.labelRes) else item.label,
-                                        selected = tabs.selected == item.route,
-                                        onClick = { tabs.open(item) },
-                                    )
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight(),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    CenterModeOrb(
-                                        mode = mode,
-                                        switcherOpen = switcherOpen,
-                                        onToggle = onToggleSwitcher,
-                                    )
-                                }
-
-                                rightTabs.forEach { item ->
-                                    NavBarTab(
-                                        iconRes = item.icon,
-                                        label = if (item.labelRes != 0) stringResource(item.labelRes) else item.label,
-                                        selected = tabs.selected == item.route,
-                                        onClick = { tabs.open(item) },
-                                    )
+                                val slots = navSlotsForMode(mode)
+                                slots.forEach { slot ->
+                                    if (slot == NavSlotKind.ORB) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight(),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            CenterModeOrb(
+                                                mode = mode,
+                                                switcherOpen = switcherOpen,
+                                                onToggle = onToggleSwitcher,
+                                            )
+                                        }
+                                    } else {
+                                        val tabSpec = slot.toTabSpec(mode)
+                                        NavBarTab(
+                                            iconRes = tabSpec.iconRes,
+                                            label = stringResource(tabSpec.labelRes),
+                                            selected = tabSpec.route != null && tabs.selected == tabSpec.route,
+                                            onClick = {
+                                                if (slot == NavSlotKind.CREATE) onCreatePlaylist()
+                                                else tabSpec.destination?.let { tabs.open(it) }
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -193,13 +189,32 @@ fun MainBottomNavigation(
     )
 }
 
-/** The four tab destinations flanking the center Orpheus mode orb. */
-private val TabItems: List<Routes> = listOf(
-    Routes.Home,
-    Routes.Explore,
-    Routes.Search,
-    Routes.Library,
-)
+private data class NavTabSpec(
+    val iconRes: Int,
+    @androidx.annotation.StringRes val labelRes: Int,
+    val destination: Routes?,
+) {
+    val route: String? get() = destination?.route
+}
+
+private fun NavSlotKind.toTabSpec(mode: AppMode): NavTabSpec = when (this) {
+    NavSlotKind.HOME -> NavTabSpec(Routes.Home.icon, Routes.Home.labelRes, Routes.Home)
+    NavSlotKind.EXPLORE -> NavTabSpec(Routes.Explore.icon, Routes.Explore.labelRes, Routes.Explore)
+    NavSlotKind.SEARCH -> NavTabSpec(Routes.Search.icon, Routes.Search.labelRes, Routes.Search)
+    NavSlotKind.SAMPLES -> NavTabSpec(Routes.Samples.icon, Routes.Samples.labelRes, Routes.Samples)
+    NavSlotKind.LIBRARY -> NavTabSpec(
+        iconRes = Routes.Library.icon,
+        labelRes = if (mode == AppMode.YTM) app.myspoti.engine.R.string.nav_ytm_library
+        else app.myspoti.engine.R.string.nav_library_hub,
+        destination = Routes.Library,
+    )
+    NavSlotKind.CREATE -> NavTabSpec(
+        iconRes = app.myspoti.engine.R.drawable.ic_nav_create,
+        labelRes = app.myspoti.engine.R.string.nav_create,
+        destination = null,
+    )
+    NavSlotKind.ORB -> NavTabSpec(0, 0, null)
+}
 
 private class TabNavigation(
     private val navController: NavHostController,
@@ -230,10 +245,16 @@ private class TabNavigation(
 private fun rememberTabNavigation(navController: NavHostController): TabNavigation {
     val navStack by navController.currentBackStackEntryAsState()
     val currentRoute = navStack?.destination?.route
+    val mode = AppModePref.mode
+    val modeRoutes = remember(mode) { tabRoutesForMode(mode) }
     val selectedTab = androidx.compose.runtime.saveable.rememberSaveable {
         androidx.compose.runtime.mutableStateOf(Routes.Home.route)
     }
-    if (currentRoute in TabItems.map { it.route }) selectedTab.value = currentRoute!!
+    if (currentRoute != null && currentRoute in modeRoutes) {
+        selectedTab.value = currentRoute
+    } else if (selectedTab.value !in modeRoutes) {
+        selectedTab.value = Routes.Home.route
+    }
     return TabNavigation(navController, selectedTab, currentRoute)
 }
 
@@ -245,9 +266,11 @@ fun MainNavigationRail(
     navController: NavHostController,
     switcherOpen: Boolean = false,
     onToggleSwitcher: () -> Unit = {},
+    onCreatePlaylist: () -> Unit = {},
 ) {
     val shownRoute = navController.currentBackStackEntryAsState().value?.destination?.route
     if (shownRoute == Routes.Player.route || shownRoute == Routes.Queue.route) return
+    val mode = AppModePref.mode
     val tabs = rememberTabNavigation(navController)
     Column(
         modifier = Modifier
@@ -260,19 +283,23 @@ fun MainNavigationRail(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        TabItems.forEach { item ->
+        navSlotsForMode(mode).filter { it != NavSlotKind.ORB }.forEach { slot ->
+            val tabSpec = slot.toTabSpec(mode)
             Row(Modifier.fillMaxWidth().height(72.dp)) {
                 NavBarTab(
-                    iconRes = item.icon,
-                    label = if (item.labelRes != 0) stringResource(item.labelRes) else item.label,
-                    selected = tabs.selected == item.route,
-                    onClick = { tabs.open(item) },
+                    iconRes = tabSpec.iconRes,
+                    label = stringResource(tabSpec.labelRes),
+                    selected = tabSpec.route != null && tabs.selected == tabSpec.route,
+                    onClick = {
+                        if (slot == NavSlotKind.CREATE) onCreatePlaylist()
+                        else tabSpec.destination?.let { tabs.open(it) }
+                    },
                 )
             }
         }
         Spacer(modifier = Modifier.weight(1f))
         CenterModeOrb(
-            mode = AppModePref.mode,
+            mode = mode,
             switcherOpen = switcherOpen,
             onToggle = onToggleSwitcher,
         )

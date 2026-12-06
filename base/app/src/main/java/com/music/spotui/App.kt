@@ -29,14 +29,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.activity.compose.BackHandler
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.music.spotui.data.preferences.AppMode
 import com.music.spotui.data.preferences.AppModePref
 import com.music.spotui.ui.navigation.MainBottomNavigation
 import com.music.spotui.ui.navigation.ModeSwitcherOverlay
 import com.music.spotui.ui.navigation.MyNavHost
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.navigateSingleTop
+import com.music.spotui.ui.navigation.shouldFallbackToHomeOnModeChange
 
 
 @SuppressLint("UnusedMaterial3ScaffoldPaddingParameter")
@@ -109,10 +112,19 @@ fun App() {
     val large = com.music.spotui.ui.components.windowSize().large
     val context = androidx.compose.ui.platform.LocalContext.current
     var switcherOpen by androidx.compose.runtime.remember { mutableStateOf(false) }
+    var createPlaylistOpen by androidx.compose.runtime.remember { mutableStateOf(false) }
     val shownRoute = navController.currentBackStackEntryAsState().value?.destination?.route
     val fullScreen = shownRoute == Routes.Player.route || shownRoute == Routes.Queue.route
     val hasTrack = com.music.spotui.di.Graph.currentSongState.title.value.isNotBlank()
-    LaunchedEffect(fullScreen) { if (fullScreen) switcherOpen = false }
+    LaunchedEffect(fullScreen) {
+        if (fullScreen) {
+            switcherOpen = false
+            createPlaylistOpen = false
+        }
+    }
+    LaunchedEffect(AppModePref.mode) {
+        if (AppModePref.mode != AppMode.SPOTIFY) createPlaylistOpen = false
+    }
     BackHandler(enabled = switcherOpen) { switcherOpen = false }
     androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
       androidx.compose.foundation.layout.Row(Modifier.fillMaxSize()) {
@@ -120,6 +132,7 @@ fun App() {
             navController = navController,
             switcherOpen = switcherOpen,
             onToggleSwitcher = { switcherOpen = !switcherOpen },
+            onCreatePlaylist = { createPlaylistOpen = true },
         )
         Scaffold(
             modifier = Modifier.weight(1f),
@@ -128,6 +141,7 @@ fun App() {
                     navController = navController,
                     switcherOpen = switcherOpen,
                     onToggleSwitcher = { switcherOpen = !switcherOpen },
+                    onCreatePlaylist = { createPlaylistOpen = true },
                 )
             }
         ) {
@@ -144,10 +158,23 @@ fun App() {
                 hasMiniPlayer = hasTrack,
                 isLargeRail = large,
                 onSelectMode = { mode ->
+                    val currentRoute = navController.currentBackStackEntry?.destination?.route
                     AppModePref.set(context, mode)
+                    if (shouldFallbackToHomeOnModeChange(currentRoute, mode)) {
+                        navController.navigate(Routes.Home.route) {
+                            popUpTo(navController.graph.findStartDestination().id) { inclusive = false }
+                            launchSingleTop = true
+                        }
+                    }
                     switcherOpen = false
                 },
                 onDismiss = { switcherOpen = false },
+            )
+        }
+        if (createPlaylistOpen && AppModePref.mode == AppMode.SPOTIFY && !fullScreen) {
+            com.music.spotui.ui.components.SpotifyCreatePlaylistSheet(
+                navController = navController,
+                onDismiss = { createPlaylistOpen = false },
             )
         }
         // Over the pages and the bottom bar: pulling it down shows them, already in place.

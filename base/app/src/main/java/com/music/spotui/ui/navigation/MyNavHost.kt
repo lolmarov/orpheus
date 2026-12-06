@@ -72,6 +72,9 @@ fun MyNavHost(
         page(Routes.Explore.route){
             com.music.spotui.ui.screens.ExploreTabScreen(navHostController)
         }
+        page(Routes.Samples.route) {
+            com.music.spotui.ui.screens.YtmSamplesScreen(navHostController)
+        }
         page(
             "${Routes.AllRecs.route}/{service}",
             arguments = listOf(navArgument("service") { defaultValue = "spotify" }),
@@ -298,7 +301,7 @@ fun MyNavHost(
     }
 }
 
-private val tabRoutes = setOf(Routes.Home.route, Routes.Explore.route, Routes.Search.route, Routes.Library.route)
+private val tabRoutes = setOf(Routes.Home.route, Routes.Explore.route, Routes.Search.route, Routes.Samples.route, Routes.Library.route)
 // Full-height sheets over the current page (the official player / queue).
 private val sheetRoutes = setOf(Routes.Player.route, Routes.Queue.route)
 
@@ -390,7 +393,7 @@ private fun NavGraphBuilder.page(
 
 /** Pages that use a large window's whole width (grids, the tabs' own pages, the player). */
 private val FullWidthRoutes = setOf(
-    Routes.Home.route, Routes.Explore.route, Routes.Search.route, Routes.Library.route, Routes.Player.route, Routes.Queue.route,
+    Routes.Home.route, Routes.Explore.route, Routes.Search.route, Routes.Samples.route, Routes.Library.route, Routes.Player.route, Routes.Queue.route,
     Routes.Category.route, Routes.NewReleases.route,
 )
 

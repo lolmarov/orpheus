@@ -27,13 +27,24 @@
     <string name="download_notif_title">Скачивание треков (осталось %1$d)</string>
     <string name="download_notif_stop">Остановить</string>
     <string name="nav_explore">Обзор</string>
+    <string name="nav_samples">Samples</string>
+    <string name="nav_create">Создать</string>
+    <string name="nav_library_hub">Медиатека</string>
+    <string name="nav_ytm_library">Библиотека</string>
     <string name="nav_mode_switcher">Переключить режим Orpheus</string>
     <string name="mode_hub">Хаб</string>
     <string name="mode_ytm">YouTube Music</string>
+    <string name="mode_ytm_short">YT Music</string>
     <string name="mode_spotify">Spotify</string>
     <string name="mode_hub_title">Orpheus Хаб</string>
     <string name="mode_ytm_stub_subtitle">Нативный интерфейс YouTube Music появится в следующем этапе. Сейчас доступен общий каталог.</string>
     <string name="mode_spotify_stub_subtitle">Активен классический режим Spotify.</string>
     <string name="explore_stub_subtitle">Новые релизы, чарты и клипы из Spotify и YouTube Music.</string>
     <string name="explore_open_releases">Открыть новинки</string>
+    <string name="create_playlist_sheet_title">Новый плейлист</string>
+    <string name="create_playlist_name_label">Название плейлиста</string>
+    <string name="create_playlist_private_title">Приватный плейлист</string>
+    <string name="create_playlist_private_subtitle">Виден только вам</string>
+    <string name="create_playlist_public_subtitle">Доступен другим по ссылке</string>
+    <string name="ytm_samples_placeholder_subtitle">Короткие музыкальные клипы YouTube Music</string>
 </resources>

@@ -12,6 +12,7 @@ sealed class Routes(
 ) {
     object Home : Routes(icon = R.drawable.ic_home_filled, label = "Home", route = "home", labelRes = R.string.navigationbar_musicappitems_home_title)
     object Explore : Routes(icon = R.drawable.ic_explore_grid, label = "Explore", route = "explore", labelRes = R.string.nav_explore)
+    object Samples : Routes(icon = R.drawable.ic_nav_samples, label = "Samples", route = "samples", labelRes = R.string.nav_samples)
     object Search : Routes(icon = R.drawable.ic_search_big, label = "Search", route = "search", labelRes = R.string.navigationbar_musicappitems_search_title)
     object Library : Routes(icon = R.drawable.ic_library_big, label = "Library", route = "library", labelRes = R.string.navigationbar_musicappitems_yourlibrary_title)
     object Album : Routes(0, "Album", "album")

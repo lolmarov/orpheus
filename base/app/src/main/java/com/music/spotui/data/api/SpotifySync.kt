@@ -2,6 +2,7 @@ package com.music.spotui.data.api
 
 import android.content.Context
 import android.util.Log
+import app.myspoti.api.PlaylistAccess
 import app.myspoti.host.android.MyspotiRuntime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -125,6 +126,37 @@ object SpotifySync {
     }
 
     private val pendingIds = java.util.concurrent.atomic.AtomicInteger()
+
+    fun createPlaylist(
+        context: Context,
+        name: String,
+        isPrivate: Boolean,
+        folderUri: String? = null,
+        onDone: (createdPlaylistId: String?) -> Unit = {},
+    ) {
+        val title = name.trim()
+        if (title.isBlank()) { onDone(null); return }
+        val app = context.applicationContext
+        val placeholderId = LibraryEdits.PENDING_PREFIX + pendingIds.incrementAndGet()
+        val edit = LibraryEdits.Add(folderUri, LibraryEntry(
+            spotifyId = placeholderId, name = title,
+            subtitle = app.getString(R.string.assisted_curation_search_playlist) + ProfileCache.name?.let { " • $it" }.orEmpty(),
+            coverUri = "", isPlaylist = true, uri = placeholderId,
+            addedAt = java.time.Instant.now().toString(),
+        ))
+        var createdId: String? = null
+        LibraryEdits.run(context, edit, write = {
+            val uri = api.playlists.create(title, folderUri)
+            val id = uri.substringAfterLast(':')
+            createdId = id
+            val access = if (isPrivate) PlaylistAccess.PRIVATE else PlaylistAccess.PUBLIC
+            runCatching { api.playlists.setAccess(uri, access) }
+                .onFailure { Log.w(TAG, "setAccess($uri, $access) failed: ${it.message}") }
+            LibraryEdits.resolve(edit, edit.entry.copy(spotifyId = id, uri = uri))
+            Api.HomeCache.libraryRoot = null
+            folderUri?.let { Api.HomeCache.folders.remove(it) }
+        }, onDone = { ok -> onDone(if (ok) createdId else null) })
+    }
 
     /**
      * Creates a playlist (and adds the track when given). In the library it shows at once as a

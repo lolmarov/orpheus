@@ -21,11 +21,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -47,7 +49,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -373,6 +377,7 @@ fun YtmExploreScreen(navController: NavController) {
                 avatarBg = OrpheusColors.YtmSurfaceRaised,
                 textColor = Color.White,
                 initial = account.ytmUser?.trim()?.firstOrNull()?.uppercase() ?: "M",
+                onSearchClick = { navController.navigate(Routes.Search.route) },
                 onAvatarClick = { navController.navigate(Routes.Settings.route) },
             )
         }
@@ -828,6 +833,70 @@ fun YtmLibraryScreen(navController: NavController) {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Placeholder route for YouTube Music `Samples` tab until full vertical video player integration in Ticket 05.
+ */
+@Composable
+fun YtmSamplesScreen(navController: NavController) {
+    val account by AccountRepository.status.collectAsState()
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(OrpheusColors.YtmBackground)
+            .padding(bottom = bottomBarsSpace()),
+    ) {
+        OrpheusHeader(
+            title = stringResource(app.myspoti.engine.R.string.nav_samples),
+            showYtmLogo = true,
+            avatarBg = OrpheusColors.YtmSurfaceRaised,
+            textColor = Color.White,
+            initial = account.ytmUser?.trim()?.firstOrNull()?.uppercase() ?: "M",
+            onSearchClick = { navController.navigate(Routes.Search.route) },
+            onAvatarClick = { navController.navigate(Routes.Settings.route) },
+        )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 32.dp),
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .background(OrpheusColors.YtmSurface)
+                        .border(1.dp, Color(0xFF2C2C2C), CircleShape),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        tint = OrpheusColors.YtmAccent,
+                        modifier = Modifier.size(32.dp),
+                    )
+                }
+                Text(
+                    text = stringResource(app.myspoti.engine.R.string.nav_samples),
+                    color = Color.White,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = stringResource(app.myspoti.engine.R.string.ytm_samples_placeholder_subtitle),
+                    color = Color(0xFFAAAAAA),
+                    fontSize = 14.sp,
+                    textAlign = TextAlign.Center,
+                )
             }
         }
     }

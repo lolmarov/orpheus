@@ -3,13 +3,16 @@ package com.music.spotui.ui.navigation
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -44,7 +47,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -69,7 +74,8 @@ import com.music.spotui.ui.theme.SpotifyBadge
 import com.music.spotui.ui.theme.YouTubeMusicBadge
 
 /**
- * Flush circular Orpheus center button (`44×44 dp`) embedded directly inside the 5-slot bottom bar.
+ * Optically centered circular Orpheus center button (`50×50 dp`, `26 dp` lyre inside) embedded
+ * directly inside the 5-slot bottom bar with soft glow and border in the active mode's accent.
  * Tap or long-press toggles the floating 3-mode capsule above the dock.
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -90,37 +96,55 @@ internal fun CenterModeOrb(
     )
     val bgColor by animateColorAsState(
         targetValue = when {
-            switcherOpen -> Color(0xFF1D2234)
-            mode == AppMode.SPOTIFY -> Color(0xFF18231C)
-            mode == AppMode.YTM -> Color(0xFF231418)
+            switcherOpen && mode == AppMode.HUB -> Color(0xFF1F2538)
+            switcherOpen && mode == AppMode.SPOTIFY -> Color(0xFF192D21)
+            switcherOpen && mode == AppMode.YTM -> Color(0xFF2E171C)
+            mode == AppMode.SPOTIFY -> Color(0xFF132219)
+            mode == AppMode.YTM -> Color(0xFF241216)
             else -> OrpheusColors.OrbBackground
         },
         animationSpec = tween(200),
         label = "orbBg",
     )
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            switcherOpen -> OrpheusColors.AccentCoral
-            mode == AppMode.SPOTIFY -> OrpheusColors.SpotifyBrand
-            mode == AppMode.YTM -> OrpheusColors.YtmAccent
-            else -> OrpheusColors.OrbBorder
+    val modeAccent by animateColorAsState(
+        targetValue = when (mode) {
+            AppMode.HUB -> OrpheusColors.AccentCoral
+            AppMode.SPOTIFY -> OrpheusColors.SpotifyBrand
+            AppMode.YTM -> OrpheusColors.YtmAccent
         },
+        animationSpec = tween(220),
+        label = "orbAccent",
+    )
+    val glowAlpha by animateFloatAsState(
+        targetValue = if (switcherOpen) 0.42f else 0.28f,
         animationSpec = tween(200),
-        label = "orbBorder",
+        label = "orbGlowAlpha",
     )
     val description = stringResource(R.string.nav_mode_switcher)
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .size(44.dp)
+            .size(50.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             }
+            .drawBehind {
+                val glowRadius = size.minDimension * 0.66f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        0.0f to modeAccent.copy(alpha = glowAlpha),
+                        0.72f to modeAccent.copy(alpha = glowAlpha * 0.48f),
+                        1.0f to Color.Transparent,
+                        radius = glowRadius,
+                    ),
+                    radius = glowRadius,
+                )
+            }
             .clip(CircleShape)
             .background(bgColor)
-            .border(1.5.dp, borderColor, CircleShape)
+            .border(1.75.dp, modeAccent, CircleShape)
             .semantics { contentDescription = description }
             .combinedClickable(
                 interactionSource = interactionSource,
@@ -137,15 +161,16 @@ internal fun CenterModeOrb(
             ),
     ) {
         OrpheusLyreMark(
-            modifier = Modifier.size(22.dp),
-            strokeWidth = 30f,
+            modifier = Modifier.size(26.dp),
+            strokeWidth = 34f,
         )
     }
 }
 
 /**
- * Floating 3-mode switcher capsule (`Хаб`, `YouTube Music`, `Spotify`) that springs up above the
+ * Floating 3-mode switcher capsule (`Хаб`, `YT Music`, `Spotify`) that springs up above the
  * bottom dock when the user taps or holds the center Orpheus orb.
+ * Only the active mode expands with its label (strictly centered); the other two collapse to compact icon pills.
  */
 @Composable
 internal fun ModeSwitcherOverlay(
@@ -161,6 +186,7 @@ internal fun ModeSwitcherOverlay(
         hasMiniPlayer -> 142.dp
         else -> 78.dp
     }
+    val pills = remember(currentMode) { modeSwitcherPillStates(currentMode) }
 
     Box(modifier = Modifier.fillMaxSize()) {
         AnimatedVisibility(
@@ -203,70 +229,91 @@ internal fun ModeSwitcherOverlay(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier
-                    .shadow(16.dp, RoundedCornerShape(24.dp))
-                    .height(48.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(OrpheusColors.SurfaceRaised)
-                    .border(1.dp, OrpheusColors.SwitcherBorder, RoundedCornerShape(24.dp))
+                    .shadow(16.dp, RoundedCornerShape(25.dp))
+                    .height(50.dp)
+                    .clip(RoundedCornerShape(25.dp))
+                    .background(OrpheusColors.SurfaceElevated)
+                    .border(1.2.dp, Color(0xFF2C354D), RoundedCornerShape(25.dp))
                     .padding(5.dp),
             ) {
-                // Hub pill (lyre + label)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier
-                        .height(38.dp)
-                        .clip(RoundedCornerShape(19.dp))
-                        .background(
-                            if (currentMode == AppMode.HUB) OrpheusColors.SwitcherActive
-                            else OrpheusColors.SwitcherInactive
-                        )
-                        .clickable { onSelectMode(AppMode.HUB) }
-                        .padding(horizontal = 14.dp),
-                ) {
-                    OrpheusLyreMark(modifier = Modifier.size(16.dp), strokeWidth = 34f)
-                    Text(
-                        text = stringResource(R.string.mode_hub),
-                        color = OrpheusColors.TextPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
+                pills.forEach { pill ->
+                    val active = pill.expanded
+                    val pillWidth by animateDpAsState(
+                        targetValue = if (active) 116.dp else 42.dp,
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+                        label = "pillWidth_${pill.mode.name}",
                     )
-                }
+                    val pillBg by animateColorAsState(
+                        targetValue = when {
+                            !active -> Color(0xFF1D2232)
+                            pill.mode == AppMode.HUB -> Color(0xFF262D42)
+                            pill.mode == AppMode.YTM -> Color(0xFF2A1418)
+                            else -> Color(0xFF12241A)
+                        },
+                        animationSpec = tween(180),
+                        label = "pillBg_${pill.mode.name}",
+                    )
+                    val activeBorder = when (pill.mode) {
+                        AppMode.HUB -> OrpheusColors.AccentCoral.copy(alpha = 0.40f)
+                        AppMode.YTM -> OrpheusColors.YtmAccent.copy(alpha = 0.53f)
+                        AppMode.SPOTIFY -> OrpheusColors.SpotifyBrand.copy(alpha = 0.53f)
+                    }
+                    val accessibleLabel = when (pill.mode) {
+                        AppMode.HUB -> stringResource(R.string.mode_hub)
+                        AppMode.YTM -> stringResource(R.string.mode_ytm)
+                        AppMode.SPOTIFY -> stringResource(R.string.mode_spotify)
+                    }
+                    val pillLabel = when (pill.mode) {
+                        AppMode.HUB -> stringResource(R.string.mode_hub)
+                        AppMode.YTM -> stringResource(R.string.mode_ytm_short)
+                        AppMode.SPOTIFY -> stringResource(R.string.mode_spotify)
+                    }
 
-                // YouTube Music pill
-                val ytmLabel = stringResource(R.string.mode_ytm)
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .width(54.dp)
-                        .height(38.dp)
-                        .clip(RoundedCornerShape(19.dp))
-                        .background(
-                            if (currentMode == AppMode.YTM) OrpheusColors.SwitcherActive
-                            else OrpheusColors.SwitcherInactive
-                        )
-                        .semantics { contentDescription = ytmLabel }
-                        .clickable { onSelectMode(AppMode.YTM) },
-                ) {
-                    YouTubeMusicBadge(modifier = Modifier.size(22.dp))
-                }
-
-                // Spotify pill
-                val spotifyLabel = stringResource(R.string.mode_spotify)
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .width(54.dp)
-                        .height(38.dp)
-                        .clip(RoundedCornerShape(19.dp))
-                        .background(
-                            if (currentMode == AppMode.SPOTIFY) OrpheusColors.SwitcherActive
-                            else OrpheusColors.SwitcherInactive
-                        )
-                        .semantics { contentDescription = spotifyLabel }
-                        .clickable { onSelectMode(AppMode.SPOTIFY) },
-                ) {
-                    SpotifyBadge(modifier = Modifier.size(22.dp))
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .width(pillWidth)
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(pillBg)
+                            .then(
+                                if (active) Modifier.border(1.dp, activeBorder, RoundedCornerShape(20.dp))
+                                else Modifier
+                            )
+                            .semantics { contentDescription = accessibleLabel }
+                            .clickable { onSelectMode(pill.mode) },
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = if (active) 10.dp else 0.dp),
+                        ) {
+                            when (pill.mode) {
+                                AppMode.HUB -> OrpheusLyreMark(modifier = Modifier.size(18.dp), strokeWidth = 34f)
+                                AppMode.YTM -> YouTubeMusicBadge(modifier = Modifier.size(22.dp))
+                                AppMode.SPOTIFY -> SpotifyBadge(modifier = Modifier.size(22.dp))
+                            }
+                            AnimatedVisibility(
+                                visible = pill.showLabel,
+                                enter = fadeIn(tween(140)) + expandHorizontally(expandFrom = Alignment.Start),
+                                exit = fadeOut(tween(100)) + shrinkHorizontally(shrinkTowards = Alignment.Start),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = pillLabel,
+                                        color = if (pill.mode == AppMode.HUB) OrpheusColors.TextPrimary else Color.White,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
