@@ -89,6 +89,7 @@ object YtmParse {
 
     private const val ALBUM = "MUSIC_PAGE_TYPE_ALBUM"
     private const val ARTIST = "MUSIC_PAGE_TYPE_ARTIST"
+    private const val LIBRARY_ARTIST = "MUSIC_PAGE_TYPE_LIBRARY_ARTIST"
     private const val CHANNEL = "MUSIC_PAGE_TYPE_USER_CHANNEL"
     private const val PLAYLIST = "MUSIC_PAGE_TYPE_PLAYLIST"
     private const val EPISODE = "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"
@@ -96,9 +97,14 @@ object YtmParse {
     private fun uri(kind: String, id: String) = "${Ytm.PROVIDER}:$kind:$id"
     fun playlistUri(browseId: String) = uri("playlist", browseId.removePrefix("VL"))
 
+    private fun isArtistType(type: String?, id: String): Boolean =
+        type == ARTIST || type == CHANNEL || type == LIBRARY_ARTIST || id.startsWith("MPLAUC")
+
+    private fun artistId(id: String): String = id.removePrefix("MPLA")
+
     private fun artistsIn(rs: List<JsonObject>): List<ArtistRef> = rs.mapNotNull { r ->
         val (id, type) = browseOf(r) ?: return@mapNotNull null
-        if (type == ARTIST || type == CHANNEL) ArtistRef(uri("artist", id), r.s("text").orEmpty()) else null
+        if (isArtistType(type, id)) ArtistRef(uri("artist", artistId(id)), r.s("text").orEmpty()) else null
     }
 
     private fun albumIn(rs: List<JsonObject>, images: List<Image> = emptyList()): AlbumRef? = rs.firstNotNullOfOrNull { r ->
@@ -123,7 +129,7 @@ object YtmParse {
         val watch = watchOf(titleRuns.firstOrNull())
             ?: r.o("overlay")?.let { deep(it, "playNavigationEndpoint").firstOrNull()?.o("watchEndpoint") }
         val videoId = r.o("playlistItemData")?.s("videoId") ?: watch?.s("videoId")
-        val browse = browseOf(r)
+        val browse = browseOf(r) ?: browseOf(titleRuns.firstOrNull())
         if (videoId != null && (browse == null || browse.second == null)) {
             if (videoType(watch) == EPISODE) return null
             val length = (fixed.mapNotNull(::text) + rest.mapNotNull { it.s("text") }).firstNotNullOfOrNull(::lengthMs) ?: 0L
@@ -162,7 +168,7 @@ object YtmParse {
                 type = words.firstOrNull()?.lowercase()?.takeIf { it in ALBUM_KINDS } ?: "album",
                 releaseDate = words.firstOrNull { YEAR.matches(it) }, trackCount = 0,
             ))
-            type == ARTIST || type == CHANNEL -> Item.ArtistItem(Artist(uri("artist", id), title, imgs))
+            isArtistType(type, id) -> Item.ArtistItem(Artist(uri("artist", artistId(id)), title, imgs))
             type == PLAYLIST || id.startsWith("VL") -> Item.PlaylistItem(Playlist(
                 playlistUri(id), title, description = null,
                 owner = words.firstOrNull { !it.equals("Playlist", ignoreCase = true) && countOf(it) == null },
@@ -300,34 +306,135 @@ object YtmParse {
     data class YtmChip(val title: String, val browseId: String, val params: String?, val selected: Boolean)
     data class YtmMoodTile(val title: String, val browseId: String, val params: String?, val stripeColorArgb: Long?)
     data class YtmVideoCard(val videoId: String, val title: String, val subtitle: String, val thumbnailUrl: String, val durationText: String? = null)
+    data class YtmSampleItem(
+        val videoId: String,
+        val title: String,
+        val artist: String,
+        val albumTitle: String = "",
+        val thumbnailUrl: String = "",
+        val durationText: String? = null,
+        val playlistId: String? = null,
+    )
+    data class YtmSamplesPage(
+        val items: List<YtmSampleItem> = emptyList(),
+        val continuation: String? = null,
+        val isFallback: Boolean = false,
+    )
     data class YtmShelf(
         val title: String,
         val playlists: List<Playlist> = emptyList(),
         val albums: List<Album> = emptyList(),
         val tracks: List<Track> = emptyList(),
         val videos: List<YtmVideoCard> = emptyList(),
+        val artists: List<Artist> = emptyList(),
+        val items: List<Item> = emptyList(),
+        val isListenAgain: Boolean = false,
+        val isQuickPicks: Boolean = false,
     )
     data class YtmHomePage(
         val chips: List<YtmChip> = emptyList(),
         val quickPicks: List<Track> = emptyList(),
         val shelves: List<YtmShelf> = emptyList(),
         val videos: List<YtmVideoCard> = emptyList(),
+        val continuation: String? = null,
+        val listenAgain: YtmShelf? = shelves.firstOrNull { it.isListenAgain },
     )
     data class YtmExplorePage(
         val newReleases: List<Album> = emptyList(),
         val moods: List<YtmMoodTile> = emptyList(),
         val charts: List<Track> = emptyList(),
         val videos: List<YtmVideoCard> = emptyList(),
+        val sections: List<YtmShelf> = emptyList(),
+        val navButtons: List<YtmMoodTile> = emptyList(),
     )
 
     private const val OMV = "MUSIC_VIDEO_TYPE_OMV"
     private const val UGC = "MUSIC_VIDEO_TYPE_UGC"
+    private val SHELF_KEYS = setOf("musicShelfRenderer", "musicCarouselShelfRenderer", "musicGridRenderer", "gridRenderer")
+    private val EXPLORE_TOP_BROWSE_IDS = setOf("FEmusic_new_releases", "FEmusic_charts", "FEmusic_moods_and_genres")
+
+    private fun collectShelvesInOrder(e: JsonElement?): List<JsonObject> {
+        val out = ArrayList<JsonObject>()
+        fun walk(x: JsonElement?) {
+            when (x) {
+                is JsonObject -> for ((k, v) in x) {
+                    if (k in SHELF_KEYS && v is JsonObject) {
+                        out += v
+                    } else {
+                        walk(v)
+                    }
+                }
+                is JsonArray -> x.forEach(::walk)
+                else -> {}
+            }
+        }
+        walk(e)
+        return out
+    }
+
+    private fun sectionContinuation(answer: JsonElement): String? {
+        val section = deep(answer, "sectionListContinuation").firstOrNull()
+            ?: deep(answer, "sectionListRenderer").firstOrNull()
+        return section?.a("continuations")?.let(::continuation) ?: continuation(answer)
+    }
 
     private fun shelfTitle(shelf: JsonObject): String =
         text(shelf.o("header")?.o("musicCarouselShelfBasicHeaderRenderer")?.o("title"))
             ?: text(shelf.o("header")?.o("musicShelfRenderer")?.o("title"))
+            ?: text(shelf.o("header")?.o("gridHeaderRenderer")?.o("title"))
             ?: text(shelf.o("title"))
             ?: ""
+
+    private fun isListenAgainTitle(title: String): Boolean {
+        val t = title.trim().lowercase()
+        return "listen again" in t || "послушайте снова" in t || "слушать снова" in t || "повторить" in t
+    }
+
+    private fun isQuickPicksTitle(title: String): Boolean {
+        val t = title.trim().lowercase()
+        return "quick picks" in t || "быстрый выбор" in t
+    }
+
+    private fun parseShelf(s: JsonObject, quickPicksFound: Boolean): YtmShelf? {
+        val title = shelfTitle(s)
+        val rowItems = deep(s, "musicResponsiveListItemRenderer").mapNotNull(::row)
+        val rowSongs = rowItems.filterIsInstance<Item.Song>().map { it.track }
+        val twoRows = deep(s, "musicTwoRowItemRenderer")
+        val cardItems = ArrayList<Item>()
+        val videos = ArrayList<YtmVideoCard>()
+        for (c in twoRows) {
+            val v = videoCard(c)
+            if (v != null) {
+                videos += v
+                val parsed = twoRow(c)
+                if (parsed != null && parsed !is Item.Song) cardItems += parsed
+            } else {
+                twoRow(c)?.let { cardItems += it }
+            }
+        }
+        val allItems = (rowItems + cardItems).distinctBy(::key)
+        val playlists = allItems.filterIsInstance<Item.PlaylistItem>().map { it.playlist }
+        val albums = allItems.filterIsInstance<Item.AlbumItem>().map { it.album }
+        val artists = allItems.filterIsInstance<Item.ArtistItem>().map { it.artist }
+        val tracks = allItems.filterIsInstance<Item.Song>().map { it.track }
+        val distinctVideos = videos.distinctBy { it.videoId }
+        if (playlists.isEmpty() && albums.isEmpty() && artists.isEmpty() && tracks.isEmpty() && distinctVideos.isEmpty()) {
+            return null
+        }
+        val listenAgain = isListenAgainTitle(title)
+        val quickPicks = rowSongs.isNotEmpty() && (isQuickPicksTitle(title) || (!quickPicksFound && !listenAgain))
+        return YtmShelf(
+            title = title,
+            playlists = playlists,
+            albums = albums,
+            tracks = tracks,
+            videos = distinctVideos,
+            artists = artists,
+            items = allItems,
+            isListenAgain = listenAgain,
+            isQuickPicks = quickPicks,
+        )
+    }
 
     private fun chips(answer: JsonElement): List<YtmChip> = deep(answer, "chipCloudChipRenderer").mapNotNull { chip ->
         val label = text(chip.o("text"))?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
@@ -357,39 +464,42 @@ object YtmParse {
         return YtmVideoCard(videoId, title, sub, thumb, duration)
     }
 
-    /** Parses `FEmusic_home`: top mood chips, Quick Picks songs, shelves of mixes/albums, and 16:9 videos. */
+    /** Parses `FEmusic_home` (and its `continuation` pages): chips, Quick Picks, Listen Again, ordered shelves, 16:9 videos, and continuation token. */
     fun homePage(answer: JsonElement): YtmHomePage {
         val chipList = chips(answer)
         val shelvesOut = ArrayList<YtmShelf>()
         val quickPicks = ArrayList<Track>()
         val allVideos = ArrayList<YtmVideoCard>()
 
-        val shelfRenderers = deep(answer, "musicShelfRenderer") + deep(answer, "musicCarouselShelfRenderer")
+        val shelfRenderers = collectShelvesInOrder(answer)
         val seenShelves = java.util.IdentityHashMap<JsonObject, Boolean>()
         for (s in shelfRenderers) {
             if (seenShelves.put(s, true) != null) continue
-            val title = shelfTitle(s)
-            val rowSongs = deep(s, "musicResponsiveListItemRenderer").mapNotNull(::row).filterIsInstance<Item.Song>().map { it.track }
-            val twoRows = deep(s, "musicTwoRowItemRenderer")
-            val parsedCards = twoRows.mapNotNull(::twoRow)
-            val playlists = parsedCards.filterIsInstance<Item.PlaylistItem>().map { it.playlist }
-            val albums = parsedCards.filterIsInstance<Item.AlbumItem>().map { it.album }
-            val cardSongs = parsedCards.filterIsInstance<Item.Song>().map { it.track }
-            val videos = twoRows.mapNotNull(::videoCard)
-            val tracks = (rowSongs + cardSongs).distinctBy { it.uri }
-            if (quickPicks.isEmpty() && rowSongs.isNotEmpty()) quickPicks += rowSongs
-            allVideos += videos
-            if (playlists.isNotEmpty() || albums.isNotEmpty() || tracks.isNotEmpty() || videos.isNotEmpty()) {
-                shelvesOut += YtmShelf(title, playlists, albums, tracks, videos)
+            val shelf = parseShelf(s, quickPicksFound = quickPicks.isNotEmpty()) ?: continue
+            if (shelf.isQuickPicks && quickPicks.isEmpty()) {
+                quickPicks += shelf.tracks
             }
+            allVideos += shelf.videos
+            shelvesOut += shelf
         }
         return YtmHomePage(
             chips = chipList,
             quickPicks = quickPicks.distinctBy { it.uri },
             shelves = shelvesOut,
             videos = allVideos.distinctBy { it.videoId },
+            continuation = sectionContinuation(answer),
+            listenAgain = shelvesOut.firstOrNull { it.isListenAgain },
         )
     }
+
+    private fun moodButtons(e: JsonElement): List<YtmMoodTile> =
+        deep(e, "musicNavigationButtonRenderer").mapNotNull { btn ->
+            val title = text(btn.o("buttonText"))?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val ep = btn.o("clickCommand")?.o("browseEndpoint") ?: return@mapNotNull null
+            val id = ep.s("browseId") ?: return@mapNotNull null
+            val stripe = (btn.o("solid")?.get("leftStripeColor") as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+            YtmMoodTile(title, id, ep.s("params"), stripe)
+        }
 
     /** Parses `FEmusic_explore` + optional `FEmusic_charts` + `FEmusic_moods_and_genres`. */
     fun explorePage(
@@ -397,28 +507,143 @@ object YtmParse {
         chartsAnswer: JsonElement? = null,
         moodsAnswer: JsonElement? = null,
     ): YtmExplorePage {
-        val albums = cards(exploreAnswer).filterIsInstance<Item.AlbumItem>().map { it.album }.distinctBy { it.uri }
-        val moodSource = moodsAnswer ?: exploreAnswer
-        val moods = (deep(moodSource, "musicNavigationButtonRenderer") + deep(exploreAnswer, "musicNavigationButtonRenderer"))
-            .mapNotNull { btn ->
-                val title = text(btn.o("buttonText"))?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                val ep = btn.o("clickCommand")?.o("browseEndpoint") ?: return@mapNotNull null
-                val id = ep.s("browseId") ?: return@mapNotNull null
-                val stripe = (btn.o("solid")?.get("leftStripeColor") as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
-                YtmMoodTile(title, id, ep.s("params"), stripe)
-            }.distinctBy { it.title.lowercase() }
+        val exploreShelves = collectShelvesInOrder(exploreAnswer).mapNotNull { parseShelf(it, quickPicksFound = true) }
+        val chartShelves = chartsAnswer?.let { collectShelvesInOrder(it).mapNotNull { s -> parseShelf(s, quickPicksFound = true) } }.orEmpty()
+        val sections = (exploreShelves + chartShelves).distinctBy { "${it.title}:${it.items.size}:${it.videos.size}" }
+
+        val albums = (
+            cards(exploreAnswer).filterIsInstance<Item.AlbumItem>().map { it.album } +
+                sections.flatMap { it.albums }
+            ).distinctBy { it.uri }
+
+        val exploreButtons = moodButtons(exploreAnswer)
+        val navButtons = exploreButtons.filter { it.browseId in EXPLORE_TOP_BROWSE_IDS }.distinctBy { it.browseId }
+        val moodButtonsFromMoods = moodsAnswer?.let(::moodButtons).orEmpty()
+        val moods = (
+            moodButtonsFromMoods +
+                exploreButtons.filterNot { moodButtonsFromMoods.isNotEmpty() && it.browseId in EXPLORE_TOP_BROWSE_IDS }
+            ).distinctBy { it.title.lowercase() }
+
         val chartTracks = chartsAnswer?.let { c ->
             rows(c).filterIsInstance<Item.Song>().map { it.track }
                 .ifEmpty { cards(c).filterIsInstance<Item.Song>().map { it.track } }
         }.orEmpty().ifEmpty {
             rows(exploreAnswer).filterIsInstance<Item.Song>().map { it.track }
         }.distinctBy { it.uri }
+
         val videos = (
             deep(exploreAnswer, "musicTwoRowItemRenderer").mapNotNull(::videoCard) +
                 chartsAnswer?.let { deep(it, "musicTwoRowItemRenderer").mapNotNull(::videoCard) }.orEmpty()
             ).distinctBy { it.videoId }
-        return YtmExplorePage(albums, moods, chartTracks, videos)
+
+        return YtmExplorePage(
+            newReleases = albums,
+            moods = moods,
+            charts = chartTracks,
+            videos = videos,
+            sections = sections,
+            navButtons = navButtons,
+        )
     }
+
+    private fun sampleFromObject(o: JsonObject): YtmSampleItem? {
+        val watch = o.o("navigationEndpoint")?.o("watchEndpoint")
+            ?: o.o("playbackEndpoint")?.o("watchEndpoint")
+            ?: o.o("onTap")?.o("innertubeCommand")?.o("watchEndpoint")
+            ?: o.o("onTap")?.o("watchEndpoint")
+            ?: deep(o, "watchEndpoint").firstOrNull()
+        val reel = o.o("navigationEndpoint")?.o("reelWatchEndpoint")
+            ?: o.o("onTap")?.o("innertubeCommand")?.o("reelWatchEndpoint")
+            ?: deep(o, "reelWatchEndpoint").firstOrNull()
+        val videoId = o.s("videoId") ?: watch?.s("videoId") ?: reel?.s("videoId") ?: return null
+        if (videoType(watch) == EPISODE) return null
+        val title = text(o.o("title"))
+            ?: text(o.o("songTitle"))
+            ?: o.o("overlayMetadata")?.o("primaryText")?.s("content")
+            ?: return null
+        val subRuns = runs(o.o("subtitle")) + runs(o.o("longBylineText")) + runs(o.o("shortBylineText"))
+        val words = subRuns.mapNotNull { it.s("text")?.trim() }.filter { it.isNotEmpty() && it != "•" }
+        val duration = words.firstOrNull { LENGTH.matches(it) } ?: text(o.o("lengthText"))
+        val artist = artistsIn(subRuns).joinToString(", ") { it.name }.ifBlank {
+            words.filterNot { LENGTH.matches(it) }.firstOrNull()
+                ?: o.o("overlayMetadata")?.o("secondaryText")?.s("content")
+                ?: ""
+        }
+        val albumTitle = albumIn(subRuns)?.name.orEmpty()
+        val thumb = images(o.o("thumbnailRenderer") ?: o.o("thumbnail") ?: o)
+            .maxByOrNull { it.width ?: 0 }?.url
+            ?: o.o("thumbnail")?.a("sources")?.firstOrNull()?.o()?.s("url")
+            ?: ""
+        return YtmSampleItem(
+            videoId = videoId,
+            title = title,
+            artist = artist,
+            albumTitle = albumTitle,
+            thumbnailUrl = thumb,
+            durationText = duration,
+            playlistId = watch?.s("playlistId") ?: reel?.s("playlistId"),
+        )
+    }
+
+    /** Parses `FEmusic_immersive` (Samples) and its `continuation` / `watch-next` fallback responses. */
+    fun samplesPage(answer: JsonElement): YtmSamplesPage {
+        val out = ArrayList<YtmSampleItem>()
+        val dedicated = listOf(
+            "musicImmersiveItemRenderer",
+            "musicSamplesItemRenderer",
+            "musicMultiSelectVideoItemRenderer",
+            "shortsLockupViewModel",
+            "playlistPanelVideoRenderer",
+        ).flatMap { deep(answer, it) }
+        for (obj in dedicated) {
+            sampleFromObject(obj)?.let { out += it }
+        }
+        for (c in deep(answer, "musicTwoRowItemRenderer")) {
+            val v = videoCard(c)
+            if (v != null) {
+                val watch = watchOf(c) ?: c.o("thumbnailOverlay")?.let { deep(it, "watchEndpoint").firstOrNull() }
+                out += YtmSampleItem(
+                    videoId = v.videoId,
+                    title = v.title,
+                    artist = v.subtitle,
+                    thumbnailUrl = v.thumbnailUrl,
+                    durationText = v.durationText,
+                    playlistId = watch?.s("playlistId"),
+                )
+            } else {
+                sampleFromObject(c)?.let { out += it }
+            }
+        }
+        for (r in deep(answer, "musicResponsiveListItemRenderer")) {
+            val item = row(r)
+            if (item is Item.Song) {
+                val t = item.track
+                val vid = t.uri.substringAfterLast(':')
+                val thumb = images(r.o("thumbnail")).maxByOrNull { it.width ?: 0 }?.url
+                    ?: t.album?.images?.maxByOrNull { it.width ?: 0 }?.url.orEmpty()
+                out += YtmSampleItem(
+                    videoId = vid,
+                    title = t.name,
+                    artist = t.artists.joinToString(", ") { it.name },
+                    albumTitle = t.album?.name.orEmpty(),
+                    thumbnailUrl = thumb,
+                )
+            }
+        }
+        return YtmSamplesPage(
+            items = out.distinctBy { it.videoId },
+            continuation = sectionContinuation(answer),
+            isFallback = false,
+        )
+    }
+
+    /** Parses saved/liked albums from `FEmusic_liked_albums`. */
+    fun libraryAlbums(answer: JsonElement): List<Album> =
+        (cards(answer) + rows(answer)).filterIsInstance<Item.AlbumItem>().map { it.album }.distinctBy { it.uri }
+
+    /** Parses saved/subscribed artists from `FEmusic_library_corpus_track_artists` or `FEmusic_library_corpus_artists`. */
+    fun libraryArtists(answer: JsonElement): List<Artist> =
+        (cards(answer) + rows(answer)).filterIsInstance<Item.ArtistItem>().map { it.artist }.distinctBy { it.uri }
 
     /** Header metadata for a YouTube Music playlist page. */
     fun playlistHeader(browseId: String, answer: JsonElement): Playlist? {

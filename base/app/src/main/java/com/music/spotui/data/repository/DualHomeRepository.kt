@@ -1,11 +1,13 @@
 package com.music.spotui.data.repository
 
 import app.myspoti.api.Album
+import app.myspoti.api.Artist
 import app.myspoti.api.HomeFeed
 import app.myspoti.api.MediaCard
 import app.myspoti.api.MediaKind
 import app.myspoti.api.Playlist
 import app.myspoti.api.RecentEntry
+import app.myspoti.api.Shelf
 import app.myspoti.api.Track
 import app.myspoti.api.best
 import app.myspoti.host.android.MyspotiRuntime
@@ -19,6 +21,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 enum class ServiceSource { SPOTIFY, YTM }
@@ -83,6 +87,17 @@ data class VideoClipItem(
     val service: ServiceSource = ServiceSource.YTM,
 )
 
+data class DualRecSection(
+    val id: String,
+    val title: String,
+    val service: ServiceSource,
+    val cards: List<DualRecCard> = emptyList(),
+    val tracks: List<DualTrackItem> = emptyList(),
+    val videos: List<VideoClipItem> = emptyList(),
+    val isListenAgain: Boolean = false,
+    val isQuickPicks: Boolean = false,
+)
+
 data class DualHomeState(
     val loading: Boolean = false,
     val spotifyConnected: Boolean = false,
@@ -93,6 +108,11 @@ data class DualHomeState(
     val mainRecommendations: List<DualRecCard> = emptyList(),
     val spotifyShelf: List<DualRecCard> = emptyList(),
     val ytmShelf: List<DualRecCard> = emptyList(),
+    val spotifySections: List<DualRecSection> = emptyList(),
+    val ytmShelves: List<DualRecSection> = emptyList(),
+    val ytmListenAgain: List<DualRecCard> = emptyList(),
+    val ytmContinuation: String? = null,
+    val ytmLoadingMore: Boolean = false,
     val recentlyPlayed: List<DualRecentItem> = emptyList(),
     val ytmChips: List<YtmParse.YtmChip> = emptyList(),
     val ytmQuickPicks: List<DualTrackItem> = emptyList(),
@@ -108,6 +128,16 @@ data class DualExploreState(
     val spotifyCharts: List<ChartTrack> = emptyList(),
     val ytmCharts: List<ChartTrack> = emptyList(),
     val videosAndLives: List<VideoClipItem> = emptyList(),
+    val ytmExploreSections: List<DualRecSection> = emptyList(),
+    val ytmNavButtons: List<MoodItem> = emptyList(),
+)
+
+data class DualSamplesState(
+    val loading: Boolean = false,
+    val loadingMore: Boolean = false,
+    val items: List<YtmParse.YtmSampleItem> = emptyList(),
+    val continuation: String? = null,
+    val isFallback: Boolean = false,
 )
 
 /**
@@ -265,28 +295,17 @@ object DualHomeMerge {
         }
         return base + extras
     }
-}
 
-/**
- * Unified dual-source home and explore repository combining Spotify (`MyspotiRuntime.api`) and
- * YouTube Music (`YtmSessionManager.library`) in parallel while respecting connected accounts.
- */
-object DualHomeRepository {
-    private val _homeState = MutableStateFlow(DualHomeState())
-    val homeState: StateFlow<DualHomeState> = _homeState
-
-    private val _exploreState = MutableStateFlow(DualExploreState())
-    val exploreState: StateFlow<DualExploreState> = _exploreState
-
-    @Volatile private var homeLoadedAt = 0L
-    @Volatile private var exploreLoadedAt = 0L
-    private const val FRESH_MS = 5 * 60_000L
-
-    private fun bestCover(images: List<app.myspoti.api.Image>): String =
+    internal fun bestCover(images: List<app.myspoti.api.Image>): String =
         images.best(300)?.url ?: images.firstOrNull()?.url.orEmpty()
 
-    private fun cardToDual(c: MediaCard, colorArgb: Long = 0xFF1B2430L): DualRecCard? {
-        if (c.kind !in setOf(MediaKind.PLAYLIST, MediaKind.ALBUM, MediaKind.COLLECTION)) return null
+    internal fun cardToDual(c: MediaCard, colorArgb: Long = 0xFF1B2430L, includeArtists: Boolean = false): DualRecCard? {
+        val allowed = if (includeArtists) {
+            setOf(MediaKind.PLAYLIST, MediaKind.ALBUM, MediaKind.COLLECTION, MediaKind.ARTIST)
+        } else {
+            setOf(MediaKind.PLAYLIST, MediaKind.ALBUM, MediaKind.COLLECTION)
+        }
+        if (c.kind !in allowed) return null
         val id = if (c.kind == MediaKind.COLLECTION) Api.LIKED_SONGS_ID else c.uri.substringAfterLast(':')
         return DualRecCard(
             id = id,
@@ -301,7 +320,7 @@ object DualHomeRepository {
         )
     }
 
-    private fun ytmPlaylistToDual(p: Playlist, colorArgb: Long = 0xFF2B1C1BL): DualRecCard {
+    internal fun ytmPlaylistToDual(p: Playlist, colorArgb: Long = 0xFF2B1C1BL): DualRecCard {
         val id = p.uri.substringAfterLast(':')
         return DualRecCard(
             id = id,
@@ -316,7 +335,7 @@ object DualHomeRepository {
         )
     }
 
-    private fun ytmAlbumToDual(a: Album, colorArgb: Long = 0xFF2A1820L): DualRecCard {
+    internal fun ytmAlbumToDual(a: Album, colorArgb: Long = 0xFF2A1820L): DualRecCard {
         val id = a.uri.substringAfterLast(':')
         val artist = a.artists.joinToString(", ") { it.name }
         return DualRecCard(
@@ -331,6 +350,175 @@ object DualHomeRepository {
             fallbackColorArgb = colorArgb,
         )
     }
+
+    internal fun ytmArtistToDual(ar: Artist, colorArgb: Long = 0xFF231D2CL): DualRecCard {
+        val id = ar.uri.substringAfterLast(':')
+        return DualRecCard(
+            id = id,
+            uri = ar.uri,
+            title = ar.name,
+            subtitle = "Исполнитель",
+            coverUri = bestCover(ar.images),
+            service = ServiceSource.YTM,
+            kind = MediaKind.ARTIST,
+            artist = ar.name,
+            fallbackColorArgb = colorArgb,
+        )
+    }
+
+    internal fun ytmTrackToDual(t: Track): DualTrackItem {
+        val id = t.uri.substringAfterLast(':')
+        val artist = t.artists.joinToString(", ") { it.name }
+        return DualTrackItem(
+            id = id,
+            uri = t.uri,
+            title = t.name,
+            artist = artist,
+            album = t.album?.name.orEmpty(),
+            coverUri = bestCover(t.album?.images.orEmpty()),
+            durationMs = t.durationMs,
+            service = ServiceSource.YTM,
+            playUrl = t.uri,
+            explicit = t.explicit,
+        )
+    }
+
+    internal fun ytmTrackToRecCard(t: Track, colorArgb: Long = 0xFF20222EL): DualRecCard {
+        val dual = ytmTrackToDual(t)
+        return DualRecCard(
+            id = dual.id,
+            uri = dual.uri,
+            title = dual.title,
+            subtitle = dual.artist.ifBlank { "Трек · YouTube Music" },
+            coverUri = dual.coverUri,
+            service = ServiceSource.YTM,
+            kind = MediaKind.TRACK,
+            artist = dual.artist,
+            fallbackColorArgb = colorArgb,
+            playUrl = dual.playUrl,
+        )
+    }
+
+    private val spPalette = longArrayOf(0xFF1B2430L, 0xFF241E2EL, 0xFF172621L, 0xFF122620L, 0xFF171F36L)
+    private val ytPalette = longArrayOf(0xFF2B1C1BL, 0xFF1F2033L, 0xFF291B2BL, 0xFF2B1822L, 0xFF221933L)
+
+    fun buildSpotifySections(shelves: List<Shelf>): List<DualRecSection> =
+        shelves.mapIndexedNotNull { sIdx, shelf ->
+            val cards = shelf.items
+                .mapIndexedNotNull { i, item ->
+                    cardToDual(item, spPalette[(sIdx + i) % spPalette.size], includeArtists = true)
+                }
+                .distinctBy { it.uri.ifBlank { it.id } }
+            if (cards.isEmpty()) return@mapIndexedNotNull null
+            val title = shelf.title?.takeIf { it.isNotBlank() } ?: "Рекомендации Spotify"
+            val id = shelf.uri?.takeIf { it.isNotBlank() } ?: "sp-sec-$sIdx-$title"
+            DualRecSection(
+                id = id,
+                title = title,
+                service = ServiceSource.SPOTIFY,
+                cards = cards,
+            )
+        }
+
+    fun buildYtmSections(shelves: List<YtmParse.YtmShelf>): List<DualRecSection> =
+        shelves.mapIndexedNotNull { sIdx, shelf ->
+            val cards = if (shelf.items.isNotEmpty()) {
+                shelf.items.mapIndexedNotNull { i, item ->
+                    val color = ytPalette[(sIdx + i) % ytPalette.size]
+                    when (item) {
+                        is YtmParse.Item.PlaylistItem -> ytmPlaylistToDual(item.playlist, color)
+                        is YtmParse.Item.AlbumItem -> ytmAlbumToDual(item.album, color)
+                        is YtmParse.Item.ArtistItem -> ytmArtistToDual(item.artist, color)
+                        is YtmParse.Item.Song -> if (shelf.isListenAgain) ytmTrackToRecCard(item.track, color) else null
+                    }
+                }
+            } else {
+                shelf.playlists.mapIndexed { i, p -> ytmPlaylistToDual(p, ytPalette[(sIdx + i) % ytPalette.size]) } +
+                    shelf.albums.mapIndexed { i, a -> ytmAlbumToDual(a, ytPalette[(sIdx + i + 1) % ytPalette.size]) } +
+                    shelf.artists.mapIndexed { i, ar -> ytmArtistToDual(ar, ytPalette[(sIdx + i + 2) % ytPalette.size]) }
+            }.distinctBy { it.uri.ifBlank { it.id } }
+
+            val tracks = shelf.tracks.map(::ytmTrackToDual)
+            val videos = shelf.videos.map { v ->
+                VideoClipItem(v.videoId, v.title, v.subtitle, v.thumbnailUrl, v.durationText.orEmpty(), ServiceSource.YTM)
+            }
+            if (cards.isEmpty() && tracks.isEmpty() && videos.isEmpty()) return@mapIndexedNotNull null
+            val title = shelf.title.takeIf { it.isNotBlank() } ?: "Подборки YouTube Music"
+            DualRecSection(
+                id = "ytm-sec-$sIdx-$title",
+                title = title,
+                service = ServiceSource.YTM,
+                cards = cards,
+                tracks = tracks,
+                videos = videos,
+                isListenAgain = shelf.isListenAgain,
+                isQuickPicks = shelf.isQuickPicks,
+            )
+        }
+
+    fun buildListenAgainCards(shelves: List<YtmParse.YtmShelf>): List<DualRecCard> {
+        val listenShelf = shelves.firstOrNull { it.isListenAgain } ?: return emptyList()
+        return buildYtmSections(listOf(listenShelf)).firstOrNull()?.cards.orEmpty()
+    }
+
+    fun mergeYtmShelves(
+        existing: List<DualRecSection>,
+        incoming: List<DualRecSection>,
+    ): List<DualRecSection> {
+        if (incoming.isEmpty()) return existing
+        val seenKeys = existing.mapTo(HashSet()) { sectionKey(it) }
+        val out = ArrayList<DualRecSection>(existing.size + incoming.size)
+        out += existing
+        incoming.forEachIndexed { idx, s ->
+            val key = sectionKey(s)
+            if (seenKeys.add(key)) {
+                out += s.copy(id = "ytm-sec-${out.size + idx}-${s.title}")
+            }
+        }
+        return out
+    }
+
+    private fun sectionKey(s: DualRecSection): String {
+        val firstItem = s.cards.firstOrNull()?.uri
+            ?: s.tracks.firstOrNull()?.uri
+            ?: s.videos.firstOrNull()?.videoId
+            ?: ""
+        return "${s.title.trim().lowercase()}:$firstItem"
+    }
+}
+
+/**
+ * Unified dual-source home and explore repository combining Spotify (`MyspotiRuntime.api`) and
+ * YouTube Music (`YtmSessionManager.library`) in parallel while respecting connected accounts.
+ */
+object DualHomeRepository {
+    private val _homeState = MutableStateFlow(DualHomeState())
+    val homeState: StateFlow<DualHomeState> = _homeState
+
+    private val _exploreState = MutableStateFlow(DualExploreState())
+    val exploreState: StateFlow<DualExploreState> = _exploreState
+
+    private val _samplesState = MutableStateFlow(DualSamplesState())
+    val samplesState: StateFlow<DualSamplesState> = _samplesState
+
+    private val ytmContinuationMutex = Mutex()
+    private val samplesMutex = Mutex()
+
+    @Volatile private var homeLoadedAt = 0L
+    @Volatile private var exploreLoadedAt = 0L
+    @Volatile private var samplesLoadedAt = 0L
+    private const val FRESH_MS = 5 * 60_000L
+
+    private fun bestCover(images: List<app.myspoti.api.Image>): String = DualHomeMerge.bestCover(images)
+
+    private fun cardToDual(c: MediaCard, colorArgb: Long = 0xFF1B2430L): DualRecCard? =
+        DualHomeMerge.cardToDual(c, colorArgb)
+
+    private fun ytmPlaylistToDual(p: Playlist, colorArgb: Long = 0xFF2B1C1BL): DualRecCard =
+        DualHomeMerge.ytmPlaylistToDual(p, colorArgb)
+
+    private fun ytmAlbumToDual(a: Album, colorArgb: Long = 0xFF2A1820L): DualRecCard =
+        DualHomeMerge.ytmAlbumToDual(a, colorArgb)
 
     private fun spotifyTrackToDual(t: Track): DualTrackItem {
         val id = t.uri.substringAfterLast(':')
@@ -349,22 +537,7 @@ object DualHomeRepository {
         )
     }
 
-    private fun ytmTrackToDual(t: Track): DualTrackItem {
-        val id = t.uri.substringAfterLast(':')
-        val artist = t.artists.joinToString(", ") { it.name }
-        return DualTrackItem(
-            id = id,
-            uri = t.uri,
-            title = t.name,
-            artist = artist,
-            album = t.album?.name.orEmpty(),
-            coverUri = bestCover(t.album?.images.orEmpty()),
-            durationMs = t.durationMs,
-            service = ServiceSource.YTM,
-            playUrl = t.uri,
-            explicit = t.explicit,
-        )
-    }
+    private fun ytmTrackToDual(t: Track): DualTrackItem = DualHomeMerge.ytmTrackToDual(t)
 
     suspend fun loadHome(force: Boolean = false, ytmChipParams: String? = null) {
         val status = AccountRepository.status.value
@@ -423,13 +596,17 @@ object DualHomeRepository {
                 val ytmHistory = ytmHistoryDef?.await().orEmpty()
 
                 val spPalette = longArrayOf(0xFF1B2430L, 0xFF241E2EL, 0xFF172621L, 0xFF122620L, 0xFF171F36L)
+                val spSections = DualHomeMerge.buildSpotifySections(spFeed?.shelves.orEmpty())
                 val spCards = spFeed?.shelves.orEmpty()
                     .flatMap { it.items }
                     .distinctBy { it.uri }
                     .mapIndexedNotNull { idx, c -> cardToDual(c, spPalette[idx % spPalette.size]) }
 
                 val ytPalette = longArrayOf(0xFF2B1C1BL, 0xFF1F2033L, 0xFF291B2BL, 0xFF2B1822L, 0xFF221933L)
-                val ytHomeCards = ytmHome?.shelves.orEmpty().flatMapIndexed { sIdx, s ->
+                val ytmRawShelves = ytmHome?.shelves.orEmpty()
+                val ytmSections = DualHomeMerge.buildYtmSections(ytmRawShelves)
+                val ytmListenAgain = DualHomeMerge.buildListenAgainCards(ytmRawShelves)
+                val ytHomeCards = ytmRawShelves.flatMapIndexed { sIdx, s ->
                     s.playlists.mapIndexed { i, p -> ytmPlaylistToDual(p, ytPalette[(sIdx + i) % ytPalette.size]) } +
                         s.albums.mapIndexed { i, a -> ytmAlbumToDual(a, ytPalette[(sIdx + i + 1) % ytPalette.size]) }
                 }
@@ -516,12 +693,50 @@ object DualHomeRepository {
                     mainRecommendations = mainRecs,
                     spotifyShelf = spotifyShelf,
                     ytmShelf = ytmShelf,
+                    spotifySections = spSections,
+                    ytmShelves = ytmSections,
+                    ytmListenAgain = ytmListenAgain,
+                    ytmContinuation = ytmHome?.continuation,
+                    ytmLoadingMore = false,
                     recentlyPlayed = mergedRecents.distinctBy { it.uri }.take(24),
                     ytmChips = ytmHome?.chips.orEmpty(),
                     ytmQuickPicks = quickPicks,
                     ytmVideos = ytmVideos,
                 )
             }
+        }
+    }
+
+    suspend fun loadMoreYtmHome() {
+        ytmContinuationMutex.withLock {
+            val current = _homeState.value
+            val token = current.ytmContinuation
+            if (!current.ytmConnected || current.ytmLoadingMore || token.isNullOrBlank()) return
+            _homeState.value = current.copy(ytmLoadingMore = true)
+
+            val more = withContext(Dispatchers.IO) {
+                runCatching { YtmSessionManager.library.homeMore(token) }.getOrNull()
+            }
+            val latest = _homeState.value
+            if (more == null) {
+                _homeState.value = latest.copy(ytmLoadingMore = false)
+                return
+            }
+            val newSections = DualHomeMerge.buildYtmSections(more.shelves)
+            val mergedSections = DualHomeMerge.mergeYtmShelves(latest.ytmShelves, newSections)
+            val moreCards = newSections.flatMap { it.cards }
+            val mergedShelf = (latest.ytmShelf + moreCards).distinctBy { it.uri.ifBlank { it.id } }
+            val moreVideos = more.videos.map { v ->
+                VideoClipItem(v.videoId, v.title, v.subtitle, v.thumbnailUrl, v.durationText.orEmpty(), ServiceSource.YTM)
+            }
+            val mergedVideos = (latest.ytmVideos + moreVideos).distinctBy { it.videoId }
+            _homeState.value = latest.copy(
+                ytmShelves = mergedSections,
+                ytmShelf = mergedShelf,
+                ytmVideos = mergedVideos,
+                ytmContinuation = more.continuation,
+                ytmLoadingMore = false,
+            )
         }
     }
 
@@ -609,6 +824,17 @@ object DualHomeRepository {
                     VideoClipItem(v.videoId, v.title, v.subtitle, v.thumbnailUrl, v.durationText.orEmpty(), ServiceSource.YTM)
                 }
 
+                val ytmExploreSections = DualHomeMerge.buildYtmSections(ytmExplore?.sections.orEmpty())
+                val ytmNavButtons = ytmExplore?.navButtons.orEmpty().map { m ->
+                    MoodItem(
+                        title = m.title,
+                        colorArgb = m.stripeColorArgb ?: 0xFF242B3EL,
+                        query = m.title,
+                        browseId = m.browseId,
+                        params = m.params,
+                    )
+                }
+
                 exploreLoadedAt = System.currentTimeMillis()
                 _exploreState.value = DualExploreState(
                     loading = false,
@@ -619,7 +845,57 @@ object DualHomeRepository {
                     spotifyCharts = spCharts,
                     ytmCharts = ytmCharts,
                     videosAndLives = videos,
+                    ytmExploreSections = ytmExploreSections,
+                    ytmNavButtons = ytmNavButtons,
                 )
+            }
+        }
+    }
+
+    suspend fun loadSamples(force: Boolean = false) {
+        if (!AccountRepository.status.value.ytmConnected) return
+        samplesMutex.withLock {
+            val current = _samplesState.value
+            val stale = System.currentTimeMillis() - samplesLoadedAt > FRESH_MS
+            if (!force && !stale && current.items.isNotEmpty()) return
+            _samplesState.value = current.copy(loading = true)
+            val page = withContext(Dispatchers.IO) {
+                runCatching { YtmSessionManager.library.samples() }.getOrNull()
+            }
+            if (page != null) {
+                samplesLoadedAt = System.currentTimeMillis()
+                _samplesState.value = DualSamplesState(
+                    loading = false,
+                    loadingMore = false,
+                    items = page.items,
+                    continuation = page.continuation,
+                    isFallback = page.isFallback,
+                )
+            } else {
+                _samplesState.value = _samplesState.value.copy(loading = false)
+            }
+        }
+    }
+
+    suspend fun loadMoreSamples() {
+        if (!AccountRepository.status.value.ytmConnected) return
+        samplesMutex.withLock {
+            val current = _samplesState.value
+            val token = current.continuation
+            if (current.loadingMore || token.isNullOrBlank()) return
+            _samplesState.value = current.copy(loadingMore = true)
+            val page = withContext(Dispatchers.IO) {
+                runCatching { YtmSessionManager.library.samples(token) }.getOrNull()
+            }
+            val latest = _samplesState.value
+            if (page != null) {
+                _samplesState.value = latest.copy(
+                    loadingMore = false,
+                    items = (latest.items + page.items).distinctBy { it.videoId },
+                    continuation = page.continuation,
+                )
+            } else {
+                _samplesState.value = latest.copy(loadingMore = false)
             }
         }
     }
@@ -657,5 +933,6 @@ object DualHomeRepository {
     fun invalidate() {
         homeLoadedAt = 0L
         exploreLoadedAt = 0L
+        samplesLoadedAt = 0L
     }
 }

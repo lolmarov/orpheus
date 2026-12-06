@@ -1,6 +1,7 @@
 package com.music.spotui.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,20 +15,28 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,8 +53,12 @@ import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.data.repository.DualHomeRepository
+import com.music.spotui.data.repository.DualRecCard
+import com.music.spotui.data.repository.DualRecSection
+import com.music.spotui.data.repository.DualTrackItem
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.di.YtmPlayback
+import com.music.spotui.ui.components.DualCoverBox
 import com.music.spotui.ui.components.ServiceCornerBadge
 import com.music.spotui.ui.components.ServiceInlineIcon
 import com.music.spotui.ui.components.bottomBarsSpace
@@ -54,8 +67,10 @@ import com.music.spotui.ui.components.wideClickable
 import com.music.spotui.ui.theme.OrpheusColors
 
 /**
- * Full-list grid screen opened from Hub Home / Explore "Все ›" links
+ * Categorized recommendations screen opened from Hub Home / Explore "Все ›" links
  * (`spotify`, `ytm`, `releases`, or `videos`).
+ * For `spotify` and `ytm`, renders every non-empty API shelf/category with its original title
+ * and horizontal carousel (matching FigCraft `10_Hub_AllRecs_Categorized`).
  */
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
@@ -74,8 +89,8 @@ fun AllRecommendationsScreen(
     }
 
     val title = when (service) {
-        "spotify" -> "Все рекомендации Spotify"
-        "ytm" -> "Все рекомендации YT Music"
+        "spotify" -> "От Spotify"
+        "ytm" -> "От YT Music"
         "releases" -> "Новые релизы"
         "videos" -> "Клипы и лайвы"
         else -> "Все рекомендации"
@@ -85,6 +100,7 @@ fun AllRecommendationsScreen(
         "ytm", "videos" -> ServiceSource.YTM
         else -> null
     }
+    val isCategorizedService = service == "spotify" || service == "ytm"
 
     Column(
         modifier = Modifier
@@ -109,7 +125,7 @@ fun AllRecommendationsScreen(
                     .padding(6.dp),
             )
             if (inlineService != null) {
-                ServiceInlineIcon(inlineService, size = 18.dp)
+                ServiceInlineIcon(inlineService, size = 22.dp)
             }
             Text(
                 text = title,
@@ -118,10 +134,117 @@ fun AllRecommendationsScreen(
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
+            if (isCategorizedService) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(OrpheusColors.Surface)
+                        .border(1.dp, Color(0xFF262D42), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "По категориям",
+                        color = OrpheusColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
         }
 
-        if (service == "videos") {
+        if (isCategorizedService) {
+            val sections = remember(service, homeState.spotifySections, homeState.spotifyShelf, homeState.ytmShelves, homeState.ytmShelf) {
+                when (service) {
+                    "spotify" -> homeState.spotifySections
+                        .filter { it.cards.isNotEmpty() || it.tracks.isNotEmpty() || it.videos.isNotEmpty() }
+                        .ifEmpty {
+                            if (homeState.spotifyShelf.isNotEmpty()) {
+                                listOf(
+                                    DualRecSection(
+                                        id = "sp-fallback",
+                                        title = "Рекомендации Spotify",
+                                        service = ServiceSource.SPOTIFY,
+                                        cards = homeState.spotifyShelf,
+                                    ),
+                                )
+                            } else emptyList()
+                        }
+                    "ytm" -> homeState.ytmShelves
+                        .filter { it.cards.isNotEmpty() || it.tracks.isNotEmpty() || it.videos.isNotEmpty() }
+                        .ifEmpty {
+                            if (homeState.ytmShelf.isNotEmpty()) {
+                                listOf(
+                                    DualRecSection(
+                                        id = "ytm-fallback",
+                                        title = "Подборки YouTube Music",
+                                        service = ServiceSource.YTM,
+                                        cards = homeState.ytmShelf,
+                                    ),
+                                )
+                            } else emptyList()
+                        }
+                    else -> emptyList()
+                }
+            }
+
+            if (sections.isEmpty()) {
+                EmptyListHint(
+                    if (homeState.loading) "Загружаем категории…"
+                    else "Пока нет рекомендаций — потяните или обновите главную ленту",
+                )
+            } else {
+                val listState = rememberLazyListState()
+                val nearEnd by remember(sections.size, homeState.ytmContinuation) {
+                    derivedStateOf {
+                        val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                        service == "ytm" &&
+                            homeState.ytmContinuation != null &&
+                            !homeState.ytmLoadingMore &&
+                            sections.isNotEmpty() &&
+                            last >= sections.lastIndex - 1
+                    }
+                }
+                LaunchedEffect(nearEnd) {
+                    if (nearEnd) DualHomeRepository.loadMoreYtmHome()
+                }
+
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(bottom = bottomBarsSpace() + 16.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(sections, key = { it.id }) { section ->
+                        CategorizedShelfBlock(
+                            section = section,
+                            onCardClick = { YtmPlayback.openRecCard(navController, it) },
+                            onTrackClick = { track ->
+                                YtmPlayback.playDualTrack(track, section.tracks, contextName = section.title)
+                            },
+                            onVideoClick = { YtmPlayback.playVideo(it) },
+                        )
+                    }
+                    if (service == "ytm" && homeState.ytmLoadingMore) {
+                        item(key = "ytm-loading-more") {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 16.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    color = OrpheusColors.TextSecondary,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (service == "videos") {
             val videos = exploreState.videosAndLives
             if (videos.isEmpty()) {
                 EmptyListHint("Клипы появятся после загрузки ленты YouTube Music")
@@ -193,14 +316,7 @@ fun AllRecommendationsScreen(
                 }
             }
         } else {
-            val cards = when (service) {
-                "spotify" -> (homeState.mainRecommendations.filter { it.service == ServiceSource.SPOTIFY } + homeState.spotifyShelf)
-                    .distinctBy { it.uri.ifBlank { it.id } }
-                "ytm" -> (homeState.mainRecommendations.filter { it.service == ServiceSource.YTM } + homeState.ytmShelf)
-                    .distinctBy { it.uri.ifBlank { it.id } }
-                "releases" -> exploreState.newReleases
-                else -> emptyList()
-            }
+            val cards = if (service == "releases") exploreState.newReleases else emptyList()
             if (cards.isEmpty()) {
                 EmptyListHint("Пока нет рекомендаций — потяните или обновите главную ленту")
             } else {
@@ -219,6 +335,115 @@ fun AllRecommendationsScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CategorizedShelfBlock(
+    section: DualRecSection,
+    onCardClick: (DualRecCard) -> Unit,
+    onTrackClick: (DualTrackItem) -> Unit,
+    onVideoClick: (com.music.spotui.data.repository.VideoClipItem) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = section.title,
+            color = OrpheusColors.TextPrimary,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.2).sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 10.dp),
+        )
+        when {
+            section.cards.isNotEmpty() -> {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(section.cards, key = { "${it.service}:${it.uri.ifBlank { it.id }}" }) { card ->
+                        CategorizedCarouselCard(
+                            title = card.title,
+                            subtitle = card.subtitle,
+                            coverUri = card.coverUri,
+                            fallbackColorArgb = card.fallbackColorArgb,
+                            service = card.service,
+                            onClick = { onCardClick(card) },
+                        )
+                    }
+                }
+            }
+            section.videos.isNotEmpty() -> {
+                VideosShelf16x9(
+                    videos = section.videos,
+                    showCornerBadge = true,
+                    cornerRadius = 14.dp,
+                    onClick = onVideoClick,
+                )
+            }
+            section.tracks.isNotEmpty() -> {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(section.tracks, key = { "${it.service}:${it.uri.ifBlank { it.id }}" }) { track ->
+                        CategorizedCarouselCard(
+                            title = track.title,
+                            subtitle = track.artist,
+                            coverUri = track.coverUri,
+                            fallbackColorArgb = 0xFF20222EL,
+                            service = track.service,
+                            onClick = { onTrackClick(track) },
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+    }
+}
+
+@Composable
+private fun CategorizedCarouselCard(
+    title: String,
+    subtitle: String,
+    coverUri: String,
+    fallbackColorArgb: Long,
+    service: ServiceSource,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .width(132.dp)
+            .pressable(0.97f, onClick = onClick),
+    ) {
+        DualCoverBox(
+            coverUri = coverUri,
+            fallbackColorArgb = fallbackColorArgb,
+            fallbackTitle = title,
+            cornerRadius = 14.dp,
+            modifier = Modifier.size(132.dp),
+            badge = { ServiceCornerBadge(service) },
+        )
+        Spacer(Modifier.height(7.dp))
+        Text(
+            text = title,
+            color = OrpheusColors.TextPrimary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (subtitle.isNotBlank()) {
+            Text(
+                text = subtitle,
+                color = OrpheusColors.TextSecondary,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

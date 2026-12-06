@@ -169,4 +169,183 @@ class InnerTubeTest {
         assertEquals("vid12345678", rmAction["removedVideoId"]!!.jsonPrimitive.content)
         assertEquals("setUid999", rmAction["setVideoId"]!!.jsonPrimitive.content)
     }
+
+    @Test fun `home pagination and samples continuation and fallback`() = runTest {
+        val home1 = """
+            {
+              "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                  "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": {
+                    "continuations": [{ "nextContinuationData": { "continuation": "HOME-P2" } }],
+                    "contents": [{
+                      "musicCarouselShelfRenderer": {
+                        "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [{ "text": "Shelf 1" }] } } },
+                        "contents": [{
+                          "musicTwoRowItemRenderer": {
+                            "title": { "runs": [{ "text": "Mix 1" }] },
+                            "subtitle": { "runs": [{ "text": "YTM" }] },
+                            "navigationEndpoint": { "browseEndpoint": { "browseId": "VLPL1", "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_PLAYLIST" } } } },
+                            "thumbnailRenderer": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://img/1.jpg", "width": 544, "height": 544 }] } } }
+                          }
+                        }]
+                      }
+                    }]
+                  } } } }]
+                }
+              }
+            }
+        """.trimIndent()
+        val home2 = """
+            {
+              "continuationContents": {
+                "sectionListContinuation": {
+                  "contents": [{
+                    "musicCarouselShelfRenderer": {
+                      "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [{ "text": "Shelf 2" }] } } },
+                      "contents": [{
+                        "musicTwoRowItemRenderer": {
+                          "title": { "runs": [{ "text": "Mix 2" }] },
+                          "subtitle": { "runs": [{ "text": "YTM" }] },
+                          "navigationEndpoint": { "browseEndpoint": { "browseId": "VLPL2", "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_PLAYLIST" } } } },
+                          "thumbnailRenderer": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://img/2.jpg", "width": 544, "height": 544 }] } } }
+                        }
+                      }]
+                    }
+                  }]
+                }
+              }
+            }
+        """.trimIndent()
+        val samples1 = """
+            {
+              "contents": {
+                "musicImmersiveItemRenderer": {
+                  "title": { "runs": [{ "text": "Sample 1" }] },
+                  "subtitle": { "runs": [{ "text": "Artist 1" }] },
+                  "navigationEndpoint": { "watchEndpoint": { "videoId": "vidS1" } },
+                  "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://img/s1.jpg", "width": 720, "height": 1280 }] } } }
+                },
+                "sectionListRenderer": {
+                  "continuations": [{ "nextContinuationData": { "continuation": "SMP-P2" } }]
+                }
+              }
+            }
+        """.trimIndent()
+        val samples2 = """
+            {
+              "continuationContents": {
+                "musicImmersiveItemRenderer": {
+                  "title": { "runs": [{ "text": "Sample 2" }] },
+                  "subtitle": { "runs": [{ "text": "Artist 2" }] },
+                  "navigationEndpoint": { "watchEndpoint": { "videoId": "vidS2" } },
+                  "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://img/s2.jpg", "width": 720, "height": 1280 }] } } }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val rec = Recorded { r, body ->
+            when {
+                "HOME-P2" in body || r.url.queryParameter("ctoken") == "HOME-P2" -> home2
+                "FEmusic_home" in body -> home1
+                "SMP-P2" in body || r.url.queryParameter("ctoken") == "SMP-P2" -> samples2
+                "FEmusic_immersive" in body -> samples1
+                else -> "{}"
+            }
+        }
+        val lib = YtmLibrary(api(rec))
+        val h1 = lib.home()
+        assertEquals("HOME-P2", h1.continuation)
+        assertEquals(listOf("Shelf 1"), h1.shelves.map { it.title })
+        val h2 = lib.homeMore(h1.continuation!!)
+        assertNull(h2.continuation)
+        assertEquals(listOf("Shelf 2"), h2.shelves.map { it.title })
+
+        val s1 = lib.samples()
+        assertEquals(listOf("vidS1"), s1.items.map { it.videoId })
+        assertEquals("SMP-P2", s1.continuation)
+        assertFalse(s1.isFallback)
+        val s2 = lib.samples(s1.continuation)
+        assertEquals(listOf("vidS2"), s2.items.map { it.videoId })
+    }
+
+    @Test fun `samples falls back to watch-next when FEmusic_immersive is empty`() = runTest {
+        val homeWithQp = """
+            {
+              "contents": {
+                "musicShelfRenderer": {
+                  "title": { "runs": [{ "text": "Быстрый выбор" }] },
+                  "contents": [{
+                    "musicResponsiveListItemRenderer": {
+                      "flexColumns": [
+                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Seed Song", "navigationEndpoint": { "watchEndpoint": { "videoId": "vidAAAAAAA1" } } }] } } },
+                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Artist A" }] } } }
+                      ],
+                      "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://img/q.jpg", "width": 120, "height": 120 }] } } }
+                    }
+                  }]
+                }
+              }
+            }
+        """.trimIndent()
+        val rec = Recorded { r, body ->
+            when {
+                "FEmusic_immersive" in body -> "{}"
+                "FEmusic_home" in body -> homeWithQp
+                r.url.encodedPath.endsWith("/next") -> fixtureText("next")
+                else -> "{}"
+            }
+        }
+        val page = YtmLibrary(api(rec)).samples()
+        assertTrue(page.isFallback)
+        assertTrue(page.items.isNotEmpty())
+        assertEquals("vidAAAAAAA1", page.items.first().videoId)
+    }
+
+    @Test fun `librarySnapshot loads playlists, tracks, albums, and artists`() = runTest {
+        val albumsJson = """
+            {
+              "contents": {
+                "musicTwoRowItemRenderer": {
+                  "title": { "runs": [{ "text": "Lib Album" }] },
+                  "subtitle": { "runs": [{ "text": "Album" }] },
+                  "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREb_lib1", "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_ALBUM" } } } },
+                  "thumbnailRenderer": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://img/la.jpg", "width": 544, "height": 544 }] } } }
+                }
+              }
+            }
+        """.trimIndent()
+        val artistsJson = """
+            {
+              "contents": {
+                "musicShelfRenderer": {
+                  "contents": [{
+                    "musicResponsiveListItemRenderer": {
+                      "flexColumns": [
+                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Lib Artist" }] } } },
+                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "3 songs" }] } } }
+                      ],
+                      "navigationEndpoint": { "browseEndpoint": { "browseId": "MPLAUCartistLib1", "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_LIBRARY_ARTIST" } } } },
+                      "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://img/lar.jpg", "width": 120, "height": 120 }] } } }
+                    }
+                  }]
+                }
+              }
+            }
+        """.trimIndent()
+        val rec = Recorded { _, body ->
+            when {
+                "FEmusic_liked_playlists" in body -> fixtureText("playlists")
+                "VLLM" in body -> fixtureText("liked")
+                "FEmusic_liked_albums" in body -> albumsJson
+                "FEmusic_library_corpus_track_artists" in body -> artistsJson
+                else -> "{}"
+            }
+        }
+        val snap = YtmLibrary(api(rec)).librarySnapshot()
+        assertEquals(2, snap.playlists.size)
+        assertEquals(2, snap.tracks.size)
+        assertEquals(listOf("ytmusic:album:MPREb_lib1"), snap.albums.map { it.uri })
+        assertEquals(listOf("ytmusic:artist:UCartistLib1"), snap.artists.map { it.uri })
+    }
 }

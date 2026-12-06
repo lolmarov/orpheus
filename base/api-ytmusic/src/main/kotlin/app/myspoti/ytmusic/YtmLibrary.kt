@@ -19,12 +19,22 @@ import app.myspoti.api.TopTrack
 import app.myspoti.api.Track
 import app.myspoti.api.Uri
 import app.myspoti.api.account.AccountLibrary
+import app.myspoti.api.account.SignedOut
 import app.myspoti.ytmusic.YtmParse.Item
 import app.myspoti.ytmusic.YtmParse.YtmExplorePage
 import app.myspoti.ytmusic.YtmParse.YtmHomePage
+import app.myspoti.ytmusic.YtmParse.YtmSampleItem
+import app.myspoti.ytmusic.YtmParse.YtmSamplesPage
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonObject
+
+data class YtmLibrarySnapshot(
+    val playlists: List<Playlist> = emptyList(),
+    val tracks: List<Track> = emptyList(),
+    val albums: List<Album> = emptyList(),
+    val artists: List<Artist> = emptyList(),
+)
 
 /** The account's library on YouTube Music, read on the user's session ([api]): Liked music, its playlists, its history. */
 class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : AccountLibrary {
@@ -55,8 +65,55 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
 
     suspend fun likedCount(): Int = YtmParse.likedCount(api.browse(LIKED_MUSIC)) ?: 0
 
+    private suspend fun <T> pagedBrowse(browseId: String, extract: (JsonObject) -> List<T>): List<T> {
+        val out = ArrayList<T>()
+        var answer: JsonObject = api.browse(browseId)
+        var pages = 1
+        while (true) {
+            out += extract(answer)
+            val token = YtmParse.continuation(answer)
+            if (token == null || pages >= maxPages) return out
+            answer = api.browseMore(token)
+            pages++
+        }
+    }
+
     override suspend fun playlists(): List<Playlist> =
-        YtmParse.cards(api.browse(LIKED_PLAYLISTS)).filterIsInstance<Item.PlaylistItem>().map { it.playlist }
+        pagedBrowse(LIKED_PLAYLISTS) { answer ->
+            YtmParse.cards(answer).filterIsInstance<Item.PlaylistItem>().map { it.playlist }
+        }.distinctBy { it.uri }
+
+    suspend fun albums(): List<Album> =
+        pagedBrowse(LIKED_ALBUMS) { answer -> YtmParse.libraryAlbums(answer) }.distinctBy { it.uri }
+
+    suspend fun artists(): List<Artist> {
+        val fromCorpus = runCatching {
+            pagedBrowse(LIBRARY_ARTISTS) { answer -> YtmParse.libraryArtists(answer) }
+        }.getOrElse { e ->
+            if (e is SignedOut) throw e
+            emptyList()
+        }
+        val fromSubscribed = runCatching {
+            pagedBrowse(SUBSCRIBED_ARTISTS) { answer -> YtmParse.libraryArtists(answer) }
+        }.getOrElse { e ->
+            if (e is SignedOut) throw e
+            emptyList()
+        }
+        return (fromCorpus + fromSubscribed).distinctBy { it.uri }
+    }
+
+    suspend fun librarySnapshot(songsLimit: Int = 60): YtmLibrarySnapshot = coroutineScope {
+        val playlistsDef = async { runCatching { playlists() }.getOrDefault(emptyList()) }
+        val tracksDef = async { runCatching { likedTracks(0, songsLimit).items }.getOrDefault(emptyList()) }
+        val albumsDef = async { runCatching { albums() }.getOrDefault(emptyList()) }
+        val artistsDef = async { runCatching { artists() }.getOrDefault(emptyList()) }
+        YtmLibrarySnapshot(
+            playlists = playlistsDef.await(),
+            tracks = tracksDef.await(),
+            albums = albumsDef.await(),
+            artists = artistsDef.await(),
+        )
+    }
 
     suspend fun playlistInfo(uri: Uri): Playlist {
         val id = idOf(uri, "playlist")
@@ -75,6 +132,63 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
         YtmParse.rows(api.browse(HISTORY)).filterIsInstance<Item.Song>().map { it.track }.distinctBy { it.uri }.take(limit)
 
     suspend fun home(params: String? = null): YtmHomePage = YtmParse.homePage(api.browse(HOME, params))
+
+    suspend fun homeMore(continuation: String): YtmHomePage = YtmParse.homePage(api.browseMore(continuation))
+
+    suspend fun samples(continuation: String? = null): YtmSamplesPage {
+        if (!continuation.isNullOrBlank()) {
+            return YtmParse.samplesPage(api.browseMore(continuation))
+        }
+        val primary = runCatching { YtmParse.samplesPage(api.browse(SAMPLES)) }
+            .getOrElse { e ->
+                if (e is SignedOut) throw e
+                YtmSamplesPage()
+            }
+        if (primary.items.isNotEmpty()) return primary
+
+        val collected = ArrayList<YtmSampleItem>()
+        val homePage = runCatching { home() }.getOrElse { e ->
+            if (e is SignedOut) throw e
+            null
+        }
+        homePage?.videos.orEmpty().forEach { v ->
+            collected += YtmSampleItem(
+                videoId = v.videoId,
+                title = v.title,
+                artist = v.subtitle,
+                thumbnailUrl = v.thumbnailUrl,
+                durationText = v.durationText,
+            )
+        }
+        val seedVideoId = homePage?.videos?.firstOrNull()?.videoId
+            ?: homePage?.quickPicks?.firstOrNull()?.uri?.substringAfterLast(':')
+            ?: runCatching { history(1).firstOrNull()?.uri?.substringAfterLast(':') }.getOrNull()
+        if (!seedVideoId.isNullOrBlank() && collected.size < 10) {
+            val nextItems = runCatching { YtmParse.samplesPage(api.next(seedVideoId)).items }
+                .getOrElse { e ->
+                    if (e is SignedOut) throw e
+                    emptyList()
+                }
+            collected += nextItems
+        }
+        if (collected.isEmpty()) {
+            val expVideos = runCatching { explore().videos }.getOrDefault(emptyList())
+            expVideos.forEach { v ->
+                collected += YtmSampleItem(
+                    videoId = v.videoId,
+                    title = v.title,
+                    artist = v.subtitle,
+                    thumbnailUrl = v.thumbnailUrl,
+                    durationText = v.durationText,
+                )
+            }
+        }
+        return YtmSamplesPage(
+            items = collected.distinctBy { it.videoId },
+            continuation = null,
+            isFallback = true,
+        )
+    }
 
     suspend fun explore(): YtmExplorePage = coroutineScope {
         val exploreDef = async { runCatching { api.browse(EXPLORE) }.getOrNull() }
@@ -105,11 +219,15 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
 
     companion object {
         const val HOME = "FEmusic_home"
+        const val SAMPLES = "FEmusic_immersive"
         const val EXPLORE = "FEmusic_explore"
         const val CHARTS = "FEmusic_charts"
         const val MOODS = "FEmusic_moods_and_genres"
         const val LIKED_MUSIC = "VLLM"
         const val LIKED_PLAYLISTS = "FEmusic_liked_playlists"
+        const val LIKED_ALBUMS = "FEmusic_liked_albums"
+        const val LIBRARY_ARTISTS = "FEmusic_library_corpus_track_artists"
+        const val SUBSCRIBED_ARTISTS = "FEmusic_library_corpus_artists"
         const val HISTORY = "FEmusic_history"
 
         /** The id of a `ytmusic:{kind}:{id}` uri (or the bare id). */
