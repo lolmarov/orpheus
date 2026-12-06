@@ -2341,6 +2341,19 @@ object SongPlayer {
 
     /** Save / remove the current track in Liked Songs. */
     fun setLiked(on: Boolean) {
+        val localYtmVid = if (LocalPlayer.active.value && !routing) LocalPlayer.ytmVideoIdOf(LocalPlayer.current()) else null
+        if (localYtmVid != null) {
+            Haptics.toggle(on)
+            val cur = LocalPlayer.current()
+            com.music.spotui.data.repository.DualCatalogService.setYtmTrackLiked(
+                videoId = localYtmVid,
+                title = cur?.title.orEmpty(),
+                artist = cur?.artist.orEmpty(),
+                durationMs = cur?.durationMs ?: 0L,
+                liked = on,
+            )
+            return
+        }
         // A file of the device is not in the Spotify library; a stream or a download is.
         if (LocalPlayer.active.value && !routing && localSpotifyUri(LocalPlayer.current()) == null) {
             app.myspoti.host.android.Logbook.log("library: like not sent, the local song has no Spotify id (${LocalPlayer.current()?.uri?.scheme})")
@@ -2350,6 +2363,10 @@ object SongPlayer {
         val uri = currentLikeUri().ifBlank { if (currentTrackId.isNotBlank()) SPOTIFY_TRACK_PREFIX + currentTrackId else "" }
         if (uri.isBlank()) { boundState?.likeState?.value = on; app.myspoti.host.android.Logbook.log("library: like not sent, no song id"); return }
         setSaved(uri, on)
+    }
+
+    internal fun updateCurrentLikeVisual(on: Boolean) {
+        boundState?.likeState?.value = on
     }
 
     // ── Library state (Liked Songs, saved albums / playlists, followed artists) ──
@@ -2540,20 +2557,23 @@ object SongPlayer {
     val likedTaps = kotlinx.coroutines.flow.MutableSharedFlow<Pair<String, Boolean>>(extraBufferCapacity = 16)
 
     /** Like / unlike a track by id. */
-    fun setTrackSaved(trackId: String, on: Boolean) {
+    fun setTrackSaved(trackId: String, on: Boolean, allowDoubleLike: Boolean = true) {
         if (trackId.isBlank()) return
         Haptics.toggle(on)
-        setSaved(SPOTIFY_TRACK_PREFIX + trackId, on)
+        setSaved(SPOTIFY_TRACK_PREFIX + trackId, on, allowDoubleLike)
     }
 
     /** Save / remove any item (album, playlist, track, artist, show, episode) in the user's library. */
-    fun setSaved(uri: String, on: Boolean) {
+    fun setSaved(uri: String, on: Boolean, allowDoubleLike: Boolean = true) {
         intentUri = uri
         intentValue = on
         intentUntil = SystemClock.elapsedRealtime() + 3000
         onLibraryItem(uri, on)
         val track = uri.startsWith(SPOTIFY_TRACK_PREFIX)
         if (track) likedTaps.tryEmit(trackIdOf(uri) to on)
+        if (on && track && allowDoubleLike && com.music.spotui.data.preferences.DoubleLikePref.on) {
+            com.music.spotui.data.repository.DualCatalogService.doubleLikeFromSpotify(trackIdOf(uri))
+        }
         val write = libraryWrites.getOrPut(uri) { java.util.concurrent.atomic.AtomicInteger() }.incrementAndGet()
         // No connection: the change stays on screen and is sent when the network is back.
         if (!com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)) {
@@ -3303,7 +3323,8 @@ object SongPlayer {
         val apply = applyLocal@{
             // A state of what played before the song now being asked for, or of a song already left.
             if (routing || LocalPlayer.current() !== t) return@applyLocal
-            val trackId = resolvedSpotifyTrackId(t)
+            val ytmVid = LocalPlayer.ytmVideoIdOf(t)
+            val trackId = if (ytmVid != null) "" else resolvedSpotifyTrackId(t)
             // A download keeps its Spotify id too (Canvas, lyrics, likes, menu): only a file of the device has none.
             currentTrackId = trackId
             playing = isPlaying; positionMs = pos; positionAt = SystemClock.elapsedRealtime(); durationMs = dur
@@ -3311,16 +3332,31 @@ object SongPlayer {
             if (isPlaying) spotifyDue = null
             bufferingState.value = LocalPlayer.isBuffering()
             // Both streamed and downloaded Spotify tracks keep their Spotify URI so Canvas, lyrics and likes stay active.
-            val uri = if (trackId.isNotBlank()) SPOTIFY_TRACK_PREFIX + trackId else "local:${t.id}"
+            val uri = when {
+                ytmVid != null -> "ytmusic:track:$ytmVid"
+                trackId.isNotBlank() -> SPOTIFY_TRACK_PREFIX + trackId
+                else -> "local:${t.id}"
+            }
             val songChanged = _nowPlaying.value.uri != uri
             // From the list, its song radio, or the songs the user queued (as Spotify's player says).
             val shown = NowPlaying(uri = uri, contextUri = LocalPlayer.contextUri, contextName = LocalPlayer.contextName,
                 provider = if (LocalPlayer.fromQueue()) "queue" else "")
             if (_nowPlaying.value.let { it.uri != uri || it.contextUri != shown.contextUri || it.contextName != shown.contextName || it.provider != shown.provider })
                 _nowPlaying.value = shown
-            val song = localSong(t, dur)
-            val likeUri = localSpotifyUri(t)
-            val liked = likeUri?.let { likedFor(it, library[it] ?: false) } ?: false
+            val song = if (ytmVid != null) {
+                SongsModel(
+                    id = songIdFor("ytm:$ytmVid", ""),
+                    title = t.title,
+                    album = t.album,
+                    singer = t.artist,
+                    coverUri = t.artUri.toString(),
+                    url = uri,
+                    durationMs = dur.toInt(),
+                    spotifyTrackId = "",
+                )
+            } else localSong(t, dur)
+            val likeUri = if (ytmVid != null) uri else localSpotifyUri(t)
+            val liked = if (ytmVid != null) (library[uri] ?: false) else (likeUri?.let { likedFor(it, library[it] ?: false) } ?: false)
             // Its large cover, as a song Spotify plays shows (the queue keeps the small one).
             val cover = app.myspoti.host.android.Covers.large(song.coverUri)
             boundState?.let { st ->
@@ -3386,11 +3422,12 @@ object SongPlayer {
         return uri.removePrefix("local:").toLongOrNull()?.let { com.music.spotui.data.offline.OfflineStore.byLocalId(it) } != null
     }
 
-    /** The Spotify id of a song an extension streams or a downloaded Spotify track, "" for device files/episodes. */
+    /** The Spotify id of a song an extension streams or a downloaded Spotify track, "" for device files/episodes/YTM. */
     private fun resolvedSpotifyTrackId(t: com.music.spotui.data.local.LocalTrack): String =
         streamedTrackId(t).ifBlank {
             com.music.spotui.data.offline.OfflineStore.byLocalId(t.id)
-                ?.takeUnless { it.isEpisode }?.trackId.orEmpty()
+                ?.takeUnless { it.isEpisode || com.music.spotui.data.offline.isYtmKey(it.trackId) }
+                ?.trackId.orEmpty()
         }
 
     /** The Spotify id of a song an extension streams (audio-source), "" for files. */

@@ -950,9 +950,11 @@ object Extensions {
         }
         // The same song as a download asks with: its ISRC, which an extension matches recordings by.
         val withIsrc = withIsrc(track)
+        val nonSpotify = isNonSpotifyTrack(track.id)
         // Without it the sources would say "not found" (they match by it): not a miss of the song,
         // nothing recorded, the caller falls back for now and the song is asked again later.
-        if (withIsrc.isrc.isNullOrBlank() && !app.myspoti.host.android.MyspotiRuntime.api.ready.value) {
+        // Non-Spotify tracks (YouTube Music) do not depend on Spotify readiness or catalog ISRC.
+        if (!nonSpotify && withIsrc.isrc.isNullOrBlank() && !app.myspoti.host.android.MyspotiRuntime.api.ready.value) {
             attempts.update(attempt) { it.copy(fallback = "Spotify: no ISRC yet (Spotify not ready)") }
             return null
         }
@@ -984,8 +986,9 @@ object Extensions {
         // A source cut short because one above it answered was not needed.
         val all = skipped + asked.map { (id, _) -> answers[id] ?: PlayAttempt.Ask(id, Outcome.Skipped().key, ms, "not needed: another source answered first") }
         if (found == null) {
+            val fb = if (nonSpotify) "YouTube Music: no extension had it" else "Spotify: no extension had it"
             Logbook.log("audio: no extension had $label ($ms ms)"); misses.record(track.id, ahead)
-            attempts.update(attempt) { it.copy(asked = all, fallback = "Spotify: no extension had it") }
+            attempts.update(attempt) { it.copy(asked = all, fallback = fb) }
             return null
         }
         misses.forget(track.id)
@@ -1043,9 +1046,12 @@ object Extensions {
 
     private val isrcs = java.util.concurrent.ConcurrentHashMap<String, String>()
 
+    private fun isNonSpotifyTrack(id: String): Boolean =
+        id.startsWith("ytm:") || id.startsWith("ytm_") || id.startsWith("episode:")
+
     /** [track] with its ISRC from Spotify's catalogue when it lacks one (kept; at most 3 s to ask). */
     private suspend fun withIsrc(track: TrackInfo): TrackInfo {
-        if (!track.isrc.isNullOrBlank() || track.id.isBlank()) return track
+        if (!track.isrc.isNullOrBlank() || track.id.isBlank() || isNonSpotifyTrack(track.id)) return track
         // Kept on disk: right after a relaunch Spotify's page is not ready for a second or two, the
         // ISRC lookup failed, and an extension that matches by ISRC (the Tidal pool) said "not found"
         // at once: the resume went to Spotify (reported, again and again). A song never seen waits

@@ -1,13 +1,13 @@
 package com.music.spotui.di
 
 import android.net.Uri
-import android.widget.Toast
 import androidx.navigation.NavController
 import app.myspoti.api.MediaKind
-import app.myspoti.engine.R
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.local.HubRecentOpenedStore
 import com.music.spotui.data.local.LocalTrack
+import com.music.spotui.data.offline.OfflineStore
+import com.music.spotui.data.offline.YTM_PREFIX
 import com.music.spotui.data.repository.DualRecCard
 import com.music.spotui.data.repository.DualRecentItem
 import com.music.spotui.data.repository.DualTrackItem
@@ -17,10 +17,6 @@ import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.albumRoute
 import com.music.spotui.ui.navigation.artistRoute
 import com.music.spotui.ui.navigation.playlistRoute
-import com.music.spotui.video.YouTubeSource
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlin.math.absoluteValue
 
 /**
@@ -99,7 +95,8 @@ object YtmPlayback {
         contextUri: String,
     ) {
         if (tracks.isEmpty()) return
-        val picked = tracks[startIndex.coerceIn(0, tracks.lastIndex)]
+        val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
+        val picked = tracks[safeIdx]
         if (contextUri.isNotBlank()) HubRecentOpenedStore.recordOpened(contextUri)
         Graph.currentSongState.updateSongState(
             coverUri = picked.coverUri,
@@ -107,45 +104,40 @@ object YtmPlayback {
             singer = picked.artist,
             playingState = true,
             songId = -(picked.id.hashCode().absoluteValue.coerceAtLeast(1)),
-            songIndex = startIndex,
+            songIndex = safeIdx,
             album = picked.album,
         )
-        AppScope.launch(Dispatchers.IO) {
-            val resolved = tracks.take(20).mapNotNull { item ->
-                val videoId = item.id.removePrefix("ytmusic:track:")
-                val streamUrl = runCatching {
-                    val info = YouTubeSource.info("https://www.youtube.com/watch?v=$videoId")
-                    info.audioStreams.maxByOrNull { it.averageBitrate }?.content
-                }.getOrNull()
-                if (streamUrl.isNullOrBlank()) null
-                else LocalTrack(
-                    id = -(videoId.hashCode().toLong().absoluteValue.coerceAtLeast(10_000L)),
-                    uri = Uri.parse(streamUrl),
-                    title = item.title,
-                    artist = item.artist.ifBlank { "YouTube Music" },
-                    album = item.album,
-                    durationMs = item.durationMs,
-                    artUri = Uri.parse(item.coverUri),
-                    trackNo = 0,
-                )
-            }
-            withContext(Dispatchers.Main) {
-                if (resolved.isEmpty()) {
-                    Toast.makeText(Graph.app, Graph.app.getString(R.string.page_load_failed), Toast.LENGTH_SHORT).show()
-                    return@withContext
-                }
-                val targetIdx = resolved.indexOfFirst {
-                    it.id == -(picked.id.hashCode().toLong().absoluteValue.coerceAtLeast(10_000L))
-                }.coerceAtLeast(0)
-                LocalPlayer.play(
-                    list = resolved,
-                    index = targetIdx,
-                    shuffle = false,
-                    context = contextName,
-                    contextUri = contextUri,
-                )
-            }
+        val localTracks = tracks.map { item ->
+            val videoId = item.id.removePrefix("ytmusic:track:").substringBefore('|')
+            val offlineKey = "$YTM_PREFIX$videoId"
+            val downloaded = OfflineStore.tracks[offlineKey]?.takeIf { OfflineStore.audioFile(it).isFile }
+            val uri = downloaded?.let { Uri.fromFile(OfflineStore.audioFile(it)) } ?: YtmAudioResolver.uri(
+                videoId = videoId,
+                title = item.title,
+                artist = item.artist,
+                album = item.album,
+                durationMs = item.durationMs,
+                cover = item.coverUri,
+            )
+            val artUri = downloaded?.let { OfflineStore.coverFile(it)?.let(Uri::fromFile) } ?: Uri.parse(item.coverUri)
+            LocalTrack(
+                id = OfflineStore.localIdOf(offlineKey),
+                uri = uri,
+                title = item.title,
+                artist = item.artist.ifBlank { "YouTube Music" },
+                album = item.album,
+                durationMs = item.durationMs,
+                artUri = artUri,
+                trackNo = 0,
+            )
         }
+        LocalPlayer.play(
+            list = localTracks,
+            index = safeIdx,
+            shuffle = false,
+            context = contextName,
+            contextUri = contextUri,
+        )
     }
 
     fun openRecCard(navController: NavController, card: DualRecCard) {
@@ -215,6 +207,4 @@ object YtmPlayback {
             ),
         )
     }
-
-    private val AppScope = app.myspoti.host.android.MyspotiRuntime.scope
 }

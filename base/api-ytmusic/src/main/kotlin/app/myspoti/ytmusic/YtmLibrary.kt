@@ -84,6 +84,25 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
         YtmParse.explorePage(exp, chartsDef.await(), moodsDef.await())
     }
 
+    suspend fun like(videoId: String) {
+        api.like(videoId)
+    }
+
+    suspend fun removeLike(videoId: String) {
+        api.removeLike(videoId)
+    }
+
+    suspend fun addToPlaylist(playlistId: String, videoId: String) {
+        api.addToPlaylist(playlistId, videoId)
+    }
+
+    suspend fun removeFromPlaylist(playlistId: String, videoId: String, setVideoId: String) {
+        api.removeFromPlaylist(playlistId, videoId, setVideoId)
+    }
+
+    suspend fun searchVideos(query: String): List<YtmParse.YtmVideoCard> =
+        YtmParse.searchVideos(api.search(query))
+
     companion object {
         const val HOME = "FEmusic_home"
         const val EXPLORE = "FEmusic_explore"

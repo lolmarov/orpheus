@@ -204,13 +204,18 @@ object OfflineStore {
     val coverDir: File get() = File(root, "covers")
     /** The lyrics kept with the downloaded songs (see LyricsApi.keepForOffline), one file each. */
     private val lyricsDir: File get() = File(root, "lyrics")
-    private fun lyricsName(trackId: String) = "$trackId.json"
+    private fun lyricsName(trackId: String) = "${PodcastDownloader.safeName(trackId)}.json"
 
     /** Where [trackId]'s lyrics are kept with its download; null for no id, one unfit for a file name, or before [init]. */
-    fun lyricsFile(trackId: String): File? =
-        if (!::root.isInitialized || !trackId.matches(SAFE_ID)) null else File(lyricsDir, lyricsName(trackId))
+    fun lyricsFile(trackId: String): File? {
+        if (!::root.isInitialized) return null
+        val valid = trackId.matches(SAFE_ID) ||
+            (isYtmKey(trackId) && trackId.removePrefix(YTM_PREFIX).matches(SAFE_YTM_ID))
+        return if (!valid) null else File(lyricsDir, lyricsName(trackId))
+    }
 
     private val SAFE_ID = Regex("[A-Za-z0-9]{1,64}")
+    private val SAFE_YTM_ID = Regex("[A-Za-z0-9_-]{1,64}")
     private val indexFile: File get() = File(root, "index.json")
     /** The index before the last write, the fallback when [indexFile] is damaged. */
     private val backupFile: File get() = File(root, "index.json.bak")
@@ -308,16 +313,23 @@ object OfflineStore {
         speech = t.isEpisode,
     )
 
-    fun toSong(t: OfflineTrack) = SongsModel(
-        id = "track:${t.trackId}".hashCode() and 0x7fffffff,
-        title = t.title, album = t.album, singer = t.artist,
-        coverUri = coverFile(t)?.let { Uri.fromFile(it).toString() } ?: t.coverUrl,
-        // An episode is keyed "episode:<id>" and must keep that url (playback, download state);
-        // it has no Spotify track id, and giving it one would send it down the track paths.
-        url = if (t.isEpisode) t.trackId else "spotify:track:${t.trackId}",
-        spotifyTrackId = if (t.isEpisode) "" else t.trackId,
-        durationMs = t.durationMs.toInt(), albumId = t.albumId,
-    )
+    fun toSong(t: OfflineTrack): SongsModel {
+        val isYtm = isYtmKey(t.trackId)
+        val ytmId = if (isYtm) t.trackId.removePrefix(YTM_PREFIX) else ""
+        return SongsModel(
+            id = if (isYtm) t.trackId.hashCode() and 0x7fffffff else "track:${t.trackId}".hashCode() and 0x7fffffff,
+            title = t.title, album = t.album, singer = t.artist,
+            coverUri = coverFile(t)?.let { Uri.fromFile(it).toString() } ?: t.coverUrl,
+            // An episode is keyed "episode:<id>" and YTM tracks "ytm:<videoId>": neither uses a Spotify track id.
+            url = when {
+                t.isEpisode -> t.trackId
+                isYtm -> "ytmusic:track:$ytmId"
+                else -> "spotify:track:${t.trackId}"
+            },
+            spotifyTrackId = if (t.isEpisode || isYtm) "" else t.trackId,
+            durationMs = t.durationMs.toInt(), albumId = t.albumId,
+        )
+    }
 
     /** Negative 63-bit hash, so it never collides with a MediaStore id (Local Files) or another track. */
     fun localIdOf(trackId: String): Long {

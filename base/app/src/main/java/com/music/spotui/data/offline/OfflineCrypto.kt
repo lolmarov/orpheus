@@ -190,6 +190,28 @@ object OfflineCrypto {
                 }
                 return length
             }
+            if (dataSpec.uri.scheme == com.music.spotui.di.YtmAudioResolver.SCHEME) {
+                val status = { t: Throwable -> (t as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode }
+                val length = com.music.spotui.extensions.AudioRoute.openStream(
+                    ask = { again ->
+                        com.music.spotui.di.YtmAudioResolver.resolveStreamBlocking(
+                            uri = dataSpec.uri,
+                            forceRefresh = again,
+                        )
+                    },
+                    open = { stream ->
+                        try {
+                            if (stream.manifest != null) openDash(dataSpec, stream) else openUrl(dataSpec, stream)
+                        } catch (e: IOException) {
+                            runCatching { net.close() }
+                            throw e
+                        }
+                    },
+                    status = status,
+                )
+                usingOther = dash == null
+                return length
+            }
             val file = dataSpec.uri.takeIf { it.scheme == "file" }?.path?.let(::File)
             if (file == null || !isEncrypted(file)) {
                 usingOther = true

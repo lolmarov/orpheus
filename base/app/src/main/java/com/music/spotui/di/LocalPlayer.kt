@@ -222,6 +222,32 @@ object LocalPlayer {
             if (station != null) { radioError(p, station, error); return }
             val item = p.currentMediaItem?.localConfiguration?.uri ?: return
             if (item.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME) com.music.spotui.extensions.Extensions.noteAttempt(item.lastPathSegment) { it.copy(error = "${error.errorCodeName}: ${error.cause ?: error.message.orEmpty()}") }
+            if (item.scheme == YtmAudioResolver.SCHEME) {
+                val t = current() ?: return
+                val videoId = YtmAudioResolver.videoIdFromUri(item)
+                val again = errors.alreadyRetried(item.toString())
+                if (!again && videoId.isNotBlank()) {
+                    log("${t.title}: ytmusic stream failed, refreshing URL once")
+                    val at = p.currentPosition
+                    prefetch.launch {
+                        runCatching { YtmAudioResolver.resolve(videoId, forceRefresh = true) }
+                        handler.post { if (exo === p && p.currentMediaItem?.localConfiguration?.uri == item) { p.prepare(); p.seekTo(at); p.play() } }
+                    }
+                    return
+                }
+                when (errors.failed(item.toString(), p.hasNextMediaItem())) {
+                    StreamErrors.Step.SKIP -> {
+                        log("skipped ${t.title}: ytmusic stream unavailable")
+                        android.widget.Toast.makeText(Graph.app, Graph.app.getString(app.myspoti.engine.R.string.song_unavailable_skipped, t.title), android.widget.Toast.LENGTH_SHORT).show()
+                        p.seekToNextMediaItem(); p.prepare(); p.play()
+                    }
+                    else -> {
+                        log("stopped on ${t.title}: ytmusic stream unavailable")
+                        android.widget.Toast.makeText(Graph.app, Graph.app.getString(app.myspoti.engine.R.string.song_unavailable, t.title), android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
+                return
+            }
             // A file that is gone (a download deleted while the queue played): never left stopped on it.
             if (item.scheme != com.music.spotui.extensions.ExtensionAudio.SCHEME && DeletedDownloads.isMissingFile(error.errorCode, error.cause)) return fileGone(p, item)
             val t = current() ?: return
@@ -305,6 +331,36 @@ object LocalPlayer {
         val i = p.nextMediaItemIndex
         if (i == C.INDEX_UNSET) return
         val uri = p.getMediaItemAt(i).localConfiguration?.uri ?: return
+        if (uri.scheme == YtmAudioResolver.SCHEME) {
+            val videoId = YtmAudioResolver.videoIdFromUri(uri)
+            if (videoId.isBlank()) return
+            ahead = prefetch.launch {
+                kotlinx.coroutines.delay(AHEAD_DELAY_MS)
+                runCatching {
+                    val s = YtmAudioResolver.resolveStream(uri, forceRefresh = false, ahead = true) ?: return@launch
+                    val cheap = !com.music.spotui.data.DataSaver.metered
+                    if (s.manifest != null) {
+                        val live = com.music.spotui.data.offline.DashLive.open(
+                            s.manifest!!,
+                            s.headers,
+                            com.music.spotui.data.offline.OfflineDownloader.DownloadUa,
+                        )
+                        if (cheap && isActive) live.warm()
+                    } else if (cheap && isActive) {
+                        com.music.spotui.data.offline.StreamHead.fetch(
+                            videoId,
+                            s.url,
+                            s.headers,
+                            System.currentTimeMillis() + s.keepMs(HEAD_KEEP_MS),
+                        ) { isActive }
+                    }
+                    if (cheap && isActive && !com.music.spotui.data.DataSaver.active) {
+                        com.music.spotui.data.offline.ExtStreamCache.cacheAhead(Graph.app, uri) { isActive }
+                    }
+                }
+            }
+            return
+        }
         if (uri.scheme != com.music.spotui.extensions.ExtensionAudio.SCHEME) return
         ahead = prefetch.launch {
             // Not at once: a song skipped in its first seconds would have cost its source an ask
@@ -341,7 +397,9 @@ object LocalPlayer {
         if (CastPlayback.active) return
         errors.played()
         val item = p.currentMediaItem?.localConfiguration?.uri
-        if (p.playerError != null && item?.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME) {
+        val isRemoteRouted = item?.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME ||
+            item?.scheme == YtmAudioResolver.SCHEME
+        if (p.playerError != null && isRemoteRouted) {
             log("${current()?.title}: the audio sources changed, asked again")
             p.prepare(); p.play()
         }
@@ -358,7 +416,8 @@ object LocalPlayer {
     fun reopen(): Boolean {
         val p = exo ?: return false
         if (CastPlayback.active || !active.value) return false
-        if (p.currentMediaItem?.localConfiguration?.uri?.scheme != com.music.spotui.extensions.ExtensionAudio.SCHEME) return false
+        val scheme = p.currentMediaItem?.localConfiguration?.uri?.scheme
+        if (scheme != com.music.spotui.extensions.ExtensionAudio.SCHEME && scheme != YtmAudioResolver.SCHEME) return false
         if (outgoing != null) endFade()
         autoMixSettingsChanged()
         val at = p.currentPosition
@@ -1960,10 +2019,24 @@ object LocalPlayer {
         return true
     }
 
-    /** The Spotify id of [t]: a downloaded song's, or the song an extension streams; "" for episodes & phone's own files. */
+    /** The Spotify id of [t]: a downloaded song's, or the song an extension streams; "" for episodes, YTM & phone's own files. */
     fun spotifyIdOf(t: LocalTrack): String =
-        com.music.spotui.data.offline.OfflineStore.byLocalId(t.id)?.takeUnless { it.isEpisode }?.trackId
+        com.music.spotui.data.offline.OfflineStore.byLocalId(t.id)
+            ?.takeUnless { it.isEpisode || com.music.spotui.data.offline.isYtmKey(it.trackId) }
+            ?.trackId
             ?: t.uri.takeIf { it.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME }?.lastPathSegment.orEmpty()
+
+    /** The YouTube Music videoId if [t] is a streamed or downloaded YTM track, or null. */
+    fun ytmVideoIdOf(t: LocalTrack?): String? {
+        t ?: return null
+        if (t.uri.scheme == YtmAudioResolver.SCHEME) {
+            return YtmAudioResolver.videoIdFromUri(t.uri).takeIf { it.isNotBlank() }
+        }
+        return com.music.spotui.data.offline.OfflineStore.byLocalId(t.id)
+            ?.takeIf { com.music.spotui.data.offline.isYtmKey(it.trackId) }
+            ?.trackId?.removePrefix(com.music.spotui.data.offline.YTM_PREFIX)
+            ?.takeIf { it.isNotBlank() }
+    }
 
     /**
      * A live stream drops often (a weak connection, the server's own hiccup): reconnected instead

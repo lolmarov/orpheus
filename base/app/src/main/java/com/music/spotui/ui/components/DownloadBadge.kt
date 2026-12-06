@@ -106,9 +106,10 @@ fun PlaylistModePill(
     preferOffline: Boolean,
     onlineAvailable: Boolean,
     modifier: Modifier = Modifier,
+    useSoftMatte: Boolean = com.music.spotui.data.preferences.AppModePref.mode == com.music.spotui.data.preferences.AppMode.HUB,
     onSelect: (preferOffline: Boolean) -> Unit,
 ) {
-    val isHub = com.music.spotui.data.preferences.AppModePref.mode == com.music.spotui.data.preferences.AppMode.HUB
+    val isHub = useSoftMatte
     val containerBg = if (isHub) Color(0xFF141824) else Color(0x1FFFFFFF)
     val onlineBg = if (isHub) Color(0xFF1E9150) else Color(0xFF1ED760)
     val onlineText = if (isHub) Color(0xFFF2F4F8) else Color(0xFF121212)

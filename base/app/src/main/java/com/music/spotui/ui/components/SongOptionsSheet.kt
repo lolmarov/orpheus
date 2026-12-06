@@ -104,7 +104,12 @@ fun SongOptionsSheet(
     val playerViewModel: com.music.spotui.ui.viewmodel.PlayerViewModel =
         androidx.lifecycle.viewmodel.compose.viewModel()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val liked = com.music.spotui.di.rememberTrackSaved(song.spotifyTrackId)
+    val isYtm = song.url.startsWith("ytmusic:track:")
+    val ytmVideoId = remember(song) {
+        if (isYtm) song.url.removePrefix("ytmusic:track:").substringBefore('|') else ""
+    }
+    val liked = if (isYtm) com.music.spotui.di.rememberSaved("ytmusic:track:$ytmVideoId")
+    else com.music.spotui.di.rememberTrackSaved(song.spotifyTrackId)
     var showSavedIn by remember { mutableStateOf(false) }
     var showAddTo by remember { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
@@ -140,14 +145,14 @@ fun SongOptionsSheet(
         SleepTimerSheet(onDismiss = { showSleep = false; onDismiss() })
         return
     }
-    val hasId = song.spotifyTrackId.isNotBlank()
+    val hasId = song.spotifyTrackId.isNotBlank() || (isYtm && ytmVideoId.isNotBlank())
     // A Live Radio station playing right now: no queue, album or artist page of its own, but
     // (unlike a track with no Spotify id) a name and homepage worth sharing.
     val isRadio = nowPlaying && com.music.spotui.radio.RadioPlayer.current() != null
     // An episode is keyed by its url ("episode:<id>") and has no track id: the Download row
     // (and only it) follows that key, everything else in this menu stays on the track id.
     val episodeKey = com.music.spotui.data.offline.episodeKeyOf(song)
-    val downloadKey = episodeKey ?: song.spotifyTrackId
+    val downloadKey = com.music.spotui.data.offline.downloadKeyOf(song)
     fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
 
     ModalBottomSheet(
@@ -182,11 +187,23 @@ fun SongOptionsSheet(
                 enabled = hasId,
                 leading = if (liked) ({ LikedBadge() }) else null,
             ) {
-                SongPlayer.setTrackSaved(song.spotifyTrackId, !liked)
+                if (isYtm) {
+                    com.music.spotui.data.repository.DualCatalogService.setYtmTrackLiked(
+                        videoId = ytmVideoId,
+                        title = song.title,
+                        artist = song.singer,
+                        durationMs = song.durationMs.toLong(),
+                        liked = !liked,
+                    )
+                } else {
+                    SongPlayer.setTrackSaved(song.spotifyTrackId, !liked)
+                }
                 toast(context.getString(if (liked) R.string.snackbar_removed_from_liked_songs else R.string.snackbar_added_to_liked_songs))
                 onDismiss()
             }
-            MenuRow(Icons.AutoMirrored.Filled.PlaylistAdd, stringResource(R.string.context_menu_add_to_playlist), enabled = hasId) { showSavedIn = true }
+            if (!isYtm) {
+                MenuRow(Icons.AutoMirrored.Filled.PlaylistAdd, stringResource(R.string.context_menu_add_to_playlist), enabled = hasId) { showSavedIn = true }
+            }
             // Copy into another playlist: one tap, one target, said out loud by the toast.
             MenuRow(Icons.AutoMirrored.Filled.PlaylistAdd, stringResource(R.string.context_menu_add_to_another_playlist), enabled = hasId) { showAddTo = true }
             // Only where a playlist is on screen (A11): the row disappears at once, the

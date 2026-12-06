@@ -1555,7 +1555,7 @@ fun nowPlayingSong(playerViewModel: PlayerViewModel): SongsModel {
         album = known?.album?.ifBlank { null } ?: playerViewModel.currentSongAlbum.value,
         singer = playerViewModel.currentSongSinger.value,
         coverUri = playerViewModel.currentSongCoverUri.value,
-        url = known?.url.orEmpty(),
+        url = known?.url?.ifBlank { np.uri } ?: np.uri,
         spotifyTrackId = SongPlayer.currentTrackId,
         explicit = np.explicit,
         albumId = np.albumUri.substringAfterLast(":", "").ifBlank { known?.albumId.orEmpty() },
@@ -1575,6 +1575,10 @@ fun AddButton(song: () -> SongsModel, liked: Boolean, size: androidx.compose.ui.
     }
     // A song smart shuffle mixed in is not in the playlist: its + adds it there (Spotify's sparkle +).
     val current = song()
+    if (current.url.startsWith("ytmusic:track:")) {
+        LikeButton(liked = liked, size = size, onClick = onLike)
+        return
+    }
     // Saved somewhere, as in the official app: liked, or playing from one of the user's own
     // playlists (reported: songs of one's playlists showed a bare +, as if saved nowhere).
     val contextUri = SongPlayer.nowPlaying.value.contextUri

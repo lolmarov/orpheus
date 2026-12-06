@@ -396,6 +396,10 @@ class ContextViewModel(
             type == "liked-ytm" -> {
                 val tracks = lib.likedTracks(0, 100).items
                 val songs = ytmSongsOf(tracks)
+                songs.forEach { s ->
+                    val vid = s.url.removePrefix("ytmusic:track:")
+                    if (vid.isNotBlank()) SongPlayer.library["ytmusic:track:$vid"] = true
+                }
                 ContextPageModel(
                     uri = "ytmusic:collection:liked",
                     type = "liked",
@@ -604,6 +608,29 @@ class ContextViewModel(
         com.music.spotui.data.local.HubRecentOpenedStore.recordOpened(p.uri)
         if (p.uri.startsWith("ytmusic:") || song.url.startsWith("ytmusic:track:")) {
             val ordered = sort.apply(p.tracks)
+            val app = Graph.app
+            val store = com.music.spotui.data.offline.OfflineStore
+            val offline = !store.isOnline(app) || com.music.spotui.data.DataSaver.active
+            val preferOffline = com.music.spotui.data.preferences.OfflineModePref.isPreferOffline(p.uri)
+            if (offline) {
+                val pickedKey = com.music.spotui.data.offline.downloadKeyOf(song)
+                if (!store.isDownloaded(pickedKey)) {
+                    android.widget.Toast.makeText(app, app.getString(R.string.offline_track_not_downloaded), android.widget.Toast.LENGTH_SHORT).show()
+                    return
+                }
+                val downloaded = ordered.filter { store.isDownloaded(com.music.spotui.data.offline.downloadKeyOf(it)) }
+                val idx = downloaded.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
+                com.music.spotui.di.YtmPlayback.playYtmSongs(downloaded, idx, p.name, p.uri)
+                return
+            }
+            if (preferOffline) {
+                val downloaded = ordered.filter { store.isDownloaded(com.music.spotui.data.offline.downloadKeyOf(it)) }
+                if (downloaded.isNotEmpty() && store.isDownloaded(com.music.spotui.data.offline.downloadKeyOf(song))) {
+                    val idx = downloaded.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
+                    com.music.spotui.di.YtmPlayback.playYtmSongs(downloaded, idx, p.name, p.uri)
+                    return
+                }
+            }
             val idx = ordered.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
             com.music.spotui.di.YtmPlayback.playYtmSongs(ordered, idx, p.name, p.uri)
             return
@@ -833,7 +860,7 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                 // The page's own songs are passed in: the list may have no record at all, and
                 // then the old call returned without touching a file while the toast said it went.
                 val removed = com.music.spotui.data.offline.OfflineCollections.removePage(
-                    p.uri, p.tracks.map { it.spotifyTrackId }.filter { it.isNotBlank() })
+                    p.uri, p.tracks.map { com.music.spotui.data.offline.downloadKeyOf(it) }.filter { it.isNotBlank() })
                 android.widget.Toast.makeText(context,
                     context.getString(if (removed > 0) R.string.toast_undownload else R.string.toast_undownload_none),
                     android.widget.Toast.LENGTH_SHORT).show()
@@ -869,7 +896,12 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
     val findable = p.type == "liked" || p.type == "playlist"
     val all by remember(p) {
         derivedStateOf {
-            if (p.type == "liked" || p.type == "liked-artist") p.tracks.filter { SongPlayer.library["spotify:track:${it.spotifyTrackId}"] != false } else p.tracks
+            if (p.type == "liked" || p.type == "liked-artist") {
+                p.tracks.filter { s ->
+                    if (s.url.startsWith("ytmusic:track:")) SongPlayer.library[s.url] != false
+                    else SongPlayer.library["spotify:track:${s.spotifyTrackId}"] != false
+                }
+            } else p.tracks
         }
     }
     // An own playlist in its own order: its songs can be moved by hand, a handle on each while
@@ -1051,7 +1083,7 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                         .fillMaxWidth()
                         .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp)
                 ) {
-                    val ids = remember(p.tracks) { p.tracks.map { it.spotifyTrackId }.filter { it.isNotBlank() }.distinct() }
+                    val ids = remember(p.tracks) { p.tracks.map { com.music.spotui.data.offline.downloadKeyOf(it) }.filter { it.isNotBlank() }.distinct() }
                     val downloadedCount = ids.count {
                         com.music.spotui.data.offline.OfflineStore.isDownloaded(it) ||
                             com.music.spotui.data.offline.OfflineStore.status[it] == com.music.spotui.data.offline.OfflineStatus.Unavailable
@@ -1077,7 +1109,7 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                     }
 
                     val isHubMode = com.music.spotui.data.preferences.AppModePref.mode == com.music.spotui.data.preferences.AppMode.HUB
-                    if (isHubMode) {
+                    if (isHubMode || p.uri.startsWith("ytmusic:")) {
                         // Screens 17 & 18 (DESIGN.md): unified soft matte action capsule #141824 without neon borders.
                         val canAddSongs = p.type == "playlist" && vm.editableContext.value && !p.isBlend
                         val canSearchList = findable && all.isNotEmpty()
@@ -1252,6 +1284,7 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                         com.music.spotui.ui.components.PlaylistModePill(
                             preferOffline = preferOffline,
                             onlineAvailable = onlineAvailable,
+                            useSoftMatte = com.music.spotui.data.preferences.AppModePref.mode == com.music.spotui.data.preferences.AppMode.HUB || p.uri.startsWith("ytmusic:"),
                         ) { nextOffline ->
                             com.music.spotui.di.Haptics.click()
                             com.music.spotui.data.preferences.OfflineModePref.setPreferOffline(p.uri, nextOffline)
@@ -1301,17 +1334,33 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
         val (listed, keys) = drag.order?.takeIf { reordering }?.let { o -> o to o.map(PlaylistReorder::key) } ?: shown
         val onlineAvailable = com.music.spotui.data.offline.NetworkMonitor.online.value && !com.music.spotui.data.DataSaver.active
         itemsIndexed(listed, key = { i, _ -> keys[i] }) { _, song ->
-            val dimOffline = !onlineAvailable && song.spotifyTrackId.isNotBlank() && !com.music.spotui.data.offline.OfflineStore.isDownloaded(song.spotifyTrackId)
+            val dlKey = com.music.spotui.data.offline.downloadKeyOf(song)
+            val dimOffline = !onlineAvailable && dlKey.isNotBlank() && !com.music.spotui.data.offline.OfflineStore.isDownloaded(dlKey)
+            val isYtmRow = song.url.startsWith("ytmusic:track:")
             com.music.spotui.ui.components.SwipeToQueue(song, if (reordering) movableRow(drag, song, tone(0xFF2A2A2A)) else animatedRow()) { TrackRow(
                 song = song,
                 showCover = p.type != "album",
                 isCurrent = song.id == currentSongId,
-                saved = com.music.spotui.di.trackSaved(song.spotifyTrackId, saved),
-                offline = com.music.spotui.data.offline.OfflineStore.statusOf(song.spotifyTrackId),
+                saved = if (isYtmRow) SongPlayer.library[song.url] == true else com.music.spotui.di.trackSaved(song.spotifyTrackId, saved),
+                offline = com.music.spotui.data.offline.OfflineStore.statusOf(dlKey),
                 addedBy = vm.adders.value.let { a -> a["row:" + song.rowUid] ?: a["song:" + song.spotifyTrackId] },
                 onClick = { dismissKeyboard(); if (SmartShuffle.on.value == p.uri) vm.playSmart(p, song) else vm.play(p, song, sort) },
                 onMore = { menuSong = song },
-                onSaved = { savedInSong = song },
+                onSaved = {
+                    if (isYtmRow) {
+                        val vid = song.url.removePrefix("ytmusic:track:").substringBefore('|')
+                        val next = SongPlayer.library[song.url] != true
+                        com.music.spotui.data.repository.DualCatalogService.setYtmTrackLiked(
+                            videoId = vid,
+                            title = song.title,
+                            artist = song.singer,
+                            durationMs = song.durationMs.toLong(),
+                            liked = next,
+                        )
+                    } else {
+                        savedInSong = song
+                    }
+                },
                 handle = if (reordering) drag.handle(song.rowUid) else null,
                 dimOffline = dimOffline,
             ) }

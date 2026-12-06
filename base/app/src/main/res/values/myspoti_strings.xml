@@ -859,4 +859,6 @@
     <string name="ytm_account_connected">Connected to YouTube Music</string>
     <string name="ytm_account_signed_out">Not signed in · tap to connect</string>
     <string name="ytm_account_sign_out">Sign out of YouTube Music</string>
+    <string name="settings_double_like_title">Double Like</string>
+    <string name="settings_double_like_detail">Automatically like matched tracks in both Spotify and YouTube Music</string>
 </resources>

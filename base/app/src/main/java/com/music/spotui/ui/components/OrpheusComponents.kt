@@ -21,9 +21,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -99,6 +102,7 @@ fun OrpheusHeader(
     initial: String = "M",
     avatarBg: Color = OrpheusColors.SurfaceRaised,
     textColor: Color = OrpheusColors.TextPrimary,
+    onSearchClick: (() -> Unit)? = null,
     onAvatarClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -138,29 +142,50 @@ fun OrpheusHeader(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(avatarBg)
-                .pressable(0.92f, onClick = onAvatarClick),
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (!avatarUrl.isNullOrBlank()) {
-                GlideImage(
-                    transition = CrossFade,
-                    model = avatarUrl,
-                    contentDescription = "Настройки",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize().clip(CircleShape),
-                )
-            } else {
-                Text(
-                    text = initial.ifBlank { "M" }.take(1).uppercase(),
-                    color = textColor,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
+            if (onSearchClick != null) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .pressable(0.92f, onClick = onSearchClick),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = "Поиск",
+                        tint = textColor,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(avatarBg)
+                    .pressable(0.92f, onClick = onAvatarClick),
+            ) {
+                if (!avatarUrl.isNullOrBlank()) {
+                    GlideImage(
+                        transition = CrossFade,
+                        model = avatarUrl,
+                        contentDescription = "Настройки",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().clip(CircleShape),
+                    )
+                } else {
+                    Text(
+                        text = initial.ifBlank { "M" }.take(1).uppercase(),
+                        color = textColor,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
         }
     }

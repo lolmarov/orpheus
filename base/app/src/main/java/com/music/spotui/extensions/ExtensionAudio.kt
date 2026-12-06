@@ -35,13 +35,19 @@ object ExtensionAudio {
     private val known = ConcurrentHashMap<String, Known>()
 
     /** Drops every remembered answer (an extension was removed: none of them may keep playing from it). */
-    fun forgetAll() = known.clear()
+    fun forgetAll() {
+        known.clear()
+        com.music.spotui.di.YtmAudioResolver.forgetAll()
+    }
 
     /**
      * Drops the answers kept for every song but [playing] (the audio sources changed: the songs
      * after it are asked again, in the new order; the one playing keeps its stream for seeks).
      */
-    fun forgetAllBut(playing: String?) { known.keys.removeIf { it != playing } }
+    fun forgetAllBut(playing: String?) {
+        known.keys.removeIf { it != playing }
+        com.music.spotui.di.YtmAudioResolver.forgetAllBut(playing?.removePrefix("ytm:"))
+    }
 
     fun uri(s: SongsModel): Uri = Uri.Builder().scheme(SCHEME).authority("track").appendPath(s.spotifyTrackId)
         .appendQueryParameter("title", s.title).appendQueryParameter("artist", s.singer)
@@ -92,10 +98,17 @@ object ExtensionAudio {
                 durationMs = o.durationMs,
             )
         }
-        if (t.uri.scheme != SCHEME) return ""
-        val s = known[t.uri.lastPathSegment.orEmpty()]?.stream ?: return ""
+        val s = when (t.uri.scheme) {
+            SCHEME -> known[t.uri.lastPathSegment.orEmpty()]?.stream
+            com.music.spotui.di.YtmAudioResolver.SCHEME -> com.music.spotui.di.YtmAudioResolver.streamOf(
+                com.music.spotui.di.YtmAudioResolver.videoIdFromUri(t.uri),
+            )
+            else -> null
+        } ?: return ""
+        val providerName = extensionName(s.providerId)
+            ?: if (s.providerId == "ytmusic") "YouTube Music" else s.providerId
         return compactStreamLabel(
-            providerName = extensionName(s.providerId) ?: s.providerId,
+            providerName = providerName,
             qualityLabel = s.qualityLabel(),
             exoBitDepth = exoDepth,
             exoSampleRateHz = exoRate,
@@ -197,8 +210,14 @@ object ExtensionAudio {
         Regex("(\\d+(?:\\.\\d+)?)\\s*kHz", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)
 
     /** The name (from its manifest) of the extension streaming [t], or null (a file, not answered yet). */
-    fun streamedBy(t: LocalTrack): String? =
-        t.uri.takeIf { it.scheme == SCHEME }?.let { known[it.lastPathSegment.orEmpty()]?.stream?.providerId }?.let(::extensionName)
+    fun streamedBy(t: LocalTrack): String? = when (t.uri.scheme) {
+        SCHEME -> known[t.uri.lastPathSegment.orEmpty()]?.stream?.providerId?.let(::extensionName)
+        com.music.spotui.di.YtmAudioResolver.SCHEME ->
+            com.music.spotui.di.YtmAudioResolver.streamOf(com.music.spotui.di.YtmAudioResolver.videoIdFromUri(t.uri))
+                ?.providerId
+                ?.let(::extensionName)
+        else -> null
+    }
 
     private fun extensionName(id: String?): String? = id?.let { Extensions.registry.value.find(it)?.name }
 

@@ -436,6 +436,36 @@ object YtmParse {
         )
     }
 
+    /** Extracts video / music-video items from a search response (`OMV`/`UGC` rows and 16:9 cards). */
+    fun searchVideos(answer: JsonElement): List<YtmVideoCard> {
+        val fromCards = deep(answer, "musicTwoRowItemRenderer").mapNotNull(::videoCard)
+        val fromRows = deep(answer, "musicShelfRenderer").flatMap { shelf ->
+            val shelfIsVideo = shelfTitle(shelf).let { t ->
+                t.contains("video", ignoreCase = true) || t.contains("видео", ignoreCase = true) || t.contains("клип", ignoreCase = true)
+            }
+            deep(shelf, "musicResponsiveListItemRenderer").mapNotNull { r ->
+                val flex = r.a("flexColumns")?.mapNotNull { it.o()?.o("musicResponsiveListItemFlexColumnRenderer")?.o("text") }.orEmpty()
+                val titleRuns = runs(flex.getOrNull(0))
+                val title = titleRuns.firstOrNull()?.s("text") ?: return@mapNotNull null
+                val watch = watchOf(titleRuns.firstOrNull())
+                    ?: r.o("overlay")?.let { deep(it, "playNavigationEndpoint").firstOrNull()?.o("watchEndpoint") }
+                    ?: return@mapNotNull null
+                val videoId = r.o("playlistItemData")?.s("videoId") ?: watch.s("videoId") ?: return@mapNotNull null
+                val vType = videoType(watch)
+                val imgs = images(r.o("thumbnail"))
+                val isWide = imgs.any { (it.width ?: 0) > (it.height ?: 0) && (it.height ?: 0) > 0 }
+                if (!shelfIsVideo && vType != OMV && vType != UGC && !isWide) return@mapNotNull null
+                val rest = flex.drop(1).flatMap(::runs)
+                val words = rest.mapNotNull { it.s("text")?.trim() }.filter { it.isNotEmpty() && it != "•" }
+                val dur = words.firstOrNull { LENGTH.matches(it) }
+                val sub = words.filterNot { LENGTH.matches(it) }.joinToString(" · ")
+                val thumb = imgs.maxByOrNull { it.width ?: 0 }?.url.orEmpty()
+                YtmVideoCard(videoId, title, sub, thumb, dur)
+            }
+        }
+        return (fromCards + fromRows).distinctBy { it.videoId }
+    }
+
     /** Count of liked tracks from `VLLM` header subtitle when available, else parsed row count. */
     fun likedCount(answer: JsonElement): Int? {
         val fromHeader = header(answer)?.subtitle?.firstNotNullOfOrNull(::countOf)

@@ -30,6 +30,23 @@ import java.io.IOException
 import com.music.spotui.extensions.MediaHttp
 import java.util.concurrent.ConcurrentHashMap
 
+/** Download keys of YouTube Music tracks ("ytm:<videoId>"): never a Spotify track id. */
+internal const val YTM_PREFIX = "ytm:"
+
+internal fun isYtmKey(id: String): Boolean = id.startsWith(YTM_PREFIX)
+
+internal fun ytmKeyOf(song: SongsModel): String? =
+    song.url.takeIf { it.startsWith("ytmusic:track:") }
+        ?.removePrefix("ytmusic:track:")
+        ?.substringBefore('|')
+        ?.takeIf { it.isNotBlank() }
+        ?.let { "$YTM_PREFIX$it" }
+        ?: song.spotifyTrackId.takeIf { isYtmKey(it) }
+
+/** Unified offline download key: episode key, `ytm:<videoId>`, or Spotify track id. */
+internal fun downloadKeyOf(song: SongsModel): String =
+    episodeKeyOf(song) ?: ytmKeyOf(song) ?: song.spotifyTrackId
+
 /**
  * Downloads songs for offline listening. Spotify only gives the track (title, artist,
  * duration, ISRC); where the audio file is, and that it is the right recording, is the job
@@ -77,7 +94,7 @@ object OfflineDownloader {
 
         companion object {
             fun of(s: SongsModel) = Request(
-                trackId = s.spotifyTrackId, title = s.title, artist = s.singer, album = s.album,
+                trackId = downloadKeyOf(s), title = s.title, artist = s.singer, album = s.album,
                 albumId = s.albumId, durationMs = s.durationMs.toLong(), coverUrl = s.coverUri,
             )
             fun fromJson(o: JSONObject) = Request(
@@ -179,7 +196,7 @@ object OfflineDownloader {
      * Settings (instead of a list of failed songs), or no extension giving download files (where to
      * get one, for a download the user asked for). A list is only marked downloaded when this holds.
      */
-    fun ready(auto: Boolean = false): Boolean {
+    fun ready(auto: Boolean = false, needsExtension: Boolean = true): Boolean {
         if (!auto && !isOnlineNow()) return false
         if (!isDownloadsEnabled(Graph.app)) {
             scope.launch(Dispatchers.Main) {
@@ -187,7 +204,7 @@ object OfflineDownloader {
             }
             return false
         }
-        if (!com.music.spotui.extensions.Extensions.hasDownloadSource()) {
+        if (needsExtension && !com.music.spotui.extensions.Extensions.hasDownloadSource()) {
             if (!auto) scope.launch(Dispatchers.Main) {
                 android.widget.Toast.makeText(Graph.app, app.myspoti.engine.R.string.downloads_need_source, android.widget.Toast.LENGTH_LONG).show()
             }
@@ -202,7 +219,16 @@ object OfflineDownloader {
         /** Started by the app (a downloaded list keeping in step), not by a tap. */
         auto: Boolean = false,
     ) {
-        if (!ready(auto)) return
+        val q = quality?.let { com.music.spotui.data.preferences.DownloadQuality.saved(it.name) }?.name.orEmpty()
+        // Episodes go to PodcastDownloader: their id is no track id, so the download-source lookup
+        // would 404 (or worse, match an unrelated recording by title).
+        val reqs = songs.mapNotNull { s ->
+            val key = downloadKeyOf(s)
+            if (key.isBlank() || isEpisodeKey(key)) null else Request.of(s).copy(trackId = key, quality = q)
+        }
+        if (reqs.isEmpty()) return
+        val needsExt = reqs.any { !isYtmKey(it.trackId) }
+        if (!ready(auto, needsExtension = needsExt)) return
         if (auto) {
             // Automatic downloads wait for Wi-Fi (never the user's mobile data): the next sync takes them.
             if (com.music.spotui.data.DataSaver.metered || !OfflineStore.isOnline(Graph.app)) { OfflineCollections.waitForWifi(); return }
@@ -212,10 +238,7 @@ object OfflineDownloader {
                 android.widget.Toast.makeText(Graph.app, app.myspoti.engine.R.string.download_on_mobile_data, android.widget.Toast.LENGTH_LONG).show()
             }
         }
-        val q = quality?.let { com.music.spotui.data.preferences.DownloadQuality.saved(it.name) }?.name.orEmpty()
-        // Episodes go to PodcastDownloader: their id is no track id, so the download-source lookup
-        // would 404 (or worse, match an unrelated recording by title).
-        enqueueAll(songs.filter { it.spotifyTrackId.isNotBlank() && !isEpisodeKey(it.spotifyTrackId) }.map { Request.of(it).copy(quality = q) })
+        enqueueAll(reqs)
     }
 
     private fun enqueueAll(list: List<Request>) {
@@ -620,6 +643,7 @@ object OfflineDownloader {
 
     private suspend fun download(r: Request): OfflineTrack {
         if (!isDownloadsEnabled(Graph.app)) throw Unavailable("downloads are off")
+        if (isYtmKey(r.trackId)) return downloadYtm(r)
         val quality = qualityOf(r)
         val tmp = OfflineStore.tmpDir
         val audioTmp = File(tmp, "${r.trackId}.part")
@@ -663,6 +687,165 @@ object OfflineDownloader {
         } finally {
             audioTmp.delete()
         }
+    }
+
+    private suspend fun downloadYtm(r: Request): OfflineTrack {
+        val videoId = r.trackId.removePrefix(YTM_PREFIX)
+        val fileBase = PodcastDownloader.safeName(r.trackId)
+        val audioTmp = File(OfflineStore.tmpDir, "$fileBase.part")
+        try {
+            // 1. Try installed download-source extensions first (FLAC / lossless / configured quality)
+            val extFetched = if (r.title.isNotBlank() && com.music.spotui.extensions.Extensions.hasDownloadSource()) {
+                val extMeta = Meta(
+                    title = r.title,
+                    artist = r.artist.ifBlank { "YouTube Music" },
+                    album = r.album,
+                    albumId = r.albumId,
+                    durationMs = r.durationMs,
+                    coverUrl = r.coverUrl,
+                    isrc = null,
+                )
+                try {
+                    resolveAndFetch(r, extMeta, audioTmp, qualityOf(r))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Unavailable) {
+                    audioTmp.delete()
+                    null
+                } catch (_: com.music.spotui.extensions.Extensions.NotAnswering) {
+                    audioTmp.delete()
+                    null
+                } catch (_: IOException) {
+                    audioTmp.delete()
+                    null
+                }
+            } else null
+
+            if (extFetched != null) {
+                currentCoroutineContext().ensureActive()
+                val extOut = if (extFetched.lossy != null) "${fileBase}.${extFetched.lossy}" else "${fileBase}.flac"
+                return commitOfflineTrack(
+                    trackId = r.trackId,
+                    fileBase = fileBase,
+                    audioTmp = audioTmp,
+                    outName = extOut,
+                    title = r.title,
+                    artist = r.artist.ifBlank { "YouTube Music" },
+                    album = r.album,
+                    albumId = r.albumId,
+                    durationMs = r.durationMs,
+                    coverUrl = r.coverUrl,
+                    source = extFetched.provider,
+                    verified = extFetched.isrcMatched,
+                    providerId = extFetched.extensionId,
+                    extensionQuality = com.music.spotui.extensions.Extensions.qualityLine(
+                        extFetched.extensionId,
+                        app.myspoti.extensions.SettingSection.DOWNLOADS,
+                    ),
+                    bitDepth = extFetched.bitDepth,
+                    sampleRate = extFetched.sampleRate,
+                    bitrateKbps = extFetched.bitrateKbps,
+                )
+            }
+
+            // 2. Fallback to native YouTube Music audio stream via YouTubeSource
+            val info = runInterruptible(Dispatchers.IO) {
+                YouTubeSource.info("https://www.youtube.com/watch?v=$videoId", fresh = true)
+            }
+            val stream = info.audioStreams
+                .filter { it.content.isNotBlank() }
+                .maxByOrNull { it.averageBitrate }
+                ?: throw Unavailable("no YouTube Music audio stream")
+            val ext = stream.format?.suffix?.lowercase()
+                ?.let { if (it == "mp4") "m4a" else it }
+                ?.takeIf { it in setOf("m4a", "webm", "opus", "ogg", "mp3") }
+                ?: "m4a"
+            val title = r.title.ifBlank { info.name.orEmpty() }
+            val artist = r.artist.ifBlank { info.uploaderName.orEmpty().ifBlank { "YouTube Music" } }
+            val durationMs = r.durationMs.takeIf { it > 0 } ?: (info.duration * 1000L).coerceAtLeast(0L)
+            val coverUrl = r.coverUrl.ifBlank { info.thumbnails.maxByOrNull { it.width }?.url.orEmpty() }
+            val meta = Meta(title, artist, r.album, r.albumId, durationMs, coverUrl, isrc = null)
+
+            val ok = fetchWithProgress(r.trackId, stream.content, audioTmp)
+            if (!ok || audioTmp.length() < 10_000L) throw IOException("YouTube Music download incomplete")
+            currentCoroutineContext().ensureActive()
+
+            val lossyInfo = runCatching { checkAudio(audioTmp, meta) }
+                .onFailure { if (it is Unavailable) throw it }
+                .getOrNull()
+
+            return commitOfflineTrack(
+                trackId = r.trackId,
+                fileBase = fileBase,
+                audioTmp = audioTmp,
+                outName = "$fileBase.$ext",
+                title = title,
+                artist = artist,
+                album = r.album,
+                albumId = r.albumId,
+                durationMs = durationMs,
+                coverUrl = coverUrl,
+                source = "YouTube Music",
+                verified = true,
+                providerId = "ytmusic",
+                extensionQuality = null,
+                bitDepth = null,
+                sampleRate = lossyInfo?.sampleRate,
+                bitrateKbps = lossyInfo?.bitrateKbps ?: stream.averageBitrate.takeIf { it > 0 },
+            )
+        } finally {
+            audioTmp.delete()
+        }
+    }
+
+    private suspend fun commitOfflineTrack(
+        trackId: String,
+        fileBase: String,
+        audioTmp: File,
+        outName: String,
+        title: String,
+        artist: String,
+        album: String,
+        albumId: String,
+        durationMs: Long,
+        coverUrl: String,
+        source: String,
+        verified: Boolean,
+        providerId: String?,
+        extensionQuality: String?,
+        bitDepth: Int?,
+        sampleRate: Int?,
+        bitrateKbps: Int?,
+    ): OfflineTrack = withContext(NonCancellable) {
+        runInterruptible(Dispatchers.IO) { OfflineCrypto.encryptInPlace(Graph.app, audioTmp) }
+        val out = File(OfflineStore.audioDir, outName)
+        if (out.exists()) out.delete()
+        if (!audioTmp.renameTo(out)) throw IOException("could not move the file")
+        val cover = runCatching {
+            val c = File(OfflineStore.coverDir, "$fileBase.jpg")
+            if (coverUrl.startsWith("http")) httpGet(app.myspoti.host.android.Covers.large(coverUrl), c)
+            if (c.isFile && c.length() > 0) c.name else ""
+        }.getOrDefault("")
+        OfflineTrack(
+            trackId = trackId,
+            title = title,
+            artist = artist,
+            album = album,
+            albumId = albumId,
+            durationMs = durationMs,
+            coverUrl = coverUrl,
+            file = out.name,
+            cover = cover,
+            source = source,
+            verified = verified,
+            bytes = out.length(),
+            addedAt = System.currentTimeMillis(),
+            providerId = providerId,
+            extensionQuality = extensionQuality,
+            bitDepth = bitDepth,
+            sampleRate = sampleRate,
+            bitrateKbps = bitrateKbps,
+        )
     }
 
     private class Fetched(

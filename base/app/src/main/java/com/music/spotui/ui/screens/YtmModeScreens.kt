@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
@@ -56,19 +57,28 @@ import app.myspoti.api.best
 import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
+import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.data.offline.OfflineCollections
+import com.music.spotui.data.offline.OfflineStore
+import com.music.spotui.data.offline.isYtmKey
 import com.music.spotui.data.repository.AccountRepository
+import com.music.spotui.data.repository.DualCatalogService
 import com.music.spotui.data.repository.DualHomeRepository
 import com.music.spotui.data.repository.DualRecCard
 import com.music.spotui.data.repository.ServiceSource
+import com.music.spotui.di.LocalPlayer
 import com.music.spotui.di.YtmPlayback
 import com.music.spotui.di.YtmSessionManager
 import com.music.spotui.ui.components.AiDjPromptSheet
 import com.music.spotui.ui.components.DualCoverBox
 import com.music.spotui.ui.components.OrpheusHeader
+import com.music.spotui.ui.components.SongOptionsSheet
 import com.music.spotui.ui.components.YtmSignInDialog
 import com.music.spotui.ui.components.bottomBarsSpace
 import com.music.spotui.ui.components.pressable
 import com.music.spotui.ui.navigation.Routes
+import com.music.spotui.ui.navigation.albumRoute
+import com.music.spotui.ui.navigation.artistRoute
 import com.music.spotui.ui.navigation.playlistRoute
 import com.music.spotui.ui.theme.OrpheusColors
 import com.music.spotui.ui.theme.YouTubeMusicBadge
@@ -97,15 +107,24 @@ fun YtmHomeScreen(navController: NavController) {
     val scope = rememberCoroutineScope()
     val state by DualHomeRepository.homeState.collectAsState()
     val account by AccountRepository.status.collectAsState()
-    var selectedChip by remember { mutableStateOf("Энергия") }
+    var selectedChip by remember { mutableStateOf<String?>(null) }
     var refreshing by remember { mutableStateOf(false) }
     var showAiSheet by remember { mutableStateOf(false) }
     var showYtmLogin by remember { mutableStateOf(false) }
+    var menuSong by remember { mutableStateOf<SongsModel?>(null) }
 
     LaunchedEffect(account.ytmConnected) {
         if (account.ytmConnected) DualHomeRepository.loadHome()
     }
 
+    menuSong?.let { sel ->
+        SongOptionsSheet(
+            song = sel,
+            navController = navController,
+            context = context,
+            onDismiss = { menuSong = null },
+        )
+    }
     if (showAiSheet) {
         AiDjPromptSheet(
             onDismiss = { showAiSheet = false },
@@ -151,6 +170,7 @@ fun YtmHomeScreen(navController: NavController) {
                     avatarBg = OrpheusColors.YtmSurfaceRaised,
                     textColor = Color.White,
                     initial = account.ytmUser?.trim()?.firstOrNull()?.uppercase() ?: "M",
+                    onSearchClick = { navController.navigate(Routes.Search.route) },
                     onAvatarClick = { navController.navigate(Routes.Settings.route) },
                 )
             }
@@ -162,7 +182,7 @@ fun YtmHomeScreen(navController: NavController) {
                     modifier = Modifier.padding(bottom = 18.dp),
                 ) {
                     items(chips, key = { it.label }) { chip ->
-                        val active = selectedChip == chip.label
+                        val active = (selectedChip ?: chips.firstOrNull()?.label) == chip.label
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
@@ -173,8 +193,14 @@ fun YtmHomeScreen(navController: NavController) {
                                     shape = RoundedCornerShape(8.dp),
                                 )
                                 .clickable {
-                                    selectedChip = chip.label
-                                    scope.launch { DualHomeRepository.loadHome(force = true, ytmChipParams = chip.params) }
+                                    val nextLabel = if (selectedChip == chip.label) null else chip.label
+                                    selectedChip = nextLabel
+                                    scope.launch {
+                                        DualHomeRepository.loadHome(
+                                            force = true,
+                                            ytmChipParams = if (nextLabel != null) chip.params else null,
+                                        )
+                                    }
                                 }
                                 .padding(horizontal = 14.dp, vertical = 7.dp),
                         ) {
@@ -267,7 +293,10 @@ fun YtmHomeScreen(navController: NavController) {
                             imageVector = Icons.Default.MoreVert,
                             contentDescription = null,
                             tint = Color(0xFF888888),
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clickable { menuSong = DualCatalogService.toSongsModel(track) }
+                                .padding(4.dp),
                         )
                     }
                 }
@@ -278,7 +307,7 @@ fun YtmHomeScreen(navController: NavController) {
             if (ytmMixes.isNotEmpty()) {
                 item(key = "mixes-hdr") {
                     Text(
-                        text = "Миксы для вас",
+                        text = "Супермикс и подборки",
                         color = Color.White,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
@@ -469,22 +498,58 @@ fun YtmExploreScreen(navController: NavController) {
     }
 }
 
+private enum class YtmLibraryFilter(val label: String) {
+    PLAYLISTS("Плейлисты"),
+    SONGS("Песни"),
+    ALBUMS("Альбомы"),
+    ARTISTS("Исполнители"),
+    DOWNLOADED("Скачанные"),
+}
+
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
 fun YtmLibraryScreen(navController: NavController) {
+    val context = LocalContext.current
     val account by AccountRepository.status.collectAsState()
+    var filter by remember { mutableStateOf(YtmLibraryFilter.PLAYLISTS) }
     var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
+    var likedTracks by remember { mutableStateOf<List<app.myspoti.api.Track>>(emptyList()) }
     var showYtmLogin by remember { mutableStateOf(false) }
+    var menuSong by remember { mutableStateOf<SongsModel?>(null) }
 
     LaunchedEffect(account.ytmConnected) {
         if (account.ytmConnected) {
-            playlists = withContext(Dispatchers.IO) {
-                runCatching { YtmSessionManager.library.playlists() }.getOrDefault(emptyList())
+            withContext(Dispatchers.IO) {
+                playlists = runCatching { YtmSessionManager.library.playlists() }.getOrDefault(emptyList())
+                likedTracks = runCatching { YtmSessionManager.library.likedTracks(0, 60).items }.getOrDefault(emptyList())
             }
         }
     }
     if (showYtmLogin) {
         YtmSignInDialog(onDismiss = { showYtmLogin = false })
+    }
+    menuSong?.let { sel ->
+        SongOptionsSheet(song = sel, navController = navController, context = context, onDismiss = { menuSong = null })
+    }
+
+    val downloadedYtmTracks = remember(OfflineStore.tracks.size) {
+        OfflineStore.tracks.values.filter { isYtmKey(it.trackId) }.sortedByDescending { it.addedAt }
+    }
+    val likedSongsModels = remember(likedTracks) {
+        likedTracks.map { t ->
+            val vid = t.uri.substringAfterLast(':')
+            SongsModel(
+                id = "ytm:$vid".hashCode() and 0x7fffffff,
+                title = t.name,
+                album = t.album?.name.orEmpty(),
+                singer = t.artists.joinToString(", ") { it.name },
+                coverUri = t.album?.images?.best(200)?.url.orEmpty(),
+                url = "ytmusic:track:$vid",
+                spotifyTrackId = "",
+                explicit = t.explicit,
+                durationMs = t.durationMs.toInt(),
+            )
+        }
     }
 
     LazyColumn(
@@ -500,65 +565,273 @@ fun YtmLibraryScreen(navController: NavController) {
                 avatarBg = OrpheusColors.YtmSurfaceRaised,
                 textColor = Color.White,
                 initial = account.ytmUser?.trim()?.firstOrNull()?.uppercase() ?: "M",
+                onSearchClick = { navController.navigate(Routes.Search.route) },
                 onAvatarClick = { navController.navigate(Routes.Settings.route) },
             )
         }
-        if (!account.ytmConnected) {
-            item { YtmNativeConnectCard { showYtmLogin = true } }
-            return@LazyColumn
-        }
-        item(key = "ytm-liked-row") {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { navController.navigate(Routes.LikedYtm.route) }
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
+        item(key = "ytm-lib-chips") {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(bottom = 14.dp),
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(54.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xFF281219)),
-                ) {
-                    Icon(Icons.Default.Favorite, null, tint = OrpheusColors.YouTubeMusicBrand, modifier = Modifier.size(24.dp))
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Понравившиеся", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    Text("YouTube Music · Автоплейлист", color = Color(0xFFAAAAAA), fontSize = 12.sp)
+                items(YtmLibraryFilter.entries, key = { it.name }) { chip ->
+                    val active = filter == chip
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (active) Color.White else Color(0xFF1D1D1D))
+                            .border(
+                                width = 1.dp,
+                                color = if (active) Color.White else Color(0xFF2C2C2C),
+                                shape = RoundedCornerShape(8.dp),
+                            )
+                            .clickable { filter = chip }
+                            .padding(horizontal = 13.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            text = chip.label,
+                            color = if (active) Color(0xFF030303) else Color(0xFFF2F2F2),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
             }
         }
-        items(playlists.filterNot { it.uri.endsWith(":LM") }, key = { it.uri }) { pl ->
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        val id = pl.uri.substringAfterLast(':').removePrefix("VL")
-                        navController.navigate(playlistRoute("ytmusic:playlist:$id", pl.name))
+        if (!account.ytmConnected && filter != YtmLibraryFilter.DOWNLOADED) {
+            item { YtmNativeConnectCard { showYtmLogin = true } }
+            return@LazyColumn
+        }
+
+        when (filter) {
+            YtmLibraryFilter.PLAYLISTS -> {
+                item(key = "ytm-liked-row") {
+                    val likedDownloaded = OfflineCollections.isDownloaded("ytmusic:collection:liked")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { navController.navigate(Routes.LikedYtm.route) }
+                            .padding(horizontal = 20.dp, vertical = 10.dp),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFF281219)),
+                        ) {
+                            Icon(Icons.Default.Favorite, null, tint = OrpheusColors.YouTubeMusicBrand, modifier = Modifier.size(24.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Понравившиеся", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Text("YouTube Music · Автоплейлист", color = Color(0xFFAAAAAA), fontSize = 12.sp)
+                        }
+                        if (likedDownloaded) {
+                            Icon(Icons.Default.ArrowDownward, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(16.dp))
+                        }
                     }
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-            ) {
-                val cover = pl.images.best(200)?.url.orEmpty()
-                DualCoverBox(
-                    coverUri = cover,
-                    fallbackColorArgb = 0xFF1E1E1EL,
-                    cornerRadius = 6.dp,
-                    modifier = Modifier.size(54.dp),
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(pl.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        listOfNotNull(pl.owner, pl.trackCount.takeIf { it > 0 }?.let { "$it треков" }).joinToString(" · ").ifBlank { "Плейлист" },
-                        color = Color(0xFFAAAAAA),
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                }
+                items(playlists.filterNot { it.uri.endsWith(":LM") }, key = { it.uri }) { pl ->
+                    val id = pl.uri.substringAfterLast(':').removePrefix("VL")
+                    val itemUri = "ytmusic:playlist:$id"
+                    val isDl = OfflineCollections.isDownloaded(itemUri)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { navController.navigate(playlistRoute(itemUri, pl.name)) }
+                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                    ) {
+                        val cover = pl.images.best(200)?.url.orEmpty()
+                        DualCoverBox(
+                            coverUri = cover,
+                            fallbackColorArgb = 0xFF1E1E1EL,
+                            cornerRadius = 6.dp,
+                            modifier = Modifier.size(54.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(pl.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                listOfNotNull(pl.owner, pl.trackCount.takeIf { it > 0 }?.let { "$it треков" }).joinToString(" · ").ifBlank { "Плейлист" },
+                                color = Color(0xFFAAAAAA),
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (isDl) {
+                            Icon(Icons.Default.ArrowDownward, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+            YtmLibraryFilter.SONGS -> {
+                if (likedSongsModels.isEmpty()) {
+                    item {
+                        Text(
+                            text = "Нет понравившихся песен",
+                            color = Color(0xFF888888),
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                        )
+                    }
+                } else {
+                    items(likedSongsModels.size, key = { "song:${likedSongsModels[it].url}" }) { idx ->
+                        val s = likedSongsModels[idx]
+                        val isDl = OfflineStore.isDownloaded("ytm:${s.url.removePrefix("ytmusic:track:")}")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { YtmPlayback.playYtmSongs(likedSongsModels, idx, "Песни YT Music", "ytmusic:collection:liked") }
+                                .padding(horizontal = 20.dp, vertical = 7.dp),
+                        ) {
+                            DualCoverBox(coverUri = s.coverUri, fallbackColorArgb = 0xFF1E1E1EL, cornerRadius = 4.dp, modifier = Modifier.size(48.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(s.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(s.singer, color = Color(0xFFAAAAAA), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (isDl) {
+                                Icon(Icons.Default.ArrowDownward, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(15.dp))
+                            }
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = null,
+                                tint = Color(0xFF888888),
+                                modifier = Modifier.size(28.dp).clickable { menuSong = s }.padding(4.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            YtmLibraryFilter.ALBUMS -> {
+                val albums = likedTracks.mapNotNull { it.album }.distinctBy { it.uri }
+                if (albums.isEmpty()) {
+                    item {
+                        Text(
+                            text = "Альбомы из ваших треков появятся здесь",
+                            color = Color(0xFF888888),
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                        )
+                    }
+                } else {
+                    items(albums, key = { it.uri }) { al ->
+                        val albumId = al.uri.substringAfterLast(':')
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { navController.navigate(albumRoute(al.name, "YouTube Music", "ytmusic:album:$albumId")) }
+                                .padding(horizontal = 20.dp, vertical = 8.dp),
+                        ) {
+                            DualCoverBox(coverUri = al.images.best(200)?.url.orEmpty(), fallbackColorArgb = 0xFF1E1E1EL, cornerRadius = 6.dp, modifier = Modifier.size(52.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(al.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("YouTube Music · Альбом", color = Color(0xFFAAAAAA), fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+            YtmLibraryFilter.ARTISTS -> {
+                val artists = likedTracks.flatMap { it.artists }.filter { it.uri.isNotBlank() }.distinctBy { it.uri }
+                if (artists.isEmpty()) {
+                    item {
+                        Text(
+                            text = "Исполнители из ваших треков появятся здесь",
+                            color = Color(0xFF888888),
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                        )
+                    }
+                } else {
+                    items(artists, key = { it.uri }) { ar ->
+                        val artistId = ar.uri.substringAfterLast(':')
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { navController.navigate(artistRoute(ar.name, artistId)) }
+                                .padding(horizontal = 20.dp, vertical = 8.dp),
+                        ) {
+                            DualCoverBox(coverUri = "", fallbackColorArgb = 0xFF232323L, fallbackTitle = ar.name, cornerRadius = 26.dp, modifier = Modifier.size(52.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(ar.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("YouTube Music · Исполнитель", color = Color(0xFFAAAAAA), fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+            YtmLibraryFilter.DOWNLOADED -> {
+                val dlCollections = OfflineCollections.collections.values.filter { it.uri.startsWith("ytmusic:") }
+                items(dlCollections.size, key = { "dl-col:${dlCollections.elementAt(it).uri}" }) { idx ->
+                    val col = dlCollections.elementAt(idx)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (col.uri == "ytmusic:collection:liked") navController.navigate(Routes.LikedYtm.route)
+                                else if (col.uri.startsWith("ytmusic:album:")) navController.navigate(albumRoute(col.name, "YouTube Music", col.uri))
+                                else navController.navigate(playlistRoute(col.uri, col.name))
+                            }
+                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                    ) {
+                        DualCoverBox(coverUri = "", fallbackColorArgb = 0xFF1F2421L, fallbackTitle = col.name, cornerRadius = 6.dp, modifier = Modifier.size(52.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(col.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${col.trackIds.size} треков · Офлайн", color = Color(0xFFAAAAAA), fontSize = 12.sp)
+                        }
+                        Icon(Icons.Default.ArrowDownward, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(16.dp))
+                    }
+                }
+                if (downloadedYtmTracks.isEmpty() && dlCollections.isEmpty()) {
+                    item {
+                        Text(
+                            text = "Нет скачанных треков YouTube Music",
+                            color = Color(0xFF888888),
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                        )
+                    }
+                } else {
+                    items(downloadedYtmTracks.size, key = { "dl:${downloadedYtmTracks[it].trackId}" }) { idx ->
+                        val t = downloadedYtmTracks[idx]
+                        val s = OfflineStore.toSong(t)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    LocalPlayer.play(downloadedYtmTracks.map(OfflineStore::toLocalTrack), idx, context = "Скачанные YT Music")
+                                }
+                                .padding(horizontal = 20.dp, vertical = 7.dp),
+                        ) {
+                            DualCoverBox(coverUri = s.coverUri, fallbackColorArgb = 0xFF1E1E1EL, cornerRadius = 4.dp, modifier = Modifier.size(48.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(t.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${t.artist} · офлайн", color = Color(0xFFAAAAAA), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Icon(Icons.Default.ArrowDownward, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(15.dp))
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = null,
+                                tint = Color(0xFF888888),
+                                modifier = Modifier.size(28.dp).clickable { menuSong = s }.padding(4.dp),
+                            )
+                        }
+                    }
                 }
             }
         }

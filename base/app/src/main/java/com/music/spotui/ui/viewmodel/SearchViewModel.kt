@@ -9,6 +9,10 @@ import androidx.lifecycle.viewModelScope
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.SearchResults
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.data.preferences.AppMode
+import com.music.spotui.data.preferences.AppModePref
+import com.music.spotui.data.repository.DualCatalogService
+import com.music.spotui.data.repository.DualSearchResult
 import com.music.spotui.di.CurrentSongState
 import com.music.spotui.ui.repository.AppRepository
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +30,15 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
     private val _results : MutableStateFlow<Response<SearchResults>> = MutableStateFlow(Response.Success(SearchResults()))
     val results : StateFlow<Response<SearchResults>> = _results
 
+    private val _dualResults = MutableStateFlow(DualSearchResult())
+    val dualResults: StateFlow<DualSearchResult> = _dualResults
+
+    private val _dualLoading = MutableStateFlow(false)
+    val dualLoading: StateFlow<Boolean> = _dualLoading
+
+    private val _dualError = MutableStateFlow(false)
+    val dualError: StateFlow<Boolean> = _dualError
+
     val likeState = currentSongState.likeState
 
     val currentSongId: State<Int> get() = currentSongState.songId
@@ -36,10 +49,12 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
     }
 
     private var searchJob: Job? = null
+    private var dualSearchJob: Job? = null
 
     /** What is typed and the chip picked: kept here so they are still there back from a result. */
     var query by androidx.compose.runtime.mutableStateOf("")
     var filter by androidx.compose.runtime.mutableStateOf(com.music.spotui.ui.screens.SearchFilter.Top)
+    var hubFilter by androidx.compose.runtime.mutableStateOf(com.music.spotui.ui.screens.HubSearchFilter.ALL)
 
     /** Runs the last search again (after an error). */
     fun retry() = search(query)
@@ -81,12 +96,17 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
     fun search(query: String) {
         this.query = query
         searchJob?.cancel()
+        dualSearchJob?.cancel()
+        if (AppModePref.mode != AppMode.SPOTIFY) {
+            searchDual(query)
+        }
         // Typed again lately (back to a shorter text, a retyped word): the results of then, at once.
         RecentSearches.get(query)?.let { cached ->
             _results.value = Response.Success(cached)
             _songs.value = Response.Success(cached.songs)
             return
         }
+        if (AppModePref.mode != AppMode.SPOTIFY) return
         searchJob = viewModelScope.launch(Dispatchers.IO) {
             delay(300) // the debounce: a result per pause in typing, not per letter
             var last: SearchResults? = null
@@ -104,6 +124,55 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
             }
             // Only a search that ran to its end (not one cut by the next letter, nor an error) is remembered.
             last?.let { RecentSearches.put(query, it) }
+        }
+    }
+
+    private fun searchDual(query: String) {
+        val q = query.trim()
+        if (q.isBlank()) {
+            _dualLoading.value = false
+            _dualError.value = false
+            _dualResults.value = DualSearchResult()
+            return
+        }
+        RecentDualSearches.get(q)?.let { cached ->
+            _dualLoading.value = false
+            _dualError.value = false
+            _dualResults.value = cached
+            return
+        }
+        _dualLoading.value = true
+        _dualError.value = false
+        dualSearchJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(280)
+            runCatching { DualCatalogService.search(q) }
+                .onSuccess { res ->
+                    _dualResults.value = res
+                    _dualLoading.value = false
+                    _dualError.value = false
+                    RecentDualSearches.put(q, res)
+                }
+                .onFailure {
+                    _dualLoading.value = false
+                    _dualError.value = true
+                }
+        }
+    }
+
+    private object RecentDualSearches {
+        private const val KEEP = 20
+        private const val FRESH_MS = 3 * 60_000L
+        private val map = object : LinkedHashMap<String, Pair<Long, DualSearchResult>>(24, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, DualSearchResult>>) = size > KEEP
+        }
+
+        @Synchronized fun get(query: String): DualSearchResult? =
+            map[query.trim().lowercase()]?.takeIf { System.currentTimeMillis() - it.first < FRESH_MS }?.second
+
+        @Synchronized fun put(query: String, results: DualSearchResult) {
+            if (!results.spotify.isEmpty || !results.ytm.isEmpty) {
+                map[query.trim().lowercase()] = System.currentTimeMillis() to results
+            }
         }
     }
 

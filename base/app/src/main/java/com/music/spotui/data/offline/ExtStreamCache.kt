@@ -10,6 +10,7 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.di.YtmAudioResolver
 import com.music.spotui.extensions.ExtensionAudio
 
 /**
@@ -20,7 +21,13 @@ import com.music.spotui.extensions.ExtensionAudio
  */
 @OptIn(UnstableApi::class)
 object ExtStreamCache {
-    private fun key(uri: Uri) = "ext:" + uri.lastPathSegment.orEmpty()
+    private fun isCachedScheme(uri: Uri): Boolean =
+        uri.scheme == ExtensionAudio.SCHEME || uri.scheme == YtmAudioResolver.SCHEME
+
+    private fun key(uri: Uri) = when (uri.scheme) {
+        YtmAudioResolver.SCHEME -> "ytm:" + uri.lastPathSegment.orEmpty()
+        else -> "ext:" + uri.lastPathSegment.orEmpty()
+    }
 
     private fun cached(context: Context): CacheDataSource.Factory = CacheDataSource.Factory()
         .setCache(SongPlayer.mediaCache(context.applicationContext))
@@ -49,7 +56,7 @@ object ExtStreamCache {
         }
 
         override fun open(dataSpec: DataSpec): Long {
-            active = if (dataSpec.uri.scheme == ExtensionAudio.SCHEME)
+            active = if (isCachedScheme(dataSpec.uri))
                 (cache ?: cachedSource().also { c -> listeners.forEach(c::addTransferListener); cache = c })
             else plain
             return active.open(dataSpec)
@@ -67,7 +74,7 @@ object ExtStreamCache {
      * stops it. Off a metered network only (the caller checks).
      */
     fun cacheAhead(context: Context, uri: Uri, keepGoing: () -> Boolean) {
-        if (uri.scheme != ExtensionAudio.SCHEME) return
+        if (!isCachedScheme(uri)) return
         val cap = com.music.spotui.data.AppStorage.mediaCacheLimit() / 2
         val spec = DataSpec.Builder().setUri(uri).setLength(cap).build()
         val writer = CacheWriter(cached(context).createDataSource(), spec, null) { _, _, _ -> }

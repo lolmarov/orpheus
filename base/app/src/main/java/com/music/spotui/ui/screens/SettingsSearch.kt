@@ -55,6 +55,7 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_tab_about, 0, "5"),
         SettingsEntry(R.string.settings_section_app, 0, "5"),
         SettingsEntry(R.string.accounts_title, 0, "6"),
+        SettingsEntry(R.string.settings_double_like_title, R.string.settings_double_like_detail, "6"),
         SettingsEntry(R.string.settings_transitions_title, 0, "transitions"),
         SettingsEntry(R.string.equalizer_title, 0, "0"),
         SettingsEntry(R.string.settings_section_data, 0, "0"),

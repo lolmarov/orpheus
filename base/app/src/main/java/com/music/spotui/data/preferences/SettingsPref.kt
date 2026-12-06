@@ -333,3 +333,19 @@ object SongPipPref {
         prefs(c).edit().putBoolean(KEY, value).apply()
     }
 }
+
+/**
+ * "Double Like" (Settings > Accounts): when enabled, a single tap on ♥ likes the track in its
+ * native service and, if the partner service is connected, matches and likes it there too via
+ * [com.music.spotui.data.repository.TrackMatcher].
+ */
+object DoubleLikePref {
+    private const val KEY = "double_like_enabled"
+    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))
+        private set
+
+    fun set(c: Context, value: Boolean) {
+        on = value
+        prefs(c).edit().putBoolean(KEY, value).apply()
+    }
+}

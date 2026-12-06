@@ -3,6 +3,7 @@ package app.myspoti.ytmusic
 import app.myspoti.api.account.SignedOut
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Interceptor
@@ -122,5 +123,50 @@ class InnerTubeTest {
         assertEquals(2, m.albumTracks("ytmusic:album:MPREb_albumX").items.size)
         assertEquals("Artist A", m.artistPage("ytmusic:artist:UCartistA000000000000000").artist.name)
         assertNull(m.isrc("ytmusic:track:vidAAAAAAA1"))
+    }
+
+    @Test fun `write endpoints send SAPISIDHASH and expected payloads`() = runTest {
+        val rec = Recorded { _, _ -> """{"status":"STATUS_SUCCEEDED"}""" }
+        val innerTube = api(rec)
+        val lib = YtmLibrary(innerTube)
+
+        lib.like("vid12345678")
+        lib.removeLike("vid12345678")
+        lib.addToPlaylist("VLPLabc123", "vid12345678")
+        lib.removeFromPlaylist("PLabc123", "vid12345678", "setUid999")
+
+        assertEquals(4, rec.requests.size)
+
+        val (likeReq, likeBody) = rec.requests[0]
+        assertEquals("https://music.youtube.com/youtubei/v1/like/like?prettyPrint=false", likeReq.url.toString())
+        assertEquals("SAPISIDHASH 1700000000_c0178091cdd52a25dadb4af9a2cf9979070658fc", likeReq.header("Authorization"))
+        assertEquals(cookie, likeReq.header("Cookie"))
+        val likeJson = Json.parseToJsonElement(likeBody).jsonObject
+        assertEquals("vid12345678", likeJson["target"]!!.jsonObject["videoId"]!!.jsonPrimitive.content)
+
+        val (remLikeReq, remLikeBody) = rec.requests[1]
+        assertEquals("https://music.youtube.com/youtubei/v1/like/removelike?prettyPrint=false", remLikeReq.url.toString())
+        assertEquals("SAPISIDHASH 1700000000_c0178091cdd52a25dadb4af9a2cf9979070658fc", remLikeReq.header("Authorization"))
+        val remLikeJson = Json.parseToJsonElement(remLikeBody).jsonObject
+        assertEquals("vid12345678", remLikeJson["target"]!!.jsonObject["videoId"]!!.jsonPrimitive.content)
+
+        val (addReq, addBody) = rec.requests[2]
+        assertEquals("https://music.youtube.com/youtubei/v1/browse/edit_playlist?prettyPrint=false", addReq.url.toString())
+        assertEquals("SAPISIDHASH 1700000000_c0178091cdd52a25dadb4af9a2cf9979070658fc", addReq.header("Authorization"))
+        val addJson = Json.parseToJsonElement(addBody).jsonObject
+        assertEquals("PLabc123", addJson["playlistId"]!!.jsonPrimitive.content)
+        val addAction = addJson["actions"]!!.jsonArray[0].jsonObject
+        assertEquals("ACTION_ADD_VIDEO", addAction["action"]!!.jsonPrimitive.content)
+        assertEquals("vid12345678", addAction["addedVideoId"]!!.jsonPrimitive.content)
+
+        val (rmPlReq, rmPlBody) = rec.requests[3]
+        assertEquals("https://music.youtube.com/youtubei/v1/browse/edit_playlist?prettyPrint=false", rmPlReq.url.toString())
+        assertEquals("SAPISIDHASH 1700000000_c0178091cdd52a25dadb4af9a2cf9979070658fc", rmPlReq.header("Authorization"))
+        val rmPlJson = Json.parseToJsonElement(rmPlBody).jsonObject
+        assertEquals("PLabc123", rmPlJson["playlistId"]!!.jsonPrimitive.content)
+        val rmAction = rmPlJson["actions"]!!.jsonArray[0].jsonObject
+        assertEquals("ACTION_REMOVE_VIDEO", rmAction["action"]!!.jsonPrimitive.content)
+        assertEquals("vid12345678", rmAction["removedVideoId"]!!.jsonPrimitive.content)
+        assertEquals("setUid999", rmAction["setVideoId"]!!.jsonPrimitive.content)
     }
 }

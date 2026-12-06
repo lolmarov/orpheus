@@ -867,4 +867,6 @@
     <string name="ytm_account_connected">Подключено к YouTube Music</string>
     <string name="ytm_account_signed_out">Не подключено · нажмите, чтобы войти</string>
     <string name="ytm_account_sign_out">Выйти из YouTube Music</string>
+    <string name="settings_double_like_title">Двойной лайк</string>
+    <string name="settings_double_like_detail">Автоматически лайкать совпадения в Spotify и YT Music</string>
 </resources>

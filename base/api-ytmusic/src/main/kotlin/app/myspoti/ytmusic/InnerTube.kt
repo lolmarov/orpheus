@@ -10,9 +10,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -56,6 +58,47 @@ class InnerTube(
     suspend fun browseMore(token: String): JsonObject = post("browse", body { put("continuation", token) }, mapOf("ctoken" to token, "continuation" to token, "type" to "next"))
 
     suspend fun search(query: String): JsonObject = post("search", body { put("query", query) })
+
+    /** Likes a track or video in the signed-in user's YouTube Music library (`SAPISIDHASH` auth). */
+    suspend fun like(videoId: String): JsonObject = post(
+        "like/like",
+        body { putJsonObject("target") { put("videoId", videoId) } },
+    )
+
+    /** Removes a like from a track or video in the signed-in user's YouTube Music library. */
+    suspend fun removeLike(videoId: String): JsonObject = post(
+        "like/removelike",
+        body { putJsonObject("target") { put("videoId", videoId) } },
+    )
+
+    /** Adds [videoId] to an existing YouTube Music playlist ([playlistId] with or without `VL` prefix). */
+    suspend fun addToPlaylist(playlistId: String, videoId: String): JsonObject = post(
+        "browse/edit_playlist",
+        body {
+            put("playlistId", playlistId.removePrefix("VL"))
+            putJsonArray("actions") {
+                addJsonObject {
+                    put("action", "ACTION_ADD_VIDEO")
+                    put("addedVideoId", videoId)
+                }
+            }
+        },
+    )
+
+    /** Removes [videoId] (identified by [setVideoId]) from a YouTube Music playlist. */
+    suspend fun removeFromPlaylist(playlistId: String, videoId: String, setVideoId: String): JsonObject = post(
+        "browse/edit_playlist",
+        body {
+            put("playlistId", playlistId.removePrefix("VL"))
+            putJsonArray("actions") {
+                addJsonObject {
+                    put("action", "ACTION_REMOVE_VIDEO")
+                    put("removedVideoId", videoId)
+                    put("setVideoId", setVideoId)
+                }
+            }
+        },
+    )
 
     /** The watch-next list of a song: its own row first (title, artists, album, length). */
     suspend fun next(videoId: String): JsonObject = post("next", body { put("videoId", videoId); put("isAudioOnly", true) })

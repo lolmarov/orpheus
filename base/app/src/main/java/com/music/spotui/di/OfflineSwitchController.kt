@@ -475,6 +475,7 @@ object OfflineSwitchController {
 
     fun onPlaylistModeToggled(contextUri: String, contextName: String, orderedTracks: List<SongsModel>, preferOffline: Boolean) {
         registerContextTracks(contextUri, orderedTracks)
+        if (contextUri.startsWith("ytmusic:")) return
         val curCtx = OfflineModePref.canonicalKey(if (LocalPlayer.active.value) LocalPlayer.contextUri else SongPlayer.currentContextUriValue())
         if (curCtx != OfflineModePref.canonicalKey(contextUri)) return
         val curId = SongPlayer.currentTrackIdOrUri()

@@ -531,6 +531,13 @@ fun SettingsScreen(navController: NavController) {
                 com.music.spotui.ui.components.YtmSignInDialog(onDismiss = { ytmSignInOpen = false })
             }
             Divider()
+            OptionRow(
+                label = stringResource(R.string.settings_double_like_title),
+                detail = stringResource(R.string.settings_double_like_detail),
+                checked = com.music.spotui.data.preferences.DoubleLikePref.on,
+                onChecked = { com.music.spotui.data.preferences.DoubleLikePref.set(ctx, it) },
+            )
+            Divider()
             Text(
                 stringResource(R.string.connect_device_menu_logout), color = AppText, fontSize = 16.sp,
                 modifier = Modifier.fillMaxWidth().clickable { com.music.spotui.di.SessionActions.logout(com.music.spotui.di.Graph.app) }

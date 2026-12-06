@@ -91,7 +91,19 @@ import com.music.spotui.ui.viewmodel.SearchViewModel
 
 @Composable
 fun SearchScreen(navController: NavController) {
-    val searchViewModel : SearchViewModel = viewModel()
+    val searchViewModel: SearchViewModel = viewModel()
+    when (com.music.spotui.data.preferences.AppModePref.mode) {
+        com.music.spotui.data.preferences.AppMode.HUB -> {
+            HubSearchScreen(navController = navController, searchViewModel = searchViewModel)
+            return
+        }
+        com.music.spotui.data.preferences.AppMode.YTM -> {
+            YtmSearchScreen(navController = navController, searchViewModel = searchViewModel)
+            return
+        }
+        com.music.spotui.data.preferences.AppMode.SPOTIFY -> Unit
+    }
+
     val results by searchViewModel.results.collectAsState()
 
     // Results are live search hits (or empty); never gate the search UI on them.
