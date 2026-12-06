@@ -47,7 +47,6 @@ import app.myspoti.engine.R
 import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
-import com.music.spotui.data.entity.ContextPageModel
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.ui.theme.OrpheusColors
 
@@ -62,34 +61,13 @@ import com.music.spotui.ui.theme.OrpheusColors
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
 fun HubCinemaPlaylistHeader(
-    page: ContextPageModel,
-    trackCount: Int,
-    downloadedCount: Int,
-    totalDownloadable: Int,
-    downloadBusy: Boolean,
-    listKeptOffline: Boolean,
-    preferOffline: Boolean,
-    onlineAvailable: Boolean,
-    playingThisContext: Boolean,
-    searchActive: Boolean,
-    canAddSongs: Boolean,
-    canSearch: Boolean,
-    showSaveHeart: Boolean,
-    isSaved: Boolean,
-    showMoreMenu: Boolean,
-    onBack: () -> Unit,
-    onToggleOffline: (Boolean) -> Unit,
-    onPlayPause: () -> Unit,
-    onDownloadClick: () -> Unit,
-    onDeleteDownloadsClick: () -> Unit,
-    onSearchClick: () -> Unit,
-    onAddSongsClick: () -> Unit,
-    onSaveClick: () -> Unit,
-    onMoreClick: () -> Unit,
+    state: ContextHeaderState,
+    actions: ContextHeaderActions,
 ) {
-    val isYtm = page.uri.startsWith("ytmusic:")
+    val page = state.page
+    val isYtm = state.isYtm
     val service = if (isYtm) ServiceSource.YTM else ServiceSource.SPOTIFY
-    val isLiked = page.type == "liked" || page.type == "liked-artist" || page.type == "liked-ytm"
+    val isLiked = state.isLiked
     val kindLabel = when {
         isLiked -> "ИЗБРАННОЕ"
         page.type == "album" -> "АЛЬБОМ"
@@ -222,7 +200,7 @@ fun HubCinemaPlaylistHeader(
                         .clip(CircleShape)
                         .background(Color(0xA80B0E17))
                         .border(1.dp, Color(0x28FFFFFF), CircleShape)
-                        .wideClickable { onBack() },
+                        .wideClickable { actions.onBack() },
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -233,10 +211,10 @@ fun HubCinemaPlaylistHeader(
                 }
 
                 PlaylistModePill(
-                    preferOffline = preferOffline,
-                    onlineAvailable = onlineAvailable,
+                    preferOffline = state.preferOffline,
+                    onlineAvailable = state.onlineAvailable,
                     useSoftMatte = true,
-                    onSelect = onToggleOffline,
+                    onSelect = actions.onToggleOffline,
                 )
             }
 
@@ -267,7 +245,7 @@ fun HubCinemaPlaylistHeader(
                     )
                 }
 
-                if (trackCount > 0) {
+                if (state.trackCount > 0) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -281,7 +259,7 @@ fun HubCinemaPlaylistHeader(
                             HeartGlyph(color = OrpheusColors.AccentCoral, modifier = Modifier.size(12.dp))
                         }
                         Text(
-                            text = if (isLiked) formatCountWithSpaces(trackCount) else formatRuTrackCount(trackCount),
+                            text = if (isLiked) formatCountWithSpaces(state.trackCount) else formatRuTrackCount(state.trackCount),
                             color = OrpheusColors.TextPrimary,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Bold,
@@ -304,7 +282,7 @@ fun HubCinemaPlaylistHeader(
 
             val metaParts = buildList {
                 if (page.ownerName.isNotBlank()) add(page.ownerName)
-                if (downloadedCount > 0) add("$downloadedCount офлайн")
+                if (state.downloadedCount > 0) add("${state.downloadedCount} офлайн")
                 else if (page.metaLine.isNotBlank() && page.metaLine != page.ownerName) add(page.metaLine)
             }
             if (metaParts.isNotEmpty()) {
@@ -353,12 +331,12 @@ fun HubCinemaPlaylistHeader(
                         .weight(1f)
                         .clip(RoundedCornerShape(15.dp))
                         .background(OrpheusColors.AccentCoral)
-                        .pressable(0.94f) { onPlayPause() }
+                        .pressable(0.94f) { actions.onPlayPause() }
                         .padding(horizontal = 16.dp),
                 ) {
                     PlayPauseIcon(
-                        playing = playingThisContext,
-                        contentDescription = if (playingThisContext) {
+                        playing = state.playingThisContext,
+                        contentDescription = if (state.playingThisContext) {
                             stringResource(R.string.content_description_pause_button)
                         } else {
                             stringResource(R.string.content_description_play_button)
@@ -368,7 +346,7 @@ fun HubCinemaPlaylistHeader(
                     )
                     Spacer(Modifier.width(7.dp))
                     Text(
-                        text = if (playingThisContext) "Пауза" else "Слушать",
+                        text = if (state.playingThisContext) "Пауза" else "Слушать",
                         color = Color.White,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
@@ -380,28 +358,28 @@ fun HubCinemaPlaylistHeader(
 
                 // Tool buttons inside dock with 1dp hairline dividers
                 DownloadToggleButton(
-                    busy = downloadBusy,
-                    downloaded = downloadedCount,
-                    total = totalDownloadable,
+                    busy = state.downloadBusy,
+                    downloaded = state.downloadedCount,
+                    total = state.totalDownloadable,
                     modifier = Modifier.padding(horizontal = 8.dp),
-                    onClick = onDownloadClick,
+                    onClick = actions.onDownloadClick,
                 )
 
-                if (downloadedCount > 0 || listKeptOffline) {
+                if (state.showDeleteDownloads) {
                     DockDivider()
                     DeleteDownloadsButton(
                         modifier = Modifier.padding(horizontal = 8.dp),
-                        onClick = onDeleteDownloadsClick,
+                        onClick = actions.onDeleteDownloadsClick,
                     )
                 }
 
-                if (canAddSongs) {
+                if (state.canAddSongs) {
                     DockDivider()
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(38.dp)
-                            .pressable(0.9f) { onAddSongsClick() },
+                            .pressable(0.9f) { actions.onAddSongsClick() },
                     ) {
                         Icon(
                             imageVector = Icons.Default.Add,
@@ -412,45 +390,45 @@ fun HubCinemaPlaylistHeader(
                     }
                 }
 
-                if (showSaveHeart) {
+                if (state.showSaveHeart) {
                     DockDivider()
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(38.dp)
-                            .clickable { onSaveClick() },
+                            .clickable { actions.onSaveClick() },
                     ) {
                         HeartGlyph(
-                            color = if (isSaved) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
+                            color = if (state.isSaved) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
                             modifier = Modifier.size(18.dp),
                         )
                     }
                 }
 
-                if (canSearch) {
+                if (state.canSearch) {
                     DockDivider()
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(38.dp)
-                            .pressable(0.9f) { onSearchClick() },
+                            .pressable(0.9f) { actions.onSearchClick() },
                     ) {
                         Icon(
                             imageVector = Icons.Default.Search,
                             contentDescription = stringResource(R.string.find_in_context_edit_text_playlist_hint),
-                            tint = if (searchActive) OrpheusColors.AccentCoral else OrpheusColors.TextPrimary,
+                            tint = if (state.searchActive) OrpheusColors.AccentCoral else OrpheusColors.TextPrimary,
                             modifier = Modifier.size(18.dp),
                         )
                     }
                 }
 
-                if (showMoreMenu) {
+                if (state.showMoreMenu) {
                     DockDivider()
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(36.dp)
-                            .pressable(0.9f) { onMoreClick() },
+                            .pressable(0.9f) { actions.onMoreClick() },
                     ) {
                         Icon(
                             imageVector = Icons.Default.MoreVert,
