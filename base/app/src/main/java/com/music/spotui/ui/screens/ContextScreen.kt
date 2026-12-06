@@ -729,7 +729,7 @@ class ContextViewModel(
 fun ContextScreen(navController: NavController, type: String, id: String) {
     val vm: ContextViewModel = viewModel(key = "$type:$id")
     // During composition, so a cached page is there for the very first frame.
-    remember(type, id) { vm.load(type, id) }
+    remember(type, id) { vm.load(type, id); true }
     val resp by vm.page.collectAsState()
     // The page fades in over its placeholder instead of replacing it in one frame.
     com.music.spotui.ui.components.LoadedFade(resp is Response.Loading, Modifier.fillMaxSize().background(PageBackground)) { loading ->

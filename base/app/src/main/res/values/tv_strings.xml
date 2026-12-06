@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tv_now_playing">Now playing</string>
+    <string name="tv_search_hint">Search</string>
+    <string name="clear_search">Clear search</string>
+    <string name="tv_shuffle">Shuffle</string>
+    <string name="tv_play">Play</string>
+    <string name="tv_pause">Pause</string>
+    <string name="tv_previous">Previous</string>
+    <string name="tv_next">Next</string>
+    <string name="tv_lyrics">Lyrics</string>
+    <string name="tv_queue">Up next</string>
+    <string name="tv_shuffle_on">Shuffle: on</string>
+    <string name="tv_shuffle_off">Shuffle: off</string>
+    <string name="tv_repeat_all">Repeat: all</string>
+    <string name="tv_repeat_one">Repeat: one</string>
+    <string name="tv_repeat_once">Repeat once</string>
+    <string name="tv_repeat_off">Repeat: off</string>
+    <string name="tv_like">Add to Liked Songs</string>
+    <string name="tv_unlike">Remove from Liked Songs</string>
+    <string name="tv_added_to_liked">Added to Liked Songs</string>
+    <string name="tv_lyrics_none">No lyrics for this track</string>
+</resources>

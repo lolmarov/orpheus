@@ -748,7 +748,7 @@ fun YtmLibraryScreen(navController: NavController) {
                     }
                 } else {
                     items(artists, key = { it.uri }) { ar ->
-                        val artistId = ar.uri.substringAfterLast(':')
+                        val artistId = if (ar.uri.startsWith("ytmusic:artist:")) ar.uri else "ytmusic:artist:${ar.uri.substringAfterLast(':')}"
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),

@@ -197,6 +197,26 @@ class Api constructor(
             playable = false,
             rowUid = t.uid.orEmpty(),
         )
+        if (t.uri.startsWith("ytmusic:track:")) {
+            val rawAlbumId = t.album?.uri?.takeIf { it.startsWith("ytmusic:album:") }.orEmpty()
+            val ytmSongId = -(id.hashCode().let { if (it == Int.MIN_VALUE) 1 else kotlin.math.abs(it) }.coerceAtLeast(1))
+            return SongsModel(
+                id = ytmSongId,
+                title = t.name.take(128),
+                album = t.album?.name.orEmpty(),
+                singer = singer,
+                coverUri = cover(t.album?.images.orEmpty()),
+                url = "ytmusic:track:$id",
+                spotifyTrackId = "",
+                explicit = t.explicit,
+                durationMs = t.durationMs.toInt(),
+                albumId = rawAlbumId,
+                addedAt = t.addedAt.orEmpty(),
+                playable = t.playable,
+                artistIds = t.artists.map { it.uri },
+                rowUid = t.uid.orEmpty(),
+            )
+        }
         return SongsModel(
             id = stableId("track:$id"),
             title = t.name.take(128),
@@ -244,7 +264,7 @@ class Api constructor(
     }
 
     private fun albumOf(a: Album) = AlbumsModel(
-        spotifyId = a.uri.substringAfterLast(':'),
+        spotifyId = if (a.uri.startsWith("ytmusic:album:")) a.uri else a.uri.substringAfterLast(':'),
         id = stableId("album:${a.uri}"),
         artists = a.artists.joinToString(", ") { it.name },
         coverUri = cover(a.images),
@@ -253,7 +273,11 @@ class Api constructor(
         type = a.type,
     )
 
-    private fun artistOf(a: Artist) = ArtistsModel(name = a.name, coverUri = cover(a.images), id = a.uri.substringAfterLast(':'))
+    private fun artistOf(a: Artist) = ArtistsModel(
+        name = a.name,
+        coverUri = cover(a.images),
+        id = if (a.uri.startsWith("ytmusic:artist:")) a.uri else a.uri.substringAfterLast(':'),
+    )
 
     private fun playlistEntry(p: Playlist) = LibraryEntry(
         spotifyId = p.uri.substringAfterLast(':'),
@@ -660,24 +684,65 @@ class Api constructor(
         return hits.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: hits.firstOrNull()
     }
 
+    private fun buildArtistOverview(
+        uri: String,
+        artistName: String,
+        page: app.myspoti.api.ArtistPage,
+    ): ArtistOverviewModel {
+        val avatar = big(page.artist.images)
+        val top = page.topTracks.map { t ->
+            songOf(t.track).let { if (it.coverUri.isBlank()) it.copy(coverUri = avatar) else it } to t.playcount
+        }
+        if (!uri.startsWith("ytmusic:")) {
+            SongPlayer.registerContext(top.map { it.first.url }, uri)
+        }
+        return ArtistOverviewModel(
+            id = if (uri.startsWith("ytmusic:")) uri else uri.substringAfterLast(':'),
+            name = page.artist.name.ifBlank { artistName },
+            verified = page.artist.verified,
+            monthlyListeners = page.artist.monthlyListeners,
+            biography = page.biography,
+            headerImage = big(page.headerImages).ifBlank { avatar },
+            avatarImage = avatar,
+            topTracks = top.map { (song, plays) -> ArtistTrackUi(song, plays) },
+            // Newest first (the sort is stable: same-day releases keep source order).
+            popularReleases = page.popularReleases.sortedByDescending { it.releaseDate.orEmpty().take(10) }.map(::albumOf),
+            appearsOn = page.appearsOn.map(::albumOf),
+            relatedArtists = page.related.map(::artistOf),
+        )
+    }
+
     /** The full artist page; [knownArtistId] avoids the fuzzy name lookup. */
     suspend fun getArtistOverview(artistName: String, knownArtistId: String = ""): Flow<Response<ArtistOverviewModel>> = flow {
         emit(Response.Loading())
         if (artistName.isBlank() && knownArtistId.isBlank()) { emit(Response.Success(ArtistOverviewModel(name = artistName))); return@flow }
-        if (!ready()) { emit(Response.Error(notSignedIn())); return@flow }
-        val uri = if (knownArtistId.isNotBlank()) "spotify:artist:$knownArtistId"
-        else runCatching { findArtist(artistName) }.getOrNull()?.uri
+        val isExplicitYtm = knownArtistId.startsWith("ytmusic:artist:")
+        val spotifyConnected = com.music.spotui.data.repository.AccountRepository.status.value.spotifyConnected
+        val useYtm = isExplicitYtm || (!spotifyConnected && com.music.spotui.di.YtmSessionManager.signedIn.value)
+        if (!useYtm && !ready()) { emit(Response.Error(notSignedIn())); return@flow }
+
+        val catalog: app.myspoti.api.Catalog = if (useYtm) com.music.spotui.di.YtmSessionManager.metadata else api.catalog
+        val uri = when {
+            isExplicitYtm -> knownArtistId
+            useYtm && knownArtistId.isNotBlank() -> "ytmusic:artist:$knownArtistId"
+            useYtm -> runCatching {
+                val hits = com.music.spotui.di.YtmSessionManager.metadata.artists(artistName, 0, 5).items
+                hits.firstOrNull { it.name.equals(artistName, ignoreCase = true) }?.uri ?: hits.firstOrNull()?.uri
+            }.getOrNull()
+            knownArtistId.isNotBlank() -> "spotify:artist:$knownArtistId"
+            else -> runCatching { findArtist(artistName) }.getOrNull()?.uri
+        }
         if (uri == null) { emit(Response.Error(context.getString(R.string.artist_not_found))); return@flow }
         // Shown again within a few minutes (back, the releases page, another tap): from memory,
-        // without asking Spotify for the page and the whole discography once more.
+        // without asking for the page and the whole discography once more.
         ArtistCache.map[uri]?.let { (at, cached) ->
             emit(Response.Success(cached))
             if (System.currentTimeMillis() - at < ArtistCache.FRESH_MS) return@flow
         }
         val firstReleases = kotlinx.coroutines.coroutineScope {
             // The discography's first page goes out with the page itself, not after it.
-            val releases = async { runCatching { api.catalog.discography(uri, 0, 50) }.getOrNull() }
-            val page = runCatching { api.catalog.artistPage(uri) }.getOrElse {
+            val releases = async { runCatching { catalog.discography(uri, 0, 50) }.getOrNull() }
+            val page = runCatching { catalog.artistPage(uri) }.getOrElse {
                 releases.cancel()
                 Log.e("Api", "getArtistOverview failed", it)
                 return@coroutineScope null
@@ -688,23 +753,7 @@ class Api constructor(
             return@flow
         }
         val page = firstReleases.first
-        val avatar = big(page.artist.images)
-        val top = page.topTracks.map { t -> songOf(t.track).let { if (it.coverUri.isBlank()) it.copy(coverUri = avatar) else it } to t.playcount }
-        SongPlayer.registerContext(top.map { it.first.url }, uri)
-        val model = ArtistOverviewModel(
-            id = uri.substringAfterLast(':'),
-            name = page.artist.name.ifBlank { artistName },
-            verified = page.artist.verified,
-            monthlyListeners = page.artist.monthlyListeners,
-            biography = page.biography,
-            headerImage = big(page.headerImages).ifBlank { avatar },
-            avatarImage = avatar,
-            topTracks = top.map { (song, plays) -> ArtistTrackUi(song, plays) },
-            // Newest first (the sort is stable: same-day releases keep Spotify's order).
-            popularReleases = page.popularReleases.sortedByDescending { it.releaseDate.orEmpty().take(10) }.map(::albumOf),
-            appearsOn = page.appearsOn.map(::albumOf),
-            relatedArtists = page.related.map(::artistOf),
-        )
+        val model = buildArtistOverview(uri, artistName, page)
         emit(Response.Success(model))
         ArtistCache.map[uri] = System.currentTimeMillis() to model
         // The overview carries only part of the discography: the whole list follows.
@@ -714,7 +763,7 @@ class Api constructor(
             val first = firstReleases.second.await()
             var offset: Int? = if (first != null) { out += first.items; first.nextOffset.takeIf { first.items.isNotEmpty() } } else 0
             while (offset != null && out.size < DISCOGRAPHY_MAX) {
-                val next = api.catalog.discography(uri, offset, 50)
+                val next = catalog.discography(uri, offset, 50)
                 if (next.items.isEmpty()) break
                 out += next.items
                 offset = next.nextOffset

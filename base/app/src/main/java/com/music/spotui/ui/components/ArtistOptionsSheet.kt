@@ -51,10 +51,20 @@ import kotlinx.coroutines.launch
 fun ArtistOptionsSheet(artistId: String, artistName: String, artistImage: String = "", onDismiss: () -> Unit) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val uri = "spotify:artist:$artistId"
+    val isYtm = artistId.startsWith("ytmusic:")
+    val uri = when {
+        isYtm -> artistId
+        artistId.isBlank() -> ""
+        else -> "spotify:artist:$artistId"
+    }
+    val shareUrl = if (isYtm) {
+        "https://music.youtube.com/channel/${artistId.removePrefix("ytmusic:artist:")}"
+    } else {
+        uri
+    }
     // null = not known yet (or the call failed): the ban row stays disabled rather than lying.
     val banned by produceState<Boolean?>(null, uri) {
-        if (artistId.isBlank()) return@produceState
+        if (artistId.isBlank() || isYtm) return@produceState
         value = runCatching {
             app.myspoti.host.android.MyspotiRuntime.api.extras.isArtistBanned(listOf(uri)).single()
         }.getOrNull()
@@ -69,26 +79,28 @@ fun ArtistOptionsSheet(artistId: String, artistName: String, artistImage: String
             HorizontalDivider(color = tone(0xFF3E3E3E), thickness = 0.5.dp)
             Spacer(Modifier.height(8.dp))
             ArtistMenuRow(Icons.Default.Share, stringResource(R.string.share_link), enabled = artistId.isNotBlank()) {
-                SpotifyCode.show(ShareTarget("spotify:artist:$artistId", artistName, coverUri = artistImage))
+                SpotifyCode.show(ShareTarget(shareUrl, artistName, coverUri = artistImage))
                 onDismiss()
             }
-            ArtistMenuRow(
-                Icons.Default.Block,
-                stringResource(if (banned == true) R.string.artist_unban else R.string.artist_ban),
-                enabled = banned != null,
-            ) {
-                // The button shows the action it will do, so the flip is derived from the state.
-                val keepOut = banned != true
-                app.myspoti.host.android.MyspotiRuntime.scope.launch {
-                    runCatching { app.myspoti.host.android.MyspotiRuntime.api.extras.setArtistBanned(uri, keepOut) }
+            if (!isYtm) {
+                ArtistMenuRow(
+                    Icons.Default.Block,
+                    stringResource(if (banned == true) R.string.artist_unban else R.string.artist_ban),
+                    enabled = banned != null,
+                ) {
+                    // The button shows the action it will do, so the flip is derived from the state.
+                    val keepOut = banned != true
+                    app.myspoti.host.android.MyspotiRuntime.scope.launch {
+                        runCatching { app.myspoti.host.android.MyspotiRuntime.api.extras.setArtistBanned(uri, keepOut) }
+                    }
+                    Toast.makeText(
+                        context,
+                        context.getString(if (keepOut) R.string.artist_banned else R.string.artist_unbanned, artistName),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    com.music.spotui.di.Haptics.confirm()
+                    onDismiss()
                 }
-                Toast.makeText(
-                    context,
-                    context.getString(if (keepOut) R.string.artist_banned else R.string.artist_unbanned, artistName),
-                    Toast.LENGTH_SHORT,
-                ).show()
-                com.music.spotui.di.Haptics.confirm()
-                onDismiss()
             }
             com.music.spotui.extensions.ExtensionMenuEntries(app.myspoti.extensions.Surface.ARTIST_MENU, if (artistId.isBlank()) "" else uri, artistName, onDone = onDismiss)
             Spacer(Modifier.height(12.dp))

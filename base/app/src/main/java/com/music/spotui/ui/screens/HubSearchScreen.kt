@@ -783,7 +783,7 @@ private fun openDualCard(navController: NavController, card: DualCardItem) {
             else -> navController.navigate(playlistRoute(card.id, card.title))
         }
         ServiceSource.YTM -> when (card.kind) {
-            MediaKind.ARTIST -> navController.navigate(artistRoute(card.title, card.id))
+            MediaKind.ARTIST -> navController.navigate(artistRoute(card.title, "ytmusic:artist:${card.id.removePrefix("ytmusic:artist:")}"))
             MediaKind.ALBUM -> navController.navigate(albumRoute(card.title, card.artist, "ytmusic:album:${card.id}"))
             else -> navController.navigate(playlistRoute("ytmusic:playlist:${card.id.removePrefix("VL")}", card.title))
         }

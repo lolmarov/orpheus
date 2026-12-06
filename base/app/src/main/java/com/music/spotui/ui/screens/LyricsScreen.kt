@@ -549,7 +549,9 @@ fun LyricsScreen(
     val position = rememberPosition(playing)
     KeepScreenOnForLyrics(playing && lyrics != null)
 
-    val targetLanguage = getLyricTranslateLang(context).ifBlank { Locale.getDefault().language.ifBlank { "en" } }
+    val activeLocale = androidx.core.os.ConfigurationCompat.getLocales(androidx.compose.ui.platform.LocalConfiguration.current)[0]
+        ?: androidx.compose.ui.text.intl.Locale.current.platformLocale
+    val targetLanguage = getLyricTranslateLang(context).ifBlank { activeLocale.language.ifBlank { "en" } }
     var sourcesOpen by remember { mutableStateOf(false) }
 
     val selecting by vm.selecting.collectAsState()

@@ -75,7 +75,7 @@ fun lerp(from: MeshPalette, to: MeshPalette, fraction: Float): MeshPalette {
 }
 
 /**
- * The Immersive player's backdrop: four luminous colour blobs sampled from
+ * Orpheus player's ambient backdrop: four luminous colour blobs sampled from
  * the album art, drawn as soft radial gradients and blurred into a mesh.
  * Colour changes on track skip crossfade over ~1.4s instead of snapping.
  *

@@ -12,7 +12,7 @@ import app.myspoti.engine.R
 
 /**
  * What the About section shows about the update check: the spinner, the last answer and the
- * time of the last successful check. Shared by the Classic and Immersive settings.
+ * time of the last successful check. Shared by Settings.
  */
 class UpdateCheckState(private val context: Context) {
     var checking by mutableStateOf(false)

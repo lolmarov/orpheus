@@ -96,8 +96,7 @@ private val Green: Color get() = com.music.spotui.ui.theme.AppAccent
 private val SheetColor: androidx.compose.ui.graphics.Color get() = tone(0xFF282828)
 
 /**
- * The ground of a queue row at rest: the sheet's own colour, nothing on the Immersive glass
- * sheet (an opaque row there is a dark stripe across the glass).
+ * The ground of a queue row at rest: the sheet's own colour.
  */
 private val RowGround: androidx.compose.ui.graphics.Color
     @Composable get() = SheetColor

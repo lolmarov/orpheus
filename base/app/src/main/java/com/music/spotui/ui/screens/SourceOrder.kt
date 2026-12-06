@@ -45,7 +45,7 @@ import com.music.spotui.ui.theme.AppAccent
 import com.music.spotui.ui.theme.AppMuted
 import com.music.spotui.ui.theme.AppText
 
-/** The colours and type a source list is drawn with: the classic look's or the Immersive one's. */
+/** The colours and type a source list is drawn with. */
 internal class SourceLook(
     val text: Color, val muted: Color, val accent: Color,
     val name: TextStyle, val line: TextStyle,

@@ -54,7 +54,6 @@ private class SourceChoices(val ids: List<String>, val names: Map<String, String
  * The quality sheet's Source section: another audio source for this song and the next ones, until
  * the app restarts (SongPlayer.switchSource, Extensions.setSessionSource); "Back to my order" while
  * one is. Nothing without an audio-source extension on, or for an episode (Spotify's own).
- * Drawn in each look's own way ([ImmersiveSourcePicker], [ClassicSourcePicker]).
  */
 @Composable
 fun SourcePicker(modifier: Modifier = Modifier) {

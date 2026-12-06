@@ -162,10 +162,16 @@ private fun ArtistOverviewContent(
         onDismiss = { showArtistMenu = false },
     )
 
+    val isYtm = overview.id.startsWith("ytmusic:")
+    val accountStatus by com.music.spotui.data.repository.AccountRepository.status.collectAsState()
+    val spotifyConnected = accountStatus.spotifyConnected
+    val artistContextUri = if (isYtm) overview.id else "spotify:artist:${overview.id}"
+
     // Follow + liked tracks straight from the user's Spotify library.
     var following by remember(overview.id) { mutableStateOf(false) }
     var saved by remember(overview.id) { mutableStateOf<Set<String>>(emptySet()) }
     LaunchedEffect(overview.id) {
+        if (isYtm || !spotifyConnected) return@LaunchedEffect
         val uris = tracks.map { "spotify:track:${it.song.spotifyTrackId}" } + "spotify:artist:${overview.id}"
         val res = SongPlayer.libraryContains(uris)
         saved = res
@@ -175,6 +181,7 @@ private fun ArtistOverviewContent(
     // The user's liked songs by this artist: from the session cache, else loaded once in the background.
     var likedByArtist by remember(overview.id) { mutableStateOf<List<com.music.spotui.data.entity.SongsModel>>(emptyList()) }
     LaunchedEffect(overview.id) {
+        if (isYtm || !spotifyConnected) return@LaunchedEffect
         // Loaded once per session, shared by every artist page, after this page is shown.
         val all = com.music.spotui.data.api.Api.LikedCache.tracks
             ?: run { kotlinx.coroutines.delay(800); com.music.spotui.data.api.Api.LikedCache.loadOnce().await() }
@@ -185,15 +192,19 @@ private fun ArtistOverviewContent(
         }
     }
     val np by SongPlayer.nowPlaying
-    val isThisArtist = np.contextUri == "spotify:artist:${overview.id}"
+    val isThisArtist = np.contextUri == artistContextUri
     val playingNow = artistViewModel.currentSongPlayingState.value
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
 
     fun playTrackAt(index: Int) {
         if (index !in tracks.indices) return
         val songs = tracks.map { it.song }
-        artistViewModel.updateQueue(songs)
         val s = songs[index]
+        if (isYtm || s.url.startsWith("ytmusic:")) {
+            com.music.spotui.di.YtmPlayback.playYtmSongs(songs, index, displayName, artistContextUri)
+            return
+        }
+        artistViewModel.updateQueue(songs)
         SongPlayer.playSong(s.url, context, songs = songs)
         artistViewModel.updateSongState(s.coverUri, s.title, s.singer, true, s.id, index)
     }
@@ -274,8 +285,10 @@ private fun ArtistOverviewContent(
         // ── Monthly listeners (compact, like "4,3 M auditeurs et auditrices par mois") ──
         item {
             overview.monthlyListeners?.let {
+                val activeLocale = androidx.core.os.ConfigurationCompat.getLocales(androidx.compose.ui.platform.LocalConfiguration.current)[0]
+                    ?: androidx.compose.ui.text.intl.Locale.current.platformLocale
                 val compact = android.icu.text.CompactDecimalFormat
-                    .getInstance(java.util.Locale.getDefault(), android.icu.text.CompactDecimalFormat.CompactStyle.SHORT)
+                    .getInstance(activeLocale, android.icu.text.CompactDecimalFormat.CompactStyle.SHORT)
                     .format(it)
                 Text(
                     text = stringResource(R.string.monthly_listeners_text, compact),
@@ -287,7 +300,7 @@ private fun ArtistOverviewContent(
         }
 
         // ── "Your #3 artist of the past 4 weeks", from the account's Spotify top artists ──
-        item { ArtistTopBadge(overview.id) }
+        if (!isYtm && spotifyConnected) item { ArtistTopBadge(overview.id) }
 
         // ── Action row: Follow + shuffle + play ──
         item {
@@ -312,25 +325,27 @@ private fun ArtistOverviewContent(
                         )
                         Spacer(Modifier.width(16.dp))
                     }
-                    Box(modifier = Modifier.pressable(0.96f) {
-                            val on = !(SongPlayer.library["spotify:artist:${overview.id}"] ?: following)
-                            following = on
-                            com.music.spotui.di.Haptics.toggle(on)
-                            SongPlayer.setSaved("spotify:artist:${overview.id}", on)
+                    if (!isYtm && spotifyConnected) {
+                        Box(modifier = Modifier.pressable(0.96f) {
+                                val on = !(SongPlayer.library["spotify:artist:${overview.id}"] ?: following)
+                                following = on
+                                com.music.spotui.di.Haptics.toggle(on)
+                                SongPlayer.setSaved("spotify:artist:${overview.id}", on)
+                            }
+                            .clip(RoundedCornerShape(20.dp))
+                            .border(1.dp, Color.Gray, RoundedCornerShape(20.dp))
+                            
+                            .padding(16.dp, 7.dp),
+                        ) {
+                            Text(
+                                text = stringResource(if (SongPlayer.library["spotify:artist:${overview.id}"] ?: following) R.string.curation_button_following_state_text else R.string.curation_button_follow_state_text),
+                                color = AppText,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
-                        .clip(RoundedCornerShape(20.dp))
-                        .border(1.dp, Color.Gray, RoundedCornerShape(20.dp))
-                        
-                        .padding(16.dp, 7.dp),
-                    ) {
-                        Text(
-                            text = stringResource(if (SongPlayer.library["spotify:artist:${overview.id}"] ?: following) R.string.curation_button_following_state_text else R.string.curation_button_follow_state_text),
-                            color = AppText,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                        Spacer(Modifier.width(16.dp))
                     }
-                    Spacer(Modifier.width(16.dp))
                     // B27: this ⋮ had neither `clickable` nor `onClick` — the artist menu is
                     // opened with the same pressable feedback as the row's other buttons.
                     Icon(
@@ -350,7 +365,12 @@ private fun ArtistOverviewContent(
                         tint = if (isThisArtist && com.music.spotui.di.Graph.currentSongState.shuffle.value) SpotifyGreen else AppText,
                         modifier = Modifier.pressable(0.96f) {
                                 if (tracks.isNotEmpty()) {
-                                    com.music.spotui.di.Graph.currentSongState.startShuffled(tracks.map { it.song })
+                                    val songs = tracks.map { it.song }
+                                    if (isYtm || songs.firstOrNull()?.url?.startsWith("ytmusic:") == true) {
+                                        com.music.spotui.di.YtmPlayback.playYtmSongs(songs.shuffled(), 0, displayName, artistContextUri)
+                                    } else {
+                                        com.music.spotui.di.Graph.currentSongState.startShuffled(songs)
+                                    }
                                 }
                             }
                             .size(26.dp)
@@ -426,9 +446,9 @@ private fun ArtistOverviewContent(
                 com.music.spotui.ui.components.SwipeToQueue(item.song) {
                 PopularTrackRow(
                     item, index, artistViewModel,
-                    saved = SongPlayer.library["spotify:track:${item.song.spotifyTrackId}"] ?: ("spotify:track:${item.song.spotifyTrackId}" in saved),
+                    saved = if (isYtm || item.song.spotifyTrackId.isBlank()) false else (SongPlayer.library["spotify:track:${item.song.spotifyTrackId}"] ?: ("spotify:track:${item.song.spotifyTrackId}" in saved)),
                     onToggleSaved = { on ->
-                        SongPlayer.setTrackSaved(item.song.spotifyTrackId, on)
+                        if (!isYtm && item.song.spotifyTrackId.isNotBlank()) SongPlayer.setTrackSaved(item.song.spotifyTrackId, on)
                     },
                     onMore = { menuSong = item.song },
                     onPlay = { playTrackAt(index) },

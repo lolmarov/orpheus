@@ -307,8 +307,10 @@ private fun Header(
             ) {
                 Icon(Icons.Default.Star, contentDescription = null, tint = AppText.copy(alpha = 0.8f), modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
+                val activeLocale = androidx.core.os.ConfigurationCompat.getLocales(androidx.compose.ui.platform.LocalConfiguration.current)[0]
+                    ?: androidx.compose.ui.text.intl.Locale.current.platformLocale
                 Text(
-                    text = String.format(java.util.Locale.getDefault(), "%.1f", rating),
+                    text = String.format(activeLocale, "%.1f", rating),
                     color = AppText.copy(alpha = 0.8f),
                     fontSize = 13.sp,
                 )

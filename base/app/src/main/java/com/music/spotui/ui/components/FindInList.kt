@@ -109,7 +109,7 @@ fun SearchClearButton(
     ) {
         Icon(
             Icons.Default.Close,
-            contentDescription = stringResource(R.string.immersive_shell_search_clear),
+            contentDescription = stringResource(R.string.clear_search),
             tint = tint,
             modifier = Modifier.size(18.dp),
         )

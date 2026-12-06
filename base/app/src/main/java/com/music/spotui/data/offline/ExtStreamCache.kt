@@ -84,4 +84,19 @@ object ExtStreamCache {
         }.apply { isDaemon = true; name = "ext-cache-watch"; start() }
         try { writer.cache() } finally { watch.interrupt() }
     }
+
+    /** Removes specific cache keys (e.g. `"ytm:<id>"`, `"ext:<id>"`) from ExoPlayer's SimpleCache. */
+    fun evict(vararg cacheKeys: String) {
+        val c = runCatching { SongPlayer.mediaCache(com.music.spotui.di.Graph.app) }.getOrNull() ?: return
+        cacheKeys.filter { it.isNotBlank() }.forEach { runCatching { c.removeResource(it) } }
+    }
+
+    /** Removes all `ytm:` and `ext:` stream cache entries except those in [keepKeys]. */
+    fun evictAllExcept(keepKeys: Set<String>) {
+        val c = runCatching { SongPlayer.mediaCache(com.music.spotui.di.Graph.app) }.getOrNull() ?: return
+        val toDrop = runCatching {
+            c.keys.filter { (it.startsWith("ytm:") || it.startsWith("ext:")) && it !in keepKeys }
+        }.getOrDefault(emptyList())
+        toDrop.forEach { k -> runCatching { c.removeResource(k) } }
+    }
 }

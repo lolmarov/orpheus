@@ -548,7 +548,7 @@ object OfflineDownloader {
                         if (com.music.spotui.data.preferences.LyricsOfflinePref.on) com.music.spotui.data.api.LyricsApi.keepForOffline(
                             com.music.spotui.data.api.LyricsApi.Track(r.trackId, r.title, r.artist, r.album, r.durationMs, r.coverUrl))
                         val energy = app.myspoti.power.EnergySettings.state.value
-                        if (energy.canvasEnabled && !com.music.spotui.data.DataSaver.active &&
+                        if (energy.canvasEnabled && !com.music.spotui.data.offline.isYtmKey(r.trackId) && !com.music.spotui.data.DataSaver.active &&
                             !(com.music.spotui.data.DataSaver.metered && com.music.spotui.data.preferences.isCanvasWifiOnly(Graph.app))) {
                             scope.launch {
                                 runCatching {
@@ -709,13 +709,7 @@ object OfflineDownloader {
                     resolveAndFetch(r, extMeta, audioTmp, qualityOf(r))
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Unavailable) {
-                    audioTmp.delete()
-                    null
-                } catch (_: com.music.spotui.extensions.Extensions.NotAnswering) {
-                    audioTmp.delete()
-                    null
-                } catch (_: IOException) {
+                } catch (_: Throwable) {
                     audioTmp.delete()
                     null
                 }

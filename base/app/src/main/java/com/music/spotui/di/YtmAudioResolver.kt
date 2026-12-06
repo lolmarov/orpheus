@@ -2,12 +2,120 @@ package com.music.spotui.di
 
 import android.net.Uri
 import app.myspoti.extensions.AudioStream
+import com.music.spotui.data.offline.ExtStreamCache
 import com.music.spotui.data.offline.YTM_PREFIX
 import com.music.spotui.extensions.Extensions
 import com.music.spotui.video.YouTubeSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+
+internal data class YtmTrackRequest(
+    val videoId: String,
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    val durationMs: Long = 0L,
+    val cover: String? = null,
+)
+
+/**
+ * Core resolver engine for YouTube Music audio streams (JVM-testable).
+ *
+ * Queries enabled `audio-source` extensions first when metadata is available, falls back cleanly
+ * to [fetchYoutube] when extensions return null or throw, and keeps cache invalidation uniform
+ * across extension and fallback entries.
+ */
+internal class YtmResolverEngine(
+    private val hasAudioExtension: () -> Boolean,
+    private val askExtension: (YtmTrackRequest, ahead: Boolean) -> AudioStream?,
+    private val fetchYoutube: (videoId: String, durationMs: Long, forceRefresh: Boolean) -> AudioStream?,
+    private val onEvictCache: (cleanId: String) -> Unit = {},
+    private val onEvictAllExcept: (keepCleanId: String?) -> Unit = {},
+    private val clockMs: () -> Long = System::currentTimeMillis,
+) {
+    private companion object {
+        const val TTL_MS = 20 * 60_000L
+    }
+
+    private data class CachedStream(
+        val stream: AudioStream,
+        val fromExtension: Boolean,
+        val atMs: Long,
+    ) {
+        fun isFresh(nowMs: Long): Boolean =
+            nowMs - atMs < stream.keepMs(TTL_MS)
+    }
+
+    private val cache = ConcurrentHashMap<String, CachedStream>()
+    private val inFlightLocks = ConcurrentHashMap<String, Any>()
+
+    fun normalizeId(raw: String): String =
+        raw.removePrefix("ytmusic:track:").substringBefore('|').trim()
+
+    fun streamOf(videoId: String): AudioStream? =
+        cache[normalizeId(videoId)]?.stream
+
+    fun invalidate(videoId: String) {
+        val clean = normalizeId(videoId)
+        if (clean.isNotBlank()) {
+            cache.remove(clean)
+            onEvictCache(clean)
+        }
+    }
+
+    fun forgetAll() {
+        cache.clear()
+        onEvictAllExcept(null)
+    }
+
+    fun forgetAllBut(playingVideoId: String?) {
+        val clean = playingVideoId?.let(::normalizeId)?.takeIf { it.isNotBlank() }
+        // Drop both extension and fallback entries for non-playing tracks so newly enabled/disabled
+        // audio-source extensions apply immediately on the next queued track.
+        cache.entries.removeIf { (k, _) -> k != clean }
+        onEvictAllExcept(clean)
+    }
+
+    fun resolveBlocking(
+        request: YtmTrackRequest,
+        forceRefresh: Boolean = false,
+        ahead: Boolean = false,
+    ): AudioStream? {
+        val cleanId = normalizeId(request.videoId)
+        if (cleanId.isBlank()) return null
+        if (!forceRefresh) {
+            cache[cleanId]?.takeIf { it.isFresh(clockMs()) }?.let { return it.stream }
+        } else {
+            cache.remove(cleanId)
+            onEvictCache(cleanId)
+        }
+        val lock = inFlightLocks.computeIfAbsent(cleanId) { Any() }
+        return synchronized(lock) {
+            if (!forceRefresh) {
+                cache[cleanId]?.takeIf { it.isFresh(clockMs()) }?.let { return@synchronized it.stream }
+            }
+            if (hasAudioExtension() && request.title.isNotBlank()) {
+                val extStream = runCatching {
+                    askExtension(request.copy(videoId = cleanId), ahead)
+                }.getOrNull()?.takeIf { it.url.isNotBlank() }
+                if (extStream != null) {
+                    cache[cleanId] = CachedStream(extStream, fromExtension = true, atMs = clockMs())
+                    return@synchronized extStream
+                }
+            }
+
+            val ytStream = runCatching {
+                fetchYoutube(cleanId, request.durationMs, forceRefresh)
+            }.getOrNull()?.takeIf { it.url.isNotBlank() }
+
+            if (ytStream != null) {
+                cache[cleanId] = CachedStream(ytStream, fromExtension = false, atMs = clockMs())
+            }
+            ytStream
+        }
+    }
+}
 
 /**
  * Lazy audio stream resolver for YouTube Music tracks (`ytmusic://track/<videoId>`).
@@ -18,19 +126,43 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object YtmAudioResolver {
     const val SCHEME = "ytmusic"
-    private const val TTL_MS = 20 * 60_000L
 
-    private data class CachedStream(
-        val stream: AudioStream,
-        val fromExtension: Boolean,
-        val atMs: Long = System.currentTimeMillis(),
-    ) {
-        fun isFresh(nowMs: Long = System.currentTimeMillis()): Boolean =
-            nowMs - atMs < stream.keepMs(TTL_MS)
-    }
-
-    private val cache = ConcurrentHashMap<String, CachedStream>()
-    private val inFlightLocks = ConcurrentHashMap<String, Any>()
+    private val engine = YtmResolverEngine(
+        hasAudioExtension = { Extensions.hasAudioSource() },
+        askExtension = { req, ahead ->
+            val trackInfo = Extensions.trackInfo(
+                trackId = "$YTM_PREFIX${req.videoId}",
+                title = req.title,
+                artist = req.artist,
+                album = req.album,
+                durationMs = req.durationMs,
+                cover = req.cover,
+            )
+            Extensions.audioBlocking(trackInfo, ahead = ahead)
+        },
+        fetchYoutube = { cleanId, durationMs, forceRefresh ->
+            val info = YouTubeSource.info("https://www.youtube.com/watch?v=$cleanId", fresh = forceRefresh)
+            val best = info.audioStreams
+                .filter { it.content.isNotBlank() }
+                .maxByOrNull { it.averageBitrate }
+                ?: return@YtmResolverEngine null
+            val kbps = best.averageBitrate.takeIf { it > 0 }
+            val codec = best.format?.suffix?.lowercase()?.takeIf { it.matches(Regex("[a-z0-9.+-]{1,16}")) }
+            AudioStream(
+                url = best.content,
+                headers = emptyMap(),
+                mimeType = best.format?.mimeType,
+                durationMs = durationMs.takeIf { it > 0L } ?: (info.duration * 1000L).takeIf { it > 0L },
+                providerId = "ytmusic",
+                codec = codec,
+                source = kbps?.let { "YouTube Music · $it kbit/s" } ?: "YouTube Music",
+            )
+        },
+        onEvictCache = { cleanId -> ExtStreamCache.evict("ytm:$cleanId") },
+        onEvictAllExcept = { keepId ->
+            ExtStreamCache.evictAllExcept(if (keepId.isNullOrBlank()) emptySet() else setOf("ytm:$keepId"))
+        },
+    )
 
     fun uri(
         videoId: String,
@@ -55,19 +187,13 @@ object YtmAudioResolver {
     fun videoIdFromUri(uri: Uri?): String =
         uri?.takeIf { it.scheme == SCHEME }?.lastPathSegment.orEmpty()
 
-    fun streamOf(videoId: String): AudioStream? =
-        cache[videoId.removePrefix("ytmusic:track:").substringBefore('|').trim()]?.stream
+    fun streamOf(videoId: String): AudioStream? = engine.streamOf(videoId)
 
-    fun invalidate(videoId: String) {
-        if (videoId.isNotBlank()) cache.remove(videoId)
-    }
+    fun invalidate(videoId: String) = engine.invalidate(videoId)
 
-    fun forgetAll() = cache.clear()
+    fun forgetAll() = engine.forgetAll()
 
-    fun forgetAllBut(playingVideoId: String?) {
-        val clean = playingVideoId?.removePrefix("ytmusic:track:")?.substringBefore('|')?.trim()
-        cache.entries.removeIf { (k, v) -> v.fromExtension && k != clean }
-    }
+    fun forgetAllBut(playingVideoId: String?) = engine.forgetAllBut(playingVideoId)
 
     suspend fun resolve(videoId: String, forceRefresh: Boolean = false): String? =
         withContext(Dispatchers.IO) { resolveBlocking(videoId, forceRefresh) }
@@ -83,63 +209,16 @@ object YtmAudioResolver {
         forceRefresh: Boolean = false,
         ahead: Boolean = false,
     ): AudioStream? {
-        val cleanId = videoIdFromUri(uri).removePrefix("ytmusic:track:").substringBefore('|').trim()
+        val cleanId = videoIdFromUri(uri)
         if (cleanId.isBlank()) return null
-        if (!forceRefresh) {
-            cache[cleanId]?.takeIf { it.isFresh() }?.let { return it.stream }
-        } else {
-            cache.remove(cleanId)
-        }
-        val lock = inFlightLocks.computeIfAbsent(cleanId) { Any() }
-        return synchronized(lock) {
-            if (!forceRefresh) {
-                cache[cleanId]?.takeIf { it.isFresh() }?.let { return@synchronized it.stream }
-            }
-            val title = uri.getQueryParameter("title").orEmpty()
-            val artist = uri.getQueryParameter("artist").orEmpty()
-            val album = uri.getQueryParameter("album").orEmpty()
-            val durationMs = uri.getQueryParameter("duration")?.toLongOrNull() ?: 0L
-            val cover = uri.getQueryParameter("cover")
-
-            if (Extensions.hasAudioSource() && title.isNotBlank()) {
-                val trackInfo = Extensions.trackInfo(
-                    trackId = "$YTM_PREFIX$cleanId",
-                    title = title,
-                    artist = artist,
-                    album = album,
-                    durationMs = durationMs,
-                    cover = cover,
-                )
-                val extStream = runCatching { Extensions.audioBlocking(trackInfo, ahead = ahead) }.getOrNull()
-                if (extStream != null) {
-                    cache[cleanId] = CachedStream(extStream, fromExtension = true)
-                    return@synchronized extStream
-                }
-            }
-
-            val ytStream = runCatching {
-                val info = YouTubeSource.info("https://www.youtube.com/watch?v=$cleanId", fresh = forceRefresh)
-                val best = info.audioStreams
-                    .filter { it.content.isNotBlank() }
-                    .maxByOrNull { it.averageBitrate }
-                    ?: return@runCatching null
-                val kbps = best.averageBitrate.takeIf { it > 0 }
-                val codec = best.format?.suffix?.lowercase()?.takeIf { it.matches(Regex("[a-z0-9.+-]{1,16}")) }
-                AudioStream(
-                    url = best.content,
-                    headers = emptyMap(),
-                    mimeType = best.format?.mimeType,
-                    durationMs = durationMs.takeIf { it > 0L } ?: (info.duration * 1000L).takeIf { it > 0L },
-                    providerId = "ytmusic",
-                    codec = codec,
-                    source = kbps?.let { "YouTube Music · $it kbit/s" } ?: "YouTube Music",
-                )
-            }.getOrNull()
-
-            if (ytStream != null) {
-                cache[cleanId] = CachedStream(ytStream, fromExtension = false)
-            }
-            ytStream
-        }
+        val req = YtmTrackRequest(
+            videoId = cleanId,
+            title = uri.getQueryParameter("title").orEmpty(),
+            artist = uri.getQueryParameter("artist").orEmpty(),
+            album = uri.getQueryParameter("album").orEmpty(),
+            durationMs = uri.getQueryParameter("duration")?.toLongOrNull() ?: 0L,
+            cover = uri.getQueryParameter("cover"),
+        )
+        return engine.resolveBlocking(req, forceRefresh = forceRefresh, ahead = ahead)
     }
 }

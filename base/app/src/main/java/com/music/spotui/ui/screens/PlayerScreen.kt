@@ -781,7 +781,9 @@ fun PlayerScreen(navController: NavController) {
                 heartAlpha = chromeAlpha,
                 onTitleClick = { openNowPlayingAlbum(playerViewModel, songSinger, titleScope) { navController.navigate(it) } },
                 onArtistClick = {
-                    playerViewModel.goToArtist(SongPlayer.currentTrackId, songSinger) { route ->
+                    val trackKey = com.music.spotui.di.LocalPlayer.ytmVideoIdOf(com.music.spotui.di.LocalPlayer.current())
+                        ?.let { "ytmusic:track:$it" } ?: SongPlayer.currentTrackId
+                    playerViewModel.goToArtist(trackKey, songSinger) { route ->
                         navController.navigate(route)
                     }
                 },
@@ -1831,7 +1833,7 @@ private fun VideoFullscreen(
     onAddToPlaylist: () -> Unit,
     controlsLocked: Boolean,
 ) {
-    val activity = LocalContext.current as? android.app.Activity
+    val activity = androidx.activity.compose.LocalActivity.current
     DisposableEffect(activity) {
         val before = activity?.requestedOrientation
         activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -1900,7 +1902,7 @@ private fun contextRoute(np: SongPlayer.NowPlaying): String? {
             uri == "ytmusic:liked" || (kind == "playlist" && id.removePrefix("VL") == "LM") -> Routes.LikedYtm.route
             kind == "playlist" && id.isNotBlank() -> playlistRoute("ytmusic:playlist:${id.removePrefix("VL")}", name)
             kind == "album" && id.isNotBlank() -> albumRoute(name, "", "ytmusic:album:$id")
-            kind == "artist" && id.isNotBlank() -> artistRoute(name, id)
+            kind == "artist" && id.isNotBlank() -> artistRoute(name, "ytmusic:artist:$id")
             else -> null
         }
     }
@@ -2197,10 +2199,25 @@ fun openNowPlayingAlbum(playerViewModel: PlayerViewModel, singer: String, scope:
     @Suppress("NAME_SHADOWING") val singer = singer.ifBlank { song.singer }
     if (albumId.isNotBlank()) { navigate(albumRoute(albumName, singer, albumId)); return }
     val trackId = SongPlayer.currentTrackId
+    val ytmVideoId = com.music.spotui.di.LocalPlayer.ytmVideoIdOf(com.music.spotui.di.LocalPlayer.current())
+        ?: song.url.takeIf { it.startsWith("ytmusic:track:") }?.removePrefix("ytmusic:track:")?.substringBefore('|')
     scope.launch {
-        val resolved = if (trackId.isBlank()) "" else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching { app.myspoti.host.android.MyspotiRuntime.api.catalog.track("spotify:track:$trackId").album?.uri }
-                .getOrNull()?.substringAfterLast(":").orEmpty()
+        val resolved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            if (!ytmVideoId.isNullOrBlank()) {
+                val trackAlbum = runCatching {
+                    com.music.spotui.di.YtmSessionManager.metadata.track("ytmusic:track:$ytmVideoId").album?.uri
+                }.getOrNull().orEmpty()
+                if (trackAlbum.isNotBlank()) trackAlbum
+                else if (albumName.isNotBlank()) runCatching {
+                    val q = if (singer.isNotBlank()) "$albumName $singer" else albumName
+                    val hits = com.music.spotui.di.YtmSessionManager.metadata.albums(q, 0, 5).items
+                    hits.firstOrNull { it.name.equals(albumName, ignoreCase = true) }?.uri ?: hits.firstOrNull()?.uri
+                }.getOrNull().orEmpty()
+                else ""
+            } else if (trackId.isNotBlank()) {
+                runCatching { app.myspoti.host.android.MyspotiRuntime.api.catalog.track("spotify:track:$trackId").album?.uri }
+                    .getOrNull()?.substringAfterLast(":").orEmpty()
+            } else ""
         }
         if (resolved.isNotBlank() || albumName.isNotBlank()) navigate(albumRoute(albumName, singer, resolved))
     }

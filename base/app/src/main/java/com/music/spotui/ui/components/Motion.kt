@@ -46,7 +46,7 @@ fun Modifier.pressable(
 ): Modifier = composed {
     val source = remember { MutableInteractionSource() }
     val hinted = if (onPressHint == null) Modifier else Modifier.pressHint(onPressHint)
-    hinted.then(pressScale(source, pressedScale)).clickable(source, indication = null, enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+    hinted.pressScale(source, pressedScale).clickable(source, indication = null, enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
 }
 
 /**
@@ -86,8 +86,7 @@ fun Modifier.pressScale(source: MutableInteractionSource, pressedScale: Float = 
 }
 
 /**
- * The few durations the Classic look's small transitions share (the same values as the
- * Immersive look's [com.music.spotui.ui.immersive.motion.ImmersiveMotion], so both feel alike):
+ * The few durations the small transitions share:
  * a colour or glyph changing state, and content arriving in place of its placeholder.
  */
 object Motion {

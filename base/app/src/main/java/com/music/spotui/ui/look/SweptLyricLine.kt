@@ -5,7 +5,7 @@
  * sharedUi/src/androidMain/kotlin/com/music/bitchord/ui/player/PlayerPlatformUi.android.kt
  * (clipShiftedDown). Modified for Orpheus, 2026-10.
  *
- * Changes: public so the Immersive screens can draw it; drawn from SweptLine (see
+ * Changes: public so screens can draw it; drawn from SweptLine (see
  * SweptLyricModel.kt); the translation particles are left out.
  */
 package com.music.spotui.ui.look

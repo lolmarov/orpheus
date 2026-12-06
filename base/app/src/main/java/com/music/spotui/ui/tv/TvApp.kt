@@ -139,7 +139,7 @@ internal fun TvFrame(tab: TvTab, onSelect: (TvTab) -> Unit, page: @Composable ()
         TvTab.Home to stringResource(R.string.navigationbar_musicappitems_home_title),
         TvTab.Library to stringResource(R.string.aa_library),
         TvTab.Search to stringResource(R.string.navigationbar_musicappitems_search_title),
-        TvTab.NowPlaying to stringResource(R.string.immersive_shell_now_playing),
+        TvTab.NowPlaying to stringResource(R.string.tv_now_playing),
     )
     Box(Modifier.fillMaxSize().background(TvBg)) {
         // The player runs under the bar to the top of the screen; the other pages start below it.
@@ -275,7 +275,7 @@ private fun TvSearch(onOpen: (TvPage) -> Unit, onPlayed: () -> Unit) {
     }
     LaunchedEffect(Unit) { runCatching { delay(80); field.requestFocus() } }
     Column(Modifier.fillMaxSize().padding(top = 16.dp)) {
-        TextField(query, { query = it }, singleLine = true, placeholder = { Text(stringResource(R.string.immersive_shell_search_hint)) },
+        TextField(query, { query = it }, singleLine = true, placeholder = { Text(stringResource(R.string.tv_search_hint)) },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { asked = query.trim() }),
             shape = RoundedCornerShape(12.dp),
             colors = TextFieldDefaults.colors(
@@ -394,8 +394,8 @@ internal fun TvSongsPage(entry: LibraryEntry, p: ContextPageModel, onPlay: () ->
             val owner = p.ownerName.ifBlank { entry.subtitle }
             if (owner.isNotBlank()) Text(owner, color = TvAccent, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(Modifier.padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TvPillButton(Icons.Default.PlayArrow, stringResource(R.string.immersive_player_play), filled = true, modifier = Modifier.focusRequester(playFocus), onClick = onPlay)
-                TvPillButton(Icons.Default.Shuffle, stringResource(R.string.immersive_shell_shuffle), filled = false, onClick = onShuffle)
+                TvPillButton(Icons.Default.PlayArrow, stringResource(R.string.tv_play), filled = true, modifier = Modifier.focusRequester(playFocus), onClick = onPlay)
+                TvPillButton(Icons.Default.Shuffle, stringResource(R.string.tv_shuffle), filled = false, onClick = onShuffle)
             }
         }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {

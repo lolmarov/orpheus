@@ -21,6 +21,7 @@ import java.util.concurrent.ConcurrentHashMap
  * `myspoti-ext://track/<id>?…` item; the player's data source ([resolve]) asks the extensions
  * when it opens it, on its loading thread. A song no extension has audio for is played by Spotify.
  */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 object ExtensionAudio {
     const val SCHEME = "myspoti-ext"
     /**
@@ -38,6 +39,7 @@ object ExtensionAudio {
     fun forgetAll() {
         known.clear()
         com.music.spotui.di.YtmAudioResolver.forgetAll()
+        com.music.spotui.data.offline.ExtStreamCache.evictAllExcept(emptySet())
     }
 
     /**
@@ -46,7 +48,14 @@ object ExtensionAudio {
      */
     fun forgetAllBut(playing: String?) {
         known.keys.removeIf { it != playing }
-        com.music.spotui.di.YtmAudioResolver.forgetAllBut(playing?.removePrefix("ytm:"))
+        val ytmId = playing?.removePrefix("ytm:")?.takeIf { playing.startsWith("ytm:") }
+        com.music.spotui.di.YtmAudioResolver.forgetAllBut(ytmId)
+        val keepKey = when {
+            playing.isNullOrBlank() -> emptySet()
+            playing.startsWith("ytm:") -> setOf(playing)
+            else -> setOf("ext:$playing")
+        }
+        com.music.spotui.data.offline.ExtStreamCache.evictAllExcept(keepKey)
     }
 
     fun uri(s: SongsModel): Uri = Uri.Builder().scheme(SCHEME).authority("track").appendPath(s.spotifyTrackId)

@@ -251,7 +251,11 @@ internal fun whatsNewDate(item: WhatsNewItem): String {
     return when (date) {
         today -> stringResource(R.string.recents_today)
         today.minusDays(1) -> stringResource(R.string.recents_yesterday)
-        else -> date.format(DateTimeFormatter.ofPattern(if (date.year == today.year) "d MMM" else "d MMM yyyy", Locale.getDefault()))
+        else -> {
+            val activeLocale = androidx.core.os.ConfigurationCompat.getLocales(androidx.compose.ui.platform.LocalConfiguration.current)[0]
+                ?: androidx.compose.ui.text.intl.Locale.current.platformLocale
+            date.format(DateTimeFormatter.ofPattern(if (date.year == today.year) "d MMM" else "d MMM yyyy", activeLocale))
+        }
     }
 }
 

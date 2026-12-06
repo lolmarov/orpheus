@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tv_now_playing">Сейчас играет</string>
+    <string name="tv_search_hint">Поиск</string>
+    <string name="clear_search">Очистить поиск</string>
+    <string name="tv_shuffle">Перемешать</string>
+    <string name="tv_play">Воспроизвести</string>
+    <string name="tv_pause">Пауза</string>
+    <string name="tv_previous">Назад</string>
+    <string name="tv_next">Далее</string>
+    <string name="tv_lyrics">Текст</string>
+    <string name="tv_queue">Далее</string>
+    <string name="tv_shuffle_on">Перемешивание: вкл.</string>
+    <string name="tv_shuffle_off">Перемешивание: выкл.</string>
+    <string name="tv_repeat_all">Повтор: все</string>
+    <string name="tv_repeat_one">Повтор: один трек</string>
+    <string name="tv_repeat_once">Повторить один раз</string>
+    <string name="tv_repeat_off">Повтор: выкл.</string>
+    <string name="tv_like">Добавить в «Любимые треки»</string>
+    <string name="tv_unlike">Убрать из «Любимых треков»</string>
+    <string name="tv_added_to_liked">Добавлено в «Любимые треки»</string>
+    <string name="tv_lyrics_none">Для этого трека нет текста</string>
+</resources>

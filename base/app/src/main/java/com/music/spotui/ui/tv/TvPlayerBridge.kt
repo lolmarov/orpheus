@@ -179,13 +179,15 @@ internal fun rememberTvPlayer(navController: NavController): TvPlayerBridge {
             toggleLike = {
                 val on = !vm.likeState.value
                 vm.updateLikeState(on)
-                if (on) Toast.makeText(context, context.getString(R.string.immersive_player_added_to_liked), Toast.LENGTH_SHORT).show()
+                if (on) Toast.makeText(context, context.getString(R.string.tv_added_to_liked), Toast.LENGTH_SHORT).show()
             },
             openAlbum = {
                 com.music.spotui.ui.screens.openNowPlayingAlbum(vm, vm.currentSongSinger.value, smartScope) { navController.navigate(it) }
             },
             openArtist = {
-                vm.goToArtist(SongPlayer.currentTrackId, vm.currentSongSinger.value) { route -> navController.navigate(route) }
+                val trackKey = com.music.spotui.di.LocalPlayer.ytmVideoIdOf(com.music.spotui.di.LocalPlayer.current())
+                    ?.let { "ytmusic:track:$it" } ?: SongPlayer.currentTrackId
+                vm.goToArtist(trackKey, vm.currentSongSinger.value) { route -> navController.navigate(route) }
             },
             openArtistRef = { a -> navController.navigate(com.music.spotui.ui.components.ArtistChooser.routeOf(a)) },
             close = { PlayerSheet.close() },

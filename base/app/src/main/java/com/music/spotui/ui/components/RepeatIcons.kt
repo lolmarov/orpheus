@@ -11,7 +11,7 @@ import androidx.compose.ui.unit.dp
 /**
  * Repeat once: the loop with "1×" inside, next to the loop with a bare "1" that repeats the song
  * for good (Material's RepeatOne). Drawn with the Classic player's strokes (2 wide, round), which
- * match Material's repeat closely enough to stand beside it in the Immersive player and the queue.
+ * match Material's repeat closely enough to stand beside it in the player and the queue.
  */
 object RepeatIcons {
     val once: ImageVector = ImageVector.Builder("repeatOnce", 24.dp, 24.dp, 24f, 24f).apply {

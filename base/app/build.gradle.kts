@@ -130,6 +130,18 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    lint {
+        // Multi-locale upstream SpotUI string bundles omit optional translations/quantities
+        // in 40+ community locales; Media3 PlaybackService is declared in :host-android;
+        // DesktopConsent intentionally gates REQUESTED_WITH_HEADER_ALLOW_LIST via WebViewFeature.
+        disable += setOf(
+            "MissingTranslation",
+            "MissingQuantity",
+            "MissingMediaBrowserServiceIntentFilter",
+            "RestrictedApi",
+            "LocalContextGetResourceValueCall",
+        )
+    }
 }
 
 dependencies {
@@ -176,7 +188,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.0")
     implementation("com.github.bumptech.glide:compose:1.0.0-beta01")
     implementation("androidx.palette:palette-ktx:1.0.0")
-    // Frosted (blurred) bars of the Immersive look. Apache-2.0.
+    // Frosted (blurred) bars. Apache-2.0.
     implementation("dev.chrisbanes.haze:haze:1.3.1")
     // MediaTransferReceiver: lets the system output switcher transfer to our Connect routes
     implementation("androidx.mediarouter:mediarouter:1.8.1")

@@ -298,8 +298,8 @@ object PlayerLyricsCardPref {
 }
 
 /**
- * "Source and quality in the player" (Settings > Display, both looks): the line that says what
- * plays and how (under the title in the Immersive look, under the device in the Classic one). On
+ * "Source and quality in the player" (Settings > Display): the line that says what
+ * plays and how (under the device / track header). On
  * by default; off, the player's menu has the Sound quality row (and Stats for nerds) instead.
  */
 object PlayerSourceLinePref {

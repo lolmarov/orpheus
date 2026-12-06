@@ -79,6 +79,7 @@ fun StatsForNerdsSheet(onDismiss: () -> Unit) {
 /** A block of the sheet: its [title], its (label, value) [rows] and a closing [note]. */
 internal class NerdSection(val title: String, val rows: List<Pair<String, String>>, val note: String? = null)
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal object NerdStats {
     /** What is read, for both players; on the main thread (ExoPlayer's), with one call into the page. */
     suspend fun read(context: Context): List<NerdSection> = buildList {

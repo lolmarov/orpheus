@@ -4,7 +4,7 @@
  * (NowPlayingScreen, PlayerProgressBar, rememberSmoothProgressMs).
  * Modified for Orpheus, 2026-11.
  *
- * Changes: Orpheus's player state and actions (rememberImmersivePlayer), its mesh backdrop from
+ * Changes: Orpheus's player state and actions, its mesh backdrop from
  * the cover instead of the beat-driven orbs, its lyrics panel; shuffle, repeat and like on the
  * transport row instead of an options menu; Orpheus's queue panel and Connect devices beside the
  * lyrics; the artist opens its page; no motion cover, sleep timer, live radio, screensaver or
@@ -143,7 +143,7 @@ private fun TvLyricsPanel(modifier: Modifier) {
             CircularProgressIndicator(color = TvAccent)
         }
         is LyricsViewModel.State.NotFound -> Box(modifier, contentAlignment = Alignment.Center) {
-            Text(stringResource(R.string.immersive_lyrics_none), color = TvSubtle, fontSize = 22.sp)
+            Text(stringResource(R.string.tv_lyrics_none), color = TvSubtle, fontSize = 22.sp)
         }
         is LyricsViewModel.State.Loaded -> {
             val lines = state.lyrics.lines
@@ -197,7 +197,7 @@ private fun TvQueuePanel(modifier: Modifier) {
     ) {
         if (upcoming.isEmpty()) {
             item {
-                Text(stringResource(R.string.immersive_shell_now_playing), color = TvSubtle, fontSize = 18.sp)
+                Text(stringResource(R.string.tv_now_playing), color = TvSubtle, fontSize = 18.sp)
             }
         } else {
             itemsIndexed(upcoming, key = { i, item -> "${item.uri}#$i" }) { _, item ->
@@ -266,7 +266,7 @@ internal fun TvPlayerScreen(
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to Color(0x33000000), 0.45f to Color(0x55000000), 1f to Color(0xAA000000))))
 
         if (state.title.isBlank()) {
-            Text(stringResource(R.string.immersive_shell_now_playing), color = Color(0xFF888888), fontSize = 20.sp, modifier = Modifier.align(Alignment.Center))
+            Text(stringResource(R.string.tv_now_playing), color = Color(0xFF888888), fontSize = 20.sp, modifier = Modifier.align(Alignment.Center))
             return@Box
         }
 
@@ -301,9 +301,9 @@ internal fun TvPlayerScreen(
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 // Lyrics or queue, and where the music plays: chrome, they fade with the controls.
                 Row(Modifier.align(Alignment.End).graphicsLayer { alpha = chromeAlpha }, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TvIconButton(Icons.Default.Lyrics, stringResource(R.string.immersive_player_lyrics), size = 44.dp,
+                    TvIconButton(Icons.Default.Lyrics, stringResource(R.string.tv_lyrics), size = 44.dp,
                         tint = if (!queue) TvAccent else Color.White.copy(alpha = 0.6f)) { queue = false }
-                    TvIconButton(Icons.AutoMirrored.Filled.QueueMusic, stringResource(R.string.immersive_player_queue), size = 44.dp,
+                    TvIconButton(Icons.AutoMirrored.Filled.QueueMusic, stringResource(R.string.tv_queue), size = 44.dp,
                         tint = if (queue) TvAccent else Color.White.copy(alpha = 0.6f)) { queue = true }
                     TvIconButton(Icons.Default.Devices, stringResource(R.string.listen_on), size = 44.dp,
                         tint = if (state.deviceName != null) TvAccent else Color.White.copy(alpha = 0.6f), onClick = onDevices)
@@ -330,29 +330,29 @@ private fun TvTransport(state: TvPlayerState, actions: TvPlayerActions, modifier
     val dim = Color.White.copy(alpha = 0.6f)
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
         TvIconButton(Icons.Default.Shuffle,
-            stringResource(if (state.shuffle) R.string.immersive_player_shuffle_on else R.string.immersive_player_shuffle_off),
+            stringResource(if (state.shuffle) R.string.tv_shuffle_on else R.string.tv_shuffle_off),
             size = 44.dp, tint = if (state.shuffle) TvAccent else dim, onClick = actions.toggleShuffle)
-        TvIconButton(Icons.Default.SkipPrevious, stringResource(R.string.immersive_player_previous), size = 52.dp, onClick = actions.previous)
+        TvIconButton(Icons.Default.SkipPrevious, stringResource(R.string.tv_previous), size = 52.dp, onClick = actions.previous)
         TvIconButton(
             if (state.playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-            stringResource(if (state.playing) R.string.immersive_player_pause else R.string.immersive_player_play),
+            stringResource(if (state.playing) R.string.tv_pause else R.string.tv_play),
             size = 68.dp, tint = Color.Black, base = Color.White, modifier = Modifier.focusRequester(playFocus), onClick = actions.playPause,
         )
-        TvIconButton(Icons.Default.SkipNext, stringResource(R.string.immersive_player_next), size = 52.dp, onClick = actions.next)
+        TvIconButton(Icons.Default.SkipNext, stringResource(R.string.tv_next), size = 52.dp, onClick = actions.next)
         val repeatOn = state.repeatMode != TvRepeat.OFF
         TvIconButton(
             if (state.repeatMode == TvRepeat.ONE || state.repeatMode == TvRepeat.ONCE) Icons.Default.RepeatOne else Icons.Default.Repeat,
             stringResource(when (state.repeatMode) {
-                TvRepeat.ALL -> R.string.immersive_player_repeat_all
-                TvRepeat.ONE -> R.string.immersive_player_repeat_one
-                TvRepeat.ONCE -> R.string.immersive_player_repeat_once
-                else -> R.string.immersive_player_repeat_off
+                TvRepeat.ALL -> R.string.tv_repeat_all
+                TvRepeat.ONE -> R.string.tv_repeat_one
+                TvRepeat.ONCE -> R.string.tv_repeat_once
+                else -> R.string.tv_repeat_off
             }),
             size = 44.dp, tint = if (repeatOn) TvAccent else dim, onClick = actions.cycleRepeat,
         )
         if (!state.isEpisode) TvIconButton(
             if (state.liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-            stringResource(if (state.liked) R.string.immersive_player_unlike else R.string.immersive_player_like),
+            stringResource(if (state.liked) R.string.tv_unlike else R.string.tv_like),
             size = 44.dp, tint = if (state.liked) TvAccent else dim, onClick = actions.toggleLike,
         )
     }

@@ -158,7 +158,7 @@ object YtmPlayback {
             }
             card.service == ServiceSource.YTM -> when (card.kind) {
                 MediaKind.ALBUM -> navController.navigate(albumRoute(card.title, card.artist, "ytmusic:album:${card.id}"))
-                MediaKind.ARTIST -> navController.navigate(artistRoute(card.title, card.id))
+                MediaKind.ARTIST -> navController.navigate(artistRoute(card.title, "ytmusic:artist:${card.id.removePrefix("ytmusic:artist:")}"))
                 MediaKind.TRACK -> playDualTrack(
                     DualTrackItem(
                         id = card.id,

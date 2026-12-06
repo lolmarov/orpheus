@@ -19,6 +19,7 @@ import com.music.spotui.automix.MixPreparation
  * paused and SongPlayer routes the controls here (player, mini player, notification);
  * playing anything from Spotify again hands back to the engine.
  */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 object LocalPlayer {
     /** Local playback is the current source. */
     val active = mutableStateOf(false)
@@ -235,7 +236,7 @@ object LocalPlayer {
                     log("${t.title}: ytmusic stream failed, refreshing URL once")
                     val at = p.currentPosition
                     prefetch.launch {
-                        runCatching { YtmAudioResolver.resolve(videoId, forceRefresh = true) }
+                        runCatching { YtmAudioResolver.resolveStream(item, forceRefresh = true) }
                         handler.post { if (exo === p && p.currentMediaItem?.localConfiguration?.uri == item) { p.prepare(); p.seekTo(at); p.play() } }
                     }
                     return

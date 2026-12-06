@@ -56,7 +56,7 @@ class LyricsViewModel constructor() : ViewModel() {
     }
 
     // Lines picked to share (both looks): a run of consecutive lines, by index in the lyrics' lines.
-    // Kept here so the song options sheet of the Immersive look can open the same mode as a long press.
+    // Kept here so the song options sheet can open the same mode as a long press.
     private val _selecting = MutableStateFlow(false)
     val selecting: StateFlow<Boolean> = _selecting
     private val _picked = MutableStateFlow<IntRange?>(null)

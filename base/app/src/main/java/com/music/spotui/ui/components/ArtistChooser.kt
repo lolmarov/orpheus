@@ -64,9 +64,15 @@ object ArtistChooser {
     /** The song's artists, from its catalog entry; the displayed names (no ids) when it is out of reach. */
     suspend fun artistsOf(trackId: String, fallbackNames: String): List<ArtistRef> {
         synchronized(known) { known[trackId] }?.let { return it }
-        val found = if (trackId.isBlank()) null else runCatching {
-            MyspotiRuntime.api.catalog.track("spotify:track:$trackId").artists
-        }.getOrNull()?.filter { it.name.isNotBlank() }?.takeIf { it.isNotEmpty() }
+        val found = when {
+            trackId.startsWith("ytmusic:track:") -> runCatching {
+                com.music.spotui.di.YtmSessionManager.metadata.track(trackId).artists
+            }.getOrNull()?.filter { it.name.isNotBlank() }?.takeIf { it.isNotEmpty() }
+            trackId.isNotBlank() && com.music.spotui.data.repository.AccountRepository.status.value.spotifyConnected -> runCatching {
+                MyspotiRuntime.api.catalog.track("spotify:track:$trackId").artists
+            }.getOrNull()?.filter { it.name.isNotBlank() }?.takeIf { it.isNotEmpty() }
+            else -> null
+        }
         if (found != null) synchronized(known) { known[trackId] = found }
         return found ?: fallbackNames.split(",").map { it.trim() }.filter { it.isNotEmpty() }.map { ArtistRef("", it) }
     }
@@ -93,7 +99,10 @@ object ArtistChooser {
         }
     }
 
-    internal fun routeOf(a: ArtistRef) = artistRoute(a.name, a.uri.substringAfterLast(':'))
+    internal fun artistIdOf(a: ArtistRef): String =
+        if (a.uri.startsWith("ytmusic:artist:")) a.uri else a.uri.substringAfterLast(':')
+
+    internal fun routeOf(a: ArtistRef): String = artistRoute(a.name, artistIdOf(a))
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalGlideComposeApi::class)

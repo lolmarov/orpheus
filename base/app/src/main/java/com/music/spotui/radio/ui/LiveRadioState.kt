@@ -13,8 +13,8 @@ import com.music.spotui.radio.RadioStation
 import kotlinx.coroutines.delay
 
 /**
- * What the Live Radio screen shows, in either look: the search typed, the genre picked, and the
- * directory's answer to them. The two looks only draw it ([LiveRadioScreen], [ImmersiveLiveRadioScreen]).
+ * What the Live Radio screen shows: the search typed, the genre picked, and the
+ * directory's answer to them ([LiveRadioScreen]).
  */
 @Stable
 internal class LiveRadioState(query: String = "", genre: String = "") {

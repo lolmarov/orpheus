@@ -376,7 +376,11 @@ private fun dayLabel(dayMs: Long?): String {
         today -> stringResource(R.string.recents_today)
         today.minusDays(1) -> stringResource(R.string.recents_yesterday)
         // Older days print as the official page does: day and short month, in the phone's language.
-        else -> date.format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault()))
+        else -> {
+            val activeLocale = androidx.core.os.ConfigurationCompat.getLocales(androidx.compose.ui.platform.LocalConfiguration.current)[0]
+                ?: androidx.compose.ui.text.intl.Locale.current.platformLocale
+            date.format(DateTimeFormatter.ofPattern("d MMM", activeLocale))
+        }
     }
 }
 

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tv_now_playing">Αναπαράγεται τώρα</string>
+    <string name="tv_search_hint">Αναζήτηση</string>
+    <string name="clear_search">Εκκαθάριση αναζήτησης</string>
+    <string name="tv_shuffle">Τυχαία σειρά</string>
+    <string name="tv_play">Αναπαραγωγή</string>
+    <string name="tv_pause">Παύση</string>
+    <string name="tv_previous">Προηγούμενο</string>
+    <string name="tv_next">Επόμενο</string>
+    <string name="tv_lyrics">Στίχοι</string>
+    <string name="tv_queue">Επόμενο</string>
+    <string name="tv_shuffle_on">Τυχαία σειρά: ενεργή</string>
+    <string name="tv_shuffle_off">Τυχαία σειρά: ανενεργή</string>
+    <string name="tv_repeat_all">Επανάληψη: όλα</string>
+    <string name="tv_repeat_one">Επανάληψη: ένα</string>
+    <string name="tv_repeat_once">Επανάληψη μία φορά</string>
+    <string name="tv_repeat_off">Επανάληψη: ανενεργή</string>
+    <string name="tv_like">Προσθήκη στα τραγούδια που σου αρέσουν</string>
+    <string name="tv_unlike">Κατάργηση από τα τραγούδια που σου αρέσουν</string>
+    <string name="tv_added_to_liked">Προστέθηκε στα τραγούδια που σου αρέσουν</string>
+    <string name="tv_lyrics_none">Δεν υπάρχουν στίχοι για αυτό το κομμάτι</string>
+</resources>

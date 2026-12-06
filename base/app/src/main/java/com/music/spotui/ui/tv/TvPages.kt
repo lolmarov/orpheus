@@ -118,7 +118,7 @@ internal fun TvArtistPage(o: ArtistOverviewModel, onOpen: (TvPage) -> Unit, onPl
                             Text(stringResource(R.string.monthly_listeners_text, NumberFormat.getIntegerInstance().format(it)), color = TvSubtle, fontSize = 16.sp)
                         }
                         Row(Modifier.padding(top = 16.dp)) {
-                            if (o.topTracks.isNotEmpty()) TvPillButton(Icons.Default.PlayArrow, stringResource(R.string.immersive_player_play), filled = true,
+                            if (o.topTracks.isNotEmpty()) TvPillButton(Icons.Default.PlayArrow, stringResource(R.string.tv_play), filled = true,
                                 modifier = Modifier.focusRequester(playFocus)) { onPlayTrack(0) }
                         }
                     }

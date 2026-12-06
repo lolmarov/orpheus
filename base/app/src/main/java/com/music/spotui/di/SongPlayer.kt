@@ -1624,11 +1624,18 @@ object SongPlayer {
      */
     fun audioSourcesChanged(added: List<String>, any: Boolean) {
         spotifyPlayed.clear()
-        if (!any) return
         val local = LocalPlayer.active.value
+        val playingKey = if (local) {
+            val cur = LocalPlayer.current()
+            LocalPlayer.ytmVideoIdOf(cur)?.let { "ytm:$it" } ?: cur?.let(LocalPlayer::spotifyIdOf)
+        } else {
+            routingState.value
+        }
         // The song playing, or the one being asked (a source picked for it in the player), keeps its answer.
-        com.music.spotui.extensions.ExtensionAudio.forgetAllBut(if (local) LocalPlayer.current()?.let(LocalPlayer::spotifyIdOf) else routingState.value)
-        if (local) { LocalPlayer.sourcesChanged(); return }
+        com.music.spotui.extensions.ExtensionAudio.forgetAllBut(playingKey)
+        if (local) LocalPlayer.sourcesChanged()
+        if (!any) return
+        if (local) return
         if (added.isEmpty() || _activeDevice.value != null || routing || com.music.spotui.data.DataSaver.active) return
         val id = trackIdOf(_nowPlaying.value.uri).ifBlank { return }
         spotifyFallbackId = id
@@ -3701,15 +3708,18 @@ object SongPlayer {
         }
 
     // Media cache for the looping Canvas video on the now-playing screen, sized as Settings > Storage says (at its first use).
-    @Volatile private var mediaCache: androidx.media3.datasource.cache.SimpleCache? = null
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private object MediaCacheHolder {
+        @Volatile var cache: androidx.media3.datasource.cache.SimpleCache? = null
+    }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     internal fun mediaCache(context: Context): androidx.media3.datasource.cache.SimpleCache =
-        mediaCache ?: synchronized(this) {
-            mediaCache ?: androidx.media3.datasource.cache.SimpleCache(
+        MediaCacheHolder.cache ?: synchronized(this) {
+            MediaCacheHolder.cache ?: androidx.media3.datasource.cache.SimpleCache(
                 java.io.File(context.cacheDir, "media"),
                 androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor(com.music.spotui.data.AppStorage.mediaCacheLimit()),
                 androidx.media3.database.StandaloneDatabaseProvider(context),
-            ).also { mediaCache = it }
+            ).also { MediaCacheHolder.cache = it }
         }
 }

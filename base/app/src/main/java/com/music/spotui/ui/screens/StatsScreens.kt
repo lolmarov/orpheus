@@ -194,8 +194,10 @@ internal fun WeeklyMinutesChart(modifier: Modifier = Modifier) {
     val w = weeks ?: return
     if (w.all { it.minutes == 0L }) return
     val max = w.maxOf { it.minutes }.coerceAtLeast(1)
-    val pattern = android.text.format.DateFormat.getBestDateTimePattern(java.util.Locale.getDefault(), "dMMM")
-    val format = remember(pattern) { java.text.SimpleDateFormat(pattern, java.util.Locale.getDefault()) }
+    val activeLocale = androidx.core.os.ConfigurationCompat.getLocales(androidx.compose.ui.platform.LocalConfiguration.current)[0]
+        ?: androidx.compose.ui.text.intl.Locale.current.platformLocale
+    val pattern = android.text.format.DateFormat.getBestDateTimePattern(activeLocale, "dMMM")
+    val format = remember(pattern, activeLocale) { java.text.SimpleDateFormat(pattern, activeLocale) }
     Column(modifier.padding(16.dp, 8.dp)) {
         Text(stringResource(R.string.stats_weekly_minutes), color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         Text(stringResource(R.string.stats_this_week, w.last().minutes), color = StatsSubtle, fontSize = 13.sp,

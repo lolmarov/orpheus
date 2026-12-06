@@ -16,9 +16,8 @@ private const val PREF = "settings_prefs"
 private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
 /**
- * "Dynamic colors (Material You)": the Classic look's accent taken from the wallpaper (Android 12
- * and later), in place of the accent chosen in the settings. Off by default. The Immersive look
- * keeps its own colours, taken from the playing cover.
+ * "Dynamic colors (Material You)": accent taken from the wallpaper (Android 12
+ * and later), in place of the accent chosen in the settings. Off by default.
  */
 object DynamicColorPref {
     private const val KEY = "dynamic_color"
@@ -45,7 +44,7 @@ object DynamicColorPref {
     fun refresh() { cached = null }
 
     /**
-     * The wallpaper's accent for the Classic look, or null (off, Immersive, before Android 12). The
+     * The wallpaper's accent, or null (off or before Android 12). The
      * same tone Material's dynamic dark scheme gives its primary colour (system_accent1_200).
      */
     fun accent(): Color? {
@@ -57,7 +56,7 @@ object DynamicColorPref {
 }
 
 /**
- * "App font": Orpheus's own fonts (Manrope in the Classic look, Inter in the Immersive one, the
+ * "App font": Orpheus's own fonts (Manrope / system font, the
  * default) or the phone's system font. No font is bundled for it: the system one is the phone's.
  */
 object AppFontPref {

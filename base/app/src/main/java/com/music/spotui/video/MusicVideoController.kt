@@ -52,6 +52,7 @@ import kotlin.math.abs
  * once per track by aligning the YouTube Music song audio (same master as Spotify)
  * with the video's soundtrack ([AudioAlign]) and cached on disk.
  */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 object MusicVideoController {
     private const val TAG = "MusicVideo"
     private const val MIN_SCORE = 0.4

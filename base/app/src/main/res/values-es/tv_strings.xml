@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tv_now_playing">Reproduciendo ahora</string>
+    <string name="tv_search_hint">Buscar</string>
+    <string name="clear_search">Borrar búsqueda</string>
+    <string name="tv_shuffle">Aleatorio</string>
+    <string name="tv_play">Reproducir</string>
+    <string name="tv_pause">Pausa</string>
+    <string name="tv_previous">Anterior</string>
+    <string name="tv_next">Siguiente</string>
+    <string name="tv_lyrics">Letra</string>
+    <string name="tv_queue">A continuación</string>
+    <string name="tv_shuffle_on">Aleatorio: activado</string>
+    <string name="tv_shuffle_off">Aleatorio: desactivado</string>
+    <string name="tv_repeat_all">Repetir: todo</string>
+    <string name="tv_repeat_one">Repetir: una canción</string>
+    <string name="tv_repeat_once">Repetir una vez</string>
+    <string name="tv_repeat_off">Repetir: desactivado</string>
+    <string name="tv_like">Añadir a Canciones que te gustan</string>
+    <string name="tv_unlike">Quitar de Canciones que te gustan</string>
+    <string name="tv_added_to_liked">Añadida a Canciones que te gustan</string>
+    <string name="tv_lyrics_none">No hay letra para esta canción</string>
+</resources>

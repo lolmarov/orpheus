@@ -8,7 +8,7 @@ import app.myspoti.engine.R
 /**
  * Opens the device's own voice search for music: the exact intent the Google app itself answers
  * ("Search with your voice"), used as-is rather than building a speech-recognition UI of our own.
- * Shared by the Classic and Immersive Search screens' mic button. A no-op but a toast if nothing
+ * Shared by the Search screen's mic button. A no-op but a toast if nothing
  * on the device can handle it (no Google app installed).
  */
 fun launchVoiceSearch(context: Context) {
