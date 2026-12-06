@@ -116,7 +116,7 @@ internal fun CenterModeOrb(
         label = "orbAccent",
     )
     val glowAlpha by animateFloatAsState(
-        targetValue = if (switcherOpen) 0.42f else 0.28f,
+        targetValue = if (switcherOpen) 0.12f else 0.0f,
         animationSpec = tween(200),
         label = "orbGlowAlpha",
     )
@@ -131,20 +131,26 @@ internal fun CenterModeOrb(
                 scaleY = scale
             }
             .drawBehind {
-                val glowRadius = size.minDimension * 0.66f
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        0.0f to modeAccent.copy(alpha = glowAlpha),
-                        0.72f to modeAccent.copy(alpha = glowAlpha * 0.48f),
-                        1.0f to Color.Transparent,
+                if (glowAlpha > 0.001f) {
+                    val glowRadius = size.minDimension * 0.58f
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0.0f to modeAccent.copy(alpha = glowAlpha),
+                            0.72f to modeAccent.copy(alpha = glowAlpha * 0.48f),
+                            1.0f to Color.Transparent,
+                            radius = glowRadius,
+                        ),
                         radius = glowRadius,
-                    ),
-                    radius = glowRadius,
-                )
+                    )
+                }
             }
             .clip(CircleShape)
             .background(bgColor)
-            .border(1.75.dp, modeAccent, CircleShape)
+            .border(
+                width = 1.25.dp,
+                color = modeAccent.copy(alpha = if (switcherOpen) 0.85f else 0.55f),
+                shape = CircleShape,
+            )
             .semantics { contentDescription = description }
             .combinedClickable(
                 interactionSource = interactionSource,
