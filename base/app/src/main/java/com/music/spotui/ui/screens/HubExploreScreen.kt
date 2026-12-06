@@ -29,7 +29,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -70,12 +69,12 @@ import com.music.spotui.data.repository.ChartTrack
 import com.music.spotui.data.repository.DualHomeRepository
 import com.music.spotui.data.repository.MoodItem
 import com.music.spotui.data.repository.ServiceSource
-import com.music.spotui.data.repository.VideoClipItem
 import com.music.spotui.di.YtmPlayback
 import com.music.spotui.ui.components.AiDjLaunchHost
 import com.music.spotui.ui.components.DualCoverBox
 import com.music.spotui.ui.components.OrpheusHeader
 import com.music.spotui.ui.components.ServiceCornerBadge
+import com.music.spotui.ui.components.VideosShelf16x9
 import com.music.spotui.ui.components.YtmSignInDialog
 import com.music.spotui.ui.components.bottomBarsSpace
 import com.music.spotui.ui.components.pressable
@@ -487,104 +486,6 @@ private fun ChartsCardBox(
                     if (idx < shown.lastIndex) {
                         HorizontalDivider(thickness = 0.5.dp, color = OrpheusColors.Divider)
                     }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalGlideComposeApi::class)
-@Composable
-internal fun VideosShelf16x9(
-    videos: List<VideoClipItem>,
-    showCornerBadge: Boolean,
-    cornerRadius: androidx.compose.ui.unit.Dp,
-    onClick: (VideoClipItem) -> Unit,
-) {
-    LazyRow(
-        contentPadding = PaddingValues(horizontal = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        items(videos, key = { it.videoId }) { clip ->
-            Column(
-                modifier = Modifier
-                    .width(214.dp)
-                    .pressable(0.97f) { onClick(clip) },
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(214.dp)
-                        .height(120.dp)
-                        .clip(RoundedCornerShape(cornerRadius))
-                        .background(Color(0xFF1D2236)),
-                ) {
-                    if (clip.thumbnailUrl.isNotBlank()) {
-                        GlideImage(
-                            transition = CrossFade,
-                            model = clip.thumbnailUrl,
-                            contentDescription = clip.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xBF0A0C12)),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    if (showCornerBadge) {
-                        ServiceCornerBadge(
-                            service = clip.service,
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .padding(8.dp),
-                        )
-                    }
-                    if (clip.durationText.isNotBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(8.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xE00A0C12))
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        ) {
-                            Text(
-                                text = clip.durationText,
-                                color = OrpheusColors.TextPrimary,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(7.dp))
-                Text(
-                    text = clip.title,
-                    color = OrpheusColors.TextPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (clip.subtitle.isNotBlank()) {
-                    Text(
-                        text = clip.subtitle,
-                        color = OrpheusColors.TextSecondary,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
             }
         }

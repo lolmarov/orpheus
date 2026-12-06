@@ -14,8 +14,6 @@ import com.music.spotui.data.repository.DualRecCard
 import com.music.spotui.data.repository.DualRecSection
 import com.music.spotui.data.repository.DualTrackItem
 import com.music.spotui.data.repository.ServiceSource
-import com.music.spotui.data.repository.ShelfLayoutKind
-import com.music.spotui.data.repository.VideoClipItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -176,71 +174,6 @@ class YtmNativeLogicTest {
         assertEquals("ytmusic:track:abc123XYZ", model.url)
         assertEquals("The Weeknd", model.singer)
         assertEquals(230_000, model.durationMs)
-    }
-
-    @Test
-    fun shelfRenderBlocksRespectsAllShelfLayoutKinds() {
-        val clip = VideoClipItem("vid1", "Clip", "Artist", "", "3:10", ServiceSource.YTM)
-        val c1 = card("p1", "Playlist")
-        val t1 = track(1)
-
-        val videoShelf = DualRecSection(
-            id = "v",
-            title = "Видеоклипы для вас",
-            service = ServiceSource.YTM,
-            cards = listOf(c1),
-            tracks = listOf(t1),
-            videos = listOf(clip),
-            layoutKind = ShelfLayoutKind.VIDEOS_16_9,
-        )
-        assertEquals(listOf(ShelfRenderBlock.VIDEOS_16_9), YtmNativeLogic.shelfRenderBlocks(videoShelf))
-
-        val tracks4RowShelf = DualRecSection(
-            id = "t",
-            title = "Миксы из треков",
-            service = ServiceSource.YTM,
-            cards = listOf(c1),
-            tracks = listOf(t1),
-            layoutKind = ShelfLayoutKind.TRACKS_4ROW,
-        )
-        assertEquals(listOf(ShelfRenderBlock.TRACKS_4ROW), YtmNativeLogic.shelfRenderBlocks(tracks4RowShelf))
-
-        val mixedCardsAndVideos = DualRecSection(
-            id = "m1",
-            title = "Находки дня",
-            service = ServiceSource.YTM,
-            cards = listOf(c1),
-            tracks = listOf(t1),
-            videos = listOf(clip),
-            layoutKind = ShelfLayoutKind.MIXED,
-        )
-        assertEquals(
-            listOf(ShelfRenderBlock.CARDS, ShelfRenderBlock.VIDEOS_16_9),
-            YtmNativeLogic.shelfRenderBlocks(mixedCardsAndVideos),
-        )
-
-        val mixedCardsAndTracks = DualRecSection(
-            id = "m2",
-            title = "Находки дня",
-            service = ServiceSource.YTM,
-            cards = listOf(c1),
-            tracks = listOf(t1),
-            layoutKind = ShelfLayoutKind.MIXED,
-        )
-        assertEquals(
-            listOf(ShelfRenderBlock.CARDS, ShelfRenderBlock.TRACKS_4ROW),
-            YtmNativeLogic.shelfRenderBlocks(mixedCardsAndTracks),
-        )
-
-        val cardsShelf = DualRecSection(
-            id = "c",
-            title = "Миксы для вас",
-            service = ServiceSource.YTM,
-            cards = listOf(c1),
-            layoutKind = ShelfLayoutKind.CARDS,
-        )
-        assertEquals(ShelfLayoutKind.CARDS, cardsShelf.layoutKind)
-        assertEquals(listOf(ShelfRenderBlock.CARDS), YtmNativeLogic.shelfRenderBlocks(cardsShelf))
     }
 
     @Test

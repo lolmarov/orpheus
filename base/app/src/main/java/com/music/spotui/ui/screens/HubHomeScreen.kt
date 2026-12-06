@@ -62,8 +62,10 @@ import com.music.spotui.data.repository.DualCatalogService
 import com.music.spotui.data.repository.DualHomeRepository
 import com.music.spotui.data.repository.DualHomeState
 import com.music.spotui.data.repository.DualRecCard
+import com.music.spotui.data.repository.DualRecSection
 import com.music.spotui.data.repository.DualRecentItem
 import com.music.spotui.data.repository.ServiceSource
+import com.music.spotui.data.repository.ShelfLayoutKind
 import com.music.spotui.di.Haptics
 import com.music.spotui.di.YtmPlayback
 import com.music.spotui.ui.components.AiDjLaunchHost
@@ -74,6 +76,9 @@ import com.music.spotui.ui.components.HeartGlyph
 import com.music.spotui.ui.components.OrpheusHeader
 import com.music.spotui.ui.components.ServiceCornerBadge
 import com.music.spotui.ui.components.ServiceInlineIcon
+import com.music.spotui.ui.components.ShelfHeaderActionText
+import com.music.spotui.ui.components.ShelfSection
+import com.music.spotui.ui.components.ShelfStyle
 import com.music.spotui.ui.components.SongOptionsSheet
 import com.music.spotui.ui.components.YtmSignInDialog
 import com.music.spotui.ui.components.bottomBarsSpace
@@ -236,17 +241,26 @@ fun HubHomeScreen(navController: NavController) {
 
             if (account.spotifyConnected) {
                 if (state.spotifyShelf.isNotEmpty()) {
-                    item(key = "sp-shelf-hdr") {
-                        SectionHeaderRow(
-                            title = "Ещё от Spotify",
-                            actionLabel = "Все ›",
-                            onAction = { navController.navigate(allRecsRoute("spotify")) },
-                        )
-                    }
-                    item(key = "sp-shelf-row") {
-                        HorizontalRecShelf(
-                            items = state.spotifyShelf.take(10),
-                            onClick = { YtmPlayback.openRecCard(navController, it) },
+                    item(key = "sp-shelf") {
+                        val spShelfSection = remember(state.spotifyShelf) {
+                            DualRecSection(
+                                id = "hub-sp-shelf",
+                                title = "Ещё от Spotify",
+                                service = ServiceSource.SPOTIFY,
+                                cards = state.spotifyShelf.take(10),
+                                layoutKind = ShelfLayoutKind.CARDS,
+                            )
+                        }
+                        ShelfSection(
+                            section = spShelfSection,
+                            style = ShelfStyle.HUB,
+                            headerAction = {
+                                ShelfHeaderActionText(
+                                    label = "Все ›",
+                                    onClick = { navController.navigate(allRecsRoute("spotify")) },
+                                )
+                            },
+                            onCardClick = { YtmPlayback.openRecCard(navController, it) },
                         )
                     }
                 }
@@ -263,17 +277,26 @@ fun HubHomeScreen(navController: NavController) {
 
             if (account.ytmConnected) {
                 if (state.ytmShelf.isNotEmpty()) {
-                    item(key = "ytm-shelf-hdr") {
-                        SectionHeaderRow(
-                            title = "Ещё от YouTube Music",
-                            actionLabel = "Все ›",
-                            onAction = { navController.navigate(allRecsRoute("ytm")) },
-                        )
-                    }
-                    item(key = "ytm-shelf-row") {
-                        HorizontalRecShelf(
-                            items = state.ytmShelf.take(10),
-                            onClick = { YtmPlayback.openRecCard(navController, it) },
+                    item(key = "ytm-shelf") {
+                        val ytmShelfSection = remember(state.ytmShelf) {
+                            DualRecSection(
+                                id = "hub-ytm-shelf",
+                                title = "Ещё от YouTube Music",
+                                service = ServiceSource.YTM,
+                                cards = state.ytmShelf.take(10),
+                                layoutKind = ShelfLayoutKind.CARDS,
+                            )
+                        }
+                        ShelfSection(
+                            section = ytmShelfSection,
+                            style = ShelfStyle.HUB,
+                            headerAction = {
+                                ShelfHeaderActionText(
+                                    label = "Все ›",
+                                    onClick = { navController.navigate(allRecsRoute("ytm")) },
+                                )
+                            },
+                            onCardClick = { YtmPlayback.openRecCard(navController, it) },
                         )
                     }
                 }
@@ -347,8 +370,9 @@ fun HubHomeScreen(navController: NavController) {
                     }
                 } else {
                     items(pinnedSections, key = { "pin-${it.service}-${it.id}" }) { section ->
-                        CategorizedShelfBlock(
+                        ShelfSection(
                             section = section,
+                            style = ShelfStyle.HUB,
                             headerAction = {
                                 ServiceInlineIcon(service = section.service, size = 15.dp)
                             },
@@ -403,8 +427,9 @@ fun HubHomeScreen(navController: NavController) {
                 }
 
                 items(dailyTodayShelves, key = { "today-${it.service}-${it.id}" }) { section ->
-                    CategorizedShelfBlock(
+                    ShelfSection(
                         section = section,
+                        style = ShelfStyle.HUB,
                         headerAction = {
                             ServiceInlineIcon(service = section.service, size = 15.dp)
                         },
@@ -719,52 +744,6 @@ internal fun HubRecCardTile(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-    }
-}
-
-@Composable
-private fun HorizontalRecShelf(
-    items: List<DualRecCard>,
-    onClick: (DualRecCard) -> Unit,
-) {
-    LazyRow(
-        contentPadding = PaddingValues(horizontal = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        items(items, key = { "${it.service}:${it.uri.ifBlank { it.id }}" }) { card ->
-            Column(
-                modifier = Modifier
-                    .width(132.dp)
-                    .pressable(0.97f) { onClick(card) },
-            ) {
-                DualCoverBox(
-                    coverUri = card.coverUri,
-                    fallbackColorArgb = card.fallbackColorArgb,
-                    fallbackTitle = card.title,
-                    cornerRadius = 14.dp,
-                    modifier = Modifier.size(132.dp),
-                    badge = { ServiceCornerBadge(card.service) },
-                )
-                Spacer(Modifier.height(7.dp))
-                Text(
-                    text = card.title,
-                    color = OrpheusColors.TextPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (card.subtitle.isNotBlank()) {
-                    Text(
-                        text = card.subtitle,
-                        color = OrpheusColors.TextSecondary,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
     }
 }
 

@@ -96,7 +96,12 @@ import com.music.spotui.ui.components.DoubleLikeHeartButton
 import com.music.spotui.ui.components.DualCoverBox
 import com.music.spotui.ui.components.LookSheet
 import com.music.spotui.ui.components.OrpheusHeader
+import com.music.spotui.ui.components.ShelfCardTile
+import com.music.spotui.ui.components.ShelfSection
+import com.music.spotui.ui.components.ShelfStyle
+import com.music.spotui.ui.components.ShelfTrackRow
 import com.music.spotui.ui.components.SongOptionsSheet
+import com.music.spotui.ui.components.VideosShelf16x9
 import com.music.spotui.ui.components.YtmSignInDialog
 import com.music.spotui.ui.components.bottomBarsSpace
 import com.music.spotui.ui.components.pressable
@@ -340,9 +345,10 @@ fun YtmHomeScreen(navController: NavController) {
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             colTracks.forEach { track ->
-                                YtmQuickPickTrackRow(
+                                ShelfTrackRow(
                                     track = track,
-                                    onPlay = {
+                                    style = ShelfStyle.YTM_NATIVE,
+                                    onClick = {
                                         YtmPlayback.playDualTrack(
                                             track = track,
                                             queue = state.ytmQuickPicks,
@@ -395,8 +401,9 @@ fun YtmHomeScreen(navController: NavController) {
 
             if (dynamicShelves.isNotEmpty()) {
                 items(dynamicShelves, key = { it.id }) { section ->
-                    YtmDynamicShelfBlock(
+                    ShelfSection(
                         section = section,
+                        style = ShelfStyle.YTM_NATIVE,
                         onCardClick = { YtmPlayback.openRecCard(navController, it) },
                         onTrackClick = { track ->
                             YtmPlayback.playDualTrack(track, section.tracks, contextName = section.title)
@@ -424,7 +431,9 @@ fun YtmHomeScreen(navController: NavController) {
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             items(fallbackMixes, key = { it.uri.ifBlank { it.id } }) { card ->
-                                YtmNativeShelfCard(card = card) { YtmPlayback.openRecCard(navController, card) }
+                                ShelfCardTile(card = card, style = ShelfStyle.YTM_NATIVE) {
+                                    YtmPlayback.openRecCard(navController, card)
+                                }
                             }
                         }
                     }
@@ -467,60 +476,6 @@ fun YtmHomeScreen(navController: NavController) {
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun YtmQuickPickTrackRow(
-    track: DualTrackItem,
-    onPlay: () -> Unit,
-    onMenu: () -> Unit,
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(6.dp))
-            .clickable(onClick = onPlay)
-            .padding(vertical = 5.dp),
-    ) {
-        DualCoverBox(
-            coverUri = track.coverUri,
-            fallbackColorArgb = 0xFF20222EL,
-            fallbackTitle = track.title,
-            cornerRadius = 4.dp,
-            modifier = Modifier.size(48.dp),
-        )
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = track.title,
-                color = Color.White,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = track.artist,
-                color = Color(0xFFAAAAAA),
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (OfflineStore.isDownloaded(DualCatalogService.toSongsModel(track))) {
-            DownloadBadge(OfflineStatus.Done, size = 14.dp)
-        }
-        Icon(
-            imageVector = Icons.Default.MoreVert,
-            contentDescription = null,
-            tint = Color(0xFFAAAAAA),
-            modifier = Modifier
-                .size(28.dp)
-                .clickable(onClick = onMenu)
-                .padding(4.dp),
-        )
     }
 }
 
@@ -572,77 +527,6 @@ private fun YtmListenAgainGridPage(
                 }
                 repeat(3 - row.size) {
                     Spacer(Modifier.weight(1f))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun YtmDynamicShelfBlock(
-    section: DualRecSection,
-    onCardClick: (DualRecCard) -> Unit,
-    onTrackClick: (DualTrackItem) -> Unit,
-    onTrackMenu: (DualTrackItem) -> Unit,
-    onVideoClick: (com.music.spotui.data.repository.VideoClipItem) -> Unit,
-) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text = section.title,
-            color = Color.White,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 12.dp),
-        )
-        val blocks = remember(section) { YtmNativeLogic.shelfRenderBlocks(section) }
-        blocks.forEachIndexed { blockIdx, block ->
-            if (blockIdx > 0) Spacer(Modifier.height(12.dp))
-            when (block) {
-                ShelfRenderBlock.VIDEOS_16_9 -> {
-                    VideosShelf16x9(
-                        videos = section.videos,
-                        showCornerBadge = false,
-                        cornerRadius = 8.dp,
-                        onClick = onVideoClick,
-                    )
-                }
-                ShelfRenderBlock.CARDS -> {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        items(section.cards, key = { "${it.kind}:${it.uri.ifBlank { it.id }}" }) { card ->
-                            YtmNativeShelfCard(card = card) { onCardClick(card) }
-                        }
-                    }
-                }
-                ShelfRenderBlock.TRACKS_4ROW -> {
-                    val trackCols = remember(section.tracks) { YtmNativeLogic.quickPickColumns(section.tracks, 4) }
-                    val pagerState = rememberPagerState(pageCount = { trackCols.size })
-                    HorizontalPager(
-                        state = pagerState,
-                        contentPadding = PaddingValues(
-                            start = 20.dp,
-                            end = if (trackCols.size > 1) 42.dp else 20.dp,
-                        ),
-                        pageSpacing = 14.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { pageIdx ->
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            trackCols[pageIdx].forEach { t ->
-                                YtmQuickPickTrackRow(
-                                    track = t,
-                                    onPlay = { onTrackClick(t) },
-                                    onMenu = { onTrackMenu(t) },
-                                )
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -801,7 +685,9 @@ fun YtmExploreScreen(navController: NavController) {
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         items(ytReleases, key = { it.uri }) { card ->
-                            YtmNativeShelfCard(card = card) { YtmPlayback.openRecCard(navController, card) }
+                            ShelfCardTile(card = card, style = ShelfStyle.YTM_NATIVE) {
+                                YtmPlayback.openRecCard(navController, card)
+                            }
                         }
                     }
                 }
@@ -943,8 +829,9 @@ fun YtmExploreScreen(navController: NavController) {
 
             if (extraSections.isNotEmpty()) {
                 items(extraSections, key = { "exp-${it.id}" }) { section ->
-                    YtmDynamicShelfBlock(
+                    ShelfSection(
                         section = section,
+                        style = ShelfStyle.YTM_NATIVE,
                         onCardClick = { YtmPlayback.openRecCard(navController, it) },
                         onTrackClick = { t ->
                             YtmPlayback.playDualTrack(t, section.tracks, contextName = section.title)
@@ -1080,7 +967,7 @@ private fun YtmMoodDetailSheet(
                     modifier = Modifier.padding(bottom = 8.dp),
                 ) {
                     items(cards, key = { it.uri.ifBlank { it.id } }) { card ->
-                        YtmNativeShelfCard(card = card) {
+                        ShelfCardTile(card = card, style = ShelfStyle.YTM_NATIVE) {
                             onDismiss()
                             YtmPlayback.openRecCard(navController, card)
                         }
@@ -1681,47 +1568,6 @@ fun YtmLibraryScreen(navController: NavController) {
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun YtmNativeShelfCard(card: DualRecCard, onClick: () -> Unit) {
-    val isArtist = card.kind == MediaKind.ARTIST
-    Column(
-        horizontalAlignment = if (isArtist) Alignment.CenterHorizontally else Alignment.Start,
-        modifier = Modifier
-            .width(132.dp)
-            .pressable(0.97f, onClick = onClick),
-    ) {
-        DualCoverBox(
-            coverUri = card.coverUri,
-            fallbackColorArgb = card.fallbackColorArgb,
-            fallbackTitle = card.title,
-            cornerRadius = if (isArtist) 66.dp else 8.dp,
-            modifier = Modifier.size(132.dp),
-        )
-        Spacer(Modifier.height(7.dp))
-        Text(
-            text = card.title,
-            color = Color.White,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = if (isArtist) TextAlign.Center else TextAlign.Start,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        if (card.subtitle.isNotBlank()) {
-            Text(
-                text = card.subtitle,
-                color = Color(0xFFAAAAAA),
-                fontSize = 11.sp,
-                textAlign = if (isArtist) TextAlign.Center else TextAlign.Start,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth(),
-            )
         }
     }
 }

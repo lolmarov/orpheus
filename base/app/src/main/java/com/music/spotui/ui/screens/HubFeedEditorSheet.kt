@@ -64,15 +64,18 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import androidx.navigation.NavController
 import app.myspoti.engine.R
+import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.HubFeedPrefs
 import com.music.spotui.data.preferences.HubFeedStore
 import com.music.spotui.data.preferences.PinnedShelfRef
+import com.music.spotui.data.repository.DualCatalogService
 import com.music.spotui.data.repository.DualHomeRepository
 import com.music.spotui.data.repository.DualHomeState
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.di.Haptics
 import com.music.spotui.di.YtmPlayback
 import com.music.spotui.ui.components.ServiceInlineIcon
+import com.music.spotui.ui.components.SongOptionsSheet
 import com.music.spotui.ui.components.pressable
 import com.music.spotui.ui.components.wideClickable
 import com.music.spotui.ui.theme.OrpheusColors
@@ -98,6 +101,16 @@ fun HubFeedEditorDialog(
         val context = LocalContext.current
         val pinned by HubFeedPrefs.pinned.collectAsState()
         var selectedService by remember { mutableStateOf<ServiceSource?>(null) }
+        var menuSong by remember { mutableStateOf<SongsModel?>(null) }
+
+        menuSong?.let { sel ->
+            SongOptionsSheet(
+                song = sel,
+                navController = navController,
+                context = context,
+                onDismiss = { menuSong = null },
+            )
+        }
 
         BackHandler {
             if (selectedService != null) selectedService = null else onDismiss()
@@ -418,6 +431,7 @@ fun HubFeedEditorDialog(
                         onDismiss()
                         YtmPlayback.playDualTrack(track, section.tracks, contextName = section.title)
                     },
+                    onTrackMenu = { track -> menuSong = DualCatalogService.toSongsModel(track) },
                     onVideoClick = { clip ->
                         onDismiss()
                         YtmPlayback.playVideo(clip)

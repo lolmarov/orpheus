@@ -2,9 +2,6 @@ package com.music.spotui.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -58,7 +54,6 @@ import app.myspoti.engine.R
 import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
-import androidx.compose.material.icons.filled.MoreVert
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.repository.DualCatalogService
 import com.music.spotui.data.repository.DualHomeRepository
@@ -70,6 +65,8 @@ import com.music.spotui.di.YtmPlayback
 import com.music.spotui.ui.components.DualCoverBox
 import com.music.spotui.ui.components.ServiceCornerBadge
 import com.music.spotui.ui.components.ServiceInlineIcon
+import com.music.spotui.ui.components.ShelfSection
+import com.music.spotui.ui.components.ShelfStyle
 import com.music.spotui.ui.components.SongOptionsSheet
 import com.music.spotui.ui.components.bottomBarsSpace
 import com.music.spotui.ui.components.pressable
@@ -339,8 +336,9 @@ internal fun ServiceCatalogShelvesList(
             item(key = "catalog-top-banner") { topBanner() }
         }
         items(sections, key = { it.id }) { section ->
-            CategorizedShelfBlock(
+            ShelfSection(
                 section = section,
+                style = ShelfStyle.HUB,
                 headerAction = headerAction?.let { act -> { act(section) } },
                 onCardClick = onCardClick,
                 onTrackClick = { track -> onTrackClick(section, track) },
@@ -363,207 +361,6 @@ internal fun ServiceCatalogShelvesList(
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-internal fun CategorizedShelfBlock(
-    section: DualRecSection,
-    headerAction: (@Composable () -> Unit)? = null,
-    onHeaderLongClick: (() -> Unit)? = null,
-    onCardClick: (DualRecCard) -> Unit,
-    onTrackClick: (DualTrackItem) -> Unit,
-    onTrackMenu: ((DualTrackItem) -> Unit)? = null,
-    onVideoClick: (com.music.spotui.data.repository.VideoClipItem) -> Unit,
-) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        val headerModifier = Modifier
-            .fillMaxWidth()
-            .then(
-                if (onHeaderLongClick != null) {
-                    Modifier.combinedClickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                        onLongClick = onHeaderLongClick,
-                    )
-                } else {
-                    Modifier
-                },
-            )
-            .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 10.dp)
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = headerModifier,
-        ) {
-            Text(
-                text = section.title,
-                color = OrpheusColors.TextPrimary,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.2).sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(end = 10.dp),
-            )
-            headerAction?.invoke()
-        }
-        val blocks = remember(section) { YtmNativeLogic.shelfRenderBlocks(section) }
-        blocks.forEachIndexed { blockIdx, block ->
-            if (blockIdx > 0) Spacer(Modifier.height(12.dp))
-            when (block) {
-                ShelfRenderBlock.VIDEOS_16_9 -> {
-                    VideosShelf16x9(
-                        videos = section.videos,
-                        showCornerBadge = true,
-                        cornerRadius = 14.dp,
-                        onClick = onVideoClick,
-                    )
-                }
-                ShelfRenderBlock.TRACKS_4ROW -> {
-                    CompactFourRowTrackColumns(
-                        tracks = section.tracks,
-                        onTrackClick = onTrackClick,
-                        onTrackMenu = onTrackMenu,
-                    )
-                }
-                ShelfRenderBlock.CARDS -> {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        items(section.cards, key = { "${it.service}:${it.uri.ifBlank { it.id }}" }) { card ->
-                            CategorizedCarouselCard(
-                                title = card.title,
-                                subtitle = card.subtitle,
-                                coverUri = card.coverUri,
-                                fallbackColorArgb = card.fallbackColorArgb,
-                                service = card.service,
-                                onClick = { onCardClick(card) },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-    }
-}
-
-@Composable
-private fun CompactFourRowTrackColumns(
-    tracks: List<DualTrackItem>,
-    onTrackClick: (DualTrackItem) -> Unit,
-    onTrackMenu: ((DualTrackItem) -> Unit)? = null,
-) {
-    val cols = remember(tracks) { YtmNativeLogic.quickPickColumns(tracks, rowsPerColumn = 4) }
-    LazyRow(
-        contentPadding = PaddingValues(horizontal = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        items(cols.size, key = { "col-$it" }) { cIdx ->
-            Column(
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.width(292.dp),
-            ) {
-                cols[cIdx].forEach { t ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .pressable(0.97f) { onTrackClick(t) }
-                            .padding(vertical = 3.dp, horizontal = 2.dp),
-                    ) {
-                        DualCoverBox(
-                            coverUri = t.coverUri,
-                            fallbackColorArgb = 0xFF1F2333L,
-                            fallbackTitle = t.title,
-                            cornerRadius = 8.dp,
-                            modifier = Modifier.size(44.dp),
-                            badge = { ServiceCornerBadge(t.service) },
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = t.title,
-                                color = OrpheusColors.TextPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (t.artist.isNotBlank()) {
-                                Text(
-                                    text = t.artist,
-                                    color = OrpheusColors.TextSecondary,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        Icon(
-                            imageVector = Icons.Default.MoreVert,
-                            contentDescription = stringResource(R.string.content_description_context_menu),
-                            tint = OrpheusColors.TextMuted,
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .then(
-                                    if (onTrackMenu != null) Modifier.clickable { onTrackMenu(t) }
-                                    else Modifier,
-                                )
-                                .padding(6.dp),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CategorizedCarouselCard(
-    title: String,
-    subtitle: String,
-    coverUri: String,
-    fallbackColorArgb: Long,
-    service: ServiceSource,
-    onClick: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .width(132.dp)
-            .pressable(0.97f, onClick = onClick),
-    ) {
-        DualCoverBox(
-            coverUri = coverUri,
-            fallbackColorArgb = fallbackColorArgb,
-            fallbackTitle = title,
-            cornerRadius = 14.dp,
-            modifier = Modifier.size(132.dp),
-            badge = { ServiceCornerBadge(service) },
-        )
-        Spacer(Modifier.height(7.dp))
-        Text(
-            text = title,
-            color = OrpheusColors.TextPrimary,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (subtitle.isNotBlank()) {
-            Text(
-                text = subtitle,
-                color = OrpheusColors.TextSecondary,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }
