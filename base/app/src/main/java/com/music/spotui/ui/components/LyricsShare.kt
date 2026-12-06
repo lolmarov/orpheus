@@ -15,10 +15,17 @@ fun shareLyricLines(context: Context, lyrics: Lyrics, range: IntRange, title: St
     val lines = range.mapNotNull { lyrics.lines.getOrNull(it)?.text?.trim() }.filter { it.isNotEmpty() && it != "♪" }
     if (lines.isEmpty()) return
     val id = SongPlayer.currentTrackId
+    val npUri = SongPlayer.nowPlaying.value.uri
     val text = buildString {
         append(lines.joinToString("\n"))
         append("\n\n— ").append(title).append(" · ").append(artist)
-        if (id.isNotBlank()) append('\n').append("https://open.spotify.com/track/").append(id)
+        when {
+            id.isNotBlank() -> append('\n').append("https://open.spotify.com/track/").append(id)
+            npUri.startsWith("ytmusic:track:") -> {
+                val vid = npUri.removePrefix("ytmusic:track:").substringBefore('|').trim()
+                if (vid.isNotBlank()) append('\n').append("https://music.youtube.com/watch?v=").append(vid)
+            }
+        }
     }
     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
     context.startActivity(Intent.createChooser(send, context.getString(R.string.lyrics_share)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

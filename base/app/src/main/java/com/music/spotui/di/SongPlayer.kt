@@ -2323,10 +2323,12 @@ object SongPlayer {
      */
     val isEpisode: Boolean get() = _nowPlaying.value.uri.startsWith("spotify:episode:")
 
-    fun lyricsTrack(s: SongsModel) = com.music.spotui.data.api.LyricsApi.Track(
-        trackId = s.spotifyTrackId, title = s.title, artist = s.singer, album = s.album,
-        durationMs = s.durationMs.toLong().takeIf { it > 0 } ?: durationMs, coverUrl = s.coverUri,
-    )
+    fun lyricsTrack(s: SongsModel): com.music.spotui.data.api.LyricsApi.Track =
+        com.music.spotui.data.api.LyricsApi.Track(
+            trackId = com.music.spotui.data.api.LyricsApi.resolveTrackId(s.spotifyTrackId, s.url),
+            title = s.title, artist = s.singer, album = s.album,
+            durationMs = s.durationMs.toLong().takeIf { it > 0 } ?: durationMs, coverUrl = s.coverUri,
+        )
 
     /** The lyrics request for what is playing now. */
     fun currentLyricsTrack(): com.music.spotui.data.api.LyricsApi.Track? {
@@ -2334,7 +2336,8 @@ object SongPlayer {
         val title = st.title.value
         if (title.isBlank()) return null
         return com.music.spotui.data.api.LyricsApi.Track(
-            trackId = currentTrackId, title = title, artist = st.singer.value, album = st.album.value,
+            trackId = com.music.spotui.data.api.LyricsApi.resolveTrackId(currentTrackId, _nowPlaying.value.uri),
+            title = title, artist = st.singer.value, album = st.album.value,
             durationMs = durationMs, coverUrl = st.coverUri.value,
         )
     }
@@ -3343,18 +3346,7 @@ object SongPlayer {
                 provider = if (LocalPlayer.fromQueue()) "queue" else "")
             if (_nowPlaying.value.let { it.uri != uri || it.contextUri != shown.contextUri || it.contextName != shown.contextName || it.provider != shown.provider })
                 _nowPlaying.value = shown
-            val song = if (ytmVid != null) {
-                SongsModel(
-                    id = songIdFor("ytm:$ytmVid", ""),
-                    title = t.title,
-                    album = t.album,
-                    singer = t.artist,
-                    coverUri = t.artUri.toString(),
-                    url = uri,
-                    durationMs = dur.toInt(),
-                    spotifyTrackId = "",
-                )
-            } else localSong(t, dur)
+            val song = localSong(t, dur)
             val likeUri = if (ytmVid != null) uri else localSpotifyUri(t)
             val liked = if (ytmVid != null) (library[uri] ?: false) else (likeUri?.let { likedFor(it, library[it] ?: false) } ?: false)
             // Its large cover, as a song Spotify plays shows (the queue keeps the small one).
@@ -3443,6 +3435,19 @@ object SongPlayer {
         t.uri.takeIf { it.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME }?.lastPathSegment.orEmpty()
 
     private fun localSong(t: com.music.spotui.data.local.LocalTrack, dur: Long = t.durationMs): SongsModel {
+        val ytmVid = LocalPlayer.ytmVideoIdOf(t)
+        if (ytmVid != null) {
+            return SongsModel(
+                id = songIdFor("ytm:$ytmVid", ""),
+                title = t.title,
+                album = t.album,
+                singer = t.artist,
+                coverUri = t.artUri.toString(),
+                url = "ytmusic:track:$ytmVid",
+                durationMs = dur.toInt(),
+                spotifyTrackId = "",
+            )
+        }
         val trackId = resolvedSpotifyTrackId(t)
         return SongsModel(id = if (trackId.isNotBlank()) songIdFor(trackId, "") else ("local:" + t.id).hashCode() and 0x7fffffff, title = t.title, album = t.album,
             singer = t.artist, coverUri = t.artUri.toString(), url = "local:${t.uri}", durationMs = dur.toInt(), spotifyTrackId = trackId)

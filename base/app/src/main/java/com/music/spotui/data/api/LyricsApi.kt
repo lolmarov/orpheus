@@ -210,12 +210,13 @@ object LyricsApi {
 
     /** The providers that can be tried for [track], in the order the resolver prefers them; the extensions giving lyrics come last (`ext:<id>`). */
     fun sources(track: Track): List<Source> = buildList {
-        if (track.trackId.isNotBlank()) add(Source("spotify", "Spotify", words = true))
+        if (track.trackId.isNotBlank() && !isYtmTrack(track)) add(Source("spotify", "Spotify", words = true))
         add(Source("lyricsplus", "LyricsPlus", true, allSetAside(*LYRICS_PLUS.toTypedArray())))
         add(Source("lrcred", "lrc.red", true, allSetAside("lrcred")))
         add(Source("kugou", "Kugou", true, allSetAside("kugou")))
         add(Source("lrclib", "LRCLIB", false, allSetAside("lrclib")))
         add(Source("netease", "NetEase", false, allSetAside("netease")))
+        if (isYtmTrack(track)) add(Source("yt_subtitles", "YouTube", false, allSetAside("yt_subtitles")))
         add(Source("genius", "Genius", false, allSetAside("genius")))
         runCatching { com.music.spotui.extensions.Extensions.lyricsSources() }.getOrDefault(emptyList())
             .forEach { (id, name) -> add(Source("ext:$id", name)) }
@@ -230,6 +231,7 @@ object LyricsApi {
             "kugou" in p -> "kugou"
             "lrclib" in p -> "lrclib"
             "netease" in p -> "netease"
+            "youtube" in p -> "yt_subtitles"
             "genius" in p -> "genius"
             lyrics.colors != null -> "spotify"
             else -> null
@@ -243,8 +245,8 @@ object LyricsApi {
      */
     suspend fun fetchFrom(track: Track, sourceId: String): Lyrics? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val asked = track.title.trim()
-        val title = cleanTitle(track.title)
-        val artist = track.artist.substringBefore(",").trim()
+        val artist = cleanArtist(track.artist)
+        val title = cleanTitle(track.title, artist)
         val durationMs = track.durationMs
         val durationSec = (durationMs / 1000).toInt()
         fun <T> byHand(block: () -> T): T { bypass.set(true); try { return block() } finally { bypass.remove() } }
@@ -263,6 +265,7 @@ object LyricsApi {
                         ?: lrclibSearch("$LRCLIB/search?track_name=${enc(title)}", title, artist, durationSec)
                 }
                 sourceId == "netease" -> byHand { fromNetEase(title, artist, durationSec) }
+                sourceId == "yt_subtitles" -> byHand { fromYouTubeSubtitles(track) }
                 sourceId == "genius" -> byHand { fromGenius(title, artist) }
                 else -> null
             }
@@ -323,9 +326,15 @@ object LyricsApi {
             }
         }
         var result = com.music.spotui.extensions.LyricsMerge.choose(own, answer?.getOrNull())
+        // YouTube Music fallback: synced captions/subtitles from the video when music lyric catalogues miss.
+        if (result == null && isYtmTrack(track))
+            result = asking("yt_subtitles", track) { fromYouTubeSubtitles(track) }
         // Nothing anywhere: Genius's plain text, unless the user turned the extra sources off.
         if (result == null && !extraSources && !extraSourcesOff)
-            result = asking("genius", track) { fromGenius(cleanTitle(track.title), track.artist.substringBefore(",").trim()) }
+            result = asking("genius", track) {
+                val artist = cleanArtist(track.artist)
+                fromGenius(cleanTitle(track.title, artist), artist)
+            }
         val pending = answer?.isFailure == true
         cache[track.key] = when {
             result == null -> Miss()
@@ -519,8 +528,8 @@ object LyricsApi {
         // "Old Town Road" found the original (1:53), refused for its length (reported: lyrics
         // not complete). The comparison still uses the title without its asides.
         val asked = track.title.trim()
-        val title = cleanTitle(track.title)
-        val artist = track.artist.substringBefore(",").trim()
+        val artist = cleanArtist(track.artist)
+        val title = cleanTitle(track.title, artist)
         val durationMs = track.durationMs
         val spotify = async { fromSpotify(track) }
         val plus = async { within(WORD_WAIT_MS) { asking("lyricsplus", track) { fromLyricsPlus(asked, title, artist, durationMs) } } }
@@ -588,8 +597,8 @@ object LyricsApi {
 
     /** Nothing from Spotify: LRCLIB, then (opt-in) NetEase and Genius, then Kugou. */
     private suspend fun lineFallbacks(track: Track): Lyrics? = coroutineScope {
-            val title = cleanTitle(track.title)
-            val artist = track.artist.substringBefore(",").trim()
+            val artist = cleanArtist(track.artist)
+            val title = cleanTitle(track.title, artist)
             val durationSec = (track.durationMs / 1000).toInt()
             val netease = if (extraSources) async { asking("netease", track) { fromNetEase(title, artist, durationSec) } } else null
             val genius = if (extraSources) async { asking("genius", track) { fromGenius(title, artist) } } else null
@@ -610,7 +619,7 @@ object LyricsApi {
 
     // ── 1. Spotify color-lyrics ──
     private suspend fun fromSpotify(track: Track): Lyrics? {
-        if (track.trackId.isBlank()) return null
+        if (track.trackId.isBlank() || isYtmTrack(track)) return null
         val sp = runCatching { app.myspoti.host.android.MyspotiRuntime.api.extras.lyrics("spotify:track:${track.trackId}") }
             .onFailure { Log.d("LyricsApi", "spotify lyrics miss for ${track.trackId}: ${it.message}") }
             .getOrNull() ?: return null
@@ -1024,13 +1033,125 @@ object LyricsApi {
         return durationMs <= 0 || candDurationMs <= 0 || kotlin.math.abs(candDurationMs - durationMs) <= 4_000
     }
 
+    internal fun isYtmTrack(track: Track): Boolean = track.trackId.startsWith("ytm:")
+
+    internal fun resolveTrackId(spotifyTrackId: String, uriOrUrl: String): String =
+        spotifyTrackId.ifBlank {
+            if (uriOrUrl.startsWith("ytmusic:track:")) {
+                "ytm:" + uriOrUrl.removePrefix("ytmusic:track:").substringBefore('|').trim()
+            } else ""
+        }
+
+    private fun fromYouTubeSubtitles(track: Track): Lyrics? {
+        val videoId = track.trackId.removePrefix("ytm:").trim().takeIf { isYtmTrack(track) && it.isNotBlank() } ?: return null
+        val subtitles = runCatching {
+            com.music.spotui.video.YouTubeSource.info("https://www.youtube.com/watch?v=$videoId").subtitles
+        }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+        val appLang = java.util.Locale.getDefault().language.lowercase()
+        val picked = subtitles.sortedWith(
+            compareBy<org.schabi.newpipe.extractor.stream.SubtitlesStream>(
+                { it.isAutoGenerated },
+                {
+                    val tag = it.languageTag.orEmpty().substringBefore('-').lowercase()
+                    when (tag) {
+                        appLang -> 0
+                        "en" -> 1
+                        else -> 2
+                    }
+                },
+                {
+                    when (it.format?.suffix?.lowercase()) {
+                        "ttml" -> 0
+                        "vtt" -> 1
+                        "srt" -> 2
+                        else -> 3
+                    }
+                },
+            )
+        ).firstOrNull() ?: return null
+        val raw = httpGet(picked.content, timeoutMs = 6000, provider = "yt_subtitles") ?: return null
+        val suffix = picked.format?.suffix?.lowercase().orEmpty()
+        val parsed = when {
+            suffix == "ttml" || raw.trimStart().startsWith("<tt") -> parseTtml(raw)
+            suffix == "srt" -> parseSrt(raw)
+            else -> parseVtt(raw)
+        } ?: return null
+        if (parsed.isEmpty) return null
+        return parsed.copy(
+            synced = parsed.lines.any { it.timeMs > 0 } || parsed.synced,
+            language = parsed.language ?: picked.languageTag?.ifBlank { null },
+            provider = "YouTube",
+        )
+    }
+
+    private val subtitleArrow = Regex("""(\d{1,2}:)?\d{2}:\d{2}[.,]\d{3}\s*-->\s*(\d{1,2}:)?\d{2}:\d{2}[.,]\d{3}""")
+    private val subtitleInlineTag = Regex("""<[^>]+>""")
+
+    internal fun parseVtt(vtt: String): Lyrics? {
+        val lines = ArrayList<LyricLine>()
+        val rawLines = vtt.replace("\r\n", "\n").split("\n")
+        var i = 0
+        while (i < rawLines.size) {
+            val cur = rawLines[i].trim()
+            val match = subtitleArrow.find(cur)
+            if (match == null) {
+                i++
+                continue
+            }
+            val startMs = parseSubtitleTimestamp(cur.substringBefore("-->").trim())
+            i++
+            val cueText = StringBuilder()
+            while (i < rawLines.size && rawLines[i].isNotBlank()) {
+                val part = rawLines[i].replace(subtitleInlineTag, "").replace(spaces, " ").trim()
+                if (part.isNotEmpty()) {
+                    if (cueText.isNotEmpty()) cueText.append(' ')
+                    cueText.append(part)
+                }
+                i++
+            }
+            val clean = cueText.toString().trim()
+            if (startMs >= 0L && clean.isNotEmpty() && lines.lastOrNull()?.text != clean) {
+                lines += LyricLine(startMs, clean)
+            }
+        }
+        return if (lines.isEmpty()) null else Lyrics(lines, synced = true, provider = "YouTube")
+    }
+
+    internal fun parseSrt(srt: String): Lyrics? = parseVtt(srt)
+
+    private fun parseSubtitleTimestamp(raw: String): Long {
+        val parts = raw.trim().replace(',', '.').split(':')
+        if (parts.size !in 2..3) return -1L
+        var ms = 0.0
+        for (p in parts) ms = ms * 60.0 + (p.toDoubleOrNull() ?: return -1L)
+        return (ms * 1000.0).toLong()
+    }
+
     // ── Matching ──
-    // Strip the noise Spotify puts in titles that other catalogues don't have:
-    // "Song - 2011 Remaster", "Song (feat. X)", "Song [Bonus Track]".
+    // Strip the noise Spotify / YouTube puts in titles that other catalogues don't have:
+    // "Song - 2011 Remaster", "Song (feat. X)", "Song (Official Video)", "Artist - Song".
     private val featTag = Regex("""\s*[(\[][^)\]]*(feat\.?|ft\.?|with )[^)\]]*[)\]]""", RegexOption.IGNORE_CASE)
-    private val bracketTag = Regex("""\s*[(\[][^)\]]*(remaster|remastered|live|version|edit|mono|stereo|deluxe|bonus)[^)\]]*[)\]]""", RegexOption.IGNORE_CASE)
-    private fun cleanTitle(title: String) =
-        title.substringBefore(" - ").replace(featTag, "").replace(bracketTag, "").trim()
+    private val bracketTag = Regex(
+        """\s*[(\[][^)\]]*(remaster|remastered|live|version|edit|mono|stereo|deluxe|bonus|official\s+(music\s+)?video|official\s+audio|music\s+video|lyric\s+video|lyrics|visualizer|clip\s+officiel|audio|mv)[^)\]]*[)\]]""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val topicSuffix = Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE)
+
+    internal fun cleanArtist(artist: String): String =
+        artist.substringBefore(",").replace(topicSuffix, "").trim()
+
+    internal fun cleanTitle(title: String, artist: String = ""): String {
+        val stripped = title.replace(featTag, "").replace(bracketTag, "").trim()
+        if (" - " !in stripped) return stripped
+        val before = stripped.substringBefore(" - ").trim()
+        val after = stripped.substringAfter(" - ").trim()
+        val cleanedArtist = cleanArtist(artist)
+        return if (cleanedArtist.isNotEmpty() && after.isNotEmpty() && LyricsMatch.sameArtist(before, cleanedArtist)) {
+            after.replace(featTag, "").replace(bracketTag, "").trim()
+        } else {
+            before
+        }
+    }
 
     // Letters and digits only, accents and case folded away ("Rosalía" is "rosalia").
     internal fun matchKey(s: String) = LyricsMatch.key(s)
@@ -1046,8 +1167,10 @@ object LyricsApi {
         candTitle: String, candArtist: String, candDurationSec: Int,
         title: String, artist: String, durationSec: Int,
     ): Boolean {
-        if (!LyricsMatch.sameArtist(candArtist, artist)) return false
-        if (!overlaps(matchKey(cleanTitle(candTitle)), matchKey(title))) return false
+        val normArtist = cleanArtist(artist)
+        val normCandArtist = cleanArtist(candArtist)
+        if (!LyricsMatch.sameArtist(normCandArtist, normArtist)) return false
+        if (!overlaps(matchKey(cleanTitle(candTitle, normCandArtist)), matchKey(cleanTitle(title, normArtist)))) return false
         return durationSec <= 0 || candDurationSec <= 0 || kotlin.math.abs(candDurationSec - durationSec) <= 3
     }
 

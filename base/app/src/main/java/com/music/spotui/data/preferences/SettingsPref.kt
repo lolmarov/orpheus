@@ -40,6 +40,20 @@ object LyricsRomanizationPref {
     }
 }
 
+/**
+ * Large lyrics font size toggle (`Aa` button in Screen 15). Persisted across tracks and launches.
+ */
+object LyricsLargeFontPref {
+    private const val KEY = "lyrics_large_font"
+    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, false))
+        private set
+
+    fun set(c: Context, value: Boolean) {
+        on = value
+        prefs(c).edit().putBoolean(KEY, value).apply()
+    }
+}
+
 /** The bottom bar: fading into the list (the default), or solid black. Read by the bar as state. */
 object SolidNavBar {
     private const val KEY = "solid_nav_bar"

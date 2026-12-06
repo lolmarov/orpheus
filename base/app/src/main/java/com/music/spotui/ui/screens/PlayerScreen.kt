@@ -137,7 +137,6 @@ import com.music.spotui.ui.components.OrpheusMediaSwitchPill
 import com.music.spotui.ui.components.PlayPauseIcon
 import com.music.spotui.ui.components.PlaybackSpeedNote
 import com.music.spotui.ui.components.QualitySheet
-import com.music.spotui.ui.components.QueueSheet
 import com.music.spotui.ui.components.RepeatIcons
 import com.music.spotui.ui.components.SavedInSheet
 import com.music.spotui.ui.components.ServiceInlineIcon
@@ -219,13 +218,6 @@ fun PlayerScreen(navController: NavController) {
     BackHandler(enabled = showLyrics && !showQueue && !showAddToPlaylist) { showLyrics = false }
     BackHandler(enabled = canvasCleanRequested && !showLyrics && !showQueue && !showAddToPlaylist && !mv.fullscreen.value) {
         canvasCleanRequested = false
-    }
-
-    if (showQueue) {
-        QueueSheet(
-            contextName = playerContextName(playerViewModel),
-            onDismiss = { showQueue = false },
-        )
     }
 
     if (showMenu) {
@@ -397,7 +389,7 @@ fun PlayerScreen(navController: NavController) {
     val settled by LocalPageSettled.current
     var mediaReady by remember { mutableStateOf(false) }
     LaunchedEffect(settled) { if (settled) mediaReady = true }
-    val showVideo = mediaState.effectiveIsClip && mv.on.value && !showLyrics && !mv.fullscreen.value && mediaReady
+    val showVideo = mediaState.effectiveIsClip && mv.on.value && !showLyrics && !showQueue && !mv.fullscreen.value && mediaReady
 
     // Canvas backdrop fade progress
     val canvasProgress = remember { Animatable(if (mediaState.effectiveIsCanvas) 1f else 0f) }
@@ -425,7 +417,7 @@ fun PlayerScreen(navController: NavController) {
     )
 
     val pullToClose = rememberPullToDismiss { PlayerSheet.close() }
-    pullToClose.enabled = !showLyrics && !mv.fullscreen.value && !mediaState.canvasClean
+    pullToClose.enabled = !showLyrics && !showQueue && !mv.fullscreen.value && !mediaState.canvasClean
 
     BoxWithConstraints(
         modifier = Modifier
@@ -473,7 +465,7 @@ fun PlayerScreen(navController: NavController) {
                 CanvasVideo(
                     url = canvasUrl,
                     onFirstFrame = { canvasShown = true },
-                    playing = songPlayingState && !showLyrics && !audioBuffering,
+                    playing = songPlayingState && !showLyrics && !showQueue && !audioBuffering,
                     modifier = Modifier.fillMaxSize(),
                 )
                 // Soft gradient blend into #0A0C12
@@ -951,6 +943,17 @@ fun PlayerScreen(navController: NavController) {
             album = playerViewModel.currentSongAlbum.value,
             accentColor = dominantColor,
             onClose = { showLyrics = false },
+            coverUri = songCoverUri,
+            onOpenQueue = {
+                showLyrics = false
+                showQueue = true
+            },
+        )
+
+        // Screen 16: Unified Queue Overlay (Spotify + YT Music)
+        QueueOverlay(
+            visible = showQueue,
+            onClose = { showQueue = false },
         )
 
         // Screen 13: Fullscreen Landscape Clip
