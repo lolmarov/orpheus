@@ -27,6 +27,7 @@ class HomeFeedTest {
 
     private class FakeSpotifyFeedAdapter : SpotifyFeedAdapter {
         override var isReady: Boolean = true
+        var onAwaitReady: suspend (Long) -> Boolean = { isReady }
         var onHomeFeed: suspend (String, Int) -> SpotifyHomeFeed? = { _, _ -> null }
         var onMadeForYou: suspend () -> List<Shelf> = { emptyList() }
         var onLikedCount: suspend () -> Int? = { null }
@@ -35,6 +36,7 @@ class HomeFeedTest {
         var onNewReleases: suspend () -> List<AlbumsModel> = { emptyList() }
         var onCharts: suspend (Int) -> List<Track> = { emptyList() }
 
+        override suspend fun awaitReady(timeoutMs: Long): Boolean = onAwaitReady(timeoutMs)
         override suspend fun homeFeed(facet: String, itemsPerShelf: Int): SpotifyHomeFeed? = onHomeFeed(facet, itemsPerShelf)
         override suspend fun madeForYouShelves(): List<Shelf> = onMadeForYou()
         override suspend fun likedCount(): Int? = onLikedCount()
@@ -238,7 +240,9 @@ class HomeFeedTest {
         assertTrue(afterPin.none { it.stableKey == pinSp.stableKey })
         assertTrue(firstDayTitles.contains(pinSp.title))
 
-        // Chip reload skips mixedForYou and continuation prefetch
+        // Chip reload skips mixedForYou and continuation prefetch, and stays isolated from Hub's main shelves
+        val hubYtmBeforeChip = feed.homeState.value.ytmShelves.map { it.title }
+        val hubTodayBeforeChip = feed.homeState.value.dailyTodayShelves.map { it.title }
         moreCalls = 0
         yt.onHome = { params ->
             assertEquals("chip=relax", params)
@@ -249,8 +253,15 @@ class HomeFeedTest {
         }
         feed.loadHome(force = true, ytmChipParams = "chip=relax")
         assertEquals(0, moreCalls)
-        assertEquals(listOf("Для отдыха"), feed.homeState.value.ytmShelves.map { it.title })
-        assertEquals("chip-cont-1", feed.homeState.value.ytmContinuation)
+        assertEquals("chip=relax", feed.homeState.value.ytmActiveChipParams)
+        assertEquals(listOf("Для отдыха"), feed.homeState.value.ytmChipShelves.map { it.title })
+        assertEquals("chip-cont-1", feed.homeState.value.ytmChipContinuation)
+        assertEquals(hubYtmBeforeChip, feed.homeState.value.ytmShelves.map { it.title })
+        assertEquals(hubTodayBeforeChip, feed.homeState.value.dailyTodayShelves.map { it.title })
+
+        feed.clearYtmChip()
+        assertNull(feed.homeState.value.ytmActiveChipParams)
+        assertTrue(feed.homeState.value.ytmChipShelves.isEmpty())
     }
 
     @Test
@@ -480,5 +491,120 @@ class HomeFeedTest {
         assertEquals(listOf(spCard), spSections.single().cards)
         assertEquals("Подборки YouTube Music", ytSections.single().title)
         assertEquals(listOf(ytCard), ytSections.single().cards)
+    }
+
+    @Test
+    fun loadHomeWaitsForSpotifyReadinessAndPreservesServiceSectionsOnTransientFailure() = runBlocking {
+        val sp = FakeSpotifyFeedAdapter().apply { isReady = false }
+        val yt = FakeYtmFeedAdapter()
+        var spFailNow = false
+
+        val spShelves = listOf(
+            Shelf(
+                uri = "spotify:section:rel",
+                title = "Новые релизы",
+                items = listOf(
+                    MediaCard("spotify:album:a1", MediaKind.ALBUM, "A1", "Artist 1", emptyList()),
+                    MediaCard("spotify:album:a2", MediaKind.ALBUM, "A2", "Artist 2", emptyList()),
+                    MediaCard("spotify:album:a3", MediaKind.ALBUM, "A3", "Artist 3", emptyList()),
+                ),
+                total = 3,
+            ),
+        )
+        sp.onAwaitReady = {
+            if (!spFailNow) {
+                sp.isReady = true
+                true
+            } else {
+                false
+            }
+        }
+        sp.onHomeFeed = { _, _ ->
+            if (spFailNow) null else SpotifyHomeFeed("Добрый вечер", emptyList(), spShelves)
+        }
+        val ytShelves = listOf(
+            YtmParse.YtmShelf(
+                title = "Хиты дня",
+                items = listOf(
+                    YtmParse.Item.PlaylistItem(Playlist("ytmusic:playlist:y1", "Y1", null, "YTM", emptyList(), 10)),
+                    YtmParse.Item.PlaylistItem(Playlist("ytmusic:playlist:y2", "Y2", null, "YTM", emptyList(), 10)),
+                    YtmParse.Item.PlaylistItem(Playlist("ytmusic:playlist:y3", "Y3", null, "YTM", emptyList(), 10)),
+                ),
+            ),
+        )
+        yt.onHome = { YtmParse.YtmHomePage(shelves = ytShelves) }
+
+        val feed = HomeFeed(
+            spotify = sp,
+            ytm = yt,
+            accounts = { AccountStatus(spotifyConnected = true, ytmConnected = true) },
+            epochDay = { 42_000L },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        // Cold start: isReady starts false, awaitReady waits -> both Spotify & YTM arrive
+        feed.loadHome()
+        assertEquals(listOf("Новые релизы"), feed.homeState.value.spotifySections.map { it.title })
+        assertEquals(listOf("Хиты дня"), feed.homeState.value.ytmShelves.map { it.title })
+
+        // Transient Spotify failure must NOT wipe existing spotifySections / Hub mix
+        spFailNow = true
+        sp.isReady = false
+        feed.loadHome(force = true)
+        assertEquals(listOf("Новые релизы"), feed.homeState.value.spotifySections.map { it.title })
+        assertTrue(feed.homeState.value.dailyTodayShelves.any { it.service == ServiceSource.SPOTIFY })
+        assertTrue(feed.homeState.value.dailyTodayShelves.any { it.service == ServiceSource.YTM })
+
+        // Transient YTM empty response must NOT wipe existing ytmShelves
+        spFailNow = false
+        sp.isReady = true
+        yt.onHome = { YtmParse.YtmHomePage() }
+        feed.loadHome(force = true)
+        assertEquals(listOf("Хиты дня"), feed.homeState.value.ytmShelves.map { it.title })
+        assertEquals(listOf("Новые релизы"), feed.homeState.value.spotifySections.map { it.title })
+    }
+
+    @Test
+    fun loadMoreYtmHomePaginatesChipSeparatelyFromUnfilteredHub() = runBlocking {
+        val sp = FakeSpotifyFeedAdapter()
+        val yt = FakeYtmFeedAdapter()
+        yt.onHome = { params ->
+            when (params) {
+                "workout" -> YtmParse.YtmHomePage(
+                    shelves = listOf(YtmParse.YtmShelf("Тренировка", listOf(YtmParse.Item.PlaylistItem(Playlist("ytmusic:playlist:w1", "W1", null, "YTM", emptyList(), 10))))),
+                    videos = listOf(YtmParse.YtmVideoCard("vw1", "Workout Vid", "A", "https://img/w1.jpg", "3:00")),
+                    continuation = "chip-c1",
+                )
+                else -> YtmParse.YtmHomePage(
+                    shelves = listOf(YtmParse.YtmShelf("Главная полка", listOf(YtmParse.Item.PlaylistItem(Playlist("ytmusic:playlist:h1", "H1", null, "YTM", emptyList(), 10))))),
+                )
+            }
+        }
+        yt.onHomeMore = { token ->
+            assertEquals("chip-c1", token)
+            YtmParse.YtmHomePage(
+                shelves = listOf(YtmParse.YtmShelf("Ещё тренировка", listOf(YtmParse.Item.PlaylistItem(Playlist("ytmusic:playlist:w2", "W2", null, "YTM", emptyList(), 10))))),
+                videos = listOf(YtmParse.YtmVideoCard("vw2", "Workout Vid 2", "B", "https://img/w2.jpg", "4:00")),
+                continuation = null,
+            )
+        }
+
+        val feed = HomeFeed(
+            spotify = sp,
+            ytm = yt,
+            accounts = { AccountStatus(spotifyConnected = false, ytmConnected = true) },
+            epochDay = { 20_000L },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+        feed.loadHome()
+        feed.loadHome(force = true, ytmChipParams = "workout")
+        feed.loadMoreYtmHome(forChip = true)
+
+        val st = feed.homeState.value
+        assertEquals(listOf("Главная полка"), st.ytmShelves.map { it.title })
+        assertTrue(st.ytmVideos.isEmpty())
+        assertEquals(listOf("Тренировка", "Ещё тренировка"), st.ytmChipShelves.map { it.title })
+        assertEquals(listOf("vw1", "vw2"), st.ytmChipVideos.map { it.videoId })
+        assertNull(st.ytmChipContinuation)
     }
 }

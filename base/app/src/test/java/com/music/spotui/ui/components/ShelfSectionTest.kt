@@ -147,4 +147,14 @@ class ShelfSectionTest {
         assertEquals(8.dp, ytm.cardCornerRadius)
         assertEquals(8.dp, ytm.videoCornerRadius)
     }
+
+    @Test
+    fun shelfSecondaryBlockTitleLabelsVideosAndTracksForMixedShelves() {
+        assertEquals("Видеоклипы", shelfSecondaryBlockTitle(ShelfBlock.Videos(listOf(clip("v1")))))
+        assertEquals(
+            "Треки",
+            shelfSecondaryBlockTitle(ShelfBlock.TrackColumns(columns = listOf(listOf(track(1))), allTracks = listOf(track(1)))),
+        )
+        assertEquals(null, shelfSecondaryBlockTitle(ShelfBlock.Cards(listOf(card("c1")))))
+    }
 }

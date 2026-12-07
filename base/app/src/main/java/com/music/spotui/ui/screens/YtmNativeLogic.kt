@@ -33,10 +33,21 @@ object YtmNativeLogic {
         return tracks.chunked(rowsPerColumn.coerceAtLeast(1))
     }
 
-    fun dynamicHomeShelves(state: DualHomeState): List<DualRecSection> {
-        val hasDedicatedQuickPicks = state.ytmQuickPicks.isNotEmpty()
-        val hasDedicatedListenAgain = state.ytmListenAgain.isNotEmpty()
-        return state.ytmShelves.filter { section ->
+    fun dynamicHomeShelves(state: DualHomeState): List<DualRecSection> =
+        dynamicHomeShelves(
+            shelves = state.ytmShelves,
+            quickPicks = state.ytmQuickPicks,
+            listenAgain = state.ytmListenAgain,
+        )
+
+    fun dynamicHomeShelves(
+        shelves: List<DualRecSection>,
+        quickPicks: List<DualTrackItem>,
+        listenAgain: List<DualRecCard>,
+    ): List<DualRecSection> {
+        val hasDedicatedQuickPicks = quickPicks.isNotEmpty()
+        val hasDedicatedListenAgain = listenAgain.isNotEmpty()
+        return shelves.filter { section ->
             val skipQuick = hasDedicatedQuickPicks && section.isQuickPicks
             val skipListenAgain = hasDedicatedListenAgain && section.isListenAgain
             !skipQuick && !skipListenAgain &&

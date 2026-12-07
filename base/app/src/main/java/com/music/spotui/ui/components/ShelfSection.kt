@@ -169,6 +169,12 @@ internal sealed interface ShelfBlock {
     data class Videos(val items: List<VideoClipItem>) : ShelfBlock
 }
 
+internal fun shelfSecondaryBlockTitle(block: ShelfBlock): String? = when (block) {
+    is ShelfBlock.Videos -> "Видеоклипы"
+    is ShelfBlock.TrackColumns -> "Треки"
+    is ShelfBlock.Cards -> null
+}
+
 /**
  * Resolves a [DualRecSection] into ordered, non-empty UI [ShelfBlock]s according to [DualRecSection.layoutKind],
  * pre-chunking 4-row track columns so renderers consume ready presentation blocks.
@@ -246,7 +252,9 @@ fun ShelfSection(
             modifier = headerModifier,
         ) {
             Text(
-                text = section.title,
+                text = section.title.ifBlank {
+                    if (section.layoutKind == ShelfLayoutKind.VIDEOS_16_9) "Видеоклипы для вас" else "Подборки"
+                },
                 color = config.headerTitleColor,
                 fontSize = config.headerFontSize,
                 fontWeight = FontWeight.Bold,
@@ -261,7 +269,39 @@ fun ShelfSection(
         }
 
         blocks.forEachIndexed { idx, block ->
-            if (idx > 0) Spacer(Modifier.height(12.dp))
+            if (idx > 0) {
+                val secondaryTitle = shelfSecondaryBlockTitle(block)
+                if (secondaryTitle != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                start = 20.dp,
+                                end = 20.dp,
+                                top = config.headerTopPadding,
+                                bottom = config.headerBottomPadding,
+                            ),
+                    ) {
+                        Text(
+                            text = secondaryTitle,
+                            color = config.headerTitleColor,
+                            fontSize = config.headerFontSize,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = config.headerLetterSpacing,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = if (headerAction != null) 10.dp else 0.dp),
+                        )
+                        headerAction?.invoke()
+                    }
+                } else {
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
             when (block) {
                 is ShelfBlock.Videos -> VideosShelf16x9(
                     videos = block.items,

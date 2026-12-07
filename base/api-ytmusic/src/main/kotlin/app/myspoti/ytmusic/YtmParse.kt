@@ -548,8 +548,11 @@ object YtmParse {
     private fun shelfTitle(shelf: JsonObject): String =
         text(shelf.o("header")?.o("musicCarouselShelfBasicHeaderRenderer")?.o("title"))
             ?: text(shelf.o("header")?.o("musicShelfRenderer")?.o("title"))
+            ?: text(shelf.o("header")?.o("musicShelfHeaderRenderer")?.o("title"))
+            ?: text(shelf.o("header")?.o("musicCardShelfHeaderBasicRenderer")?.o("title"))
             ?: text(shelf.o("header")?.o("gridHeaderRenderer")?.o("title"))
             ?: text(shelf.o("title"))
+            ?: text(shelf.o("header")?.o("musicCarouselShelfBasicHeaderRenderer")?.o("strapline"))
             ?: ""
 
     private fun isListenAgainTitle(title: String): Boolean {

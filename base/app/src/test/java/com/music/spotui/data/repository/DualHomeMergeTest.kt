@@ -494,4 +494,53 @@ class DualHomeMergeTest {
         )
         assertEquals(picked.map { it.stableKey }, pickedWithExtraExcluded.map { it.stableKey })
     }
+
+    @Test
+    fun buildSpotifySectionsFoldsArbitrarySingleCardJunkShelvesAndTodayBackfillsRichYtm() {
+        val raw = listOf(
+            Shelf(
+                uri = "spotify:section:junk1",
+                title = "Электроника и джаз",
+                items = listOf(MediaCard("spotify:playlist:j1", MediaKind.PLAYLIST, "Junk 1", "Spotify", emptyList())),
+                total = 1,
+            ),
+            Shelf(
+                uri = "spotify:section:junk2",
+                title = "Утренний кофе",
+                items = listOf(MediaCard("spotify:playlist:j2", MediaKind.PLAYLIST, "Junk 2", "Spotify", emptyList())),
+                total = 1,
+            ),
+            Shelf(
+                uri = "spotify:section:mfy",
+                title = "Только для тебя, lolMarov",
+                items = listOf(MediaCard("spotify:playlist:m1", MediaKind.PLAYLIST, "Discover Weekly", "Spotify", emptyList())),
+                total = 1,
+            ),
+        )
+        val builtSp = DualHomeMerge.buildSpotifySections(raw, excludePersonalHistory = true)
+        assertEquals(listOf("Похоже на твои вкусы", "Только для тебя, lolMarov"), builtSp.map { it.title })
+        assertEquals(listOf("Junk 1", "Junk 2"), builtSp[0].cards.map { it.title })
+
+        val richYt = (1..4).map { idx ->
+            DualRecSection(
+                id = "yt$idx",
+                title = "Богатая полка YTM $idx",
+                service = ServiceSource.YTM,
+                cards = listOf(ytmCard("y${idx}a", "A"), ytmCard("y${idx}b", "B"), ytmCard("y${idx}c", "C")),
+            )
+        }
+        val onlySingleSp = listOf(
+            DualRecSection("sp1", "Одиночная полка", ServiceSource.SPOTIFY, cards = listOf(spCard("s1", "One"))),
+        )
+        val selected = DualHomeMerge.selectDailyTodayShelves(
+            spotifySections = onlySingleSp,
+            ytmSections = richYt,
+            pinnedKeys = emptySet(),
+            epochDay = 42_000L,
+            maxRows = 4,
+        )
+        assertEquals(4, selected.size)
+        assertTrue(selected.all { it.cards.size >= 3 })
+        assertTrue(selected.none { it.title == "Одиночная полка" })
+    }
 }

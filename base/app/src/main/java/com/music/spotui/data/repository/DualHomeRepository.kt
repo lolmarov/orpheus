@@ -15,11 +15,17 @@ import com.music.spotui.data.preferences.PinnedShelfRef
 import com.music.spotui.di.Graph
 import com.music.spotui.di.YtmSessionManager
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.LocalDateTime
 
 internal class DefaultSpotifyFeedAdapter : SpotifyFeedAdapter {
     override val isReady: Boolean
         get() = MyspotiRuntime.api.ready.value
+
+    override suspend fun awaitReady(timeoutMs: Long): Boolean =
+        MyspotiRuntime.api.ready.value ||
+            withTimeoutOrNull(timeoutMs) { MyspotiRuntime.api.ready.first { it } } != null
 
     override suspend fun homeFeed(facet: String, itemsPerShelf: Int): SpotifyHomeFeed? =
         MyspotiRuntime.api.home.feed(facet, itemsPerShelf)
@@ -125,8 +131,10 @@ object DualHomeRepository {
     suspend fun loadHome(force: Boolean = false, ytmChipParams: String? = null) =
         feed.loadHome(force = force, ytmChipParams = ytmChipParams)
 
-    suspend fun loadMoreYtmHome() =
-        feed.loadMoreYtmHome()
+    fun clearYtmChip() = feed.clearYtmChip()
+
+    suspend fun loadMoreYtmHome(forChip: Boolean = false) =
+        feed.loadMoreYtmHome(forChip = forChip)
 
     suspend fun loadExplore(force: Boolean = false) =
         feed.loadExplore(force = force)

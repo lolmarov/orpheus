@@ -62,4 +62,19 @@ class ApiHomeCompactTest {
         val spotlights = compacted[2]
         assertEquals(listOf("Japan Mix", "Control", "Anime Awards"), spotlights.items.map { it.name })
     }
+
+    @Test
+    fun compactSpotifyHomeSectionsFoldsArbitrarySingleItemShelvesExceptCoreOnes() {
+        val raw = listOf(
+            HomeSection("Атмосферный инди", listOf(HomeItem.Playlist("Indie One", "https://img/i1.jpg", "Spotify", "i1"))),
+            HomeSection("Ночной драйв", listOf(HomeItem.Playlist("Drive One", "https://img/d1.jpg", "Spotify", "d1"))),
+            HomeSection(
+                title = "Только для тебя, lolMarov",
+                items = listOf(HomeItem.Playlist("Радар новинок", "https://img/rr.jpg", "Spotify", "rr")),
+            ),
+        )
+        val compacted = compactSpotifyHomeSections(raw)
+        assertEquals(listOf("Похоже на твои вкусы", "Только для тебя, lolMarov"), compacted.map { it.title })
+        assertEquals(listOf("Indie One", "Drive One"), compacted[0].items.map { it.name })
+    }
 }

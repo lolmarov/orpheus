@@ -126,8 +126,14 @@ fun HubHomeScreen(navController: NavController) {
             }
         }
     }
+    val spotifyReady by app.myspoti.host.android.MyspotiRuntime.api.ready.collectAsState()
     LaunchedEffect(account.spotifyConnected, account.ytmConnected) {
         DualHomeRepository.loadHome(force = true)
+    }
+    LaunchedEffect(spotifyReady, account.spotifyConnected) {
+        if (spotifyReady && account.spotifyConnected && state.spotifySections.isEmpty()) {
+            DualHomeRepository.loadHome(force = true)
+        }
     }
 
     AiDjLaunchHost(

@@ -1257,22 +1257,23 @@ private const val LIKED_FULL_MS = 24 * 3_600_000L
 /** Album pages kept on storage. */
 private const val ALBUM_PAGES_KEPT = 30
 
-private fun isSpotifySpotlightTitle(title: String): Boolean {
+private fun isCoreStandaloneSpotifySectionTitle(title: String): Boolean {
     val t = title.trim().lowercase()
-    return t == "для тебя" ||
-        t == "for you" ||
-        t.startsWith("похоже на") ||
-        t.startsWith("тем, кому нравится") ||
-        t.startsWith("because you listened") ||
-        t.startsWith("fans also like") ||
-        t.startsWith("more like") ||
-        t.startsWith("similar to")
+    return t.startsWith("только для тебя") ||
+        t.startsWith("сделано для тебя") ||
+        t.startsWith("made for you") ||
+        t.startsWith("итоги") ||
+        t.contains("wrapped") ||
+        t.startsWith("мои миксы") ||
+        t == "новые релизы" ||
+        t == "new releases" ||
+        t == "новая музыка"
 }
 
 /**
- * Merges duplicate-title Spotify Home shelves and folds scattered 1-card discovery spotlight
- * blocks ("Похоже на: ...", "Тем, кому нравится ...") into a single rich multi-card carousel
- * while leaving the top untitled shortcut grid intact.
+ * Merges duplicate-title Spotify Home shelves and folds scattered 1-card discovery shelves
+ * into a single rich multi-card carousel ("Похоже на твои вкусы")
+ * while leaving core standalone shelves and the top untitled shortcut grid intact.
  */
 internal fun compactSpotifyHomeSections(sections: List<HomeSection>): List<HomeSection> {
     if (sections.isEmpty()) return emptyList()
@@ -1299,7 +1300,7 @@ internal fun compactSpotifyHomeSections(sections: List<HomeSection>): List<HomeS
     var firstSpotlightIdx = -1
     val nonSpotlight = ArrayList<HomeSection>()
     for (sec in titledMerged.values) {
-        if (sec.items.size == 1 && isSpotifySpotlightTitle(sec.title)) {
+        if (sec.items.size == 1 && !isCoreStandaloneSpotifySectionTitle(sec.title)) {
             if (firstSpotlightIdx < 0) firstSpotlightIdx = nonSpotlight.size
             spotlightCards += sec.items
         } else {

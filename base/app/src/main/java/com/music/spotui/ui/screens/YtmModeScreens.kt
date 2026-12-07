@@ -181,29 +181,36 @@ fun YtmHomeScreen(navController: NavController) {
             DefaultYtmMoodChips
         }
     }
-    val quickPickColumns = remember(state.ytmQuickPicks) {
-        YtmNativeLogic.quickPickColumns(state.ytmQuickPicks, rowsPerColumn = 4)
+    val showingChip = selectedChip != null && state.ytmActiveChipParams != null
+    val activeQuickPicks = if (showingChip) state.ytmChipQuickPicks else state.ytmQuickPicks
+    val activeListenAgain = if (showingChip) state.ytmChipListenAgain else state.ytmListenAgain
+    val activeShelves = if (showingChip) state.ytmChipShelves else state.ytmShelves
+    val activeVideos = if (showingChip) state.ytmChipVideos else state.ytmVideos
+    val activeContinuation = if (showingChip) state.ytmChipContinuation else state.ytmContinuation
+
+    val quickPickColumns = remember(activeQuickPicks) {
+        YtmNativeLogic.quickPickColumns(activeQuickPicks, rowsPerColumn = 4)
     }
-    val listenAgainCards = remember(state.ytmListenAgain) { state.ytmListenAgain }
-    val dynamicShelves = remember(state.ytmShelves, state.ytmQuickPicks, state.ytmListenAgain) {
-        YtmNativeLogic.dynamicHomeShelves(state)
+    val listenAgainCards = remember(activeListenAgain) { activeListenAgain }
+    val dynamicShelves = remember(activeShelves, activeQuickPicks, activeListenAgain) {
+        YtmNativeLogic.dynamicHomeShelves(activeShelves, activeQuickPicks, activeListenAgain)
     }
 
-    val shouldPaginate by remember(state.ytmContinuation, state.ytmLoadingMore) {
+    val shouldPaginate by remember(activeContinuation, state.ytmLoadingMore) {
         derivedStateOf {
             val info = listState.layoutInfo
             val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
             YtmNativeLogic.shouldLoadMoreHome(
                 lastVisibleIndex = lastVisible,
                 totalItemsCount = info.totalItemsCount,
-                continuation = state.ytmContinuation,
+                continuation = activeContinuation,
                 loadingMore = state.ytmLoadingMore,
             )
         }
     }
-    LaunchedEffect(shouldPaginate) {
+    LaunchedEffect(shouldPaginate, showingChip) {
         if (shouldPaginate) {
-            DualHomeRepository.loadMoreYtmHome()
+            DualHomeRepository.loadMoreYtmHome(forChip = showingChip)
         }
     }
 
@@ -261,10 +268,17 @@ fun YtmHomeScreen(navController: NavController) {
                                     val deselect = active
                                     selectedChip = if (deselect) null else chip.label
                                     scope.launch {
-                                        DualHomeRepository.loadHome(
-                                            force = true,
-                                            ytmChipParams = if (deselect) null else chip.params,
-                                        )
+                                        if (deselect) {
+                                            DualHomeRepository.clearYtmChip()
+                                            if (state.ytmShelves.isEmpty()) {
+                                                DualHomeRepository.loadHome()
+                                            }
+                                        } else {
+                                            DualHomeRepository.loadHome(
+                                                force = true,
+                                                ytmChipParams = chip.params,
+                                            )
+                                        }
                                     }
                                 }
                                 .padding(horizontal = 13.dp, vertical = 7.dp),
@@ -287,7 +301,24 @@ fun YtmHomeScreen(navController: NavController) {
                 return@LazyColumn
             }
 
-            if (state.ytmQuickPicks.isNotEmpty()) {
+            if (showingChip && state.ytmChipLoading && activeQuickPicks.isEmpty() && dynamicShelves.isEmpty() && listenAgainCards.isEmpty()) {
+                item(key = "ytm-chip-loading") {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 36.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            color = Color.White.copy(alpha = 0.75f),
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+            }
+
+            if (activeQuickPicks.isNotEmpty()) {
                 item(key = "quick-picks-hdr") {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -310,8 +341,8 @@ fun YtmHomeScreen(navController: NavController) {
                                 .border(1.dp, Color(0xFF3D3D3D), RoundedCornerShape(13.dp))
                                 .clickable {
                                     YtmPlayback.playDualTrack(
-                                        track = state.ytmQuickPicks.first(),
-                                        queue = state.ytmQuickPicks,
+                                        track = activeQuickPicks.first(),
+                                        queue = activeQuickPicks,
                                         contextName = "Быстрый выбор",
                                     )
                                 }
@@ -351,7 +382,7 @@ fun YtmHomeScreen(navController: NavController) {
                                     onClick = {
                                         YtmPlayback.playDualTrack(
                                             track = track,
-                                            queue = state.ytmQuickPicks,
+                                            queue = activeQuickPicks,
                                             contextName = "Быстрый выбор",
                                         )
                                     },
@@ -412,7 +443,7 @@ fun YtmHomeScreen(navController: NavController) {
                         onVideoClick = { YtmPlayback.playVideo(it) },
                     )
                 }
-            } else {
+            } else if (!(showingChip && state.ytmChipLoading)) {
                 val fallbackMixes = (state.ytmShelf + state.mainRecommendations.filter { it.service == ServiceSource.YTM })
                     .distinctBy { it.uri.ifBlank { it.id } }
                 if (fallbackMixes.isNotEmpty()) {
@@ -438,7 +469,7 @@ fun YtmHomeScreen(navController: NavController) {
                         }
                     }
                 }
-                if (state.ytmVideos.isNotEmpty()) {
+                if (activeVideos.isNotEmpty() && !(showingChip && state.ytmChipLoading)) {
                     item(key = "fallback-clips-hdr") {
                         Text(
                             text = "Клипы и выступления",
@@ -450,7 +481,7 @@ fun YtmHomeScreen(navController: NavController) {
                     }
                     item(key = "fallback-clips-row") {
                         VideosShelf16x9(
-                            videos = state.ytmVideos.take(12),
+                            videos = activeVideos.take(12),
                             showCornerBadge = false,
                             cornerRadius = 8.dp,
                             onClick = { YtmPlayback.playVideo(it) },
