@@ -56,9 +56,31 @@ sealed class Routes(
 fun profileRoute(userId: String, name: String = ""): String =
     "${Routes.Profile.route}/${android.net.Uri.encode(userId)}?name=${android.net.Uri.encode(name)}"
 
-/** Builds a Browse-category route carrying the search genre and a display title. */
-fun categoryRoute(genre: String, title: String): String =
-    "${Routes.Category.route}/${android.net.Uri.encode(genre)}?title=${android.net.Uri.encode(title)}"
+/** Builds a Browse-category route carrying the search genre/URI, display title, and optional YTM browse args. */
+fun categoryRoute(
+    genre: String,
+    title: String,
+    browseId: String = "",
+    params: String = "",
+    query: String = "",
+): String {
+    val safeGenre = genre.ifBlank { title.ifBlank { "mood" } }
+    val base = "${Routes.Category.route}/${android.net.Uri.encode(safeGenre)}?title=${android.net.Uri.encode(title)}"
+    val extra = buildString {
+        if (browseId.isNotBlank()) append("&browseId=${android.net.Uri.encode(browseId)}")
+        if (params.isNotBlank()) append("&params=${android.net.Uri.encode(params)}")
+        if (query.isNotBlank()) append("&query=${android.net.Uri.encode(query)}")
+    }
+    return base + extra
+}
+
+fun categoryRoute(mood: com.music.spotui.data.repository.MoodItem): String = categoryRoute(
+    genre = mood.spotifyCategoryUri?.takeIf { it.isNotBlank() } ?: mood.title,
+    title = mood.title,
+    browseId = mood.browseId.orEmpty(),
+    params = mood.params.orEmpty(),
+    query = mood.query,
+)
 
 /** An artist's liked songs, their own page (see Api.getLikedByArtistPage). */
 const val LIKED_BY_ARTIST_ROUTE = "liked_by_artist"

@@ -197,12 +197,27 @@ fun MyNavHost(
 
 
         page(
-            "${Routes.Category.route}/{genre}?title={title}",
-            arguments = listOf(navArgument("title") { defaultValue = "" }),
+            "${Routes.Category.route}/{genre}?title={title}&browseId={browseId}&params={params}&query={query}",
+            arguments = listOf(
+                navArgument("title") { defaultValue = "" },
+                navArgument("browseId") { defaultValue = "" },
+                navArgument("params") { defaultValue = "" },
+                navArgument("query") { defaultValue = "" },
+            ),
         ) { navBackStackEntry ->
             val genre = navBackStackEntry.arguments?.getString("genre").orEmpty()
             val title = navBackStackEntry.arguments?.getString("title").orEmpty()
-            CategoryScreen(navHostController, genre = genre, title = title.ifBlank { genre })
+            val browseId = navBackStackEntry.arguments?.getString("browseId").orEmpty()
+            val params = navBackStackEntry.arguments?.getString("params").orEmpty()
+            val query = navBackStackEntry.arguments?.getString("query").orEmpty()
+            CategoryScreen(
+                navController = navHostController,
+                genre = genre,
+                title = title.ifBlank { genre },
+                browseId = browseId,
+                params = params,
+                query = query,
+            )
         }
 
         page(

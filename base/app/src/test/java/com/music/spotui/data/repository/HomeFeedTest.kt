@@ -2,6 +2,8 @@ package com.music.spotui.data.repository
 
 import app.myspoti.api.Album
 import app.myspoti.api.ArtistRef
+import app.myspoti.api.BrowsePage
+import app.myspoti.api.Category
 import app.myspoti.api.HomeFeed as SpotifyHomeFeed
 import app.myspoti.api.MediaCard
 import app.myspoti.api.MediaKind
@@ -35,6 +37,8 @@ class HomeFeedTest {
         var onWhatsNew: suspend (Int) -> List<Album> = { emptyList() }
         var onNewReleases: suspend () -> List<AlbumsModel> = { emptyList() }
         var onCharts: suspend (Int) -> List<Track> = { emptyList() }
+        var onCategories: suspend () -> List<Category> = { emptyList() }
+        var onCategoryPage: suspend (String) -> BrowsePage? = { null }
 
         override suspend fun awaitReady(timeoutMs: Long): Boolean = onAwaitReady(timeoutMs)
         override suspend fun homeFeed(facet: String, itemsPerShelf: Int): SpotifyHomeFeed? = onHomeFeed(facet, itemsPerShelf)
@@ -44,6 +48,8 @@ class HomeFeedTest {
         override suspend fun whatsNewAlbums(limit: Int): List<Album> = onWhatsNew(limit)
         override suspend fun newReleases(): List<AlbumsModel> = onNewReleases()
         override suspend fun chartTracks(limit: Int): List<Track> = onCharts(limit)
+        override suspend fun categories(): List<Category> = onCategories()
+        override suspend fun categoryPage(uri: String): BrowsePage? = onCategoryPage(uri)
     }
 
     private class FakeYtmFeedAdapter : YtmFeedAdapter {
@@ -747,5 +753,191 @@ class HomeFeedTest {
         assertEquals(listOf("Только для тебя, lolMarov"), resolvedPins.map { it.title })
         val todayAfterPin = feed.dailyTodayShelves(legacyPin)
         assertTrue(todayAfterPin.none { "только для тебя" in it.title.lowercase() })
+    }
+
+    @Test
+    fun loadExploreWaitsForSpotifyLoadsCategoriesBuildsAlternatingShelvesAndPreservesOnPartialFailure() = runBlocking {
+        val sp = FakeSpotifyFeedAdapter().apply { isReady = false }
+        val yt = FakeYtmFeedAdapter()
+        var spFailNow = false
+        var ytFailNow = false
+
+        fun spCards(prefix: String) = (1..3).map { i ->
+            MediaCard("spotify:playlist:${prefix}_$i", MediaKind.PLAYLIST, "$prefix $i", "Spotify", emptyList())
+        }
+        fun ytItems(prefix: String) = (1..3).map { i ->
+            YtmParse.Item.PlaylistItem(Playlist("ytmusic:playlist:${prefix}_$i", "$prefix $i", null, "YTM", emptyList(), 20))
+        }
+
+        sp.onAwaitReady = {
+            if (!spFailNow) {
+                sp.isReady = true
+                true
+            } else {
+                false
+            }
+        }
+        sp.onCategories = {
+            listOf(
+                Category("spotify:page:podcasts", "Подкасты", emptyList(), "#111111"),
+                Category("spotify:page:rock", "Рок", emptyList(), "#E6536D"),
+                Category("spotify:page:indie", "Инди", emptyList(), "#50B8A8"),
+                Category("spotify:page:electro", "Электроника", emptyList(), "#6B8AFF"),
+            )
+        }
+        sp.onCategoryPage = { uri ->
+            when (uri) {
+                "spotify:page:rock" -> BrowsePage(uri, "Рок", listOf(Shelf("s1", "Популярные плейлисты", spCards("Rock"), 3)))
+                "spotify:page:indie" -> BrowsePage(uri, "Инди", listOf(Shelf("s2", "Инди-хиты", spCards("Indie"), 3)))
+                "spotify:page:electro" -> BrowsePage(uri, "Электроника", listOf(Shelf("s3", "Новые релизы", spCards("Electro"), 3)))
+                else -> null
+            }
+        }
+        sp.onCharts = { listOf(spTrack("sp_c1", "SP Chart", "SP Artist")) }
+
+        yt.onExplore = {
+            if (ytFailNow) throw IllegalStateException("ytm down")
+            YtmParse.YtmExplorePage(
+                moods = listOf(
+                    YtmParse.YtmMoodTile("Рок", "FEmusic_moods_cat", "p_rock", 0xFFE6536DL),
+                    YtmParse.YtmMoodTile("Хип-хоп", "FEmusic_moods_cat", "p_hiphop", 0xFFD98C5FL),
+                ),
+                charts = listOf(ytTrack("yt_c1", "YT Chart", "YT Artist")),
+                videos = listOf(YtmParse.YtmVideoCard("vid_e1", "Clip Explore", "Art", "https://img/v1.jpg", "3:15")),
+                sections = listOf(
+                    YtmParse.YtmShelf("Тренды в мире", ytItems("yt_tr")),
+                    YtmParse.YtmShelf("Популярные подборки", ytItems("yt_pop")),
+                    YtmParse.YtmShelf("Лучшие клипы недели", ytItems("yt_clip")),
+                ),
+            )
+        }
+
+        val feed = HomeFeed(
+            spotify = sp,
+            ytm = yt,
+            accounts = { AccountStatus(spotifyConnected = true, ytmConnected = true) },
+            epochDay = { 20_000L },
+            clockMs = { 100_000L },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        feed.loadExplore()
+        val first = feed.exploreState.value
+        assertFalse(first.loading)
+        assertTrue(first.spotifyCategories.none { "подкаст" in it.title.lowercase() })
+        assertEquals(listOf("Рок", "Инди", "Электроника"), first.spotifyCategories.map { it.title })
+        val rockMood = first.moods.first { it.title == "Рок" }
+        assertEquals("spotify:page:rock", rockMood.spotifyCategoryUri)
+        assertEquals("FEmusic_moods_cat", rockMood.browseId)
+        assertNull(rockMood.service)
+        assertEquals(6, first.exploreShelves.size)
+        assertEquals(
+            listOf(
+                ServiceSource.SPOTIFY, ServiceSource.YTM,
+                ServiceSource.SPOTIFY, ServiceSource.YTM,
+                ServiceSource.SPOTIFY, ServiceSource.YTM,
+            ),
+            first.exploreShelves.map { it.service },
+        )
+
+        // Transient Spotify failure must preserve loaded Spotify categories, charts, and shelves
+        spFailNow = true
+        sp.isReady = false
+        feed.loadExplore(force = true)
+        val afterSpFail = feed.exploreState.value
+        assertEquals(listOf("Рок", "Инди", "Электроника"), afterSpFail.spotifyCategories.map { it.title })
+        assertEquals("SP Chart", afterSpFail.spotifyCharts.single().track.title)
+        assertEquals(6, afterSpFail.exploreShelves.size)
+
+        // Transient YTM failure must preserve loaded YTM charts, videos, moods, and shelves
+        spFailNow = false
+        sp.isReady = true
+        ytFailNow = true
+        feed.loadExplore(force = true)
+        val afterYtFail = feed.exploreState.value
+        assertEquals("YT Chart", afterYtFail.ytmCharts.single().track.title)
+        assertEquals("Clip Explore", afterYtFail.videosAndLives.single().title)
+        assertTrue(afterYtFail.moods.any { it.title == "Хип-хоп" })
+        assertEquals(6, afterYtFail.exploreShelves.size)
+    }
+
+    @Test
+    fun dualCategoryLoaderLoadsBothServicesWithFallbackSearchAndYtmOnlyMode() = runBlocking {
+        val port = object : CategoryCatalogPort {
+            override var spotifyConnected: Boolean = true
+            override var ytmConnected: Boolean = true
+            override var isSpotifyReady: Boolean = true
+            override suspend fun spotifyCategoryPage(uri: String): BrowsePage? = when (uri) {
+                "spotify:page:rock" -> BrowsePage(
+                    uri = uri,
+                    title = "Рок",
+                    shelves = listOf(
+                        Shelf(
+                            uri = "spotify:section:r1",
+                            title = "Рок-плейлисты",
+                            items = listOf(
+                                MediaCard("spotify:playlist:sp_r1", MediaKind.PLAYLIST, "Rock Classics", "Spotify", emptyList()),
+                                MediaCard("spotify:playlist:sp_r2", MediaKind.PLAYLIST, "Alt Rock", "Spotify", emptyList()),
+                            ),
+                            total = 2,
+                        ),
+                    ),
+                )
+                else -> null
+            }
+
+            override suspend fun ytmBrowseSection(browseId: String, params: String?): YtmParse.YtmHomePage? =
+                if (browseId == "FEmusic_moods_cat" && params == "p_rock") {
+                    YtmParse.YtmHomePage(
+                        shelves = listOf(
+                            YtmParse.YtmShelf(
+                                title = "Рок на YouTube Music",
+                                items = listOf(
+                                    YtmParse.Item.PlaylistItem(Playlist("ytmusic:playlist:yt_r1", "Rock Mix", null, "YTM", emptyList(), 25)),
+                                ),
+                            ),
+                        ),
+                    )
+                } else {
+                    null
+                }
+
+            override suspend fun spotifySearchPlaylists(query: String, limit: Int): List<Playlist> =
+                listOf(Playlist("spotify:playlist:sp_q1", "Focus Search SP", null, "Spotify", emptyList(), 15))
+
+            override suspend fun ytmSearchPlaylists(query: String, limit: Int): List<Playlist> =
+                listOf(Playlist("ytmusic:playlist:yt_q1", "Focus Search YTM", null, "YTM", emptyList(), 15))
+        }
+
+        val exploreState = DualExploreState(
+            moods = listOf(
+                MoodItem(
+                    title = "Рок",
+                    colorArgb = 0xFFE6536DL,
+                    query = "Рок",
+                    browseId = "FEmusic_moods_cat",
+                    params = "p_rock",
+                    spotifyCategoryUri = "spotify:page:rock",
+                ),
+            ),
+        )
+        val loader = DualCategoryLoader(port, Dispatchers.Unconfined)
+
+        // Direct category resolution from exploreState (even when route only carries title)
+        val rockSections = loader.load(genre = "Рок", title = "Рок", exploreState = exploreState)
+        assertEquals(listOf(ServiceSource.SPOTIFY, ServiceSource.YTM), rockSections.map { it.service })
+        assertEquals("Рок-плейлисты", rockSections[0].title)
+        assertEquals("Рок на YouTube Music", rockSections[1].title)
+
+        // Fallback playlist search when neither spotifyCategoryUri nor browseId matches
+        val focusSections = loader.load(genre = "Фокус", title = "Фокус", exploreState = exploreState)
+        assertEquals(listOf(ServiceSource.SPOTIFY, ServiceSource.YTM), focusSections.map { it.service })
+        assertEquals("Focus Search SP", focusSections[0].cards.single().title)
+        assertEquals("Focus Search YTM", focusSections[1].cards.single().title)
+
+        // YTM-only mode still works cleanly without Spotify
+        port.spotifyConnected = false
+        val ytmOnlySections = loader.load(genre = "Фокус", title = "Фокус", exploreState = exploreState)
+        assertEquals(listOf(ServiceSource.YTM), ytmOnlySections.map { it.service })
     }
 }

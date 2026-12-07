@@ -2,6 +2,7 @@ package com.music.spotui.ui.screens
 
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,18 +63,25 @@ import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.data.api.Features
 import com.music.spotui.data.api.ProfileCache
+import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.AppMode
 import com.music.spotui.data.preferences.AppModePref
 import com.music.spotui.data.repository.AccountRepository
 import com.music.spotui.data.repository.ChartTrack
+import com.music.spotui.data.repository.DualCatalogService
 import com.music.spotui.data.repository.DualHomeRepository
 import com.music.spotui.data.repository.MoodItem
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.di.YtmPlayback
 import com.music.spotui.ui.components.AiDjLaunchHost
+import com.music.spotui.ui.components.AiWaveformGlyph
 import com.music.spotui.ui.components.DualCoverBox
 import com.music.spotui.ui.components.OrpheusHeader
 import com.music.spotui.ui.components.ServiceCornerBadge
+import com.music.spotui.ui.components.ServiceInlineIcon
+import com.music.spotui.ui.components.ShelfSection
+import com.music.spotui.ui.components.ShelfStyle
+import com.music.spotui.ui.components.SongOptionsSheet
 import com.music.spotui.ui.components.VideosShelf16x9
 import com.music.spotui.ui.components.YtmSignInDialog
 import com.music.spotui.ui.components.bottomBarsSpace
@@ -125,13 +133,20 @@ fun HubExploreScreen(navController: NavController) {
     var refreshing by remember { mutableStateOf(false) }
     var aiPromptSeed by remember { mutableStateOf<String?>(null) }
     var showYtmLogin by remember { mutableStateOf(false) }
+    var menuSong by remember { mutableStateOf<SongsModel?>(null) }
 
+    val spotifyReady by MyspotiRuntime.api.ready.collectAsState()
     LaunchedEffect(Unit) {
         ProfileCache.ensure(context)
         DualHomeRepository.loadExplore()
     }
     LaunchedEffect(account.spotifyConnected, account.ytmConnected) {
         DualHomeRepository.loadExplore(force = true)
+    }
+    LaunchedEffect(spotifyReady, account.spotifyConnected) {
+        if (spotifyReady && account.spotifyConnected && state.spotifyCategories.isEmpty() && state.spotifyCharts.isEmpty()) {
+            DualHomeRepository.loadExplore(force = true)
+        }
     }
 
     AiDjLaunchHost(
@@ -142,6 +157,14 @@ fun HubExploreScreen(navController: NavController) {
     )
     if (showYtmLogin) {
         YtmSignInDialog(onDismiss = { showYtmLogin = false })
+    }
+    menuSong?.let { sel ->
+        SongOptionsSheet(
+            song = sel,
+            navController = navController,
+            context = context,
+            onDismiss = { menuSong = null },
+        )
     }
 
     PullToRefreshBox(
@@ -225,7 +248,11 @@ fun HubExploreScreen(navController: NavController) {
             }
 
             item(key = "moods-hdr") {
-                SectionHeaderRow(title = "Настроения", actionLabel = null, onAction = {})
+                SectionHeaderRow(
+                    title = "Настроения и жанры",
+                    actionLabel = if (state.moods.isNotEmpty()) "Все ›" else null,
+                    onAction = { navController.navigate(allRecsRoute("categories")) },
+                )
             }
             item(key = "moods-flow") {
                 FlowRow(
@@ -235,11 +262,54 @@ fun HubExploreScreen(navController: NavController) {
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp),
                 ) {
-                    state.moods.forEach { mood ->
+                    state.moods.take(16).forEach { mood ->
                         MoodPillChip(mood = mood) {
-                            aiPromptSeed = mood.query
+                            navController.navigate(categoryRoute(mood))
                         }
                     }
+                }
+            }
+            item(key = "explore-ai-dj-cta") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 20.dp, top = 12.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(OrpheusColors.SurfaceElevated)
+                        .border(1.dp, OrpheusColors.AccentCoral.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+                        .pressable(0.98f) { aiPromptSeed = "" }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        AiWaveformGlyph(color = OrpheusColors.AccentCoral)
+                        Column {
+                            Text(
+                                text = "✨ Собрать микс с ИИ DJ",
+                                color = OrpheusColors.TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Персональный поток по настроению или жанру",
+                                color = OrpheusColors.TextSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Открыть ›",
+                        color = OrpheusColors.AccentCoral,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
 
@@ -281,21 +351,27 @@ fun HubExploreScreen(navController: NavController) {
                             contextName = if (chartSource == ServiceSource.SPOTIFY) "Чарты Spotify" else "Чарты YT Music",
                         )
                     },
+                    onTrackMenu = { row ->
+                        menuSong = DualCatalogService.toSongsModel(row.track)
+                    },
                 )
             }
 
-            if (account.ytmConnected) {
+            val exploreVideos = state.videosAndLives.ifEmpty {
+                state.exploreShelves.flatMap { it.videos }.distinctBy { it.videoId }
+            }
+            if (account.ytmConnected || exploreVideos.isNotEmpty()) {
                 item(key = "videos-hdr") {
                     SectionHeaderRow(
                         title = "Клипы и лайвы",
-                        actionLabel = if (state.videosAndLives.isNotEmpty()) "Все ›" else null,
+                        actionLabel = if (exploreVideos.isNotEmpty()) "Все ›" else null,
                         onAction = { navController.navigate(allRecsRoute("videos")) },
                     )
                 }
-                if (state.videosAndLives.isNotEmpty()) {
+                if (exploreVideos.isNotEmpty()) {
                     item(key = "videos-row") {
                         VideosShelf16x9(
-                            videos = state.videosAndLives.take(10),
+                            videos = exploreVideos.take(10),
                             showCornerBadge = true,
                             cornerRadius = 14.dp,
                             onClick = { YtmPlayback.playVideo(it) },
@@ -310,6 +386,24 @@ fun HubExploreScreen(navController: NavController) {
                             modifier = Modifier.padding(horizontal = 20.dp),
                         )
                     }
+                }
+            }
+
+            if (state.exploreShelves.isNotEmpty()) {
+                items(state.exploreShelves, key = { "explore-${it.service}-${it.id}" }) { section ->
+                    ShelfSection(
+                        section = section,
+                        style = ShelfStyle.HUB,
+                        headerAction = {
+                            ServiceInlineIcon(service = section.service, size = 15.dp)
+                        },
+                        onCardClick = { YtmPlayback.openRecCard(navController, it) },
+                        onTrackClick = { track ->
+                            YtmPlayback.playDualTrack(track, section.tracks, contextName = section.title)
+                        },
+                        onTrackMenu = { track -> menuSong = DualCatalogService.toSongsModel(track) },
+                        onVideoClick = { YtmPlayback.playVideo(it) },
+                    )
                 }
             }
         }
@@ -384,6 +478,7 @@ private fun ChartsCardBox(
     connected: Boolean,
     onConnect: () -> Unit,
     onPlay: (ChartTrack) -> Unit,
+    onTrackMenu: (ChartTrack) -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -478,9 +573,13 @@ private fun ChartsCardBox(
                         }
                         Icon(
                             imageVector = Icons.Default.MoreHoriz,
-                            contentDescription = null,
+                            contentDescription = "Меню трека",
                             tint = OrpheusColors.TextMuted,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { onTrackMenu(row) }
+                                .padding(6.dp)
+                                .size(18.dp),
                         )
                     }
                     if (idx < shown.lastIndex) {

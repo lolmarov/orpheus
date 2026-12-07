@@ -2,6 +2,8 @@ package com.music.spotui.data.repository
 
 import app.myspoti.api.Album
 import app.myspoti.api.Artist
+import app.myspoti.api.BrowsePage
+import app.myspoti.api.Category
 import app.myspoti.api.HomeFeed as SpotifyHomeFeed
 import app.myspoti.api.Image
 import app.myspoti.api.MediaCard
@@ -16,6 +18,7 @@ import app.myspoti.ytmusic.YtmParse
 import com.music.spotui.data.api.Api
 import com.music.spotui.data.entity.AlbumsModel
 import com.music.spotui.data.preferences.PinnedShelfRef
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -89,6 +92,8 @@ data class MoodItem(
     val query: String,
     val browseId: String? = null,
     val params: String? = null,
+    val spotifyCategoryUri: String? = null,
+    val service: ServiceSource? = null,
 )
 
 data class VideoClipItem(
@@ -154,6 +159,8 @@ data class DualExploreState(
     val videosAndLives: List<VideoClipItem> = emptyList(),
     val ytmExploreSections: List<DualRecSection> = emptyList(),
     val ytmNavButtons: List<MoodItem> = emptyList(),
+    val spotifyCategories: List<MoodItem> = emptyList(),
+    val exploreShelves: List<DualRecSection> = emptyList(),
 )
 
 data class DualSamplesState(
@@ -177,6 +184,8 @@ interface SpotifyFeedAdapter {
     suspend fun whatsNewAlbums(limit: Int = 20): List<Album>
     suspend fun newReleases(): List<AlbumsModel>
     suspend fun chartTracks(limit: Int = 15): List<Track>
+    suspend fun categories(): List<Category> = emptyList()
+    suspend fun categoryPage(uri: String): BrowsePage? = null
 }
 
 /**
@@ -438,6 +447,298 @@ object DualHomeMerge {
         return out
     }
 
+    internal val ytmExploreTopBrowseIds = setOf(
+        "FEmusic_new_releases",
+        "FEmusic_charts",
+        "FEmusic_moods_and_genres",
+    )
+
+    internal fun normalizeMoodKey(title: String): String =
+        title.trim().lowercase().replace('ё', 'е').replace(whitespaceRegex, " ")
+
+    private val exploreCategoryPalette = longArrayOf(
+        0xFF6B8AFFL, 0xFFE6536DL, 0xFF1DB954L, 0xFFB485F5L,
+        0xFFD98C5FL, 0xFF50B8A8L, 0xFFD470B8L, 0xFF5B9BD5L,
+    )
+
+    internal fun parseHexColorArgb(hex: String?, fallback: Long): Long {
+        val clean = hex?.trim()?.removePrefix("#") ?: return fallback
+        if (clean.length != 6 && clean.length != 8) return fallback
+        val parsed = clean.toLongOrNull(16) ?: return fallback
+        return if (clean.length == 6) 0xFF000000L or parsed else parsed
+    }
+
+    internal fun isExcludedExploreCategory(title: String?, uriOrBrowseId: String? = null): Boolean {
+        val t = title.orEmpty().trim().lowercase().replace('ё', 'е')
+        val u = uriOrBrowseId.orEmpty().trim().lowercase()
+        if (t.isBlank()) return true
+        if ("podcast" in u || "audiobook" in u || "episode" in u || "show" in u) return true
+        if ("подкаст" in t || "podcast" in t || "аудиокниг" in t || "audiobook" in t ||
+            "любимых шоу" in t || "подкасты и шоу" in t || "podcasts & shows" in t ||
+            "эпизод" in t || "episode" in t || "spoken" in t
+        ) {
+            return true
+        }
+        return t == "шоу" || t == "shows" || t == "книги" || t == "books"
+    }
+
+    private fun isRedundantTopExploreCategory(title: String?, uriOrBrowseId: String? = null): Boolean {
+        val t = title.orEmpty().trim().lowercase().replace('ё', 'е')
+        val u = uriOrBrowseId.orEmpty().trim()
+        if (u in ytmExploreTopBrowseIds) return true
+        return t == "новые релизы" || t == "new releases" ||
+            t == "новые альбомы и синглы" || t == "new albums & singles" ||
+            t == "чарты" || t == "charts" ||
+            t == "настроения и жанры" || t == "moods & genres" ||
+            t == "мероприятия" || t == "live events"
+    }
+
+    fun buildSpotifyCategoryMoods(categories: List<Category>): List<MoodItem> {
+        val seen = HashSet<String>()
+        val out = ArrayList<MoodItem>(categories.size)
+        categories.forEachIndexed { idx, cat ->
+            if (isExcludedExploreCategory(cat.title, cat.uri)) return@forEachIndexed
+            val title = cat.title.trim()
+            val key = normalizeMoodKey(title)
+            if (!seen.add(key)) return@forEachIndexed
+            out += MoodItem(
+                title = title,
+                colorArgb = parseHexColorArgb(cat.color, exploreCategoryPalette[idx % exploreCategoryPalette.size]),
+                query = title,
+                spotifyCategoryUri = cat.uri,
+                service = ServiceSource.SPOTIFY,
+            )
+        }
+        return out
+    }
+
+    fun pickTopSpotifyExploreCategories(categories: List<Category>, limit: Int = 5): List<Category> {
+        if (limit <= 0) return emptyList()
+        val clean = categories.filterNot { isExcludedExploreCategory(it.title, it.uri) }
+        val nonRedundant = clean.filterNot { isRedundantTopExploreCategory(it.title, it.uri) }
+        return (nonRedundant + clean)
+            .distinctBy { it.uri }
+            .take(limit)
+    }
+
+    fun buildSpotifyExploreCategoryShelves(pages: List<Pair<Category, BrowsePage>>): List<DualRecSection> {
+        val out = ArrayList<DualRecSection>()
+        pages.forEachIndexed { idx, (cat, page) ->
+            if (isExcludedExploreCategory(cat.title, cat.uri)) return@forEachIndexed
+            val catTitle = cat.title.trim()
+            val built = buildSpotifySections(page.shelves, excludePersonalHistory = true)
+                .filter { it.cards.isNotEmpty() }
+            if (built.isEmpty()) return@forEachIndexed
+
+            val rich = built.firstOrNull { it.cards.size >= MIN_TODAY_ITEMS }
+            val chosen = if (rich != null) {
+                val rawTitle = rich.title.trim()
+                val lower = rawTitle.lowercase()
+                val finalTitle = when {
+                    rawTitle.isBlank() || lower == "рекомендации spotify" || lower == "популярные плейлисты" ||
+                        lower == "featured playlists" || lower == "плейлисты" || lower == "playlists" -> {
+                        if (catTitle.isNotBlank()) catTitle else rawTitle
+                    }
+                    catTitle.isNotBlank() && !lower.contains(catTitle.lowercase()) &&
+                        ("новинк" in lower || "новое" in lower || "популярн" in lower || "лучшее" in lower || "best" in lower) -> {
+                        "$catTitle · $rawTitle"
+                    }
+                    else -> rawTitle
+                }
+                rich.copy(
+                    id = "sp-exp-$idx-${cat.uri}-${rich.id}",
+                    title = finalTitle,
+                    stableKey = sectionStableKey(ServiceSource.SPOTIFY, cat.uri, finalTitle),
+                )
+            } else {
+                val combinedCards = built.flatMap { it.cards }.distinctBy { it.uri.ifBlank { it.id } }
+                if (combinedCards.isEmpty()) return@forEachIndexed
+                val finalTitle = catTitle.ifBlank { built.first().title }
+                DualRecSection(
+                    id = "sp-exp-$idx-${cat.uri}",
+                    title = finalTitle,
+                    service = ServiceSource.SPOTIFY,
+                    cards = combinedCards,
+                    layoutKind = ShelfLayoutKind.CARDS,
+                    stableKey = sectionStableKey(ServiceSource.SPOTIFY, cat.uri, finalTitle),
+                )
+            }
+            out += chosen
+        }
+        return out
+    }
+
+    fun mergeExploreMoods(
+        spotifyCategories: List<MoodItem>,
+        ytmMoods: List<YtmParse.YtmMoodTile>,
+        ytmNavButtons: List<YtmParse.YtmMoodTile> = emptyList(),
+        maxItems: Int = 24,
+    ): List<MoodItem> {
+        val defaultByKey = defaultMoods().associateBy { normalizeMoodKey(it.title) }
+        val spClean = spotifyCategories
+            .filterNot { isExcludedExploreCategory(it.title, it.spotifyCategoryUri) }
+            .distinctBy { normalizeMoodKey(it.title) }
+
+        val ytTiles = (ytmMoods + ytmNavButtons.filterNot { it.browseId in ytmExploreTopBrowseIds })
+            .filterNot { isExcludedExploreCategory(it.title, it.browseId) }
+            .distinctBy { normalizeMoodKey(it.title) }
+
+        val ytClean = ytTiles.mapIndexed { i, m ->
+            val key = normalizeMoodKey(m.title)
+            val def = defaultByKey[key]
+            MoodItem(
+                title = m.title.trim(),
+                colorArgb = m.stripeColorArgb ?: def?.colorArgb ?: exploreCategoryPalette[i % exploreCategoryPalette.size],
+                query = def?.query ?: m.title.trim(),
+                browseId = m.browseId,
+                params = m.params,
+                service = ServiceSource.YTM,
+            )
+        }
+
+        val spEnriched = spClean.map { spItem ->
+            val def = defaultByKey[normalizeMoodKey(spItem.title)]
+            if (def != null) spItem.copy(query = def.query) else spItem
+        }
+
+        val interleaved = ArrayList<MoodItem>(spEnriched.size + ytClean.size)
+        val maxLen = maxOf(spEnriched.size, ytClean.size)
+        for (i in 0 until maxLen) {
+            if (i < ytClean.size) interleaved += ytClean[i]
+            if (i < spEnriched.size) interleaved += spEnriched[i]
+        }
+
+        val mergedByKey = LinkedHashMap<String, MoodItem>()
+        for (item in interleaved) {
+            val key = normalizeMoodKey(item.title)
+            if (key.isBlank()) continue
+            val existing = mergedByKey[key]
+            if (existing == null) {
+                mergedByKey[key] = item
+            } else {
+                mergedByKey[key] = existing.copy(
+                    browseId = existing.browseId ?: item.browseId,
+                    params = existing.params ?: item.params,
+                    spotifyCategoryUri = existing.spotifyCategoryUri ?: item.spotifyCategoryUri,
+                    service = if (
+                        (existing.browseId != null || existing.service == ServiceSource.YTM) &&
+                        (item.spotifyCategoryUri != null || item.service == ServiceSource.SPOTIFY) ||
+                        (item.browseId != null || item.service == ServiceSource.YTM) &&
+                        (existing.spotifyCategoryUri != null || existing.service == ServiceSource.SPOTIFY)
+                    ) {
+                        null
+                    } else {
+                        existing.service ?: item.service
+                    },
+                )
+            }
+        }
+
+        if (mergedByKey.size < 8) {
+            for (def in defaultMoods()) {
+                val key = normalizeMoodKey(def.title)
+                if (key !in mergedByKey) {
+                    mergedByKey[key] = def
+                }
+            }
+        }
+        return mergedByKey.values.take(maxItems.coerceAtLeast(1))
+    }
+
+    /**
+     * Combines all loaded moods, Spotify categories, and non-top YTM navigation buttons into a single
+     * deduplicated catalog list for the "Настроения и жанры → Все ›" screen.
+     */
+    fun allExploreCategories(state: DualExploreState): List<MoodItem> {
+        val merged = LinkedHashMap<String, MoodItem>()
+        val candidates = state.moods +
+            state.spotifyCategories +
+            state.ytmNavButtons.filterNot { it.browseId in ytmExploreTopBrowseIds }
+        for (item in candidates) {
+            if (isExcludedExploreCategory(item.title, item.spotifyCategoryUri ?: item.browseId)) continue
+            val key = normalizeMoodKey(item.title)
+            if (key.isBlank()) continue
+            val prev = merged[key]
+            merged[key] = if (prev == null) {
+                item
+            } else {
+                prev.copy(
+                    browseId = prev.browseId ?: item.browseId,
+                    params = prev.params ?: item.params,
+                    spotifyCategoryUri = prev.spotifyCategoryUri ?: item.spotifyCategoryUri,
+                    service = if (
+                        (prev.browseId != null || prev.service == ServiceSource.YTM) &&
+                        (item.spotifyCategoryUri != null || item.service == ServiceSource.SPOTIFY) ||
+                        (item.browseId != null || item.service == ServiceSource.YTM) &&
+                        (prev.spotifyCategoryUri != null || prev.service == ServiceSource.SPOTIFY)
+                    ) {
+                        null
+                    } else {
+                        prev.service ?: item.service
+                    },
+                )
+            }
+        }
+        return merged.values.toList()
+    }
+
+    fun interleaveShelves(
+        first: List<DualRecSection>,
+        second: List<DualRecSection>,
+        maxRows: Int = 6,
+    ): List<DualRecSection> {
+        if (maxRows <= 0) return emptyList()
+        val out = ArrayList<DualRecSection>(maxRows)
+        val max = maxOf(first.size, second.size)
+        for (i in 0 until max) {
+            if (i < first.size && out.size < maxRows) out += first[i]
+            if (i < second.size && out.size < maxRows) out += second[i]
+        }
+        return out
+    }
+
+    /**
+     * Selects 4-6 alternating Spotify <-> YouTube Music shelves for Hub Explore below "Клипы и лайвы",
+     * preferring rich shelves (`>= 3` items) and non-redundant titles while preserving sparse shelves
+     * when total available content is small.
+     */
+    fun selectExploreShelves(
+        spotifyShelves: List<DualRecSection>,
+        ytmShelves: List<DualRecSection>,
+        maxRows: Int = 6,
+    ): List<DualRecSection> {
+        if (maxRows <= 0) return emptyList()
+
+        fun dedupeServiceShelves(shelves: List<DualRecSection>): List<DualRecSection> {
+            val seen = HashSet<String>()
+            return shelves.filter { sec ->
+                if (sec.itemCount() == 0) return@filter false
+                if (isPodcastShelfTitle(sec.title) || isPersonalHistoryOrUserShelf(sec.title, sec.id)) return@filter false
+                val norm = normalizeShelfTitle(sec.title)
+                val key = if (norm.isNotBlank()) norm else sec.stableKey.lowercase()
+                seen.add(key)
+            }
+        }
+
+        val spClean = dedupeServiceShelves(spotifyShelves)
+        val ytClean = dedupeServiceShelves(ytmShelves)
+
+        val ytNonRedundant = ytClean.filterNot { isRedundantTopExploreCategory(it.title) }
+        val ytRedundant = ytClean.filter { isRedundantTopExploreCategory(it.title) }
+        val ytOrdered = ytNonRedundant + ytRedundant
+
+        val spRich = spClean.filter { it.itemCount() >= MIN_TODAY_ITEMS }
+        val ytRich = ytOrdered.filter { it.itemCount() >= MIN_TODAY_ITEMS }
+        val richOut = interleaveShelves(spRich, ytRich, maxRows)
+        if (richOut.size >= minOf(4, maxRows)) return richOut
+
+        val used = richOut.mapTo(HashSet()) { it.service to it.id }
+        val spSparse = spClean.filter { (it.service to it.id) !in used }
+        val ytSparse = ytOrdered.filter { (it.service to it.id) !in used }
+        val sparseNeed = (maxRows - richOut.size).coerceAtLeast(0)
+        return (richOut + interleaveShelves(spSparse, ytSparse, sparseNeed)).take(maxRows)
+    }
+
     fun mergeMoods(ytmMoods: List<YtmParse.YtmMoodTile>): List<MoodItem> {
         val base = defaultMoods()
         if (ytmMoods.isEmpty()) return base
@@ -475,6 +776,21 @@ object DualHomeMerge {
             service = ServiceSource.SPOTIFY,
             kind = c.kind,
             artist = c.subtitle.orEmpty(),
+            fallbackColorArgb = colorArgb,
+        )
+    }
+
+    internal fun spotifyPlaylistToDual(p: Playlist, colorArgb: Long = 0xFF1B2430L): DualRecCard {
+        val id = p.uri.substringAfterLast(':')
+        return DualRecCard(
+            id = id,
+            uri = p.uri,
+            title = p.name,
+            subtitle = p.owner?.takeIf { it.isNotBlank() } ?: "Spotify",
+            coverUri = bestCover(p.images),
+            service = ServiceSource.SPOTIFY,
+            kind = MediaKind.PLAYLIST,
+            artist = p.owner.orEmpty(),
             fallbackColorArgb = colorArgb,
         )
     }
@@ -1019,9 +1335,18 @@ class HomeFeed(
         val nextContinuation: String?,
     )
 
+    private data class SpotifyExploreFetchBundle(
+        val whatsNew: List<Album>,
+        val newReleases: List<AlbumsModel>,
+        val charts: List<ChartTrack>,
+        val categories: List<Category>,
+        val categoryPages: List<Pair<Category, BrowsePage>>,
+    )
+
     private val ytmContinuationMutex = Mutex()
     private val samplesMutex = Mutex()
     private val homeLoadGate = LatestGenerationGate()
+    private val exploreLoadGate = LatestGenerationGate()
     private val ytmChipLoadGate = LatestGenerationGate()
 
     @Volatile private var homeLoadedAt = -1L
@@ -1382,34 +1707,80 @@ class HomeFeed(
         val ytConnected = status.ytmConnected
         val current = _exploreState.value
         val stale = exploreLoadedAt < 0L || clockMs() - exploreLoadedAt > FRESH_MS
-        if (!force && !stale && current.newReleases.isNotEmpty() &&
+        val spReadyInState = !spConnected ||
+            current.spotifyCategories.isNotEmpty() ||
+            current.spotifyCharts.isNotEmpty() ||
+            current.newReleases.any { it.service == ServiceSource.SPOTIFY } ||
+            current.exploreShelves.any { it.service == ServiceSource.SPOTIFY }
+        val ytReadyInState = !ytConnected ||
+            current.ytmExploreSections.isNotEmpty() ||
+            current.ytmCharts.isNotEmpty() ||
+            current.videosAndLives.isNotEmpty() ||
+            current.newReleases.any { it.service == ServiceSource.YTM }
+        if (!force && !stale && spReadyInState && ytReadyInState &&
+            (current.newReleases.isNotEmpty() || current.exploreShelves.isNotEmpty()) &&
             current.spotifyConnected == spConnected && current.ytmConnected == ytConnected
         ) {
             return
         }
 
-        _exploreState.value = current.copy(
-            loading = true,
-            spotifyConnected = spConnected,
-            ytmConnected = ytConnected,
-        )
+        val requestToken = exploreLoadGate.next()
+        _exploreState.update {
+            it.copy(
+                loading = true,
+                spotifyConnected = spConnected,
+                ytmConnected = ytConnected,
+            )
+        }
 
         try {
             withContext(ioDispatcher) {
                 coroutineScope {
-                    val spReady = spConnected && spotify.isReady
-                    val spWhatsNewDef = if (spReady) {
-                        async { runCatching { spotify.whatsNewAlbums(20) }.getOrDefault(emptyList()) }
-                    } else null
-
-                    val spNewRelDef = if (spReady) {
-                        async { runCatching { spotify.newReleases() }.getOrDefault(emptyList()) }
-                    } else null
-
-                    val spChartsDef = if (spReady) {
+                    val spFetchDef = if (spConnected) {
                         async {
-                            runCatching { spotify.chartTracks(15) }.getOrDefault(emptyList())
-                                .mapIndexed { idx, t -> ChartTrack(idx + 1, spotifyTrackToDual(t)) }
+                            val spReady = try {
+                                spotify.isReady || spotify.awaitReady(8_000L)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                false
+                            }
+                            if (!spReady) return@async null
+                            coroutineScope {
+                                val whatsNewDef = async { runCatching { spotify.whatsNewAlbums(20) }.getOrDefault(emptyList()) }
+                                val newRelDef = async { runCatching { spotify.newReleases() }.getOrDefault(emptyList()) }
+                                val chartsDef = async {
+                                    runCatching { spotify.chartTracks(15) }.getOrDefault(emptyList())
+                                        .mapIndexed { idx, t -> ChartTrack(idx + 1, spotifyTrackToDual(t)) }
+                                }
+                                val categoriesDef = async {
+                                    runCatching { spotify.categories() }.getOrDefault(emptyList())
+                                        .filterNot { DualHomeMerge.isExcludedExploreCategory(it.title, it.uri) }
+                                }
+
+                                val cats = categoriesDef.await()
+                                val topCats = DualHomeMerge.pickTopSpotifyExploreCategories(cats, limit = 5)
+                                val categoryPages = if (topCats.isNotEmpty()) {
+                                    topCats.map { cat ->
+                                        async {
+                                            runCatching { spotify.categoryPage(cat.uri) }
+                                                .getOrNull()
+                                                ?.takeIf { it.shelves.isNotEmpty() }
+                                                ?.let { cat to it }
+                                        }
+                                    }.mapNotNull { it.await() }
+                                } else {
+                                    emptyList()
+                                }
+
+                                SpotifyExploreFetchBundle(
+                                    whatsNew = whatsNewDef.await(),
+                                    newReleases = newRelDef.await(),
+                                    charts = chartsDef.await(),
+                                    categories = cats,
+                                    categoryPages = categoryPages,
+                                )
+                            }
                         }
                     } else null
 
@@ -1417,53 +1788,113 @@ class HomeFeed(
                         async { runCatching { ytm.explore() }.getOrNull() }
                     } else null
 
-                    val spWhatsNew = spWhatsNewDef?.await().orEmpty()
-                    val spNewRel = spNewRelDef?.await().orEmpty()
-                    val spCharts = spChartsDef?.await().orEmpty()
+                    val spBundle = spFetchDef?.await()
                     val ytmExplore = ytmExploreDef?.await()
 
-                    val spReleaseCards = buildSpotifyReleaseCards(spWhatsNew, spNewRel)
-                    val ytReleaseCards = ytmExplore?.newReleases.orEmpty().mapIndexed { i, a ->
+                    if (!exploreLoadGate.isLatest(requestToken)) return@coroutineScope
+                    val latest = _exploreState.value
+
+                    val freshSpReleases = spBundle?.let { buildSpotifyReleaseCards(it.whatsNew, it.newReleases) }.orEmpty()
+                    val freshSpCharts = spBundle?.charts.orEmpty()
+                    val freshSpCategories = spBundle?.let { DualHomeMerge.buildSpotifyCategoryMoods(it.categories) }.orEmpty()
+                    val freshSpShelves = spBundle?.let { DualHomeMerge.buildSpotifyExploreCategoryShelves(it.categoryPages) }.orEmpty()
+                    val spHasData = freshSpReleases.isNotEmpty() || freshSpCharts.isNotEmpty() ||
+                        freshSpCategories.isNotEmpty() || freshSpShelves.isNotEmpty()
+
+                    val prevSpReleases = latest.newReleases.filter { it.service == ServiceSource.SPOTIFY }
+                    val prevSpShelves = latest.exploreShelves.filter { it.service == ServiceSource.SPOTIFY }
+                    val finalSpReleases = if (spConnected) freshSpReleases.ifEmpty { prevSpReleases } else emptyList()
+                    val finalSpCharts = if (spConnected) freshSpCharts.ifEmpty { latest.spotifyCharts } else emptyList()
+                    val finalSpCategories = if (spConnected) freshSpCategories.ifEmpty { latest.spotifyCategories } else emptyList()
+                    val finalSpShelves = if (spConnected) freshSpShelves.ifEmpty { prevSpShelves } else emptyList()
+
+                    val freshYtReleases = ytmExplore?.newReleases.orEmpty().mapIndexed { i, a ->
                         DualHomeMerge.ytmAlbumToDual(a, if (i % 2 == 0) 0xFF2A1820L else 0xFF1E1B2EL)
                     }
-
-                    val newReleases = DualHomeMerge.interleaveCards(spReleaseCards, ytReleaseCards)
-                    val ytmCharts = ytmExplore?.charts.orEmpty().take(20).mapIndexed { i, t ->
+                    val freshYtCharts = ytmExplore?.charts.orEmpty().take(20).mapIndexed { i, t ->
                         ChartTrack(i + 1, DualHomeMerge.ytmTrackToDual(t))
                     }
-                    val videos = ytmExplore?.videos.orEmpty().map { v ->
+                    val freshYtVideos = ytmExplore?.videos.orEmpty().map { v ->
                         VideoClipItem(v.videoId, v.title, v.subtitle, v.thumbnailUrl, v.durationText.orEmpty(), ServiceSource.YTM)
                     }
+                    val freshYtSections = DualHomeMerge.buildYtmSections(ytmExplore?.sections.orEmpty())
+                    val freshYtNavButtons = ytmExplore?.navButtons.orEmpty()
+                        .filterNot { DualHomeMerge.isExcludedExploreCategory(it.title, it.browseId) }
+                        .map { m ->
+                            MoodItem(
+                                title = m.title,
+                                colorArgb = m.stripeColorArgb ?: 0xFF242B3EL,
+                                query = m.title,
+                                browseId = m.browseId,
+                                params = m.params,
+                                service = ServiceSource.YTM,
+                            )
+                        }
+                    val freshYtMoodTiles = ytmExplore?.moods.orEmpty()
+                        .filterNot { DualHomeMerge.isExcludedExploreCategory(it.title, it.browseId) }
+                    val ytHasData = freshYtReleases.isNotEmpty() || freshYtCharts.isNotEmpty() ||
+                        freshYtVideos.isNotEmpty() || freshYtSections.isNotEmpty() ||
+                        freshYtMoodTiles.isNotEmpty() || freshYtNavButtons.isNotEmpty()
 
-                    val ytmExploreSections = DualHomeMerge.buildYtmSections(ytmExplore?.sections.orEmpty())
-                    val ytmNavButtons = ytmExplore?.navButtons.orEmpty().map { m ->
-                        MoodItem(
-                            title = m.title,
-                            colorArgb = m.stripeColorArgb ?: 0xFF242B3EL,
-                            query = m.title,
-                            browseId = m.browseId,
-                            params = m.params,
-                        )
+                    val prevYtReleases = latest.newReleases.filter { it.service == ServiceSource.YTM }
+                    val finalYtReleases = if (ytConnected) freshYtReleases.ifEmpty { prevYtReleases } else emptyList()
+                    val finalYtCharts = if (ytConnected) freshYtCharts.ifEmpty { latest.ytmCharts } else emptyList()
+                    val finalYtVideos = if (ytConnected) freshYtVideos.ifEmpty { latest.videosAndLives } else emptyList()
+                    val finalYtSections = if (ytConnected) freshYtSections.ifEmpty { latest.ytmExploreSections } else emptyList()
+                    val finalYtNavButtons = if (ytConnected) freshYtNavButtons.ifEmpty { latest.ytmNavButtons } else emptyList()
+                    val effectiveYtMoodTiles = if (!ytConnected) {
+                        emptyList()
+                    } else if (freshYtMoodTiles.isNotEmpty()) {
+                        freshYtMoodTiles
+                    } else {
+                        latest.moods
+                            .filter { it.browseId != null && it.service != ServiceSource.SPOTIFY }
+                            .map { YtmParse.YtmMoodTile(it.title, it.browseId!!, it.params, it.colorArgb) }
                     }
 
-                    exploreLoadedAt = clockMs()
-                    _exploreState.value = DualExploreState(
-                        loading = false,
-                        spotifyConnected = spConnected,
-                        ytmConnected = ytConnected,
-                        newReleases = newReleases,
-                        moods = DualHomeMerge.mergeMoods(ytmExplore?.moods.orEmpty()),
-                        spotifyCharts = spCharts,
-                        ytmCharts = ytmCharts,
-                        videosAndLives = videos,
-                        ytmExploreSections = ytmExploreSections,
-                        ytmNavButtons = ytmNavButtons,
+                    val newReleases = DualHomeMerge.interleaveCards(finalSpReleases, finalYtReleases)
+                    val mergedMoods = DualHomeMerge.mergeExploreMoods(
+                        spotifyCategories = finalSpCategories,
+                        ytmMoods = effectiveYtMoodTiles,
+                        ytmNavButtons = finalYtNavButtons.mapNotNull { nav ->
+                            nav.browseId?.let { bid ->
+                                YtmParse.YtmMoodTile(nav.title, bid, nav.params, nav.colorArgb)
+                            }
+                        },
                     )
+                    val exploreShelves = DualHomeMerge.selectExploreShelves(
+                        spotifyShelves = finalSpShelves,
+                        ytmShelves = finalYtSections,
+                        maxRows = 6,
+                    )
+
+                    val spDataOk = !spConnected || spHasData
+                    val ytDataOk = !ytConnected || ytHasData
+                    if (spDataOk && ytDataOk) {
+                        exploreLoadedAt = clockMs()
+                    }
+
+                    _exploreState.update {
+                        DualExploreState(
+                            loading = false,
+                            spotifyConnected = spConnected,
+                            ytmConnected = ytConnected,
+                            newReleases = newReleases,
+                            moods = mergedMoods,
+                            spotifyCharts = finalSpCharts,
+                            ytmCharts = finalYtCharts,
+                            videosAndLives = finalYtVideos,
+                            ytmExploreSections = finalYtSections,
+                            ytmNavButtons = finalYtNavButtons,
+                            spotifyCategories = finalSpCategories,
+                            exploreShelves = exploreShelves,
+                        )
+                    }
                 }
             }
         } finally {
-            if (_exploreState.value.loading) {
-                _exploreState.value = _exploreState.value.copy(loading = false)
+            if (exploreLoadGate.isLatest(requestToken) && _exploreState.value.loading) {
+                _exploreState.update { it.copy(loading = false) }
             }
         }
     }
@@ -1728,5 +2159,154 @@ class HomeFeed(
 
     companion object {
         private const val FRESH_MS = 5 * 60_000L
+    }
+}
+
+/**
+ * Port for loading a genre/mood catalog screen from both Spotify and YouTube Music.
+ */
+interface CategoryCatalogPort {
+    val spotifyConnected: Boolean
+    val ytmConnected: Boolean
+    val isSpotifyReady: Boolean
+    suspend fun awaitSpotifyReady(timeoutMs: Long = 3_000L): Boolean = isSpotifyReady
+    suspend fun spotifyCategories(): List<Category> = emptyList()
+    suspend fun spotifyCategoryPage(uri: String): BrowsePage? = null
+    suspend fun spotifySearchPlaylists(query: String, limit: Int = 16): List<Playlist> = emptyList()
+    suspend fun ytmBrowseSection(browseId: String, params: String? = null): YtmParse.YtmHomePage? = null
+    suspend fun ytmSearchPlaylists(query: String, limit: Int = 16): List<Playlist> = emptyList()
+}
+
+data class DualCategoryState(
+    val loading: Boolean = false,
+    val sections: List<DualRecSection> = emptyList(),
+)
+
+/**
+ * Pure JVM-testable loader resolving category pages and fallback playlist searches across
+ * Spotify and YouTube Music into alternating [DualRecSection] shelves.
+ */
+class DualCategoryLoader(
+    private val port: CategoryCatalogPort,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
+    suspend fun load(
+        genre: String,
+        title: String,
+        browseId: String = "",
+        params: String = "",
+        exploreState: DualExploreState = DualExploreState(),
+    ): List<DualRecSection> {
+        val displayTitle = title.trim().ifBlank { genre.trim() }
+        val normTitle = DualHomeMerge.normalizeMoodKey(displayTitle)
+        val explicitSpUri = genre.trim().takeIf {
+            it.startsWith("spotify:page:") || it.startsWith("spotify:genre:")
+        } ?: (exploreState.spotifyCategories + exploreState.moods)
+            .firstOrNull { DualHomeMerge.normalizeMoodKey(it.title) == normTitle && !it.spotifyCategoryUri.isNullOrBlank() }
+            ?.spotifyCategoryUri
+
+        val ytMatch = if (browseId.isNotBlank()) {
+            browseId.trim() to params.trim().takeIf { it.isNotBlank() }
+        } else {
+            (exploreState.moods + exploreState.ytmNavButtons)
+                .firstOrNull { DualHomeMerge.normalizeMoodKey(it.title) == normTitle && !it.browseId.isNullOrBlank() }
+                ?.let { it.browseId!! to it.params?.takeIf { p -> p.isNotBlank() } }
+        }
+
+        val searchTerm = displayTitle.ifBlank { genre.trim() }
+        if (searchTerm.isBlank() && explicitSpUri == null && ytMatch == null) return emptyList()
+
+        return withContext(ioDispatcher) {
+            coroutineScope {
+                val spDef = if (port.spotifyConnected) {
+                    async {
+                        val spReady = try {
+                            port.isSpotifyReady || port.awaitSpotifyReady(3_000L)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            false
+                        }
+                        if (!spReady) return@async emptyList()
+
+                        val resolvedUri = explicitSpUri ?: runCatching {
+                            port.spotifyCategories()
+                                .firstOrNull { DualHomeMerge.normalizeMoodKey(it.title) == normTitle }
+                                ?.uri
+                        }.getOrNull()
+
+                        val pageSections = if (!resolvedUri.isNullOrBlank()) {
+                            val page = runCatching { port.spotifyCategoryPage(resolvedUri) }.getOrNull()
+                            DualHomeMerge.buildSpotifySections(page?.shelves.orEmpty(), excludePersonalHistory = true)
+                                .filter { it.cards.isNotEmpty() || it.tracks.isNotEmpty() || it.videos.isNotEmpty() }
+                        } else {
+                            emptyList()
+                        }
+                        if (pageSections.isNotEmpty()) return@async pageSections
+
+                        if (searchTerm.isBlank()) return@async emptyList()
+                        val playlists = runCatching { port.spotifySearchPlaylists(searchTerm, 16) }.getOrDefault(emptyList())
+                        val cards = playlists
+                            .filterNot { DualHomeMerge.isExcludedExploreCategory(it.name, it.uri) }
+                            .mapIndexed { idx, pl ->
+                                DualHomeMerge.spotifyPlaylistToDual(
+                                    pl,
+                                    if (idx % 2 == 0) 0xFF1B2430L else 0xFF172621L,
+                                )
+                            }
+                            .distinctBy { it.uri.ifBlank { it.id } }
+                        if (cards.isEmpty()) emptyList()
+                        else listOf(
+                            DualRecSection(
+                                id = "sp-cat-search-$normTitle",
+                                title = "Плейлисты Spotify",
+                                service = ServiceSource.SPOTIFY,
+                                cards = cards,
+                                layoutKind = ShelfLayoutKind.CARDS,
+                            ),
+                        )
+                    }
+                } else null
+
+                val ytDef = if (port.ytmConnected) {
+                    async {
+                        val pageSections = if (ytMatch != null) {
+                            val page = runCatching { port.ytmBrowseSection(ytMatch.first, ytMatch.second) }.getOrNull()
+                            DualHomeMerge.buildYtmSections(page?.shelves.orEmpty())
+                                .filter { it.cards.isNotEmpty() || it.tracks.isNotEmpty() || it.videos.isNotEmpty() }
+                        } else {
+                            emptyList()
+                        }
+                        if (pageSections.isNotEmpty()) return@async pageSections
+
+                        if (searchTerm.isBlank()) return@async emptyList()
+                        val playlists = runCatching { port.ytmSearchPlaylists(searchTerm, 16) }.getOrDefault(emptyList())
+                        val cards = playlists
+                            .filterNot { DualHomeMerge.isExcludedExploreCategory(it.name, it.uri) }
+                            .mapIndexed { idx, pl ->
+                                DualHomeMerge.ytmPlaylistToDual(
+                                    pl,
+                                    if (idx % 2 == 0) 0xFF2B1C1BL else 0xFF1F2033L,
+                                )
+                            }
+                            .distinctBy { it.uri.ifBlank { it.id } }
+                        if (cards.isEmpty()) emptyList()
+                        else listOf(
+                            DualRecSection(
+                                id = "yt-cat-search-$normTitle",
+                                title = "Подборки YouTube Music",
+                                service = ServiceSource.YTM,
+                                cards = cards,
+                                layoutKind = ShelfLayoutKind.CARDS,
+                            ),
+                        )
+                    }
+                } else null
+
+                val spSections = spDef?.await().orEmpty()
+                val ytSections = ytDef?.await().orEmpty()
+                DualHomeMerge.interleaveShelves(spSections, ytSections, maxRows = 30)
+            }
+        }
     }
 }

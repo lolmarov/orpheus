@@ -3,6 +3,8 @@ package com.music.spotui.data.repository
 import app.myspoti.api.Album
 import app.myspoti.api.Artist
 import app.myspoti.api.ArtistRef
+import app.myspoti.api.BrowsePage
+import app.myspoti.api.Category
 import app.myspoti.api.MediaCard
 import app.myspoti.api.MediaKind
 import app.myspoti.api.Playlist
@@ -728,5 +730,115 @@ class DualHomeMergeTest {
         assertEquals(listOf("Made for you, lolMarov", "Любимые исполнители"), spTitles)
         assertTrue("Новые релизы" in ytTitles)
         assertTrue(spTitles.none { "только для тебя" in it.lowercase() || "soundtrack your" in it.lowercase() || "новые релизы" in it.lowercase() })
+    }
+
+    @Test
+    fun mergeExploreMoodsAndCategoriesExcludePodcastsMergeDuplicatesAndRetainBothServices() {
+        val spCategories = listOf(
+            Category("spotify:page:podcasts", "Подкасты и шоу", emptyList(), "#111111"),
+            Category("spotify:page:focus", "Фокус", emptyList(), "#6B8AFF"),
+            Category("spotify:page:indie", "Инди", emptyList(), "invalid"),
+        )
+        val spMoods = DualHomeMerge.buildSpotifyCategoryMoods(spCategories)
+        assertEquals(listOf("Фокус", "Инди"), spMoods.map { it.title })
+        assertEquals(0xFF6B8AFFL, spMoods[0].colorArgb)
+        assertEquals("spotify:page:focus", spMoods[0].spotifyCategoryUri)
+
+        val ytMoods = listOf(
+            YtmParse.YtmMoodTile("Фокус", "FEmusic_moods_focus", "p_focus", 0xFF123456L),
+            YtmParse.YtmMoodTile("Подкасты", "FEmusic_podcasts", null, null),
+            YtmParse.YtmMoodTile("K-Pop", "FEmusic_moods_kpop", "p_kpop", 0xFFAA2244L),
+        )
+        val ytNavButtons = listOf(
+            YtmParse.YtmMoodTile("Новые релизы", "FEmusic_new_releases", null, null),
+            YtmParse.YtmMoodTile("Азиатская поп-музыка", "FEmusic_asian_pop", "p_ap", 0xFF334455L),
+        )
+
+        val merged = DualHomeMerge.mergeExploreMoods(
+            spotifyCategories = spMoods,
+            ytmMoods = ytMoods,
+            ytmNavButtons = ytNavButtons,
+            maxItems = 24,
+        )
+        assertTrue(merged.none { "подкаст" in it.title.lowercase() })
+        assertTrue(merged.none { it.browseId == "FEmusic_new_releases" })
+
+        val focus = merged.first { it.title == "Фокус" }
+        assertEquals("FEmusic_moods_focus", focus.browseId)
+        assertEquals("spotify:page:focus", focus.spotifyCategoryUri)
+        assertEquals(null, focus.service)
+        assertTrue(merged.any { it.title == "Инди" && it.service == ServiceSource.SPOTIFY })
+        assertTrue(merged.any { it.title == "K-Pop" && it.service == ServiceSource.YTM })
+        assertTrue(merged.any { it.title == "Азиатская поп-музыка" })
+        assertTrue(merged.size >= 8)
+
+        val allCats = DualHomeMerge.allExploreCategories(
+            DualExploreState(
+                moods = merged,
+                spotifyCategories = spMoods + MoodItem("Джаз", 0xFF445566L, "Джаз", spotifyCategoryUri = "spotify:page:jazz", service = ServiceSource.SPOTIFY),
+                ytmNavButtons = ytNavButtons.map { MoodItem(it.title, it.stripeColorArgb ?: 0L, it.title, it.browseId, it.params, service = ServiceSource.YTM) },
+            ),
+        )
+        assertTrue(allCats.any { it.title == "Джаз" })
+        assertEquals(allCats.map { it.title.lowercase() }.distinct().size, allCats.size)
+    }
+
+    @Test
+    fun buildSpotifyExploreCategoryShelvesAndSelectExploreShelvesAlternateRichNonRedundantShelves() {
+        fun cards(prefix: String, count: Int = 3) = (1..count).map { i ->
+            MediaCard("spotify:playlist:${prefix}_$i", MediaKind.PLAYLIST, "$prefix $i", "Spotify", emptyList())
+        }
+        val spPages = listOf(
+            Category("spotify:page:rock", "Рок", emptyList(), null) to BrowsePage(
+                uri = "spotify:page:rock",
+                title = "Рок",
+                shelves = listOf(Shelf("s1", "Популярные плейлисты", cards("Rock"), 3)),
+            ),
+            Category("spotify:page:jazz", "Джаз", emptyList(), null) to BrowsePage(
+                uri = "spotify:page:jazz",
+                title = "Джаз",
+                shelves = listOf(Shelf("s2", "Новинки", cards("Jazz"), 3)),
+            ),
+            Category("spotify:page:focus", "Фокус", emptyList(), null) to BrowsePage(
+                uri = "spotify:page:focus",
+                title = "Фокус",
+                shelves = listOf(
+                    Shelf("s3a", "Focus 1", cards("F1", 1), 1),
+                    Shelf("s3b", "Focus 2", cards("F2", 2), 2),
+                ),
+            ),
+        )
+        val spExploreShelves = DualHomeMerge.buildSpotifyExploreCategoryShelves(spPages)
+        assertEquals(listOf("Рок", "Джаз · Новинки", "Фокус"), spExploreShelves.map { it.title })
+        assertEquals(3, spExploreShelves[2].cards.size)
+
+        fun ytShelf(id: String, title: String, count: Int = 3) = DualRecSection(
+            id = id,
+            title = title,
+            service = ServiceSource.YTM,
+            cards = (1..count).map { i -> ytmCard("${id}_$i", "$title $i") },
+        )
+        val ytExploreShelves = listOf(
+            ytShelf("y1", "Новые альбомы и синглы"),
+            ytShelf("y2", "Тренды недели"),
+            ytShelf("y3", "Популярное в мире"),
+            ytShelf("y4", "Подборки настроения"),
+        )
+        val selected = DualHomeMerge.selectExploreShelves(
+            spotifyShelves = spExploreShelves,
+            ytmShelves = ytExploreShelves,
+            maxRows = 6,
+        )
+        assertEquals(6, selected.size)
+        assertEquals(
+            listOf(
+                ServiceSource.SPOTIFY, ServiceSource.YTM,
+                ServiceSource.SPOTIFY, ServiceSource.YTM,
+                ServiceSource.SPOTIFY, ServiceSource.YTM,
+            ),
+            selected.map { it.service },
+        )
+        // Redundant "Новые альбомы и синглы" is deprioritized behind the 3 non-redundant YTM shelves
+        assertTrue(selected.none { it.title == "Новые альбомы и синглы" })
     }
 }

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -56,10 +57,12 @@ import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.repository.DualCatalogService
+import com.music.spotui.data.repository.DualHomeMerge
 import com.music.spotui.data.repository.DualHomeRepository
 import com.music.spotui.data.repository.DualRecCard
 import com.music.spotui.data.repository.DualRecSection
 import com.music.spotui.data.repository.DualTrackItem
+import com.music.spotui.data.repository.MoodItem
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.di.YtmPlayback
 import com.music.spotui.ui.components.DualCoverBox
@@ -71,6 +74,7 @@ import com.music.spotui.ui.components.SongOptionsSheet
 import com.music.spotui.ui.components.bottomBarsSpace
 import com.music.spotui.ui.components.pressable
 import com.music.spotui.ui.components.wideClickable
+import com.music.spotui.ui.navigation.categoryRoute
 import com.music.spotui.ui.theme.OrpheusColors
 
 /**
@@ -101,7 +105,7 @@ fun AllRecommendationsScreen(
 
     LaunchedEffect(service) {
         when (service) {
-            "releases", "videos" -> DualHomeRepository.loadExplore()
+            "releases", "videos", "categories" -> DualHomeRepository.loadExplore()
             else -> DualHomeRepository.loadHome()
         }
     }
@@ -111,6 +115,7 @@ fun AllRecommendationsScreen(
         "ytm" -> "От YT Music"
         "releases" -> "Новые релизы"
         "videos" -> "Клипы и лайвы"
+        "categories" -> "Настроения и жанры"
         else -> "Все рекомендации"
     }
     val inlineService = when (service) {
@@ -200,9 +205,41 @@ fun AllRecommendationsScreen(
                     onVideoClick = { YtmPlayback.playVideo(it) },
                 )
             }
+        } else if (service == "categories") {
+            val categories = remember(exploreState) { DualHomeMerge.allExploreCategories(exploreState) }
+            if (exploreState.loading && categories.isEmpty()) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                    CircularProgressIndicator(color = OrpheusColors.AccentCoral, strokeWidth = 2.5.dp, modifier = Modifier.size(30.dp))
+                }
+            } else if (categories.isEmpty()) {
+                EmptyListHint("Категории появятся после загрузки «Обзор»")
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = bottomBarsSpace() + 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(categories, key = { "${it.title}:${it.spotifyCategoryUri.orEmpty()}:${it.browseId.orEmpty()}" }) { mood ->
+                        ExploreCategoryGridTile(
+                            mood = mood,
+                            onClick = { navController.navigate(categoryRoute(mood)) },
+                        )
+                    }
+                }
+            }
         } else if (service == "videos") {
-            val videos = exploreState.videosAndLives
-            if (videos.isEmpty()) {
+            val videos = remember(exploreState.videosAndLives, exploreState.exploreShelves, homeState.ytmVideos) {
+                exploreState.videosAndLives.ifEmpty {
+                    (exploreState.exploreShelves.flatMap { it.videos } + homeState.ytmVideos).distinctBy { it.videoId }
+                }
+            }
+            if (exploreState.loading && videos.isEmpty()) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                    CircularProgressIndicator(color = OrpheusColors.AccentCoral, strokeWidth = 2.5.dp, modifier = Modifier.size(30.dp))
+                }
+            } else if (videos.isEmpty()) {
                 EmptyListHint("Клипы появятся после загрузки ленты YouTube Music")
             } else {
                 LazyVerticalGrid(
@@ -272,8 +309,24 @@ fun AllRecommendationsScreen(
                 }
             }
         } else {
-            val cards = if (service == "releases") exploreState.newReleases else emptyList()
-            if (cards.isEmpty()) {
+            val cards = if (service == "releases") {
+                exploreState.newReleases.ifEmpty {
+                    exploreState.exploreShelves
+                        .filter {
+                            val t = it.title.lowercase()
+                            "релиз" in t || "release" in t || "альбом" in t || "album" in t
+                        }
+                        .flatMap { it.cards }
+                        .distinctBy { it.uri.ifBlank { it.id } }
+                }
+            } else {
+                emptyList()
+            }
+            if (exploreState.loading && cards.isEmpty()) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                    CircularProgressIndicator(color = OrpheusColors.AccentCoral, strokeWidth = 2.5.dp, modifier = Modifier.size(30.dp))
+                }
+            } else if (cards.isEmpty()) {
                 EmptyListHint("Пока нет рекомендаций — потяните или обновите главную ленту")
             } else {
                 LazyVerticalGrid(
@@ -359,6 +412,54 @@ internal fun ServiceCatalogShelvesList(
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(22.dp),
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExploreCategoryGridTile(
+    mood: MoodItem,
+    onClick: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(74.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(OrpheusColors.Surface)
+            .border(1.dp, Color(0x16FFFFFF), RoundedCornerShape(14.dp))
+            .pressable(0.96f, onClick = onClick),
+    ) {
+        Box(
+            modifier = Modifier
+                .width(5.dp)
+                .fillMaxHeight()
+                .background(Color(mood.colorArgb)),
+        )
+        Column(
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            Text(
+                text = mood.title,
+                color = OrpheusColors.TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val hasSp = !mood.spotifyCategoryUri.isNullOrBlank() || mood.service == ServiceSource.SPOTIFY
+            val hasYt = !mood.browseId.isNullOrBlank() || mood.service == ServiceSource.YTM
+            if (hasSp || hasYt) {
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (hasSp) ServiceInlineIcon(ServiceSource.SPOTIFY, size = 12.dp)
+                    if (hasYt) ServiceInlineIcon(ServiceSource.YTM, size = 12.dp)
                 }
             }
         }

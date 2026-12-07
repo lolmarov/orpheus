@@ -1,6 +1,8 @@
 package com.music.spotui.data.repository
 
 import app.myspoti.api.Album
+import app.myspoti.api.BrowsePage
+import app.myspoti.api.Category
 import app.myspoti.api.HomeFeed as SpotifyHomeFeed
 import app.myspoti.api.MediaKind
 import app.myspoti.api.RecentEntry
@@ -86,6 +88,12 @@ internal class DefaultSpotifyFeedAdapter : SpotifyFeedAdapter {
             MyspotiRuntime.api.users.top(TimeRange.SHORT_TERM, limit).tracks
         }.getOrDefault(emptyList())
     }
+
+    override suspend fun categories(): List<Category> =
+        MyspotiRuntime.api.home.categories()
+
+    override suspend fun categoryPage(uri: String): BrowsePage? =
+        MyspotiRuntime.api.home.category(uri)
 }
 
 internal class DefaultYtmFeedAdapter : YtmFeedAdapter {
