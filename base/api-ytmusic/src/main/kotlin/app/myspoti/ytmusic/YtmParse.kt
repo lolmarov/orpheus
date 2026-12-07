@@ -60,12 +60,23 @@ object YtmParse {
     /** The text of a `{runs: [...]}` or `{simpleText}` field. */
     fun text(o: JsonObject?): String? = o?.s("simpleText") ?: runs(o).joinToString("") { it.s("text").orEmpty() }.takeIf { it.isNotEmpty() }
 
-    private fun browseEndpoint(o: JsonObject?): JsonObject? = o?.o("navigationEndpoint")?.o("browseEndpoint")
+    private fun browseEndpoint(o: JsonObject?): JsonObject? =
+        o?.o("navigationEndpoint")?.o("browseEndpoint")
+            ?: o?.o("onTap")?.o("innertubeCommand")?.o("browseEndpoint")
+            ?: o?.o("onTap")?.o("browseEndpoint")
+
+    private fun inferPageType(browseId: String): String? = when {
+        browseId.startsWith("MPREb_") -> ALBUM
+        browseId.startsWith("MPLAUC") || browseId.startsWith("UC") -> ARTIST
+        browseId.startsWith("VL") -> PLAYLIST
+        else -> null
+    }
 
     private fun browseOf(o: JsonObject?): Pair<String, String?>? {
         val b = browseEndpoint(o) ?: return null
         val id = b.s("browseId") ?: return null
         val type = b.o("browseEndpointContextSupportedConfigs")?.o("browseEndpointContextMusicConfig")?.s("pageType")
+            ?: inferPageType(id)
         return id to type
     }
 
@@ -216,6 +227,39 @@ object YtmParse {
             }
         }
 
+        private val KIND_LABELS = setOf(
+            "song", "video", "music video", "single", "ep", "album", "playlist", "artist", "podcast", "episode", "audiobook",
+            "песня", "видео", "видеоклип", "клип", "сингл", "альбом", "плейлист", "исполнитель", "подкаст", "эпизод",
+        )
+        private val VIDEO_KIND_LABELS = setOf("video", "music video", "видео", "видеоклип", "клип")
+        private val METRIC_LABEL = Regex(""".*(\bviews?\b|\bplays?\b|\blisteners?\b|\bsongs?\b|\btracks?\b|\bsubscribers?\b|просмотр|слушател|трек|пес[еи]н|подписчик).*""", RegexOption.IGNORE_CASE)
+
+        fun isVideoKindLabel(word: String?): Boolean = word?.trim()?.lowercase() in VIDEO_KIND_LABELS
+
+        fun fallbackArtistsFromRuns(rs: List<JsonObject>): List<ArtistRef> {
+            val candidate = splitWords(rs).firstOrNull { w ->
+                val low = w.lowercase()
+                low !in KIND_LABELS &&
+                    lengthMs(w) == null &&
+                    !YEAR.matches(w) &&
+                    !METRIC_LABEL.matches(w)
+            } ?: return emptyList()
+            return listOf(ArtistRef("", candidate))
+        }
+
+        private fun watchFromButtons(o: JsonObject): JsonObject? =
+            o.a("buttons")?.firstNotNullOfOrNull { deep(it, "watchEndpoint").firstOrNull() }
+
+        private fun browseFromButtons(o: JsonObject): Pair<String, String?>? =
+            o.a("buttons")?.firstNotNullOfOrNull { btn ->
+                deep(btn, "browseEndpoint").firstOrNull()?.let { b ->
+                    val id = b.s("browseId") ?: return@let null
+                    val type = b.o("browseEndpointContextSupportedConfigs")?.o("browseEndpointContextMusicConfig")?.s("pageType")
+                        ?: inferPageType(id)
+                    id to type
+                }
+            }
+
         fun readRow(
             r: JsonObject,
             forceVideo: Boolean = false,
@@ -224,30 +268,24 @@ object YtmParse {
             val flex = r.a("flexColumns")?.mapNotNull { it.o()?.o("musicResponsiveListItemFlexColumnRenderer")?.o("text") }.orEmpty()
             val fixed = r.a("fixedColumns")?.mapNotNull { it.o()?.o("musicResponsiveListItemFixedColumnRenderer")?.o("text") }.orEmpty()
             val titleRuns = runs(flex.getOrNull(0))
-            val title = titleRuns.firstOrNull()?.s("text") ?: return null
+            val title = text(flex.getOrNull(0)) ?: titleRuns.firstOrNull()?.s("text") ?: return null
             val rest = flex.drop(1).flatMap(::runs)
             val imgs = images(r.o("thumbnail"))
-            val watch = watchEndpoint(titleRuns.firstOrNull()) ?: watchEndpoint(r, checkOverlay = true)
+            val watch = titleRuns.firstNotNullOfOrNull { watchEndpoint(it) } ?: watchEndpoint(r, checkOverlay = true)
             val videoId = r.o("playlistItemData")?.s("videoId") ?: watch?.s("videoId")
-            val browse = browseOf(r) ?: browseOf(titleRuns.firstOrNull())
+            val browse = browseOf(r) ?: titleRuns.firstNotNullOfOrNull(::browseOf)
             if (videoId != null && (browse == null || browse.second == null)) {
                 if (isPodcastVideo(watch)) return null
                 val vType = videoType(watch)
-                val asVideo = forceVideo || (allowVideoTypeAsVideo && (vType == OMV || vType == UGC || isWideCard(imgs, r)))
+                val words = splitWords(rest)
+                val asVideo = forceVideo || (allowVideoTypeAsVideo && (vType == OMV || vType == UGC || isWideCard(imgs, r) || isVideoKindLabel(words.firstOrNull())))
                 if (asVideo) {
-                    val words = splitWords(rest)
                     val dur = durationFrom(words, fixed.firstNotNullOfOrNull(::text))
                     return Item.Video(YtmVideoCard(videoId, title, subtitleWithoutDuration(words), bestThumbUrl(imgs, videoId), dur))
                 }
                 val resolvedImgs = resolvedImages(imgs, videoId)
                 val length = (fixed.mapNotNull(::text) + rest.mapNotNull { it.s("text") }).firstNotNullOfOrNull(::lengthMs) ?: 0L
-                var artists = artistsIn(rest)
-                // A row of an album page or a playlist made by the account may name its artist without a link.
-                if (artists.isEmpty()) {
-                    rest.firstOrNull()?.s("text")?.takeIf { it.isNotBlank() && lengthMs(it) == null }?.let {
-                        artists = listOf(ArtistRef("", it))
-                    }
-                }
+                val artists = artistsIn(rest).ifEmpty { fallbackArtistsFromRuns(rest) }
                 val greyed = r.s("musicItemRendererDisplayPolicy") == "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT"
                 return Item.Song(
                     Track(
@@ -293,23 +331,38 @@ object YtmParse {
             )
         }
 
-        fun readTopResult(c: JsonObject): Item? {
-            val t = runs(c.o("title")).firstOrNull() ?: return null
-            val title = t.s("text") ?: return null
+        fun readTopResult(c: JsonObject, allowVideoTypeAsVideo: Boolean = false): Item? {
+            val titleRuns = runs(c.o("title"))
+            val title = text(c.o("title")) ?: return null
             val sub = runs(c.o("subtitle"))
-            val imgs = images(c.o("thumbnail"))
-            val browse = browseOf(t)
-            if (browse != null) return readCard(title, browse.first, browse.second, sub, imgs)
-            val watch = watchOf(t) ?: return null
-            if (isPodcastVideo(watch)) return null
-            val videoId = watch.s("videoId") ?: return null
-            val resolvedImgs = resolvedImages(imgs, videoId)
-            return Item.Song(
-                Track(
-                    uri("track", videoId), title, splitWords(sub).firstNotNullOfOrNull(::lengthMs) ?: 0L,
-                    artistsIn(sub), albumIn(sub, resolvedImgs), images = resolvedImgs,
-                ),
-            )
+            val imgs = images(c.o("thumbnail") ?: c.o("thumbnailRenderer"))
+            val directBrowse = titleRuns.firstNotNullOfOrNull(::browseOf) ?: browseOf(c)
+            if (directBrowse != null) {
+                return readCard(title, directBrowse.first, directBrowse.second, sub, imgs)
+            }
+            val watch = titleRuns.firstNotNullOfOrNull(::watchEndpoint)
+                ?: watchEndpoint(c, checkOverlay = true)
+                ?: watchFromButtons(c)
+            if (watch != null) {
+                if (isPodcastVideo(watch)) return null
+                val videoId = watch.s("videoId") ?: return null
+                val words = splitWords(sub)
+                val vType = videoType(watch)
+                val isVideo = allowVideoTypeAsVideo && (vType == OMV || vType == UGC || isWideCard(imgs, c) || isVideoKindLabel(words.firstOrNull()))
+                if (isVideo) {
+                    return Item.Video(YtmVideoCard(videoId, title, subtitleWithoutDuration(words), bestThumbUrl(imgs, videoId), durationFrom(words)))
+                }
+                val resolvedImgs = resolvedImages(imgs, videoId)
+                return Item.Song(
+                    Track(
+                        uri("track", videoId), title, words.firstNotNullOfOrNull(::lengthMs) ?: 0L,
+                        artistsIn(sub).ifEmpty { fallbackArtistsFromRuns(sub) },
+                        albumIn(sub, resolvedImgs), explicit(c), images = resolvedImgs,
+                    ),
+                )
+            }
+            val fallbackBrowse = browseFromButtons(c) ?: return null
+            return readCard(title, fallbackBrowse.first, fallbackBrowse.second, sub, imgs)
         }
 
         fun readWatchNextTrack(videoId: String, answer: JsonElement): Track? {
@@ -392,14 +445,110 @@ object YtmParse {
         deep(answer, "nextContinuationData").firstNotNullOfOrNull { it.s("continuation") }
             ?: deep(answer, "continuationCommand").firstNotNullOfOrNull { it.s("token") }
 
-    /** The top result card of a search (`musicCardShelfRenderer`), as an item. */
-    private fun topResult(answer: JsonElement): List<Item> =
-        deep(answer, "musicCardShelfRenderer").mapNotNull(RendererReader::readTopResult)
+    data class YtmSearchPage(
+        val items: List<Item> = emptyList(),
+        val videos: List<YtmVideoCard> = emptyList(),
+    )
 
-    /** A search answer: its top result, then its shelves' rows and cards, each item once. */
-    fun search(answer: JsonElement): List<Item> {
-        val all = topResult(answer) + deep(answer, "musicShelfRenderer").flatMap { s -> deep(s, "musicResponsiveListItemRenderer").mapNotNull(::row) } + cards(answer)
-        return all.distinctBy { key(it) }
+    private fun isVideoSearchShelf(title: String): Boolean =
+        title.contains("video", ignoreCase = true) ||
+            title.contains("видео", ignoreCase = true) ||
+            title.contains("клип", ignoreCase = true)
+
+    /**
+     * Single-pass search response parser supporting classic `musicShelfRenderer`,
+     * 2026 `itemSectionRenderer` wrappers, and `musicCardShelfRenderer` (both top card and nested `contents`),
+     * returning canonical [items] and video clips without duplicate passes.
+     */
+    fun searchAll(answer: JsonElement): YtmSearchPage {
+        val items = ArrayList<Item>()
+        val videos = ArrayList<YtmVideoCard>()
+        val seen = java.util.IdentityHashMap<JsonObject, Boolean>()
+
+        fun walkSearch(node: JsonElement?, inVideoShelf: Boolean) {
+            when (node) {
+                is JsonArray -> node.forEach { walkSearch(it, inVideoShelf) }
+                is JsonObject -> for ((k, v) in node) {
+                    when {
+                        k == "musicCardShelfRenderer" && v is JsonObject -> {
+                            if (seen.put(v, true) == null) {
+                                RendererReader.readTopResult(v, allowVideoTypeAsVideo = false)?.let { items += it }
+                                (RendererReader.readTopResult(v, allowVideoTypeAsVideo = true) as? Item.Video)?.let { videos += it.video }
+                                v.a("contents")?.let { walkSearch(it, false) }
+                            }
+                        }
+                        (k == "musicShelfRenderer" || k == "musicShelfContinuation" ||
+                            k == "musicCarouselShelfRenderer" || k == "musicGridRenderer" || k == "gridRenderer") && v is JsonObject -> {
+                            val shelfVideo = inVideoShelf || isVideoSearchShelf(shelfTitle(v))
+                            v.a("contents")?.let { walkSearch(it, shelfVideo) }
+                            v.a("items")?.let { walkSearch(it, shelfVideo) }
+                        }
+                        (k == "itemSectionRenderer" || k == "itemSectionContinuation") && v is JsonObject -> {
+                            v.a("contents")?.let { walkSearch(it, inVideoShelf) }
+                        }
+                        k == "musicResponsiveListItemRenderer" && v is JsonObject -> {
+                            if (seen.put(v, true) == null) {
+                                val parsed = RendererReader.readRow(v, forceVideo = inVideoShelf, allowVideoTypeAsVideo = false)
+                                if (parsed != null) items += parsed
+                                val video = if (parsed is Item.Video) parsed.video
+                                else (RendererReader.readRow(v, forceVideo = false, allowVideoTypeAsVideo = true) as? Item.Video)?.video
+                                if (video != null) videos += video
+                            }
+                        }
+                        k == "musicTwoRowItemRenderer" && v is JsonObject -> {
+                            if (seen.put(v, true) == null) {
+                                val parsed = RendererReader.readTwoRow(v, isVideoShelf = inVideoShelf, allowVideoTypeAsVideo = false)
+                                if (parsed != null) items += parsed
+                                val video = if (parsed is Item.Video) parsed.video
+                                else (RendererReader.readTwoRow(v, isVideoShelf = inVideoShelf, allowVideoTypeAsVideo = true) as? Item.Video)?.video
+                                if (video != null) videos += video
+                            }
+                        }
+                        else -> walkSearch(v, inVideoShelf)
+                    }
+                }
+                else -> {}
+            }
+        }
+
+        walkSearch(answer, false)
+        return YtmSearchPage(
+            items = items.distinctBy(::key),
+            videos = videos.distinctBy { it.videoId },
+        )
+    }
+
+    /** A search answer: its top result, nested card items, `itemSectionRenderer` / shelf rows and cards, each item once. */
+    fun search(answer: JsonElement): List<Item> = searchAll(answer).items
+
+    /** Parses query autocomplete strings from `music/get_search_suggestions` in response order. */
+    fun searchSuggestions(answer: JsonElement): List<String> {
+        val ordered = ArrayList<String>()
+        fun walk(e: JsonElement?) {
+            when (e) {
+                is JsonArray -> e.forEach(::walk)
+                is JsonObject -> for ((k, v) in e) {
+                    if ((k == "searchSuggestionRenderer" || k == "historySuggestionRenderer") && v is JsonObject) {
+                        val q = (v.o("navigationEndpoint")?.o("searchEndpoint")?.s("query") ?: text(v.o("suggestion")))
+                            ?.trim()
+                            ?.takeIf { it.isNotBlank() }
+                        if (q != null) ordered += q
+                    } else {
+                        walk(v)
+                    }
+                }
+                else -> {}
+            }
+        }
+        walk(answer)
+        if (ordered.isNotEmpty()) return ordered.distinctBy { it.lowercase() }
+        return deep(answer, "searchSuggestionsSectionRenderer")
+            .flatMap { deep(it, "musicResponsiveListItemRenderer") }
+            .mapNotNull { row ->
+                val flex = row.a("flexColumns")?.firstOrNull()?.o()?.o("musicResponsiveListItemFlexColumnRenderer")?.o("text")
+                text(flex)?.trim()?.takeIf { it.isNotBlank() }
+            }
+            .distinctBy { it.lowercase() }
     }
 
     private fun key(i: Item) = when (i) {
@@ -840,21 +989,8 @@ object YtmParse {
         )
     }
 
-    /** Extracts video / music-video items from a search response (`OMV`/`UGC` rows and 16:9 cards). */
-    fun searchVideos(answer: JsonElement): List<YtmVideoCard> {
-        val fromCards = deep(answer, "musicTwoRowItemRenderer")
-            .mapNotNull { RendererReader.readTwoRow(it, allowVideoTypeAsVideo = true) as? Item.Video }
-            .map { it.video }
-        val fromRows = deep(answer, "musicShelfRenderer").flatMap { shelf ->
-            val shelfIsVideo = shelfTitle(shelf).let { t ->
-                t.contains("video", ignoreCase = true) || t.contains("видео", ignoreCase = true) || t.contains("клип", ignoreCase = true)
-            }
-            deep(shelf, "musicResponsiveListItemRenderer")
-                .mapNotNull { RendererReader.readRow(it, forceVideo = shelfIsVideo, allowVideoTypeAsVideo = true) as? Item.Video }
-                .map { it.video }
-        }
-        return (fromCards + fromRows).distinctBy { it.videoId }
-    }
+    /** Extracts video / music-video items from a search response (`OMV`/`UGC` rows, video shelves, and 16:9 cards). */
+    fun searchVideos(answer: JsonElement): List<YtmVideoCard> = searchAll(answer).videos
 
     /** Count of liked tracks from `VLLM` header subtitle when available, else parsed row count. */
     fun likedCount(answer: JsonElement): Int? {

@@ -57,7 +57,11 @@ class InnerTube(
     /** The next page of a list, by the token its previous page gave. */
     suspend fun browseMore(token: String): JsonObject = post("browse", body { put("continuation", token) }, mapOf("ctoken" to token, "continuation" to token, "type" to "next"))
 
-    suspend fun search(query: String): JsonObject = post("search", body { put("query", query) })
+    suspend fun search(query: String): JsonObject = post("search", body { put("query", query) }, requireAuth = false)
+
+    /** Live autocomplete suggestions for [query] via YouTube Music's `music/get_search_suggestions`. */
+    suspend fun searchSuggestions(query: String): JsonObject =
+        post("music/get_search_suggestions", body { put("input", query) }, requireAuth = false)
 
     /** Likes a track or video in the signed-in user's YouTube Music library (`SAPISIDHASH` auth). */
     suspend fun like(videoId: String): JsonObject = post(
@@ -101,7 +105,8 @@ class InnerTube(
     )
 
     /** The watch-next list of a song: its own row first (title, artists, album, length). */
-    suspend fun next(videoId: String): JsonObject = post("next", body { put("videoId", videoId); put("isAudioOnly", true) })
+    suspend fun next(videoId: String): JsonObject =
+        post("next", body { put("videoId", videoId); put("isAudioOnly", true) }, requireAuth = false)
 
     /** The signed-in account's handle or display name from `account/account_menu`, or null. */
     suspend fun accountName(): String? {
@@ -116,30 +121,52 @@ class InnerTube(
         return buildJsonObject { base.forEach { (k, v) -> put(k, v) }; fill() }
     }
 
-    private suspend fun post(endpoint: String, body: JsonObject, query: Map<String, String> = emptyMap()): JsonObject {
-        val cookie = cookies()
-        val sapisid = Ytm.sapisid(cookie) ?: throw SignedOut(Ytm.PROVIDER)
-        val request = Request.Builder()
-            .url("${Ytm.ORIGIN}/youtubei/v1/$endpoint".toHttpUrl().newBuilder().addQueryParameter("prettyPrint", "false")
-                .apply { query.forEach { (k, v) -> addQueryParameter(k, v) } }.build())
-            .post(body.toString().toRequestBody(JSON))
-            .header("User-Agent", userAgent)
-            .header("Origin", Ytm.ORIGIN)
-            .header("X-Origin", Ytm.ORIGIN)
-            .header("Referer", Ytm.HOME_URL)
-            .header("X-Goog-AuthUser", "0")
-            .header("X-YouTube-Client-Name", CLIENT_NAME_NUMBER)
-            .header("X-YouTube-Client-Version", clientVersion())
-            .header("Cookie", cookie!!)
-            .header("Authorization", Ytm.authorization(sapisid, nowSeconds()))
-            .build()
-        return withContext(Dispatchers.IO) {
-            http.newCall(request).execute().use { r ->
-                if (r.code == 401 || r.code == 403) throw SignedOut(Ytm.PROVIDER)
-                if (!r.isSuccessful) throw IOException("${Ytm.PROVIDER}: $endpoint answered ${r.code}")
-                val text = r.body.string()
-                runCatching { json.parseToJsonElement(text).jsonObject }.getOrElse { throw IOException("${Ytm.PROVIDER}: $endpoint answer is not JSON") }
+    private suspend fun post(
+        endpoint: String,
+        body: JsonObject,
+        query: Map<String, String> = emptyMap(),
+        requireAuth: Boolean = true,
+    ): JsonObject {
+        val cookie = cookies()?.takeIf { it.isNotBlank() }
+        val sapisid = Ytm.sapisid(cookie)
+        if (requireAuth && sapisid == null) throw SignedOut(Ytm.PROVIDER)
+
+        fun buildRequest(sendCookie: String?, sendSapisid: String?): Request {
+            val builder = Request.Builder()
+                .url("${Ytm.ORIGIN}/youtubei/v1/$endpoint".toHttpUrl().newBuilder().addQueryParameter("prettyPrint", "false")
+                    .apply { query.forEach { (k, v) -> addQueryParameter(k, v) } }.build())
+                .post(body.toString().toRequestBody(JSON))
+                .header("User-Agent", userAgent)
+                .header("Origin", Ytm.ORIGIN)
+                .header("X-Origin", Ytm.ORIGIN)
+                .header("Referer", Ytm.HOME_URL)
+                .header("X-YouTube-Client-Name", CLIENT_NAME_NUMBER)
+                .header("X-YouTube-Client-Version", clientVersion())
+            if (sendCookie != null) builder.header("Cookie", sendCookie)
+            if (sendSapisid != null) {
+                builder.header("X-Goog-AuthUser", "0")
+                builder.header("Authorization", Ytm.authorization(sendSapisid, nowSeconds()))
             }
+            return builder.build()
+        }
+
+        return withContext(Dispatchers.IO) {
+            fun execute(req: Request): Pair<Int, String> = http.newCall(req).execute().use { r ->
+                val code = r.code
+                val text = r.body.string()
+                code to text
+            }
+
+            var (code, text) = execute(buildRequest(cookie, sapisid))
+            if (!requireAuth && (code == 401 || code == 403) && (cookie != null || sapisid != null)) {
+                val anon = execute(buildRequest(sendCookie = null, sendSapisid = null))
+                code = anon.first
+                text = anon.second
+            }
+            if (code == 401 || code == 403) throw SignedOut(Ytm.PROVIDER)
+            if (code !in 200..299) throw IOException("${Ytm.PROVIDER}: $endpoint answered $code")
+            runCatching { json.parseToJsonElement(text).jsonObject }
+                .getOrElse { throw IOException("${Ytm.PROVIDER}: $endpoint answer is not JSON") }
         }
     }
 

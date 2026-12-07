@@ -4,10 +4,12 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import app.myspoti.api.MediaKind
+import app.myspoti.api.SearchResults
 import app.myspoti.api.best
 import app.myspoti.api.bestCoverUrl
 import app.myspoti.host.android.Logbook
 import app.myspoti.host.android.MyspotiRuntime
+import app.myspoti.ytmusic.YtmSearchBundle
 import com.music.spotui.data.api.EditablePlaylists
 import com.music.spotui.data.api.SpotifySync
 import com.music.spotui.data.entity.SongsModel
@@ -15,6 +17,7 @@ import com.music.spotui.data.preferences.DoubleLikePref
 import com.music.spotui.di.LocalPlayer
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.di.YtmSessionManager
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -48,7 +51,237 @@ data class DualSearchResult(
     val ytmConnected: Boolean = false,
     val spotify: ServiceSearchBucket = ServiceSearchBucket(),
     val ytm: ServiceSearchBucket = ServiceSearchBucket(),
-)
+    val spotifyFailed: Boolean = false,
+    val ytmFailed: Boolean = false,
+) {
+    val hasFailure: Boolean
+        get() = (spotifyConnected && spotifyFailed) || (ytmConnected && ytmFailed)
+
+    /**
+     * Only cache results when every active service succeeded with non-empty data, so partial
+     * network failures or transient empty answers do not stick in the short-lived search cache.
+     */
+    val isCacheable: Boolean
+        get() {
+            if (hasFailure) return false
+            if (spotifyConnected && spotify.isEmpty) return false
+            if (ytmConnected && ytm.isEmpty) return false
+            return !spotify.isEmpty || !ytm.isEmpty
+        }
+}
+
+/**
+ * Pure JVM-testable executor for dual-source search and live query suggestions.
+ * Uses a single YouTube Music `search` request (tracks + videos + albums + artists + playlists)
+ * and preserves per-service failure flags instead of conflating failures with empty results.
+ */
+class DualSearchExecutor(
+    private val spotifyReady: () -> Boolean,
+    private val spotifySearch: suspend (String, Int) -> SearchResults,
+    private val ytmSearch: suspend (String, Int) -> YtmSearchBundle,
+    private val spotifySuggestions: suspend (String, Int) -> List<String>,
+    private val ytmSuggestions: suspend (String, Int) -> List<String>,
+    private val buildPlayQuery: (String, String, String) -> String,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
+    suspend fun search(
+        query: String,
+        includeSpotify: Boolean,
+        includeYtm: Boolean,
+    ): DualSearchResult {
+        val q = query.trim()
+        val spActive = includeSpotify && spotifyReady()
+        val ytActive = includeYtm
+        if (q.isBlank()) {
+            return DualSearchResult(spotifyConnected = spActive, ytmConnected = ytActive)
+        }
+        return withContext(ioDispatcher) {
+            coroutineScope {
+                val spDef = if (spActive) {
+                    async { runCatching { spotifySearch(q, 15) } }
+                } else null
+                val ytDef = if (ytActive) {
+                    async { runCatching { ytmSearch(q, 15) } }
+                } else null
+
+                val spOutcome = spDef?.await()
+                val ytOutcome = ytDef?.await()
+                val spRes = spOutcome?.getOrNull()
+                val ytBundle = ytOutcome?.getOrNull()
+
+                val spBucket = if (spRes != null) {
+                    ServiceSearchBucket(
+                        tracks = spRes.tracks.items.map { t ->
+                            val id = t.uri.substringAfterLast(':')
+                            val artist = t.artists.joinToString(", ") { it.name }
+                            DualTrackItem(
+                                id = id,
+                                uri = t.uri,
+                                title = t.name,
+                                artist = artist,
+                                album = t.album?.name.orEmpty(),
+                                coverUri = t.album?.images?.best(200)?.url.orEmpty(),
+                                durationMs = t.durationMs,
+                                service = ServiceSource.SPOTIFY,
+                                playUrl = buildPlayQuery(id, t.name, artist),
+                                explicit = t.explicit,
+                            )
+                        },
+                        playlists = spRes.playlists.items.map { pl ->
+                            DualCardItem(
+                                id = pl.uri.substringAfterLast(':'),
+                                uri = pl.uri,
+                                title = pl.name,
+                                subtitle = pl.owner?.takeIf { it.isNotBlank() } ?: "Spotify",
+                                coverUri = pl.images.best(200)?.url.orEmpty(),
+                                service = ServiceSource.SPOTIFY,
+                                kind = MediaKind.PLAYLIST,
+                            )
+                        },
+                        artists = spRes.artists.items.map { a ->
+                            DualCardItem(
+                                id = a.uri.substringAfterLast(':'),
+                                uri = a.uri,
+                                title = a.name,
+                                subtitle = "Исполнитель",
+                                coverUri = a.images.best(200)?.url.orEmpty(),
+                                service = ServiceSource.SPOTIFY,
+                                kind = MediaKind.ARTIST,
+                            )
+                        },
+                        albums = spRes.albums.items.map { al ->
+                            val artist = al.artists.joinToString(", ") { it.name }
+                            DualCardItem(
+                                id = al.uri.substringAfterLast(':'),
+                                uri = al.uri,
+                                title = al.name,
+                                subtitle = artist.ifBlank { "Альбом" },
+                                coverUri = al.images.best(200)?.url.orEmpty(),
+                                service = ServiceSource.SPOTIFY,
+                                kind = MediaKind.ALBUM,
+                                artist = artist,
+                            )
+                        },
+                    )
+                } else ServiceSearchBucket()
+
+                val ytBucket = if (ytBundle != null) {
+                    val ytRes = ytBundle.results
+                    ServiceSearchBucket(
+                        tracks = ytRes.tracks.items.map { t ->
+                            val vid = t.uri.substringAfterLast(':')
+                            val artist = t.artists.joinToString(", ") { it.name }
+                            DualTrackItem(
+                                id = vid,
+                                uri = t.uri,
+                                title = t.name,
+                                artist = artist,
+                                album = t.album?.name.orEmpty(),
+                                coverUri = t.bestCoverUrl(200),
+                                durationMs = t.durationMs,
+                                service = ServiceSource.YTM,
+                                playUrl = t.uri,
+                                explicit = t.explicit,
+                            )
+                        },
+                        videos = ytBundle.videos.map { v ->
+                            VideoClipItem(
+                                videoId = v.videoId,
+                                title = v.title,
+                                subtitle = v.subtitle,
+                                thumbnailUrl = v.thumbnailUrl,
+                                durationText = v.durationText.orEmpty(),
+                                service = ServiceSource.YTM,
+                            )
+                        },
+                        playlists = ytRes.playlists.items.map { pl ->
+                            val cleanId = pl.uri.substringAfterLast(':').removePrefix("VL")
+                            DualCardItem(
+                                id = cleanId,
+                                uri = "ytmusic:playlist:$cleanId",
+                                title = pl.name,
+                                subtitle = pl.owner?.takeIf { it.isNotBlank() } ?: "YouTube Music",
+                                coverUri = pl.images.best(200)?.url.orEmpty(),
+                                service = ServiceSource.YTM,
+                                kind = MediaKind.PLAYLIST,
+                            )
+                        },
+                        artists = ytRes.artists.items.map { a ->
+                            DualCardItem(
+                                id = a.uri.substringAfterLast(':'),
+                                uri = a.uri,
+                                title = a.name,
+                                subtitle = "Исполнитель",
+                                coverUri = a.images.best(200)?.url.orEmpty(),
+                                service = ServiceSource.YTM,
+                                kind = MediaKind.ARTIST,
+                            )
+                        },
+                        albums = ytRes.albums.items.map { al ->
+                            val artist = al.artists.joinToString(", ") { it.name }
+                            DualCardItem(
+                                id = al.uri.substringAfterLast(':'),
+                                uri = al.uri,
+                                title = al.name,
+                                subtitle = artist.ifBlank { "Альбом" },
+                                coverUri = al.images.best(200)?.url.orEmpty(),
+                                service = ServiceSource.YTM,
+                                kind = MediaKind.ALBUM,
+                                artist = artist,
+                            )
+                        },
+                    )
+                } else ServiceSearchBucket()
+
+                DualSearchResult(
+                    spotifyConnected = spActive,
+                    ytmConnected = ytActive,
+                    spotify = spBucket,
+                    ytm = ytBucket,
+                    spotifyFailed = spOutcome?.isFailure == true,
+                    ytmFailed = ytOutcome?.isFailure == true,
+                )
+            }
+        }
+    }
+
+    suspend fun suggestions(
+        query: String,
+        limit: Int = 8,
+        includeSpotify: Boolean,
+        includeYtm: Boolean,
+    ): List<String> {
+        val q = query.trim()
+        if (q.isBlank()) return emptyList()
+        val spActive = includeSpotify && spotifyReady()
+        val ytActive = includeYtm
+        if (!spActive && !ytActive) return emptyList()
+        return withContext(ioDispatcher) {
+            coroutineScope {
+                val spDef = if (spActive) {
+                    async { runCatching { spotifySuggestions(q, limit) }.getOrDefault(emptyList()) }
+                } else null
+                val ytDef = if (ytActive) {
+                    async { runCatching { ytmSuggestions(q, limit) }.getOrDefault(emptyList()) }
+                } else null
+                val spList = spDef?.await().orEmpty()
+                val ytList = ytDef?.await().orEmpty()
+                val merged = ArrayList<String>(spList.size + ytList.size)
+                val max = maxOf(spList.size, ytList.size)
+                for (i in 0 until max) {
+                    if (i < ytList.size) merged += ytList[i]
+                    if (i < spList.size) merged += spList[i]
+                }
+                merged.asSequence()
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() && !it.equals(q, ignoreCase = true) }
+                    .distinctBy { it.lowercase() }
+                    .take(limit)
+                    .toList()
+            }
+        }
+    }
+}
 
 data class ServicePlaylistItem(
     val id: String,
@@ -176,161 +409,36 @@ object DualCatalogService {
         return SongPlayer.library[uri] == true
     }
 
-    suspend fun search(query: String): DualSearchResult {
-        val q = query.trim()
+    private val searchExecutor = DualSearchExecutor(
+        spotifyReady = { MyspotiRuntime.api.ready.value },
+        spotifySearch = { q, limit -> MyspotiRuntime.api.search.all(q, limit = limit) },
+        ytmSearch = { q, limit -> YtmSessionManager.metadata.searchAll(q, limit = limit) },
+        spotifySuggestions = { q, limit -> MyspotiRuntime.api.search.suggestions(q, limit) },
+        ytmSuggestions = { q, limit -> YtmSessionManager.metadata.suggestions(q, limit) },
+        buildPlayQuery = { id, title, artist -> SongPlayer.buildSpotifyPlayQuery(id, title, artist) },
+    )
+
+    suspend fun search(
+        query: String,
+        includeSpotify: Boolean? = null,
+        includeYtm: Boolean? = null,
+    ): DualSearchResult {
         val status = AccountRepository.status.value
-        val spConnected = status.spotifyConnected && MyspotiRuntime.api.ready.value
-        val ytmConnected = status.ytmConnected
-        if (q.isBlank()) {
-            return DualSearchResult(spotifyConnected = spConnected, ytmConnected = ytmConnected)
-        }
-        return withContext(Dispatchers.IO) {
-            coroutineScope {
-                val spDef = if (spConnected) {
-                    async { runCatching { MyspotiRuntime.api.search.all(q, limit = 15) }.getOrNull() }
-                } else null
-                val ytDef = if (ytmConnected) {
-                    async { runCatching { YtmSessionManager.metadata.all(q, limit = 15) }.getOrNull() }
-                } else null
-                val ytVideosDef = if (ytmConnected) {
-                    async { runCatching { YtmSessionManager.library.searchVideos(q) }.getOrDefault(emptyList()) }
-                } else null
+        val spUse = includeSpotify ?: (status.spotifyConnected && MyspotiRuntime.api.ready.value)
+        val ytUse = includeYtm ?: status.ytmConnected
+        return searchExecutor.search(query, includeSpotify = spUse, includeYtm = ytUse)
+    }
 
-                val spRes = spDef?.await()
-                val ytRes = ytDef?.await()
-                val ytVideos = ytVideosDef?.await().orEmpty()
-
-                val spBucket = if (spRes != null) {
-                    ServiceSearchBucket(
-                        tracks = spRes.tracks.items.map { t ->
-                            val id = t.uri.substringAfterLast(':')
-                            val artist = t.artists.joinToString(", ") { it.name }
-                            DualTrackItem(
-                                id = id,
-                                uri = t.uri,
-                                title = t.name,
-                                artist = artist,
-                                album = t.album?.name.orEmpty(),
-                                coverUri = t.album?.images?.best(200)?.url.orEmpty(),
-                                durationMs = t.durationMs,
-                                service = ServiceSource.SPOTIFY,
-                                playUrl = SongPlayer.buildSpotifyPlayQuery(id, t.name, artist),
-                                explicit = t.explicit,
-                            )
-                        },
-                        playlists = spRes.playlists.items.map { pl ->
-                            DualCardItem(
-                                id = pl.uri.substringAfterLast(':'),
-                                uri = pl.uri,
-                                title = pl.name,
-                                subtitle = pl.owner?.takeIf { it.isNotBlank() } ?: "Spotify",
-                                coverUri = pl.images.best(200)?.url.orEmpty(),
-                                service = ServiceSource.SPOTIFY,
-                                kind = MediaKind.PLAYLIST,
-                            )
-                        },
-                        artists = spRes.artists.items.map { a ->
-                            DualCardItem(
-                                id = a.uri.substringAfterLast(':'),
-                                uri = a.uri,
-                                title = a.name,
-                                subtitle = "Исполнитель",
-                                coverUri = a.images.best(200)?.url.orEmpty(),
-                                service = ServiceSource.SPOTIFY,
-                                kind = MediaKind.ARTIST,
-                            )
-                        },
-                        albums = spRes.albums.items.map { al ->
-                            val artist = al.artists.joinToString(", ") { it.name }
-                            DualCardItem(
-                                id = al.uri.substringAfterLast(':'),
-                                uri = al.uri,
-                                title = al.name,
-                                subtitle = artist.ifBlank { "Альбом" },
-                                coverUri = al.images.best(200)?.url.orEmpty(),
-                                service = ServiceSource.SPOTIFY,
-                                kind = MediaKind.ALBUM,
-                                artist = artist,
-                            )
-                        },
-                    )
-                } else ServiceSearchBucket()
-
-                val ytBucket = if (ytRes != null) {
-                    ServiceSearchBucket(
-                        tracks = ytRes.tracks.items.map { t ->
-                            val vid = t.uri.substringAfterLast(':')
-                            val artist = t.artists.joinToString(", ") { it.name }
-                            DualTrackItem(
-                                id = vid,
-                                uri = t.uri,
-                                title = t.name,
-                                artist = artist,
-                                album = t.album?.name.orEmpty(),
-                                coverUri = t.bestCoverUrl(200),
-                                durationMs = t.durationMs,
-                                service = ServiceSource.YTM,
-                                playUrl = t.uri,
-                                explicit = t.explicit,
-                            )
-                        },
-                        videos = ytVideos.map { v ->
-                            VideoClipItem(
-                                videoId = v.videoId,
-                                title = v.title,
-                                subtitle = v.subtitle,
-                                thumbnailUrl = v.thumbnailUrl,
-                                durationText = v.durationText.orEmpty(),
-                                service = ServiceSource.YTM,
-                            )
-                        },
-                        playlists = ytRes.playlists.items.map { pl ->
-                            val cleanId = pl.uri.substringAfterLast(':').removePrefix("VL")
-                            DualCardItem(
-                                id = cleanId,
-                                uri = "ytmusic:playlist:$cleanId",
-                                title = pl.name,
-                                subtitle = pl.owner?.takeIf { it.isNotBlank() } ?: "YouTube Music",
-                                coverUri = pl.images.best(200)?.url.orEmpty(),
-                                service = ServiceSource.YTM,
-                                kind = MediaKind.PLAYLIST,
-                            )
-                        },
-                        artists = ytRes.artists.items.map { a ->
-                            DualCardItem(
-                                id = a.uri.substringAfterLast(':'),
-                                uri = a.uri,
-                                title = a.name,
-                                subtitle = "Исполнитель",
-                                coverUri = a.images.best(200)?.url.orEmpty(),
-                                service = ServiceSource.YTM,
-                                kind = MediaKind.ARTIST,
-                            )
-                        },
-                        albums = ytRes.albums.items.map { al ->
-                            val artist = al.artists.joinToString(", ") { it.name }
-                            DualCardItem(
-                                id = al.uri.substringAfterLast(':'),
-                                uri = al.uri,
-                                title = al.name,
-                                subtitle = artist.ifBlank { "Альбом" },
-                                coverUri = al.images.best(200)?.url.orEmpty(),
-                                service = ServiceSource.YTM,
-                                kind = MediaKind.ALBUM,
-                                artist = artist,
-                            )
-                        },
-                    )
-                } else ServiceSearchBucket()
-
-                DualSearchResult(
-                    spotifyConnected = spConnected,
-                    ytmConnected = ytmConnected,
-                    spotify = spBucket,
-                    ytm = ytBucket,
-                )
-            }
-        }
+    suspend fun suggestions(
+        query: String,
+        limit: Int = 8,
+        includeSpotify: Boolean? = null,
+        includeYtm: Boolean? = null,
+    ): List<String> {
+        val status = AccountRepository.status.value
+        val spUse = includeSpotify ?: (status.spotifyConnected && MyspotiRuntime.api.ready.value)
+        val ytUse = includeYtm ?: status.ytmConnected
+        return searchExecutor.suggestions(query, limit = limit, includeSpotify = spUse, includeYtm = ytUse)
     }
 
     fun isDoubleLikeEligible(): Boolean {

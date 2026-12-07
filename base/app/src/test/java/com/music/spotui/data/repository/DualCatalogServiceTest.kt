@@ -1,0 +1,186 @@
+package com.music.spotui.data.repository
+
+import app.myspoti.api.Album
+import app.myspoti.api.Artist
+import app.myspoti.api.ArtistRef
+import app.myspoti.api.Image
+import app.myspoti.api.Page
+import app.myspoti.api.Playlist
+import app.myspoti.api.SearchResults
+import app.myspoti.api.Track
+import app.myspoti.ytmusic.YtmParse
+import app.myspoti.ytmusic.YtmSearchBundle
+import com.music.spotui.ui.viewmodel.DualSearchCache
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
+
+class DualCatalogServiceTest {
+
+    private fun track(uri: String, title: String, artist: String) = Track(
+        uri = uri,
+        name = title,
+        durationMs = 180_000L,
+        artists = listOf(ArtistRef("artist:1", artist)),
+        album = null,
+        images = listOf(Image("https://img.example/1.jpg", 600, 600)),
+    )
+
+    private fun emptySearchResults() = SearchResults(
+        tracks = Page(emptyList(), 0, 0, null),
+        artists = Page(emptyList(), 0, 0, null),
+        albums = Page(emptyList(), 0, 0, null),
+        playlists = Page(emptyList(), 0, 0, null),
+    )
+
+    private fun spotifyResults(vararg titles: String) = SearchResults(
+        tracks = Page(titles.mapIndexed { idx, t -> track("spotify:track:sp$idx", t, "Spotify Artist") }, 0, titles.size, null),
+        artists = Page(listOf(Artist("spotify:artist:a1", "Spotify Artist", emptyList())), 0, 1, null),
+        albums = Page(listOf(Album("spotify:album:al1", "Spotify Album", emptyList(), emptyList(), "album", "2024", 10)), 0, 1, null),
+        playlists = Page(listOf(Playlist("spotify:playlist:pl1", "Spotify Mix", null, "Spotify", emptyList(), 10)), 0, 1, null),
+    )
+
+    private fun ytmBundle(includeVideo: Boolean = true): YtmSearchBundle = YtmSearchBundle(
+        results = SearchResults(
+            tracks = Page(listOf(track("ytmusic:track:vid11111111", "YTM Song", "YTM Artist")), 0, 1, null),
+            artists = Page(listOf(Artist("ytmusic:artist:UC1", "YTM Artist", emptyList())), 0, 1, null),
+            albums = Page(listOf(Album("ytmusic:album:MPREb_1", "YTM Album", emptyList(), emptyList(), "album", "2025", 8)), 0, 1, null),
+            playlists = Page(listOf(Playlist("ytmusic:playlist:VLPL1", "YTM Playlist", null, "Curator", emptyList(), 8)), 0, 1, null),
+        ),
+        videos = if (includeVideo) {
+            listOf(YtmParse.YtmVideoCard("vidCLIP1111", "YTM Clip", "YTM Artist", "https://img/clip.jpg", "3:40"))
+        } else {
+            emptyList()
+        },
+    )
+
+    @Test
+    fun `search calls YTM once for both tracks and videos and succeeds cleanly`() = runBlocking {
+        val ytmCalls = AtomicInteger(0)
+        val executor = DualSearchExecutor(
+            spotifyReady = { true },
+            spotifySearch = { _, _ -> spotifyResults("SP Song") },
+            ytmSearch = { _, _ ->
+                ytmCalls.incrementAndGet()
+                ytmBundle()
+            },
+            spotifySuggestions = { _, _ -> emptyList() },
+            ytmSuggestions = { _, _ -> emptyList() },
+            buildPlayQuery = { id, title, _ -> "spotify:track:$id|$title" },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        val result = executor.search("test", includeSpotify = true, includeYtm = true)
+
+        assertEquals(1, ytmCalls.get())
+        assertFalse(result.hasFailure)
+        assertTrue(result.isCacheable)
+        assertEquals(listOf("SP Song"), result.spotify.tracks.map { it.title })
+        assertEquals(listOf("YTM Song"), result.ytm.tracks.map { it.title })
+        assertEquals(listOf("vidCLIP1111"), result.ytm.videos.map { it.videoId })
+        assertEquals(listOf("ytmusic:playlist:PL1"), result.ytm.playlists.map { it.uri })
+    }
+
+    @Test
+    fun `partial failure marks failed service and makes result non-cacheable`() = runBlocking {
+        val executor = DualSearchExecutor(
+            spotifyReady = { true },
+            spotifySearch = { _, _ -> spotifyResults("SP Song") },
+            ytmSearch = { _, _ -> throw IOException("network timeout") },
+            spotifySuggestions = { _, _ -> emptyList() },
+            ytmSuggestions = { _, _ -> emptyList() },
+            buildPlayQuery = { id, title, _ -> "spotify:track:$id|$title" },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        val res = executor.search("rock", includeSpotify = true, includeYtm = true)
+        assertTrue(res.spotifyConnected)
+        assertTrue(res.ytmConnected)
+        assertFalse(res.spotifyFailed)
+        assertTrue(res.ytmFailed)
+        assertTrue(res.hasFailure)
+        assertFalse(res.isCacheable)
+        assertEquals(1, res.spotify.tracks.size)
+        assertTrue(res.ytm.isEmpty)
+
+        val cache = DualSearchCache()
+        cache.put("HUB:true:true", "rock", res)
+        assertNull(cache.get("HUB:true:true", "rock"))
+    }
+
+    @Test
+    fun `empty response from connected service is not cached in DualSearchCache`() = runBlocking {
+        val executor = DualSearchExecutor(
+            spotifyReady = { true },
+            spotifySearch = { _, _ -> spotifyResults("SP Song") },
+            ytmSearch = { _, _ -> YtmSearchBundle(emptySearchResults(), emptyList()) },
+            spotifySuggestions = { _, _ -> emptyList() },
+            ytmSuggestions = { _, _ -> emptyList() },
+            buildPlayQuery = { id, title, _ -> "spotify:track:$id|$title" },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        val res = executor.search("rare", includeSpotify = true, includeYtm = true)
+        assertFalse(res.hasFailure)
+        assertFalse(res.isCacheable)
+
+        val cache = DualSearchCache()
+        cache.put("HUB:true:true", "rare", res)
+        assertNull(cache.get("HUB:true:true", "rare"))
+    }
+
+    @Test
+    fun `YTM-only mode searches YTM without Spotify and isolates cache scope`() = runBlocking {
+        val spCalls = AtomicInteger(0)
+        val executor = DualSearchExecutor(
+            spotifyReady = { true },
+            spotifySearch = { _, _ ->
+                spCalls.incrementAndGet()
+                spotifyResults("Should Not Run")
+            },
+            ytmSearch = { _, _ -> ytmBundle() },
+            spotifySuggestions = { _, _ -> emptyList() },
+            ytmSuggestions = { _, _ -> emptyList() },
+            buildPlayQuery = { id, title, _ -> "spotify:track:$id|$title" },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        val ytmOnlyRes = executor.search("electronic", includeSpotify = false, includeYtm = true)
+        assertEquals(0, spCalls.get())
+        assertFalse(ytmOnlyRes.spotifyConnected)
+        assertTrue(ytmOnlyRes.ytmConnected)
+        assertTrue(ytmOnlyRes.isCacheable)
+
+        var now = 1_000L
+        val cache = DualSearchCache(freshMs = 60_000L, nowMs = { now })
+        cache.put("YTM:false:true", "electronic", ytmOnlyRes)
+        assertNotNull(cache.get("YTM:false:true", "Electronic"))
+        assertNull(cache.get("HUB:true:true", "electronic"))
+
+        now += 61_000L
+        assertNull(cache.get("YTM:false:true", "electronic"))
+    }
+
+    @Test
+    fun `suggestions merges, deduplicates, and tolerates one failing provider`() = runBlocking {
+        val executor = DualSearchExecutor(
+            spotifyReady = { true },
+            spotifySearch = { _, _ -> emptySearchResults() },
+            ytmSearch = { _, _ -> YtmSearchBundle(emptySearchResults(), emptyList()) },
+            spotifySuggestions = { _, _ -> throw IOException("spotify down") },
+            ytmSuggestions = { _, _ -> listOf("daft", "daft punk", "Daft Punk", "daft punk live") },
+            buildPlayQuery = { id, _, _ -> id },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        val sug = executor.suggestions("daft", limit = 6, includeSpotify = true, includeYtm = true)
+        assertEquals(listOf("daft punk", "daft punk live"), sug)
+    }
+}

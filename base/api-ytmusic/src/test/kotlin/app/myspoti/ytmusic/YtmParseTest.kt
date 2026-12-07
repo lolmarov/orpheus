@@ -779,4 +779,178 @@ class YtmParseTest {
         )
         assertEquals("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg", bareTrack.bestCoverUrl())
     }
+
+    @Test fun `searchAll parses 2026 itemSectionRenderer and musicCardShelfRenderer contents in single pass`() {
+        val raw2026 = """
+            {
+              "contents": {
+                "tabbedSearchResultsRenderer": {
+                  "tabs": [{
+                    "tabRenderer": {
+                      "content": {
+                        "sectionListRenderer": {
+                          "contents": [
+                            {
+                              "itemSectionRenderer": {
+                                "contents": [
+                                  {
+                                    "musicCardShelfRenderer": {
+                                      "header": { "musicCardShelfHeaderBasicRenderer": { "title": { "runs": [{ "text": "Лучший результат" }] } } },
+                                      "title": { "runs": [{ "text": "Top Track 2026" }] },
+                                      "subtitle": { "runs": [{ "text": "Песня" }, { "text": " • " }, { "text": "Artist Alpha" }, { "text": " • " }, { "text": "3:15" }] },
+                                      "onTap": {
+                                        "watchEndpoint": {
+                                          "videoId": "vidTOP2026A",
+                                          "watchEndpointMusicSupportedConfigs": { "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_ATV" } }
+                                        }
+                                      },
+                                      "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://lh3.googleusercontent.com/top=w120-h120-l90-rj", "width": 120, "height": 120 }] } } },
+                                      "contents": [
+                                        {
+                                          "musicResponsiveListItemRenderer": {
+                                            "flexColumns": [
+                                              { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Nested Clip", "navigationEndpoint": { "watchEndpoint": { "videoId": "vidCARDCLIP1", "watchEndpointMusicSupportedConfigs": { "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_OMV" } } } } }] } } },
+                                              { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Видео" }, { "text": " • " }, { "text": "Artist Alpha" }, { "text": " • " }, { "text": "4:02" }] } } }
+                                            ],
+                                            "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://lh3.googleusercontent.com/clip=w320-h180-l90-rj", "width": 320, "height": 180 }] } } }
+                                          }
+                                        },
+                                        {
+                                          "musicResponsiveListItemRenderer": {
+                                            "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREb_nested2026" } },
+                                            "flexColumns": [
+                                              { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Nested Album" }] } } },
+                                              { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Альбом" }, { "text": " • " }, { "text": "Artist Alpha" }, { "text": " • " }, { "text": "2026" }] } } }
+                                            ],
+                                            "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://img/nested-alb.jpg", "width": 226, "height": 226 }] } } }
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  {
+                                    "musicResponsiveListItemRenderer": {
+                                      "flexColumns": [
+                                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Direct Section Song" }] } } },
+                                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Песня" }, { "text": " • " }, { "text": "Artist Beta" }, { "text": " • " }, { "text": "2:48" }] } } }
+                                      ],
+                                      "overlay": {
+                                        "musicItemThumbnailOverlayRenderer": {
+                                          "content": {
+                                            "musicPlayButtonRenderer": {
+                                              "playNavigationEndpoint": { "watchEndpoint": { "videoId": "vidDIRECT11" } }
+                                            }
+                                          }
+                                        }
+                                      },
+                                      "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [] } } }
+                                    }
+                                  }
+                                ]
+                              }
+                            },
+                            {
+                              "itemSectionRenderer": {
+                                "contents": [
+                                  {
+                                    "musicShelfRenderer": {
+                                      "title": { "runs": [{ "text": "Видеоклипы" }] },
+                                      "contents": [
+                                        {
+                                          "musicResponsiveListItemRenderer": {
+                                            "flexColumns": [
+                                              { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Shelf Video", "navigationEndpoint": { "watchEndpoint": { "videoId": "vidSHLFVID1" } } }] } } },
+                                              { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Artist Gamma" }, { "text": " • " }, { "text": "3:30" }] } } }
+                                            ],
+                                            "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://img/sv.jpg", "width": 320, "height": 180 }] } } }
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  {
+                                    "musicShelfRenderer": {
+                                      "title": { "runs": [{ "text": "Плейлисты" }] },
+                                      "contents": [
+                                        {
+                                          "musicResponsiveListItemRenderer": {
+                                            "navigationEndpoint": { "browseEndpoint": { "browseId": "VLPLlive2026" } },
+                                            "flexColumns": [
+                                              { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Night Mix 2026" }] } } },
+                                              { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Curator" }, { "text": " • " }, { "text": "24 tracks" }] } } }
+                                            ],
+                                            "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://img/pl.jpg", "width": 226, "height": 226 }] } } }
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  }
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val page = YtmParse.searchAll(Json.parseToJsonElement(raw2026))
+        val songs = page.items.filterIsInstance<Item.Song>().map { it.track }
+        assertEquals(listOf("ytmusic:track:vidTOP2026A", "ytmusic:track:vidCARDCLIP1", "ytmusic:track:vidDIRECT11"), songs.map { it.uri })
+        assertEquals("Artist Alpha", songs[0].artists.single().name)
+        assertEquals(195_000L, songs[0].durationMs)
+        assertEquals("Artist Beta", songs[2].artists.single().name)
+        assertEquals("https://i.ytimg.com/vi/vidDIRECT11/hqdefault.jpg", songs[2].bestCoverUrl())
+
+        val albums = page.items.filterIsInstance<Item.AlbumItem>().map { it.album }
+        assertEquals(listOf("ytmusic:album:MPREb_nested2026"), albums.map { it.uri })
+        assertEquals("2026", albums.single().releaseDate)
+
+        val playlists = page.items.filterIsInstance<Item.PlaylistItem>().map { it.playlist }
+        assertEquals(listOf("ytmusic:playlist:PLlive2026"), playlists.map { it.uri })
+        assertEquals(24, playlists.single().trackCount)
+
+        assertEquals(listOf("vidCARDCLIP1", "vidSHLFVID1"), page.videos.map { it.videoId })
+        assertEquals(page.items, YtmParse.search(Json.parseToJsonElement(raw2026)))
+        assertEquals(page.videos, YtmParse.searchVideos(Json.parseToJsonElement(raw2026)))
+    }
+
+    @Test fun `searchSuggestions extracts and deduplicates suggestions`() {
+        val raw = """
+            {
+              "contents": [{
+                "searchSuggestionsSectionRenderer": {
+                  "contents": [
+                    {
+                      "historySuggestionRenderer": {
+                        "suggestion": { "runs": [{ "text": "daft punk" }] },
+                        "navigationEndpoint": { "searchEndpoint": { "query": "daft punk" } }
+                      }
+                    },
+                    {
+                      "searchSuggestionRenderer": {
+                        "suggestion": { "runs": [{ "text": "Daft " }, { "text": "Punk" }] },
+                        "navigationEndpoint": { "searchEndpoint": { "query": "Daft Punk" } }
+                      }
+                    },
+                    {
+                      "searchSuggestionRenderer": {
+                        "suggestion": { "runs": [{ "text": "daft punk random access memories" }] },
+                        "navigationEndpoint": { "searchEndpoint": { "query": "daft punk random access memories" } }
+                      }
+                    }
+                  ]
+                }
+              }]
+            }
+        """.trimIndent()
+        assertEquals(
+            listOf("daft punk", "daft punk random access memories"),
+            YtmParse.searchSuggestions(Json.parseToJsonElement(raw)),
+        )
+    }
 }

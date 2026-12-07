@@ -11,6 +11,7 @@ import com.music.spotui.data.entity.SearchResults
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.AppMode
 import com.music.spotui.data.preferences.AppModePref
+import com.music.spotui.data.repository.AccountRepository
 import com.music.spotui.data.repository.DualCatalogService
 import com.music.spotui.data.repository.DualSearchResult
 import com.music.spotui.di.CurrentSongState
@@ -39,6 +40,9 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
     private val _dualError = MutableStateFlow(false)
     val dualError: StateFlow<Boolean> = _dualError
 
+    private val _dualSuggestions = MutableStateFlow<List<String>>(emptyList())
+    val dualSuggestions: StateFlow<List<String>> = _dualSuggestions
+
     val likeState = currentSongState.likeState
 
     val currentSongId: State<Int> get() = currentSongState.songId
@@ -50,6 +54,7 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
 
     private var searchJob: Job? = null
     private var dualSearchJob: Job? = null
+    private var dualSuggestionsJob: Job? = null
 
     /** What is typed and the chip picked: kept here so they are still there back from a result. */
     var query by androidx.compose.runtime.mutableStateOf("")
@@ -97,6 +102,7 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
         this.query = query
         searchJob?.cancel()
         dualSearchJob?.cancel()
+        dualSuggestionsJob?.cancel()
         if (AppModePref.mode != AppMode.SPOTIFY) {
             searchDual(query)
         }
@@ -133,9 +139,28 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
             _dualLoading.value = false
             _dualError.value = false
             _dualResults.value = DualSearchResult()
+            _dualSuggestions.value = emptyList()
             return
         }
-        RecentDualSearches.get(q)?.let { cached ->
+        val mode = AppModePref.mode
+        val includeSpotify = mode == AppMode.HUB && AccountRepository.status.value.spotifyConnected
+        val includeYtm = mode == AppMode.YTM || AccountRepository.status.value.ytmConnected
+        val scopeKey = "${mode.name}:$includeSpotify:$includeYtm"
+
+        dualSuggestionsJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(180)
+            val hits = runCatching {
+                DualCatalogService.suggestions(
+                    query = q,
+                    limit = 8,
+                    includeSpotify = includeSpotify,
+                    includeYtm = includeYtm,
+                )
+            }.getOrDefault(emptyList())
+            _dualSuggestions.value = hits
+        }
+
+        RecentDualSearches.get(scopeKey, q)?.let { cached ->
             _dualLoading.value = false
             _dualError.value = false
             _dualResults.value = cached
@@ -145,12 +170,18 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
         _dualError.value = false
         dualSearchJob = viewModelScope.launch(Dispatchers.IO) {
             delay(280)
-            runCatching { DualCatalogService.search(q) }
+            runCatching {
+                DualCatalogService.search(
+                    query = q,
+                    includeSpotify = includeSpotify,
+                    includeYtm = includeYtm,
+                )
+            }
                 .onSuccess { res ->
                     _dualResults.value = res
                     _dualLoading.value = false
-                    _dualError.value = false
-                    RecentDualSearches.put(q, res)
+                    _dualError.value = res.hasFailure && res.spotify.isEmpty && res.ytm.isEmpty
+                    RecentDualSearches.put(scopeKey, q, res)
                 }
                 .onFailure {
                     _dualLoading.value = false
@@ -160,20 +191,10 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
     }
 
     private object RecentDualSearches {
-        private const val KEEP = 20
-        private const val FRESH_MS = 3 * 60_000L
-        private val map = object : LinkedHashMap<String, Pair<Long, DualSearchResult>>(24, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, DualSearchResult>>) = size > KEEP
-        }
+        private val store = DualSearchCache()
 
-        @Synchronized fun get(query: String): DualSearchResult? =
-            map[query.trim().lowercase()]?.takeIf { System.currentTimeMillis() - it.first < FRESH_MS }?.second
-
-        @Synchronized fun put(query: String, results: DualSearchResult) {
-            if (!results.spotify.isEmpty || !results.ytm.isEmpty) {
-                map[query.trim().lowercase()] = System.currentTimeMillis() to results
-            }
-        }
+        fun get(scope: String, query: String): DualSearchResult? = store.get(scope, query)
+        fun put(scope: String, query: String, results: DualSearchResult) = store.put(scope, query, results)
     }
 
     /** The last searches by their text, for a few minutes; shared by every instance. */
@@ -192,5 +213,41 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
         }
 
         private fun key(query: String) = query.trim().lowercase()
+    }
+}
+
+/**
+ * Short-lived LRU search cache for [DualSearchResult] that refuses to cache partial failures
+ * or empty responses from a connected service, and isolates entries by mode/service scope.
+ */
+internal class DualSearchCache(
+    private val keep: Int = 20,
+    private val freshMs: Long = 3 * 60_000L,
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+) {
+    private val map = object : LinkedHashMap<String, Pair<Long, DualSearchResult>>(24, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, DualSearchResult>>) = size > keep
+    }
+
+    @Synchronized
+    fun get(scope: String, query: String): DualSearchResult? =
+        map[cacheKey(scope, query)]?.takeIf { nowMs() - it.first < freshMs }?.second
+
+    @Synchronized
+    fun put(scope: String, query: String, results: DualSearchResult) {
+        if (!results.isCacheable) return
+        val k = cacheKey(scope, query)
+        if (k.isBlank()) return
+        map[k] = nowMs() to results
+    }
+
+    @Synchronized
+    fun clear() {
+        map.clear()
+    }
+
+    private fun cacheKey(scope: String, query: String): String {
+        val q = query.trim().lowercase()
+        return if (q.isBlank()) "" else "$scope|$q"
     }
 }

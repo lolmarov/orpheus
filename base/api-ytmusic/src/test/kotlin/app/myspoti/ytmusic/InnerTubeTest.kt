@@ -68,11 +68,59 @@ class InnerTubeTest {
         assertEquals("1.2.3", client["clientVersion"]!!.jsonPrimitive.content)
     }
 
-    @Test fun `signed out, nothing is asked`() = runTest {
-        val rec = Recorded { _, _ -> "{}" }
+    @Test fun `signed out, auth endpoints throw without network while public search and suggestions work`() = runTest {
+        val rec = Recorded { r, _ ->
+            when {
+                r.url.encodedPath.endsWith("/music/get_search_suggestions") -> """
+                    {
+                      "contents": [{
+                        "searchSuggestionsSectionRenderer": {
+                          "contents": [{
+                            "searchSuggestionRenderer": {
+                              "suggestion": { "runs": [{ "text": "daft punk" }] },
+                              "navigationEndpoint": { "searchEndpoint": { "query": "daft punk" } }
+                            }
+                          }]
+                        }
+                      }]
+                    }
+                """.trimIndent()
+                else -> fixtureText("search")
+            }
+        }
         assertTrue(runCatching { api(rec, cookies = "PREF=x").browse("VLLM") }.exceptionOrNull() is SignedOut)
-        assertTrue(runCatching { api(rec, cookies = null).search("q") }.exceptionOrNull() is SignedOut)
+        assertTrue(runCatching { api(rec, cookies = null).like("vidAAAAAAA1") }.exceptionOrNull() is SignedOut)
         assertTrue(rec.requests.isEmpty())
+
+        val anonMetadata = YtmMetadata(api(rec, cookies = null))
+        val searchRes = anonMetadata.searchAll("artist a")
+        assertEquals(2, searchRes.results.tracks.items.size)
+        assertEquals(1, searchRes.videos.size)
+        assertEquals(listOf("daft punk"), anonMetadata.suggestions("daft"))
+
+        assertEquals(2, rec.requests.size)
+        assertNull(rec.requests[0].first.header("Authorization"))
+        assertNull(rec.requests[0].first.header("Cookie"))
+        assertNull(rec.requests[1].first.header("Authorization"))
+    }
+
+    @Test fun `public search retries anonymously if stale cookies yield 401`() = runTest {
+        val calls = ArrayList<Request>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val r = chain.request()
+            calls += r
+            val code = if (r.header("Authorization") != null) 401 else 200
+            val body = if (code == 401) "{}" else fixtureText("search")
+            Response.Builder().request(r).protocol(Protocol.HTTP_1_1).code(code).message("OK")
+                .body(body.toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        val innerTube = InnerTube(client, cookies = { cookie }, clientVersion = { "1.2.3" }, nowSeconds = { 1_700_000_000 })
+        val res = YtmMetadata(innerTube).searchAll("song")
+        assertEquals(2, calls.size)
+        assertTrue(calls[0].header("Authorization") != null)
+        assertNull(calls[1].header("Authorization"))
+        assertNull(calls[1].header("Cookie"))
+        assertEquals(2, res.results.tracks.items.size)
     }
 
     @Test fun `liked songs follow the next pages until enough are there`() = runTest {

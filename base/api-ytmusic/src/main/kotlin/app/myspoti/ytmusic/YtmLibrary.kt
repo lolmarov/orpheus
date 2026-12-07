@@ -248,6 +248,11 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
     }
 }
 
+data class YtmSearchBundle(
+    val results: SearchResults,
+    val videos: List<YtmParse.YtmVideoCard>,
+)
+
 /**
  * YouTube Music's metadata on the user's session, through the app's contract (the catalog's
  * [app.myspoti.catalog.ApiProvider] wraps it): searches, songs, albums and artists. YouTube Music
@@ -260,15 +265,20 @@ class YtmMetadata(private val api: InnerTube) : Search, Catalog {
 
     private suspend fun found(query: String) = YtmParse.search(api.search(query))
 
-    override suspend fun all(query: String, limit: Int): SearchResults {
-        val items = found(query)
-        return SearchResults(
+    /** Single-request search returning both catalog [SearchResults] and parsed [YtmParse.YtmVideoCard]s. */
+    suspend fun searchAll(query: String, limit: Int = 15): YtmSearchBundle {
+        val page = YtmParse.searchAll(api.search(query))
+        val items = page.items
+        val results = SearchResults(
             one(items.filterIsInstance<Item.Song>().map { it.track }, 0, limit),
             one(items.filterIsInstance<Item.ArtistItem>().map { it.artist }, 0, limit),
             one(items.filterIsInstance<Item.AlbumItem>().map { it.album }, 0, limit),
             one(items.filterIsInstance<Item.PlaylistItem>().map { it.playlist }, 0, limit),
         )
+        return YtmSearchBundle(results = results, videos = page.videos.take(limit))
     }
+
+    override suspend fun all(query: String, limit: Int): SearchResults = searchAll(query, limit).results
 
     override suspend fun tracks(query: String, offset: Int, limit: Int) = one(if (offset > 0) emptyList() else found(query).filterIsInstance<Item.Song>().map { it.track }, offset, limit)
     override suspend fun artists(query: String, offset: Int, limit: Int) = one(if (offset > 0) emptyList() else found(query).filterIsInstance<Item.ArtistItem>().map { it.artist }, offset, limit)
@@ -279,7 +289,11 @@ class YtmMetadata(private val api: InnerTube) : Search, Catalog {
     override suspend fun audiobooks(query: String, offset: Int, limit: Int) = Page(emptyList<MediaCard>(), offset, 0, null)
     override suspend fun users(query: String, offset: Int, limit: Int) = Page(emptyList<MediaCard>(), offset, 0, null)
     override suspend fun genres(query: String, offset: Int, limit: Int) = Page(emptyList<MediaCard>(), offset, 0, null)
-    override suspend fun suggestions(query: String, limit: Int): List<String> = emptyList()
+    override suspend fun suggestions(query: String, limit: Int): List<String> {
+        val q = query.trim()
+        if (q.isBlank()) return emptyList()
+        return YtmParse.searchSuggestions(api.searchSuggestions(q)).take(limit)
+    }
     override suspend fun recent(): List<MediaCard> = emptyList()
     override suspend fun clearRecent() {}
 
