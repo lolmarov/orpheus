@@ -172,11 +172,14 @@ fun MiniPlayer() {
     val vm : PlayerViewModel = viewModel()
     val songTitle = vm.currentSongTitle.value
     val songSinger = vm.currentSongSinger.value
-    val songCoverUri = vm.currentSongCoverUri.value
+    val rawSongCoverUri = vm.currentSongCoverUri.value
     val songPlayingState = vm.currentSongPlayingState.value
     val songId = vm.currentSongId.value
     val liked = vm.likeState.value
     val np by SongPlayer.nowPlaying
+    val songCoverUri = remember(rawSongCoverUri, np.uri) {
+        app.myspoti.api.resolveYtmCoverUri(rawSongCoverUri, np.uri)
+    }
     val context = LocalContext.current
     // A29: where the sound goes when it is not this phone's speaker. rememberAudioRoute
     // follows devices coming and going, so plugging a headset or getting in the car
@@ -230,10 +233,11 @@ fun MiniPlayer() {
     LaunchedEffect(np.next?.spotifyTrackId, energy.policy.allowCanvas, com.music.spotui.data.DataSaver.active) {
         val next = np.next ?: return@LaunchedEffect
         kotlinx.coroutines.delay(2_500)
-        if (next.coverUri.isNotBlank()) {
-            com.bumptech.glide.Glide.with(context).downloadOnly().load(next.coverUri).submit()
-            Palette().extractFirstColorFromImageUrl(context, next.coverUri) { }
-            Palette().extractSecondColorFromCoverUrl(context, next.coverUri) { }
+        val nextCover = app.myspoti.api.resolveYtmCoverUri(next.coverUri, next.url.ifBlank { next.spotifyTrackId })
+        if (nextCover.isNotBlank()) {
+            com.bumptech.glide.Glide.with(context).downloadOnly().load(nextCover).submit()
+            Palette().extractFirstColorFromImageUrl(context, nextCover) { }
+            Palette().extractSecondColorFromCoverUrl(context, nextCover) { }
         }
         if (next.spotifyTrackId.isBlank() || !energy.policy.allowCanvas || com.music.spotui.data.DataSaver.active) return@LaunchedEffect
         val url = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -290,7 +294,11 @@ fun MiniPlayer() {
                 // new song is already on screen (the page swiped to): no fade then, or the page
                 // jumped back to would show the old song fading out.
                 // Through a crossfade the blend below is the transition: no fade of its own.
-                val shown = MiniSong(s?.title ?: outgoing?.title ?: songTitle, s?.singer ?: outgoing?.artist ?: songSinger, s?.coverUri ?: songCoverUri)
+                val pageCover = app.myspoti.api.resolveYtmCoverUri(
+                    s?.coverUri ?: songCoverUri,
+                    s?.let { it.url.ifBlank { it.spotifyTrackId } } ?: np.uri,
+                )
+                val shown = MiniSong(s?.title ?: outgoing?.title ?: songTitle, s?.singer ?: outgoing?.artist ?: songSinger, pageCover)
                 androidx.compose.animation.Crossfade(
                     targetState = shown,
                     animationSpec = androidx.compose.animation.core.tween(if (page == 1 && pager.currentPage == 1 && blend == null) 220 else 0),

@@ -15,6 +15,7 @@ import app.myspoti.api.MyspotiApi
 import app.myspoti.api.Playlist
 import app.myspoti.api.Track
 import app.myspoti.api.best
+import app.myspoti.api.bestCoverUrl
 import app.myspoti.engine.R
 import app.myspoti.host.android.MyspotiRuntime
 import com.music.spotui.data.entity.AlbumsModel
@@ -217,7 +218,7 @@ class Api constructor(
                 title = t.name.take(128),
                 album = t.album?.name.orEmpty(),
                 singer = singer,
-                coverUri = cover(t.album?.images.orEmpty()),
+                coverUri = t.bestCoverUrl(),
                 url = "ytmusic:track:$id",
                 spotifyTrackId = "",
                 explicit = t.explicit,

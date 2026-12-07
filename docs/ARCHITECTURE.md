@@ -21,10 +21,10 @@
 ## 2. Сессии и 3 режима интерфейса
 
 Режим интерфейса хранится в `AppModePref` (`HUB`, `SPOTIFY`, `YTM`) и переключается из любой точки через центральную орбиту в нижней панели (`MyNavHost` / `OrpheusModeSwitcher`):
-- **Сквозной плеер и очередь:** независимо от выбранного режима нижний мини-плеер, `PlayerScreen` и `UnifiedQueue` управляют единой очередью из треков Spotify (`spotify:track:*`) и YouTube Music (`ytmusic:track:*`).
+- **Сквозной плеер, барьер касаний и единая резолюция обложек:** независимо от выбранного режима нижний мини-плеер (`MiniPlayer`), `PlayerOverlay` (`PlayerSheet.kt`), `PlayerScreen` и `UnifiedQueue` управляют единой очередью из треков Spotify (`spotify:track:*`) и YouTube Music (`ytmusic:track:*`). Внутри `PlayerOverlay` при `shown == true` первым дочерним слоем позади контента плеера смонтирован безиндикационный фоновый барьер касаний (`Modifier.fillMaxSize()` + `clickable(indication = null)` + `pointerInput` consume), исключающий прокликивание пустых зон плеера в `MyNavHost` без блокировки скроллов, скраббера, пейджера и свайпа закрытия. Единая чистая функция `resolveYtmCoverUri` в `:api` (`Models.kt`, используется также в `Track.bestCoverUrl`) апскейлит миниатюры Google/YTM до `=w600-h600-l90-rj` (`=w640-h360-l90-rj` для 16:9) и восстанавливает обложку `https://i.ytimg.com/vi/<vid>/hqdefault.jpg` по 11-символьному `videoId` во всех точках: `OfflineCollections.offlinePage` (`normalizeOfflinePageCovers`), `OfflineStore`, `OfflineDownloader`, `YtmPlayback`, `MiniPlayer`, `ContextScreen`, `SongPlayer`, `LocalPlayer` и мапперах `SongsModel`.
 - **Раздельный дизайн экранов контекста (`ContextHeader`):**
   - Вычисление офлайн-метрик, флагов доступности действий и единый узкий интерфейс `(ContextHeaderState, ContextHeaderActions)` сосредоточены в `ui/components/ContextHeader.kt`.
-  - В режиме `AppMode.HUB` отображается фирменная шапка [HubCinemaPlaylistHeader.kt](file:///e:/Work/Projects/orpheus/base/app/src/main/java/com/music/spotui/ui/components/HubCinemaPlaylistHeader.kt) (Option A Full-Bleed Cinema), а нативные режимы `SPOTIFY` и `YTM` рендерят собственные нативные заголовки с безопасным `statusBarsPadding()`.
+  - В режиме `AppMode.HUB` отображается фирменная шапка [HubCinemaPlaylistHeader.kt](file:///e:/Work/Projects/orpheus/base/app/src/main/java/com/music/spotui/ui/components/HubCinemaPlaylistHeader.kt) (Option A Full-Bleed Cinema): `selectCinemaBackdropCovers` отбирает и апскейлит обложки 600px+ (пропуская низкокачественные миниатюры), использует умеренное размытие `4.dp`, читаемую прозрачность (`0.68f` на API 31+ / `0.45f` до API 31) и мягкий скрим под белым текстом, а нативные режимы `SPOTIFY` и `YTM` рендерят собственные нативные заголовки с безопасным `statusBarsPadding()`.
 - **Подкасты отключены:** `Features.PODCASTS = false` скрывает шоу и эпизоды из «Что нового», Главной, Поиска, Библиотеки, `AutoBrowser`, Настроек, парсера YTM и перехвата маршрутов `show/{id}` / `episode/{id}` в `MyNavHost`.
 
 ---
@@ -49,6 +49,7 @@
   - `MusicVideoController` реализует `ClipPlaybackPort` поверх ExoPlayer с буфером `15s min / 45s max / 1.2s playback / 2.5s rebuffer`, `8s` back-buffer, deadband синхронизации `120 ms` (гистерезис до `60 ms`) и кулдауном `seekTo >= 2s`.
 - **Выбор качества (`ClipQuality`) и общие оверлеи (`MusicVideo.kt`):**
   - Поддерживаются `AUTO`, `1080p HD`, `720p HD`, `480p`, `360p` через общую шестерёнку `⚙` и `ClipQualityPopover` без паузы основного звука.
+  - Портретный `Popup` в `PortraitClipOverlay` монтируется строго при `shouldShowQualityPopup(isCurrentPage, qualityMenuVisible, fullscreen)` (исключая дублирование от предкомпозированных страниц), повторное нажатие на шестерёнку закрывает меню в портрете и фуллскрине, а тап мимо поповера в `VideoFullscreenOverlay` вызывает `MediaIntent.DismissQualityMenu`.
   - Полноэкранный `VideoFullscreenOverlay` работает строго в режиме `Fit` с выносом кнопок `[v]`, `[+]`, `[♥]`, `[⚙]`, `[⛶]` на чёрные поля.
   - В режиме `CANVAS_CLEAN` (`chromeAlpha = 0f`) скрываются все текстовые строки, сердце и логотип сервиса.
 

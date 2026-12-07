@@ -421,30 +421,37 @@ object OfflineStore {
     fun coverFile(t: OfflineTrack): File? = t.cover.takeIf { it.isNotBlank() }?.let { File(coverDir, it) }?.takeIf { it.isFile }
 
     /** For the local player (player, mini player, notification…). */
-    fun toLocalTrack(t: OfflineTrack) = LocalTrack(
-        id = localIdOf(t.trackId),
-        uri = Uri.fromFile(audioFile(t)),
-        title = t.title,
-        artist = t.artist,
-        album = t.album,
-        durationMs = t.durationMs,
-        artUri = coverFile(t)?.let { Uri.fromFile(it) } ?: Uri.parse(app.myspoti.host.android.Covers.large(t.coverUrl)),
-        speech = t.isEpisode,
-    )
+    fun toLocalTrack(t: OfflineTrack): LocalTrack {
+        val resolvedCover = coverFile(t)?.let { Uri.fromFile(it).toString() }
+            ?: app.myspoti.api.resolveYtmCoverUri(t.coverUrl, t.trackId)
+        return LocalTrack(
+            id = localIdOf(t.trackId),
+            uri = Uri.fromFile(audioFile(t)),
+            title = t.title,
+            artist = t.artist,
+            album = t.album,
+            durationMs = t.durationMs,
+            artUri = Uri.parse(app.myspoti.host.android.Covers.large(resolvedCover)),
+            speech = t.isEpisode,
+        )
+    }
 
     fun toSong(t: OfflineTrack): SongsModel {
         val isYtm = isYtmKey(t.trackId)
         val ytmId = if (isYtm) t.trackId.removePrefix(YTM_PREFIX) else ""
+        val trackUrl = when {
+            t.isEpisode -> t.trackId
+            isYtm -> "ytmusic:track:$ytmId"
+            else -> "spotify:track:${t.trackId}"
+        }
+        val resolvedCover = coverFile(t)?.let { Uri.fromFile(it).toString() }
+            ?: app.myspoti.api.resolveYtmCoverUri(t.coverUrl, trackUrl)
         return SongsModel(
             id = if (isYtm) t.trackId.hashCode() and 0x7fffffff else "track:${t.trackId}".hashCode() and 0x7fffffff,
             title = t.title, album = t.album, singer = t.artist,
-            coverUri = coverFile(t)?.let { Uri.fromFile(it).toString() } ?: t.coverUrl,
+            coverUri = resolvedCover,
             // An episode is keyed "episode:<id>" and YTM tracks "ytm:<videoId>": neither uses a Spotify track id.
-            url = when {
-                t.isEpisode -> t.trackId
-                isYtm -> "ytmusic:track:$ytmId"
-                else -> "spotify:track:${t.trackId}"
-            },
+            url = trackUrl,
             spotifyTrackId = if (t.isEpisode || isYtm) "" else t.trackId,
             durationMs = t.durationMs.toInt(), albumId = t.albumId,
         )

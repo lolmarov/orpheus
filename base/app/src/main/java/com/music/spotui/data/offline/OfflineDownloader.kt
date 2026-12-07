@@ -95,7 +95,7 @@ object OfflineDownloader {
         companion object {
             fun of(s: SongsModel) = Request(
                 trackId = downloadKeyOf(s), title = s.title, artist = s.singer, album = s.album,
-                albumId = s.albumId, durationMs = s.durationMs.toLong(), coverUrl = s.coverUri,
+                albumId = s.albumId, durationMs = s.durationMs.toLong(), coverUrl = app.myspoti.api.resolveYtmCoverUri(s.coverUri, s.url),
             )
             fun fromJson(o: JSONObject) = Request(
                 o.getString("id"), o.optString("title"), o.optString("artist"), o.optString("album"),
@@ -757,7 +757,10 @@ object OfflineDownloader {
             val title = r.title.ifBlank { info.name.orEmpty() }
             val artist = r.artist.ifBlank { info.uploaderName.orEmpty().ifBlank { "YouTube Music" } }
             val durationMs = r.durationMs.takeIf { it > 0 } ?: (info.duration * 1000L).coerceAtLeast(0L)
-            val coverUrl = r.coverUrl.ifBlank { info.thumbnails.maxByOrNull { it.width }?.url.orEmpty() }
+            val coverUrl = app.myspoti.api.resolveYtmCoverUri(
+                r.coverUrl.ifBlank { info.thumbnails.maxByOrNull { it.width }?.url.orEmpty() },
+                r.trackId,
+            )
             val meta = Meta(title, artist, r.album, r.albumId, durationMs, coverUrl, isrc = null)
 
             val ok = fetchWithProgress(r.trackId, stream.content, audioTmp)

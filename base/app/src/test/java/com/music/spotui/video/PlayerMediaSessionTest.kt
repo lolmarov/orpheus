@@ -2,6 +2,7 @@ package com.music.spotui.video
 
 import com.music.spotui.data.preferences.ClipQuality
 import com.music.spotui.data.preferences.PreferredMediaMode
+import com.music.spotui.ui.components.shouldShowQualityPopup
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -533,5 +534,21 @@ class PlayerMediaSessionTest {
         session.dispatch(MediaIntent.SetFullscreen(false))
         assertFalse(session.state.value.fullscreen)
         assertFalse(session.state.value.qualityMenuVisible)
+
+        // Tap outside popover in fullscreen calls DismissQualityMenu and keeps controls visible
+        session.dispatch(MediaIntent.SetFullscreen(true))
+        session.dispatch(MediaIntent.ToggleQualityMenu)
+        assertTrue(session.state.value.qualityMenuVisible)
+        session.dispatch(MediaIntent.DismissQualityMenu)
+        assertFalse(session.state.value.qualityMenuVisible)
+        assertTrue(session.state.value.clipOverlayVisible)
+    }
+
+    @Test
+    fun `shouldShowQualityPopup mounts strictly on current page outside fullscreen`() {
+        assertTrue(shouldShowQualityPopup(isCurrentPage = true, qualityMenuVisible = true, fullscreen = false))
+        assertFalse(shouldShowQualityPopup(isCurrentPage = false, qualityMenuVisible = true, fullscreen = false))
+        assertFalse(shouldShowQualityPopup(isCurrentPage = true, qualityMenuVisible = true, fullscreen = true))
+        assertFalse(shouldShowQualityPopup(isCurrentPage = true, qualityMenuVisible = false, fullscreen = false))
     }
 }

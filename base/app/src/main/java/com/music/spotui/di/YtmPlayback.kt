@@ -83,13 +83,14 @@ object YtmPlayback {
         com.music.spotui.ai.AiDjSessionManager.deactivate()
         val dual = songs.map { s ->
             val vid = s.url.removePrefix("ytmusic:track:").substringBefore('|')
+            val trackUri = "ytmusic:track:$vid"
             DualTrackItem(
                 id = vid,
-                uri = "ytmusic:track:$vid",
+                uri = trackUri,
                 title = s.title,
                 artist = s.singer,
                 album = s.album,
-                coverUri = s.coverUri,
+                coverUri = app.myspoti.api.resolveYtmCoverUri(s.coverUri, s.url.ifBlank { trackUri }),
                 durationMs = s.durationMs.toLong(),
                 service = ServiceSource.YTM,
                 playUrl = s.url,
@@ -101,14 +102,15 @@ object YtmPlayback {
 
     fun playVideo(clip: VideoClipItem) {
         com.music.spotui.ai.AiDjSessionManager.deactivate()
+        val trackUri = "ytmusic:track:${clip.videoId}"
         val track = DualTrackItem(
             id = clip.videoId,
-            uri = "ytmusic:track:${clip.videoId}",
+            uri = trackUri,
             title = clip.title,
             artist = clip.subtitle.ifBlank { "YouTube Music" },
-            coverUri = clip.thumbnailUrl,
+            coverUri = app.myspoti.api.resolveYtmCoverUri(clip.thumbnailUrl, trackUri),
             service = ServiceSource.YTM,
-            playUrl = "ytmusic:track:${clip.videoId}",
+            playUrl = trackUri,
         )
         playYtmQueue(listOf(track), 0, contextName = "YouTube Music", contextUri = track.uri)
     }
@@ -122,9 +124,10 @@ object YtmPlayback {
         if (tracks.isEmpty()) return
         val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
         val picked = tracks[safeIdx]
+        val pickedCover = app.myspoti.api.resolveYtmCoverUri(picked.coverUri, picked.playUrl.ifBlank { picked.uri })
         if (contextUri.isNotBlank()) HubRecentOpenedStore.recordOpened(contextUri)
         Graph.currentSongState.updateSongState(
-            coverUri = picked.coverUri,
+            coverUri = pickedCover,
             title = picked.title,
             singer = picked.artist,
             playingState = true,
@@ -135,6 +138,10 @@ object YtmPlayback {
         val localTracks = tracks.map { item ->
             val videoId = item.id.removePrefix("ytmusic:track:").substringBefore('|')
             val offlineKey = "$YTM_PREFIX$videoId"
+            val itemCover = app.myspoti.api.resolveYtmCoverUri(
+                item.coverUri,
+                item.playUrl.ifBlank { item.uri.ifBlank { "ytmusic:track:$videoId" } },
+            )
             val downloaded = OfflineStore.findDownloaded(item.title, item.artist, item.durationMs, offlineKey)
                 ?.takeIf { OfflineStore.audioFile(it).isFile }
             if (downloaded != null) {
@@ -148,13 +155,13 @@ object YtmPlayback {
                         artist = item.artist,
                         album = item.album,
                         durationMs = item.durationMs,
-                        cover = item.coverUri,
+                        cover = itemCover,
                     ),
                     title = item.title,
                     artist = item.artist.ifBlank { "YouTube Music" },
                     album = item.album,
                     durationMs = item.durationMs,
-                    artUri = Uri.parse(item.coverUri),
+                    artUri = Uri.parse(itemCover),
                     trackNo = 0,
                 )
             }
@@ -190,7 +197,7 @@ object YtmPlayback {
                         uri = card.uri,
                         title = card.title,
                         artist = card.artist,
-                        coverUri = card.coverUri,
+                        coverUri = app.myspoti.api.resolveYtmCoverUri(card.coverUri, card.playUrl.ifBlank { card.uri.ifBlank { card.id } }),
                         service = ServiceSource.YTM,
                         playUrl = card.playUrl.ifBlank { card.uri },
                     ),

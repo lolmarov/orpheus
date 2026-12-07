@@ -2,6 +2,7 @@ package app.myspoti.ytmusic
 
 import app.myspoti.api.Track
 import app.myspoti.api.bestCoverUrl
+import app.myspoti.api.resolveYtmCoverUri
 import app.myspoti.ytmusic.YtmParse.Item
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -952,5 +953,33 @@ class YtmParseTest {
             listOf("daft punk", "daft punk random access memories"),
             YtmParse.searchSuggestions(Json.parseToJsonElement(raw)),
         )
+    }
+
+    @Test fun `resolveYtmCoverUri upscales low-res Google thumbnails and falls back by 11-char videoId`() {
+        assertEquals(
+            "https://lh3.googleusercontent.com/abc=w600-h600-l90-rj",
+            resolveYtmCoverUri("//lh3.googleusercontent.com/abc=w60-h60-l90-rj", "ytmusic:track:dQw4w9WgXcQ"),
+        )
+        assertEquals(
+            "https://lh3.googleusercontent.com/wide=w640-h360-l90-rj",
+            resolveYtmCoverUri("https://lh3.googleusercontent.com/wide=w320-h180-l90-rj", null),
+        )
+        assertEquals(
+            "https://lh3.googleusercontent.com/hi=w1200-h1200-l90-rj",
+            resolveYtmCoverUri("https://lh3.googleusercontent.com/hi=w1200-h1200-l90-rj", null),
+        )
+        assertEquals(
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+            resolveYtmCoverUri("", "ytmusic:track:dQw4w9WgXcQ|extra"),
+        )
+        assertEquals(
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+            resolveYtmCoverUri(null, "ytm:dQw4w9WgXcQ"),
+        )
+        assertEquals(
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+            resolveYtmCoverUri("", "ytmusic://track/dQw4w9WgXcQ?title=Test"),
+        )
+        assertEquals("", resolveYtmCoverUri("", "spotify:track:4uLU6hMCjMI75M1A2tKUQC"))
     }
 }

@@ -844,9 +844,7 @@ object DualHomeMerge {
     internal fun ytmTrackToDual(t: Track): DualTrackItem {
         val id = t.uri.substringAfterLast(':')
         val artist = t.artists.joinToString(", ") { it.name }
-        val cover = t.bestCoverUrl().ifBlank {
-            if (id.length == 11) "https://i.ytimg.com/vi/$id/hqdefault.jpg" else ""
-        }
+        val cover = t.bestCoverUrl()
         return DualTrackItem(
             id = id,
             uri = t.uri,

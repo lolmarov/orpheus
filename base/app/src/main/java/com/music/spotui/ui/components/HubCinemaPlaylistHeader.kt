@@ -47,6 +47,7 @@ import app.myspoti.engine.R
 import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
+import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.ui.theme.OrpheusColors
 
@@ -75,18 +76,8 @@ fun HubCinemaPlaylistHeader(
     }
     val svcLabel = if (isYtm) "YT MUSIC" else "SPOTIFY"
 
-    val backdropCovers = remember(page.uri, page.coverUri, page.tracks.size) {
-        val fromTracks = page.tracks
-            .take(30)
-            .mapNotNull { it.coverUri.takeIf { u -> u.isNotBlank() } }
-            .distinct()
-            .take(3)
-        when {
-            fromTracks.size >= 3 -> fromTracks
-            fromTracks.isNotEmpty() -> List(3) { i -> fromTracks[i % fromTracks.size] }
-            page.coverUri.isNotBlank() -> listOf(page.coverUri, page.coverUri, page.coverUri)
-            else -> emptyList()
-        }
+    val backdropCovers = remember(page.uri, page.coverUri, page.tracks) {
+        selectCinemaBackdropCovers(page.coverUri, page.tracks)
     }
 
     Box(
@@ -102,7 +93,7 @@ fun HubCinemaPlaylistHeader(
                 .clip(RoundedCornerShape(0.dp)),
         ) {
             if (backdropCovers.isNotEmpty()) {
-                val blurMod = if (Build.VERSION.SDK_INT >= 31) Modifier.blur(4.dp) else Modifier
+                val blurMod = if (Build.VERSION.SDK_INT >= 31) Modifier.blur(CINEMA_BACKDROP_BLUR_DP.dp) else Modifier
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -455,8 +446,56 @@ private fun DockDivider() {
     )
 }
 
+internal const val CINEMA_BACKDROP_BLUR_DP = 4
+internal const val CINEMA_COVER_MIN_PX = 600
+private val LOW_RES_WH_PATTERN = Regex("""=w(\d+)-h(\d+)""")
+private val LOW_RES_S_PATTERN = Regex("""=s(\d+)""")
+
 internal fun cinemaBackdropAlpha(sdkInt: Int): Float =
-    if (sdkInt >= 31) 0.64f else 0.42f
+    if (sdkInt >= 31) 0.68f else 0.45f
+
+internal fun isLowResCoverUrl(url: String): Boolean {
+    if (url.isBlank()) return true
+    if (url.contains("ab67616d00004851")) return true
+    if (url.contains("i.ytimg.com/") && url.endsWith("/default.jpg")) return true
+    val wh = LOW_RES_WH_PATTERN.find(url)
+    if (wh != null) {
+        val w = wh.groupValues[1].toIntOrNull() ?: 0
+        val h = wh.groupValues[2].toIntOrNull() ?: 0
+        if (w < 300 || h < 300) return true
+    }
+    val s = LOW_RES_S_PATTERN.find(url)?.groupValues?.getOrNull(1)?.toIntOrNull()
+    if (s != null && s < 300) return true
+    return false
+}
+
+internal fun selectCinemaBackdropCovers(
+    pageCoverUri: String,
+    tracks: List<SongsModel>,
+): List<String> {
+    val resolvedTracks = tracks
+        .take(40)
+        .mapNotNull { track ->
+            val ytmResolved = app.myspoti.api.resolveYtmCoverUri(track.coverUri, track.url, minPx = CINEMA_COVER_MIN_PX)
+            val enlarged = app.myspoti.host.android.Covers.large(ytmResolved)
+            enlarged.takeIf { it.isNotBlank() }
+        }
+        .distinct()
+
+    val highRes = resolvedTracks.filterNot(::isLowResCoverUrl)
+    val selected = (highRes + resolvedTracks).distinct().take(3)
+    if (selected.size >= 3) return selected
+    if (selected.isNotEmpty()) return List(3) { i -> selected[i % selected.size] }
+
+    val resolvedPageCover = app.myspoti.host.android.Covers.large(
+        app.myspoti.api.resolveYtmCoverUri(pageCoverUri, null, minPx = CINEMA_COVER_MIN_PX),
+    )
+    return if (resolvedPageCover.isNotBlank()) {
+        listOf(resolvedPageCover, resolvedPageCover, resolvedPageCover)
+    } else {
+        emptyList()
+    }
+}
 
 internal fun formatRuTrackCount(count: Int): String {
     val safe = count.coerceAtLeast(0)

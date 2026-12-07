@@ -589,7 +589,7 @@ object SongPlayer {
             title = n.name,
             album = n.album?.name.orEmpty(),
             singer = artists,
-            coverUri = n.imageUrl.orEmpty(),
+            coverUri = app.myspoti.api.resolveYtmCoverUri(n.imageUrl.orEmpty(), n.uri),
             url = if (n.kind == ItemKind.EPISODE) "episode:" + n.uri.substringAfterLast(':') else buildSpotifyPlayQuery(id, n.name, artists),
             spotifyTrackId = id,
             explicit = n.explicit,
@@ -3430,7 +3430,7 @@ object SongPlayer {
             val likeUri = if (ytmVid != null) uri else localSpotifyUri(t)
             val liked = if (ytmVid != null) (library[uri] ?: false) else (likeUri?.let { likedFor(it, library[it] ?: false) } ?: false)
             // Its large cover, as a song Spotify plays shows (the queue keeps the small one).
-            val cover = app.myspoti.host.android.Covers.large(song.coverUri)
+            val cover = app.myspoti.api.resolveYtmCoverUri(app.myspoti.host.android.Covers.large(song.coverUri), uri)
             boundState?.let { st ->
                 st.likeState.value = liked
                 st.updateSongState(cover, song.title, song.singer, isPlaying, song.id, 0, song.album)
@@ -3522,7 +3522,7 @@ object SongPlayer {
                 title = t.title,
                 album = t.album,
                 singer = t.artist,
-                coverUri = t.artUri.toString(),
+                coverUri = app.myspoti.api.resolveYtmCoverUri(t.artUri.toString(), "ytmusic:track:$ytmVid"),
                 url = "ytmusic:track:$ytmVid",
                 durationMs = dur.toInt(),
                 spotifyTrackId = "",

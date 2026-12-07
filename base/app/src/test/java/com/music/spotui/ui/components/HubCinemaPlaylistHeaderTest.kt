@@ -1,6 +1,9 @@
 package com.music.spotui.ui.components
 
+import com.music.spotui.data.entity.SongsModel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HubCinemaPlaylistHeaderTest {
@@ -32,9 +35,62 @@ class HubCinemaPlaylistHeaderTest {
 
     @Test
     fun cinemaBackdropAlphaLowersOpacityBelowAndroid12() {
-        assertEquals(0.42f, cinemaBackdropAlpha(26), 0.0001f)
-        assertEquals(0.42f, cinemaBackdropAlpha(30), 0.0001f)
-        assertEquals(0.64f, cinemaBackdropAlpha(31), 0.0001f)
-        assertEquals(0.64f, cinemaBackdropAlpha(35), 0.0001f)
+        assertEquals(0.45f, cinemaBackdropAlpha(26), 0.0001f)
+        assertEquals(0.45f, cinemaBackdropAlpha(30), 0.0001f)
+        assertEquals(0.68f, cinemaBackdropAlpha(31), 0.0001f)
+        assertEquals(0.68f, cinemaBackdropAlpha(35), 0.0001f)
+        assertEquals(4, CINEMA_BACKDROP_BLUR_DP)
+    }
+
+    @Test
+    fun selectCinemaBackdropCoversUpscalesAndPrefersHighResOverSmallThumbnails() {
+        val tracks = listOf(
+            SongsModel(id = 1, title = "Tiny Google", album = "", singer = "A", coverUri = "https://lh3.googleusercontent.com/t1=w60-h60-l90-rj", url = "ytmusic:track:vid12345678"),
+            SongsModel(id = 2, title = "Tiny Custom", album = "", singer = "B", coverUri = "https://cdn.example.com/art=w120-h120", url = "spotify:track:sp2"),
+            SongsModel(id = 3, title = "Spotify 300", album = "", singer = "C", coverUri = "https://i.scdn.co/image/ab67616d00001e02deadbeef", url = "spotify:track:sp3"),
+            SongsModel(id = 4, title = "Bare YTM", album = "", singer = "D", coverUri = "", url = "ytmusic:track:dQw4w9WgXcQ"),
+        )
+        val picked = selectCinemaBackdropCovers(pageCoverUri = "", tracks = tracks)
+        assertEquals(
+            listOf(
+                "https://lh3.googleusercontent.com/t1=w600-h600-l90-rj",
+                "https://i.scdn.co/image/ab67616d0000b273deadbeef",
+                "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+            ),
+            picked,
+        )
+        assertFalse(picked.any { it.contains("=w120-h120") })
+        assertTrue(picked.none(::isLowResCoverUrl))
+    }
+
+    @Test
+    fun selectCinemaBackdropCoversSkipsLowResAndUsesUpscaledPageCoverFallback() {
+        val mixedRes = listOf(
+            SongsModel(id = 1, title = "LowYtDefault", album = "", singer = "A", coverUri = "https://i.ytimg.com/vi/vidLOWRES11/default.jpg", url = "ytmusic:track:vidLOWRES11"),
+            SongsModel(id = 2, title = "Sp64Upscaled", album = "", singer = "B", coverUri = "https://i.scdn.co/image/ab67616d00004851abcd", url = "spotify:track:1"),
+            SongsModel(id = 3, title = "Sp640", album = "", singer = "C", coverUri = "https://i.scdn.co/image/ab67616d0000b273ef01", url = "spotify:track:2"),
+        )
+        val fromMixed = selectCinemaBackdropCovers(pageCoverUri = "", tracks = mixedRes)
+        assertEquals(
+            listOf(
+                "https://i.scdn.co/image/ab67616d0000b273abcd",
+                "https://i.scdn.co/image/ab67616d0000b273ef01",
+                "https://i.ytimg.com/vi/vidLOWRES11/default.jpg",
+            ),
+            fromMixed,
+        )
+
+        val fallback = selectCinemaBackdropCovers(
+            pageCoverUri = "https://lh3.googleusercontent.com/pl=w120-h120-l90-rj",
+            tracks = emptyList(),
+        )
+        assertEquals(
+            listOf(
+                "https://lh3.googleusercontent.com/pl=w600-h600-l90-rj",
+                "https://lh3.googleusercontent.com/pl=w600-h600-l90-rj",
+                "https://lh3.googleusercontent.com/pl=w600-h600-l90-rj",
+            ),
+            fallback,
+        )
     }
 }

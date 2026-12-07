@@ -259,6 +259,13 @@ fun ClipQualityPopover(
     }
 }
 
+/** Pure gate ensuring the portrait quality [Popup] mounts only on the active page outside fullscreen. */
+internal fun shouldShowQualityPopup(
+    isCurrentPage: Boolean,
+    qualityMenuVisible: Boolean,
+    fullscreen: Boolean,
+): Boolean = isCurrentPage && qualityMenuVisible && !fullscreen
+
 /**
  * Shared portrait `16:10` clip frame with tap-to-toggle floating frosted pill `[⚙ <quality> | ⛶]`
  * and [ClipQualityPopover], driven entirely by [MediaSessionState] and [MediaIntent].
@@ -269,6 +276,7 @@ fun PortraitClipOverlay(
     showVideo: Boolean,
     onIntent: (MediaIntent) -> Unit,
     modifier: Modifier = Modifier,
+    isCurrentPage: Boolean = true,
 ) {
     Box(
         contentAlignment = Alignment.Center,
@@ -346,7 +354,7 @@ fun PortraitClipOverlay(
                         )
                     }
                 }
-                if (mediaState.qualityMenuVisible && !mediaState.fullscreen) {
+                if (shouldShowQualityPopup(isCurrentPage = isCurrentPage, qualityMenuVisible = mediaState.qualityMenuVisible, fullscreen = mediaState.fullscreen)) {
                     Popup(
                         alignment = Alignment.BottomEnd,
                         onDismissRequest = { onIntent(MediaIntent.DismissQualityMenu) },
@@ -508,11 +516,15 @@ fun VideoFullscreenOverlay(
         onSeekTo = { target -> onIntent(MediaIntent.SeekClip(target)) },
     )
 
+    val qualityOpen by rememberUpdatedState(mediaState.qualityMenuVisible)
     Box(
         Modifier
             .fillMaxSize()
             .pointerInput(Unit) {
-                detectTapGestures { onIntent(MediaIntent.TapClipSurface) }
+                detectTapGestures {
+                    if (qualityOpen) onIntent(MediaIntent.DismissQualityMenu)
+                    else onIntent(MediaIntent.TapClipSurface)
+                }
             },
     ) {
         AnimatedVisibility(visible = controlsVisible, enter = fadeIn(), exit = fadeOut()) {

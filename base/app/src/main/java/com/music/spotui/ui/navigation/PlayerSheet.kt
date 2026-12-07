@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -102,21 +104,29 @@ fun PlayerOverlay(navController: NavController) {
             translationY = (1f - p) * from
             // A layer alpha only over the first part of the way: the open player draws plain.
             alpha = (p / SHEET_FADE).coerceIn(0f, 1f)
-        }.then(
-            // Consume all unhandled pointer events so empty background space in PlayerScreen
-            // never leaks taps down to tracks/cards behind it in NavHost.
-            if (open) {
-                Modifier.pointerInput(Unit) {
+        },
+    ) {
+        // First child behind player content: opaque ripple-free touch barrier active for the
+        // entire `shown == true` lifetime so unhandled taps on empty player zones never pierce
+        // through to playlist/feed rows in MyNavHost without interfering with internal scrolls,
+        // sliders, HorizontalPager, or pull-to-dismiss.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .pointerInput(Unit) {
                     awaitPointerEventScope {
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Main)
                             event.changes.forEach { it.consume() }
                         }
                     }
-                }
-            } else Modifier
-        ),
-    ) {
+                },
+        )
         CompositionLocalProvider(LocalPageSettled provides settled, LocalPlayerReveal provides reveal) {
             // A podcast episode gets the podcast player (±15 s, speed, sleep timer, no shuffle);
             // everything else keeps the music player.

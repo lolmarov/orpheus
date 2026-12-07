@@ -292,10 +292,28 @@ object OfflineCollections {
     fun offlinePage(uri: String): ContextPageModel? {
         val canonical = canonicalUri(uri)
         val c = synchronized(lock) { collections[canonical] } ?: return null
-        com.music.spotui.data.api.ScreenCache.offlinePage(canonical.substringAfterLast(':')).read()?.let { return it }
+        com.music.spotui.data.api.ScreenCache.offlinePage(canonical.substringAfterLast(':')).read()?.let {
+            return normalizeOfflinePageCovers(it)
+        }
         val songs = c.trackIds.mapNotNull { id -> OfflineStore.tracks[id]?.takeIf { OfflineStore.isDownloaded(id) }?.let(OfflineStore::toSong) }
         if (songs.isEmpty()) return null
-        return ContextPageModel(uri = canonical, type = c.type, name = c.name, coverUri = songs.first().coverUri, tracks = songs)
+        return normalizeOfflinePageCovers(
+            ContextPageModel(uri = canonical, type = c.type, name = c.name, coverUri = songs.first().coverUri, tracks = songs),
+        )
+    }
+
+    internal fun normalizeOfflinePageCovers(page: ContextPageModel): ContextPageModel {
+        val fixedTracks = page.tracks.map { s ->
+            val resolved = app.myspoti.api.resolveYtmCoverUri(s.coverUri, s.url)
+            if (resolved == s.coverUri) s else s.copy(coverUri = resolved)
+        }
+        val firstTrackWithCover = fixedTracks.firstOrNull { it.coverUri.isNotBlank() }
+        val resolvedPageCover = app.myspoti.api.resolveYtmCoverUri(
+            page.coverUri,
+            firstTrackWithCover?.url ?: fixedTracks.firstOrNull()?.url,
+        ).ifBlank { firstTrackWithCover?.coverUri.orEmpty() }
+        return if (fixedTracks == page.tracks && resolvedPageCover == page.coverUri) page
+        else page.copy(coverUri = resolvedPageCover, tracks = fixedTracks)
     }
 
     /** Brings every downloaded list up to date (at start, at most every 6 hours, online only). */

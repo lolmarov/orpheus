@@ -446,15 +446,16 @@ class ContextViewModel(
         fun ytmSongsOf(list: List<app.myspoti.api.Track>, fallbackCover: String = ""): List<SongsModel> =
             list.map { t ->
                 val vid = t.uri.substringAfterLast(':')
+                val trackUri = "ytmusic:track:$vid"
                 val singer = t.artists.joinToString(", ") { it.name }
-                val cover = t.bestCoverUrl().ifBlank { fallbackCover }
+                val cover = t.bestCoverUrl().ifBlank { app.myspoti.api.resolveYtmCoverUri(fallbackCover, trackUri) }
                 SongsModel(
                     id = "ytm:$vid".hashCode() and 0x7fffffff,
                     title = t.name,
                     album = t.album?.name.orEmpty(),
                     singer = singer,
                     coverUri = cover,
-                    url = "ytmusic:track:$vid",
+                    url = trackUri,
                     spotifyTrackId = "",
                     explicit = t.explicit,
                     durationMs = t.durationMs.toInt(),
@@ -486,7 +487,7 @@ class ContextViewModel(
                 val cleanUri = if (id.startsWith("ytmusic:album:")) id else "ytmusic:album:$id"
                 val album = meta.album(cleanUri)
                 val tracks = meta.albumTracks(cleanUri, 0, 100).items
-                val cover = album.images.maxByOrNull { it.width ?: 0 }?.url.orEmpty()
+                val cover = app.myspoti.api.resolveYtmCoverUri(album.images.maxByOrNull { it.width ?: 0 }?.url.orEmpty(), null)
                 val songs = ytmSongsOf(tracks, cover)
                 ContextPageModel(
                     uri = cleanUri,
@@ -504,7 +505,7 @@ class ContextViewModel(
                 val cleanUri = "ytmusic:playlist:$cleanId"
                 val info = runCatching { lib.playlistInfo(cleanUri) }.getOrNull()
                 val tracks = lib.playlistTracks(cleanUri, 0, 100).items
-                val cover = info?.images?.maxByOrNull { it.width ?: 0 }?.url.orEmpty()
+                val cover = app.myspoti.api.resolveYtmCoverUri(info?.images?.maxByOrNull { it.width ?: 0 }?.url.orEmpty(), null)
                 val songs = ytmSongsOf(tracks, cover)
                 ContextPageModel(
                     uri = cleanUri,
@@ -1523,7 +1524,7 @@ private fun TrackRow(
         if (showCover) {
             GlideImage(
                 transition = CrossFade,
-                model = song.coverUri,
+                model = app.myspoti.api.resolveYtmCoverUri(song.coverUri, song.url),
                 contentDescription = "",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.size(48.dp),

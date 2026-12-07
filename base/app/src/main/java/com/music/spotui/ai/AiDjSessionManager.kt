@@ -759,12 +759,13 @@ internal object AndroidAiDjPlaybackBridge : AiDjPlaybackBridge {
         } else {
             uri.hashCode() and 0x7fffffff
         }
+        val resolvedCover = if (isYtm) app.myspoti.api.resolveYtmCoverUri(coverUri, "ytmusic:track:$id") else coverUri
         return SongsModel(
             id = modelId,
             title = title,
             album = album,
             singer = artist,
-            coverUri = coverUri,
+            coverUri = resolvedCover,
             url = if (isYtm) "ytmusic:track:$id" else playUrl.ifBlank { "spotify:track:$id" },
             spotifyTrackId = if (isYtm) "" else id,
             explicit = explicit,
@@ -776,15 +777,16 @@ internal object AndroidAiDjPlaybackBridge : AiDjPlaybackBridge {
         val videoId = item.id.removePrefix("ytmusic:track:").substringBefore('|').trim()
         val offlineKey = "$YTM_PREFIX$videoId"
         val downloaded = OfflineStore.tracks[offlineKey]?.takeIf { OfflineStore.audioFile(it).isFile }
+        val resolvedCover = app.myspoti.api.resolveYtmCoverUri(item.coverUri, "ytmusic:track:$videoId")
         val uri = downloaded?.let { Uri.fromFile(OfflineStore.audioFile(it)) } ?: YtmAudioResolver.uri(
             videoId = videoId,
             title = item.title,
             artist = item.artist,
             album = item.album,
             durationMs = item.durationMs,
-            cover = item.coverUri,
+            cover = resolvedCover,
         )
-        val artUri = downloaded?.let { OfflineStore.coverFile(it)?.let(Uri::fromFile) } ?: Uri.parse(item.coverUri)
+        val artUri = downloaded?.let { OfflineStore.coverFile(it)?.let(Uri::fromFile) } ?: Uri.parse(resolvedCover)
         return LocalTrack(
             id = OfflineStore.localIdOf(offlineKey),
             uri = uri,

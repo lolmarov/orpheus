@@ -31,15 +31,78 @@ data class Track(
     val images: List<Image> = emptyList(),
 )
 
-/** Best artwork URL across direct [Track.images], [Track.album] images, or YT Music video thumbnail fallback. */
-fun Track.bestCoverUrl(minPx: Int = 300): String {
-    images.best(minPx)?.url?.takeIf { it.isNotBlank() }?.let { return it }
-    album?.images?.best(minPx)?.url?.takeIf { it.isNotBlank() }?.let { return it }
-    if (uri.startsWith("ytmusic:track:")) {
-        val vid = uri.substringAfterLast(':')
-        if (vid.length == 11) return "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
+private val YTM_VIDEO_ID_PATTERN = Regex("^[A-Za-z0-9_-]{11}$")
+private val YTM_WATCH_V_PATTERN = Regex("[?&]v=([A-Za-z0-9_-]{11})")
+private val GOOGLE_WH_PARAM_PATTERN = Regex("=w(\\d+)-h(\\d+)[^&?\\s]*")
+private val GOOGLE_S_PARAM_PATTERN = Regex("=s(\\d+)[^&?\\s]*")
+
+/** Extracts an 11-character YouTube video id from a YTM URI, `ytm:` key, watch URL, or bare id. */
+fun extractYtmVideoId(uriOrUrl: String?): String? {
+    val raw = uriOrUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val candidate = when {
+        raw.startsWith("ytmusic://track/") ->
+            raw.removePrefix("ytmusic://track/").substringBefore('?').substringBefore('/').substringBefore('|')
+        raw.startsWith("ytmusic:track:") ->
+            raw.removePrefix("ytmusic:track:").substringBefore('?').substringBefore('|')
+        raw.startsWith("ytm:") ->
+            raw.removePrefix("ytm:").substringBefore('?').substringBefore('|')
+        raw.startsWith("spotify:") || raw.startsWith("episode:") || raw.startsWith("local:") ->
+            return null
+        raw.contains("youtube.com/watch") || raw.contains("youtu.be/") -> {
+            val fromQuery = YTM_WATCH_V_PATTERN.find(raw)?.groupValues?.getOrNull(1)
+            fromQuery ?: raw.substringAfter("youtu.be/", "").substringBefore('?').substringBefore('/')
+        }
+        else -> raw
     }
-    return ""
+    return candidate.takeIf { YTM_VIDEO_ID_PATTERN.matches(it) }
+}
+
+/**
+ * Resolves and upscales YouTube Music artwork:
+ * - Upgrades Google / YTM thumbnail URLs (`googleusercontent.com` / `ggpht.com`) to at least [minPx]
+ *   (e.g. `=w600-h600-l90-rj`, preserving 16:9 wide aspect as `=w640-h360-l90-rj`).
+ * - Falls back to `https://i.ytimg.com/vi/<11-char-vid>/hqdefault.jpg` when [coverUri] is blank
+ *   and [uriOrUrl] yields a valid 11-character YouTube video id.
+ */
+fun resolveYtmCoverUri(coverUri: String?, uriOrUrl: String?, minPx: Int = 600): String {
+    val rawCover = coverUri?.trim().orEmpty()
+    if (rawCover.isNotEmpty()) {
+        val normalized = if (rawCover.startsWith("//")) "https:$rawCover" else rawCover
+        if (!normalized.contains("googleusercontent.com", ignoreCase = true) &&
+            !normalized.contains("ggpht.com", ignoreCase = true)
+        ) {
+            return normalized
+        }
+        val targetPx = minPx.coerceAtLeast(1)
+        val wh = GOOGLE_WH_PARAM_PATTERN.find(normalized)
+        if (wh != null) {
+            val w = wh.groupValues[1].toIntOrNull() ?: 0
+            val h = wh.groupValues[2].toIntOrNull() ?: 0
+            val isWide = w > 0 && h > 0 && w.toFloat() / h.toFloat() >= 1.3f
+            return if (isWide) {
+                val targetW = maxOf(targetPx, 640)
+                val targetH = (targetW * 9) / 16
+                if (w >= targetW) normalized else normalized.replaceRange(wh.range, "=w$targetW-h$targetH-l90-rj")
+            } else {
+                if (w >= targetPx && h >= targetPx) normalized else normalized.replaceRange(wh.range, "=w$targetPx-h$targetPx-l90-rj")
+            }
+        }
+        val sMatch = GOOGLE_S_PARAM_PATTERN.find(normalized)
+        if (sMatch != null) {
+            val s = sMatch.groupValues[1].toIntOrNull() ?: 0
+            return if (s >= targetPx) normalized else normalized.replaceRange(sMatch.range, "=s$targetPx-c-k-c0x00ffffff-no-rj")
+        }
+        return normalized
+    }
+    val vid = extractYtmVideoId(uriOrUrl) ?: return ""
+    return "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
+}
+
+/** Best artwork URL across direct [Track.images], [Track.album] images, or YT Music video thumbnail fallback. */
+fun Track.bestCoverUrl(minPx: Int = 600): String {
+    val raw = images.best(minPx)?.url?.takeIf { it.isNotBlank() }
+        ?: album?.images?.best(minPx)?.url?.takeIf { it.isNotBlank() }
+    return resolveYtmCoverUri(raw, uri, minPx)
 }
 
 data class Album(

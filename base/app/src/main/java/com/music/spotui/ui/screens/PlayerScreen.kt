@@ -220,9 +220,13 @@ import kotlin.math.roundToInt
 @Composable
 fun PlayerScreen(navController: NavController) {
     val playerViewModel: PlayerViewModel = viewModel()
+    val np by SongPlayer.nowPlaying
     val songTitle = playerViewModel.currentSongTitle.value
     val songSinger = playerViewModel.currentSongSinger.value
-    val songCoverUri = playerViewModel.currentSongCoverUri.value
+    val rawSongCoverUri = playerViewModel.currentSongCoverUri.value
+    val songCoverUri = remember(rawSongCoverUri, np.uri) {
+        app.myspoti.api.resolveYtmCoverUri(rawSongCoverUri, np.uri)
+    }
     val songPlayingState = playerViewModel.currentSongPlayingState.value
     val audioBuffering = SongPlayer.isBuffering
     val adPlaying = SongPlayer.adPlaying
@@ -244,6 +248,9 @@ fun PlayerScreen(navController: NavController) {
     BackHandler(enabled = showAddToPlaylist) { showAddToPlaylist = false }
     BackHandler(enabled = showQueue && !showAddToPlaylist) { showQueue = false }
     BackHandler(enabled = showLyrics && !showQueue && !showAddToPlaylist) { showLyrics = false }
+    BackHandler(enabled = mediaState.qualityMenuVisible && !mediaState.fullscreen && !showLyrics && !showQueue && !showAddToPlaylist) {
+        session.dispatch(MediaIntent.DismissQualityMenu)
+    }
     BackHandler(enabled = mediaState.canvasClean && !showLyrics && !showQueue && !showAddToPlaylist && !mediaState.fullscreen) {
         session.dispatch(MediaIntent.ExitCanvasClean)
     }
@@ -286,7 +293,6 @@ fun PlayerScreen(navController: NavController) {
     val shuffle = playerViewModel.shuffleState.value
     val repeat = playerViewModel.repeatState.value
     val queueSongs = playerViewModel.queue.value
-    val np by SongPlayer.nowPlaying
     val isYtm = np.uri.startsWith("ytmusic:track:")
     val service = if (isYtm) ServiceSource.YTM else ServiceSource.SPOTIFY
     val ytmVideoId = remember(np.uri) {
@@ -556,6 +562,7 @@ fun PlayerScreen(navController: NavController) {
                             mediaState = mediaState,
                             showVideo = showVideo,
                             onIntent = session::dispatch,
+                            isCurrentPage = true,
                         )
                     }
 
@@ -616,11 +623,15 @@ fun PlayerScreen(navController: NavController) {
                                 modifier = Modifier.fillMaxSize(),
                                 userScrollEnabled = com.music.spotui.radio.RadioPlayer.current() == null,
                             ) { page ->
-                                val cover = when (page) {
-                                    0 -> np.prev?.coverUri
-                                    2 -> np.next?.coverUri
+                                val pageNeighbor = when (page) {
+                                    0 -> np.prev
+                                    2 -> np.next
                                     else -> null
-                                } ?: songCoverUri
+                                }
+                                val cover = app.myspoti.api.resolveYtmCoverUri(
+                                    pageNeighbor?.coverUri ?: songCoverUri,
+                                    pageNeighbor?.let { it.url.ifBlank { it.spotifyTrackId } } ?: np.uri,
+                                )
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                                     if (cover.isNotBlank()) {
                                         GlideImage(
@@ -2211,13 +2222,14 @@ fun nowPlayingSong(playerViewModel: PlayerViewModel): SongsModel {
     val np = SongPlayer.nowPlaying.value
     val songId = playerViewModel.currentSongId.value
     val known = playerViewModel.queue.value.firstOrNull { it.id == songId }
+    val resolvedUrl = known?.url?.ifBlank { np.uri } ?: np.uri
     return SongsModel(
         id = songId,
         title = playerViewModel.currentSongTitle.value,
         album = known?.album?.ifBlank { null } ?: playerViewModel.currentSongAlbum.value,
         singer = playerViewModel.currentSongSinger.value,
-        coverUri = playerViewModel.currentSongCoverUri.value,
-        url = known?.url?.ifBlank { np.uri } ?: np.uri,
+        coverUri = app.myspoti.api.resolveYtmCoverUri(playerViewModel.currentSongCoverUri.value, resolvedUrl),
+        url = resolvedUrl,
         spotifyTrackId = SongPlayer.currentTrackId,
         explicit = np.explicit,
         albumId = np.albumUri.substringAfterLast(":", "").ifBlank { known?.albumId.orEmpty() },
