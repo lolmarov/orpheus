@@ -4,7 +4,7 @@ import app.myspoti.api.Album
 import app.myspoti.api.Artist
 import app.myspoti.api.Playlist
 import app.myspoti.api.Track
-import app.myspoti.api.best
+import app.myspoti.api.bestCoverUrl
 import app.myspoti.ytmusic.YtmLibrarySnapshot
 import app.myspoti.ytmusic.YtmParse
 import com.music.spotui.data.entity.SongsModel
@@ -185,7 +185,7 @@ object YtmNativeLogic {
             title = t.name,
             album = t.album?.name.orEmpty(),
             singer = t.artists.joinToString(", ") { it.name },
-            coverUri = t.album?.images?.best(200)?.url.orEmpty(),
+            coverUri = t.bestCoverUrl(200),
             url = "ytmusic:track:$vid",
             spotifyTrackId = "",
             explicit = t.explicit,

@@ -2,6 +2,7 @@ package com.music.spotui.data.offline
 
 import android.content.Context
 import android.util.Log
+import app.myspoti.api.bestCoverUrl
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import com.music.spotui.data.api.Response
@@ -353,7 +354,7 @@ object OfflineCollections {
                     title = t.name,
                     album = t.album?.name.orEmpty(),
                     singer = t.artists.joinToString(", ") { it.name },
-                    coverUri = t.album?.images?.maxByOrNull { it.width ?: 0 }?.url.orEmpty(),
+                    coverUri = t.bestCoverUrl(),
                     url = "ytmusic:track:$vid",
                     spotifyTrackId = "",
                     explicit = t.explicit,

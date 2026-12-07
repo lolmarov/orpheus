@@ -191,9 +191,9 @@ internal fun queue(q: JsonElement?): Queue? {
 // Cards and podcast entities.
 
 /** Any `*ResponseWrapper` (or its `data`) -> a card for shelves and search tabs. */
-internal fun card(wrapper: JsonElement?): app.myspoti.api.MediaCard? {
+internal fun card(wrapper: JsonElement?, fallbackUri: String? = null): app.myspoti.api.MediaCard? {
     val d = wrapper.obj("data") ?: wrapper
-    val uri = d.str("uri") ?: wrapper.str("_uri") ?: wrapper.str("uri") ?: return null
+    val uri = d.str("uri") ?: wrapper.str("_uri") ?: wrapper.str("uri") ?: fallbackUri ?: return null
     val type = d.typename()
     var kind = app.myspoti.api.MediaKind.of(uri)
     if (type == "Audiobook") kind = app.myspoti.api.MediaKind.AUDIOBOOK

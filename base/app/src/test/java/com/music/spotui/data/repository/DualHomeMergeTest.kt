@@ -275,11 +275,14 @@ class DualHomeMergeTest {
         )
         val pinnedKeys = setOf(spSections[0].stableKey.lowercase())
         val day1 = DualHomeMerge.selectDailyTodayShelves(spSections, ytSections, pinnedKeys, epochDay = 20000L, maxRows = 4)
-        val day2 = DualHomeMerge.selectDailyTodayShelves(spSections, ytSections, pinnedKeys, epochDay = 20001L, maxRows = 4)
+        val rotations = (20000L..20005L).map { slot ->
+            DualHomeMerge.selectDailyTodayShelves(spSections, ytSections, pinnedKeys, epochDay = slot, maxRows = 4)
+                .map { it.title }
+        }.distinct()
 
         assertTrue(day1.none { it.title == "Персональные подборки" })
         assertEquals(4, day1.size)
-        assertTrue(day1.map { it.title } != day2.map { it.title })
+        assertTrue(rotations.size >= 3)
     }
 
     @Test
@@ -391,5 +394,104 @@ class DualHomeMergeTest {
 
         assertEquals(false, gate.isLatest(first))
         assertTrue(gate.isLatest(second))
+    }
+
+    @Test
+    fun buildSpotifySectionsMergesDuplicateTitlesAndFoldsSingleCardSpotlightsIntoRichCarousel() {
+        val raw = listOf(
+            Shelf(
+                uri = "spotify:section:spot-1",
+                title = "Тем, кому нравится Lotus Juice",
+                items = listOf(MediaCard("spotify:playlist:spot1", MediaKind.PLAYLIST, "Japan Hits", "Spotify", emptyList())),
+                total = 1,
+            ),
+            Shelf(
+                uri = "spotify:section:playlists-1",
+                title = "Рекомендуемые станции",
+                items = listOf(
+                    MediaCard("spotify:playlist:st1", MediaKind.PLAYLIST, "Station 1", "Spotify", emptyList()),
+                    MediaCard("spotify:playlist:st2", MediaKind.PLAYLIST, "Station 2", "Spotify", emptyList()),
+                ),
+                total = 2,
+            ),
+            Shelf(
+                uri = "spotify:section:spot-2",
+                title = "Похоже на: Shao Dow",
+                items = listOf(MediaCard("spotify:album:spot2", MediaKind.ALBUM, "Control", "TheManBeHisLa", emptyList())),
+                total = 1,
+            ),
+            Shelf(
+                uri = "spotify:section:playlists-2",
+                title = "Рекомендуемые станции",
+                items = listOf(
+                    MediaCard("spotify:playlist:st2", MediaKind.PLAYLIST, "Station 2", "Spotify", emptyList()),
+                    MediaCard("spotify:playlist:st3", MediaKind.PLAYLIST, "Station 3", "Spotify", emptyList()),
+                ),
+                total = 2,
+            ),
+            Shelf(
+                uri = "spotify:section:spot-3",
+                title = "Похоже на недавно прослушанное",
+                items = listOf(MediaCard("spotify:playlist:spot3", MediaKind.PLAYLIST, "Anime Winners", "Spotify", emptyList())),
+                total = 1,
+            ),
+        )
+
+        val built = DualHomeMerge.buildSpotifySections(raw, excludePersonalHistory = true)
+        assertEquals(listOf("Похоже на твои вкусы", "Рекомендуемые станции"), built.map { it.title })
+        assertEquals(listOf("Japan Hits", "Control", "Anime Winners"), built[0].cards.map { it.title })
+        assertEquals(listOf("Station 1", "Station 2", "Station 3"), built[1].cards.map { it.title })
+    }
+
+    @Test
+    fun selectDailyTodayShelvesBalancesServicesPrefersRichShelvesAndIgnoresFilteredAdditions() {
+        fun richSp(id: String, title: String) = DualRecSection(
+            id = id,
+            title = title,
+            service = ServiceSource.SPOTIFY,
+            cards = listOf(spCard("${id}a", "A"), spCard("${id}b", "B"), spCard("${id}c", "C")),
+        )
+        fun richYt(id: String, title: String) = DualRecSection(
+            id = id,
+            title = title,
+            service = ServiceSource.YTM,
+            cards = listOf(ytmCard("${id}a", "YA"), ytmCard("${id}b", "YB"), ytmCard("${id}c", "YC")),
+        )
+
+        val spBase = listOf(
+            richSp("sp1", "Открытия и новинки"),
+            richSp("sp2", "Похоже на твои вкусы"),
+            richSp("sp3", "Жанры"),
+            DualRecSection("sp-thin", "Одиночная полка", ServiceSource.SPOTIFY, cards = listOf(spCard("only", "One"))),
+        )
+        val ytBase = listOf(
+            richYt("yt1", "Видеоклипы для вас"),
+            richYt("yt2", "Находки дня"),
+            richYt("yt3", "Новые релизы"),
+            DualRecSection("yt-thin", "Тонкая полка", ServiceSource.YTM, cards = listOf(ytmCard("yonly", "YOne"))),
+        )
+
+        val picked = DualHomeMerge.selectDailyTodayShelves(
+            spotifySections = spBase,
+            ytmSections = ytBase,
+            pinnedKeys = emptySet(),
+            epochDay = 42_000L,
+            maxRows = 4,
+        )
+
+        assertEquals(4, picked.size)
+        assertEquals(2, picked.count { it.service == ServiceSource.YTM })
+        assertEquals(2, picked.count { it.service == ServiceSource.SPOTIFY })
+        assertTrue(picked.all { it.cards.size >= 3 })
+
+        // Adding a pinned/personal-history shelf must not shift the selected shelves within the same 12h slot.
+        val pickedWithExtraExcluded = DualHomeMerge.selectDailyTodayShelves(
+            spotifySections = spBase + richSp("sp-pinned", "Закреплённая") + richSp("sp-hist", "Недавние"),
+            ytmSections = ytBase,
+            pinnedKeys = setOf(DualHomeMerge.sectionStableKey(ServiceSource.SPOTIFY, "sp-pinned", "Закреплённая").lowercase()),
+            epochDay = 42_000L,
+            maxRows = 4,
+        )
+        assertEquals(picked.map { it.stableKey }, pickedWithExtraExcluded.map { it.stableKey })
     }
 }

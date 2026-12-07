@@ -439,13 +439,12 @@ class PlayerMediaSession(
         val cur = _state.value
         if (!cur.effectiveIsClip) return
         if (cur.qualityMenuVisible) {
-            _state.update { it.copy(qualityMenuVisible = false, clipOverlayVisible = true) }
-            scheduleOverlayTimer(reset = true)
-        } else {
-            val nextVisible = !cur.clipOverlayVisible
-            _state.update { it.copy(clipOverlayVisible = nextVisible) }
-            scheduleOverlayTimer(reset = nextVisible)
+            handleDismissQualityMenu()
+            return
         }
+        val nextVisible = !cur.clipOverlayVisible
+        _state.update { it.copy(clipOverlayVisible = nextVisible) }
+        scheduleOverlayTimer(reset = nextVisible)
     }
 
     private fun handleToggleQualityMenu() {

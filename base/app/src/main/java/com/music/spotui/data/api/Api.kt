@@ -435,11 +435,12 @@ class Api constructor(
         runCatching { api.home.feed(facet, itemsPerShelf = 20) }.fold(
             onSuccess = { feed ->
                 com.music.spotui.data.entity.HomeSubChips.learn(feed.chips)
-                val sections = feed.shelves.mapNotNull { shelf ->
+                val rawSections = feed.shelves.mapNotNull { shelf ->
                     val items = shelf.items.distinctBy { it.uri }.mapNotNull(::homeItem)
                         .distinctBy { it::class.simpleName + "|" + it.name.lowercase() }
                     if (items.isEmpty()) null else HomeSection(title = shelf.title.orEmpty(), items = items)
-                }.distinctBy { it.title.lowercase().ifBlank { it.hashCode().toString() } }
+                }
+                val sections = compactSpotifyHomeSections(rawSections)
                 val model = HomeFeedModel(greeting = feed.greeting, sections = sections)
                 if (facet.isEmpty()) { HomeCache.home = model; ScreenCache.home.write(model) } else HomeCache.facets[facet] = model
                 emit(Response.Success(model))
@@ -1255,3 +1256,67 @@ private const val PLAYLIST_EMIT_MS = 350L
 private const val LIKED_FULL_MS = 24 * 3_600_000L
 /** Album pages kept on storage. */
 private const val ALBUM_PAGES_KEPT = 30
+
+private fun isSpotifySpotlightTitle(title: String): Boolean {
+    val t = title.trim().lowercase()
+    return t == "для тебя" ||
+        t == "for you" ||
+        t.startsWith("похоже на") ||
+        t.startsWith("тем, кому нравится") ||
+        t.startsWith("because you listened") ||
+        t.startsWith("fans also like") ||
+        t.startsWith("more like") ||
+        t.startsWith("similar to")
+}
+
+/**
+ * Merges duplicate-title Spotify Home shelves and folds scattered 1-card discovery spotlight
+ * blocks ("Похоже на: ...", "Тем, кому нравится ...") into a single rich multi-card carousel
+ * while leaving the top untitled shortcut grid intact.
+ */
+internal fun compactSpotifyHomeSections(sections: List<HomeSection>): List<HomeSection> {
+    if (sections.isEmpty()) return emptyList()
+    val untitled = ArrayList<HomeSection>()
+    val titledMerged = LinkedHashMap<String, HomeSection>()
+    for (sec in sections) {
+        val t = sec.title.trim()
+        if (t.isBlank()) {
+            untitled += sec
+            continue
+        }
+        val key = t.lowercase()
+        val prev = titledMerged[key]
+        if (prev == null) {
+            titledMerged[key] = sec.copy(title = t)
+        } else {
+            val combined = (prev.items + sec.items)
+                .distinctBy { it::class.simpleName + "|" + it.name.lowercase() }
+            titledMerged[key] = prev.copy(items = combined)
+        }
+    }
+
+    val spotlightCards = ArrayList<HomeItem>()
+    var firstSpotlightIdx = -1
+    val nonSpotlight = ArrayList<HomeSection>()
+    for (sec in titledMerged.values) {
+        if (sec.items.size == 1 && isSpotifySpotlightTitle(sec.title)) {
+            if (firstSpotlightIdx < 0) firstSpotlightIdx = nonSpotlight.size
+            spotlightCards += sec.items
+        } else {
+            nonSpotlight += sec
+        }
+    }
+
+    val dedupedSpotlights = spotlightCards
+        .distinctBy { it::class.simpleName + "|" + it.name.lowercase() }
+    val collapsed = if (dedupedSpotlights.size >= 2) {
+        val groupedSection = HomeSection(title = "Похоже на твои вкусы", items = dedupedSpotlights)
+        ArrayList<HomeSection>(nonSpotlight.size + 1).apply {
+            addAll(nonSpotlight)
+            add(firstSpotlightIdx.coerceIn(0, nonSpotlight.size), groupedSection)
+        }
+    } else {
+        titledMerged.values.toList()
+    }
+    return untitled + collapsed
+}

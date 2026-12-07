@@ -32,9 +32,9 @@ class HubCinemaPlaylistHeaderTest {
 
     @Test
     fun cinemaBackdropAlphaLowersOpacityBelowAndroid12() {
-        assertEquals(0.36f, cinemaBackdropAlpha(26), 0.0001f)
-        assertEquals(0.36f, cinemaBackdropAlpha(30), 0.0001f)
-        assertEquals(0.54f, cinemaBackdropAlpha(31), 0.0001f)
-        assertEquals(0.54f, cinemaBackdropAlpha(35), 0.0001f)
+        assertEquals(0.42f, cinemaBackdropAlpha(26), 0.0001f)
+        assertEquals(0.42f, cinemaBackdropAlpha(30), 0.0001f)
+        assertEquals(0.64f, cinemaBackdropAlpha(31), 0.0001f)
+        assertEquals(0.64f, cinemaBackdropAlpha(35), 0.0001f)
     }
 }

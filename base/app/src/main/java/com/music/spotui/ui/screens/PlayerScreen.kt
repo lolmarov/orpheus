@@ -458,6 +458,12 @@ fun PlayerScreen(navController: NavController) {
                             session.dispatch(MediaIntent.ToggleCanvasClean)
                         }
                     }
+                } else if (mediaState.qualityMenuVisible) {
+                    Modifier.pointerInput(mediaState.qualityMenuVisible) {
+                        detectTapGestures {
+                            session.dispatch(MediaIntent.DismissQualityMenu)
+                        }
+                    }
                 } else Modifier
             )
     ) {

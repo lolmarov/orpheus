@@ -215,4 +215,23 @@ class YtmNativeLogicTest {
         val sorted = YtmNativeLogic.sortSongs(listOf(dupA, other, dupB), YtmLibrarySort.TITLE_ASC) { false }
         assertEquals(listOf("ytmusic:track:vid2", "ytmusic:track:vid1"), sorted.map { it.url })
     }
+
+    @Test
+    fun trackToSongsModelUsesTrackImagesWithoutAlbumAndFallsBackToYtimg() {
+        val withDirectImg = Track(
+            uri = "ytmusic:track:abcDEF12345",
+            name = "BIRDBRAIN",
+            durationMs = 180_000L,
+            artists = listOf(ArtistRef("ytmusic:artist:a1", "Jamie Paige")),
+            album = null,
+            images = listOf(app.myspoti.api.Image("https://lh3.googleusercontent.com/cover=w600-h600-l90-rj", 600, 600)),
+        )
+        val modelDirect = YtmNativeLogic.trackToSongsModel(withDirectImg)
+        assertEquals("https://lh3.googleusercontent.com/cover=w600-h600-l90-rj", modelDirect.coverUri)
+        assertEquals("", modelDirect.album)
+
+        val bare = withDirectImg.copy(images = emptyList())
+        val modelFallback = YtmNativeLogic.trackToSongsModel(bare)
+        assertEquals("https://i.ytimg.com/vi/abcDEF12345/hqdefault.jpg", modelFallback.coverUri)
+    }
 }

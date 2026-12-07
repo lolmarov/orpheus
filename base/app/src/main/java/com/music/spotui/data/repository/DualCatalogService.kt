@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import app.myspoti.api.MediaKind
 import app.myspoti.api.best
+import app.myspoti.api.bestCoverUrl
 import app.myspoti.host.android.Logbook
 import app.myspoti.host.android.MyspotiRuntime
 import com.music.spotui.data.api.EditablePlaylists
@@ -266,7 +267,7 @@ object DualCatalogService {
                                 title = t.name,
                                 artist = artist,
                                 album = t.album?.name.orEmpty(),
-                                coverUri = t.album?.images?.best(200)?.url.orEmpty(),
+                                coverUri = t.bestCoverUrl(200),
                                 durationMs = t.durationMs,
                                 service = ServiceSource.YTM,
                                 playUrl = t.uri,

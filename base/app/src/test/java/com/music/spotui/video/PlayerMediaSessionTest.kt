@@ -503,4 +503,35 @@ class PlayerMediaSessionTest {
         session.dispatch(MediaIntent.VideoPlaybackError("t1", "https://youtube.com/watch?v=v1"))
         assertFalse(session.state.value.clipOn)
     }
+
+    @Test
+    fun `quality menu toggles off on second tap and resets when entering or leaving fullscreen`() = withSession(
+        initialPreferredMode = PreferredMediaMode.CLIP
+    ) { session, resolver, _, _, _, _, _, _ ->
+        resolver.recent["t1"] = readyClip("t1")
+        session.setTrack("t1")
+        session.dispatch(MediaIntent.Prepare("t1", "T1", "A1", 180_000L))
+        assertTrue(session.state.value.clipOn)
+
+        session.dispatch(MediaIntent.ToggleQualityMenu)
+        assertTrue(session.state.value.qualityMenuVisible)
+
+        // Second tap on gear toggles menu closed cleanly
+        session.dispatch(MediaIntent.ToggleQualityMenu)
+        assertFalse(session.state.value.qualityMenuVisible)
+
+        // Re-open in portrait, then enter fullscreen -> menu resets so no duplicate popover renders
+        session.dispatch(MediaIntent.ToggleQualityMenu)
+        assertTrue(session.state.value.qualityMenuVisible)
+        session.dispatch(MediaIntent.SetFullscreen(true))
+        assertTrue(session.state.value.fullscreen)
+        assertFalse(session.state.value.qualityMenuVisible)
+
+        // Re-open in fullscreen, then exit fullscreen -> menu resets cleanly
+        session.dispatch(MediaIntent.ToggleQualityMenu)
+        assertTrue(session.state.value.qualityMenuVisible)
+        session.dispatch(MediaIntent.SetFullscreen(false))
+        assertFalse(session.state.value.fullscreen)
+        assertFalse(session.state.value.qualityMenuVisible)
+    }
 }

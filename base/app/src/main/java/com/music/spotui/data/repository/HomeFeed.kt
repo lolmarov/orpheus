@@ -11,6 +11,7 @@ import app.myspoti.api.RecentEntry
 import app.myspoti.api.Shelf
 import app.myspoti.api.Track
 import app.myspoti.api.best
+import app.myspoti.api.bestCoverUrl
 import app.myspoti.ytmusic.YtmParse
 import com.music.spotui.data.api.Api
 import com.music.spotui.data.entity.AlbumsModel
@@ -488,7 +489,7 @@ object DualHomeMerge {
     internal fun ytmTrackToDual(t: Track): DualTrackItem {
         val id = t.uri.substringAfterLast(':')
         val artist = t.artists.joinToString(", ") { it.name }
-        val cover = bestCover(t.album?.images.orEmpty()).ifBlank {
+        val cover = t.bestCoverUrl().ifBlank {
             if (id.length == 11) "https://i.ytimg.com/vi/$id/hqdefault.jpg" else ""
         }
         return DualTrackItem(
@@ -524,14 +525,27 @@ object DualHomeMerge {
     private val spPalette = longArrayOf(0xFF1B2430L, 0xFF241E2EL, 0xFF172621L, 0xFF122620L, 0xFF171F36L)
     internal val ytPalette = longArrayOf(0xFF2B1C1BL, 0xFF1F2033L, 0xFF291B2BL, 0xFF2B1822L, 0xFF221933L)
 
+    private fun isSpotifyDiscoverySpotlight(title: String): Boolean {
+        val t = title.trim().lowercase()
+        return t == "для тебя" ||
+            t == "for you" ||
+            t.startsWith("похоже на") ||
+            t.startsWith("тем, кому нравится") ||
+            t.startsWith("because you listened") ||
+            t.startsWith("fans also like") ||
+            t.startsWith("more like") ||
+            t.startsWith("similar to")
+    }
+
     fun buildSpotifySections(
         shelves: List<Shelf>,
         excludePersonalHistory: Boolean = false,
-    ): List<DualRecSection> =
-        shelves.mapIndexedNotNull { sIdx, shelf ->
+    ): List<DualRecSection> {
+        val groupedByTitle = LinkedHashMap<String, DualRecSection>()
+        shelves.forEachIndexed { sIdx, shelf ->
             val rawTitle = shelf.title.orEmpty().trim()
-            if (isPodcastShelfTitle(rawTitle)) return@mapIndexedNotNull null
-            if (excludePersonalHistory && isPersonalHistoryOrUserShelf(rawTitle, shelf.uri)) return@mapIndexedNotNull null
+            if (isPodcastShelfTitle(rawTitle)) return@forEachIndexed
+            if (excludePersonalHistory && isPersonalHistoryOrUserShelf(rawTitle, shelf.uri)) return@forEachIndexed
             val cards = shelf.items
                 .filter { it.kind != MediaKind.SHOW && it.kind != MediaKind.EPISODE }
                 .mapIndexedNotNull { i, item ->
@@ -539,18 +553,71 @@ object DualHomeMerge {
                 }
                 .filterNot { excludePersonalHistory && it.uri.contains(":collection") }
                 .distinctBy { it.uri.ifBlank { it.id } }
-            if (cards.isEmpty()) return@mapIndexedNotNull null
+            if (cards.isEmpty()) return@forEachIndexed
             val title = rawTitle.ifBlank { "Рекомендации Spotify" }
-            val id = shelf.uri?.takeIf { it.isNotBlank() } ?: "sp-sec-$sIdx-$title"
-            DualRecSection(
-                id = id,
-                title = title,
+            val titleKey = title.lowercase()
+            val prev = groupedByTitle[titleKey]
+            if (prev == null) {
+                val id = shelf.uri?.takeIf { it.isNotBlank() } ?: "sp-sec-$sIdx-$title"
+                groupedByTitle[titleKey] = DualRecSection(
+                    id = id,
+                    title = title,
+                    service = ServiceSource.SPOTIFY,
+                    cards = cards,
+                    layoutKind = ShelfLayoutKind.CARDS,
+                    stableKey = sectionStableKey(ServiceSource.SPOTIFY, id, title),
+                )
+            } else {
+                groupedByTitle[titleKey] = prev.copy(
+                    cards = (prev.cards + cards).distinctBy { it.uri.ifBlank { it.id } },
+                )
+            }
+        }
+
+        val spotlightCards = ArrayList<DualRecCard>()
+        var firstSpotlightIdx = -1
+        val kept = ArrayList<DualRecSection>()
+        groupedByTitle.values.forEach { sec ->
+            if (sec.cards.size == 1 && isSpotifyDiscoverySpotlight(sec.title)) {
+                if (firstSpotlightIdx < 0) firstSpotlightIdx = kept.size
+                spotlightCards += sec.cards
+            } else {
+                kept += sec
+            }
+        }
+        val uniqueSpotlights = spotlightCards.distinctBy { it.uri.ifBlank { it.id } }
+        return if (uniqueSpotlights.size >= 2) {
+            val combinedSpotlight = DualRecSection(
+                id = "sp-sec-taste-spotlights",
+                title = "Похоже на твои вкусы",
                 service = ServiceSource.SPOTIFY,
-                cards = cards,
+                cards = uniqueSpotlights,
                 layoutKind = ShelfLayoutKind.CARDS,
-                stableKey = sectionStableKey(ServiceSource.SPOTIFY, id, title),
+                stableKey = sectionStableKey(ServiceSource.SPOTIFY, "sp-sec-taste-spotlights", "Похоже на твои вкусы"),
+            )
+            ArrayList<DualRecSection>(kept.size + 1).apply {
+                addAll(kept)
+                add(firstSpotlightIdx.coerceIn(0, kept.size), combinedSpotlight)
+            }
+        } else {
+            groupedByTitle.values.toList()
+        }
+    }
+
+    internal fun mergeSpotifySectionLists(
+        primary: List<DualRecSection>,
+        secondary: List<DualRecSection>,
+    ): List<DualRecSection> {
+        val merged = LinkedHashMap<String, DualRecSection>()
+        (primary + secondary).forEach { sec ->
+            val key = sec.stableKey.lowercase()
+            val prev = merged[key]
+            merged[key] = if (prev == null) sec else prev.copy(
+                cards = (prev.cards + sec.cards).distinctBy { it.uri.ifBlank { it.id } },
             )
         }
+        return merged.values.toList()
+    }
 
     fun buildYtmSections(shelves: List<YtmParse.YtmShelf>): List<DualRecSection> =
         shelves.mapIndexedNotNull { sIdx, shelf ->
@@ -622,7 +689,7 @@ object DualHomeMerge {
             "только для тебя" in t || "made for you" in t || "персональные подборки" in t -> 10
             "миксы дня" in t || "daily mix" in t -> 20
             "новинки" in t || "релизы" in t || "new music" in t || "итоги" in t || "wrapped" in t || "recap" in t -> 30
-            "станции" in t || "послушай сегодня" in t || "альбомы с треками" in t -> 40
+            "станции" in t || "послушай сегодня" in t || "альбомы с треками" in t || "похоже на твои вкусы" in t -> 40
             "исполнители" in t || "artist" in t -> 50
             "десятилет" in t || "настроен" in t || "mood" in t || "decade" in t || "трениров" in t -> 60
             "жанр" in t || "genre" in t -> 70
@@ -655,9 +722,31 @@ object DualHomeMerge {
             },
         )
 
+    private fun DualRecSection.itemCount(): Int = cards.size + tracks.size + videos.size
+
+    private fun preferRichShelves(pool: List<DualRecSection>, minNeeded: Int): List<DualRecSection> {
+        if (pool.isEmpty()) return emptyList()
+        val rich = pool.filter { it.itemCount() >= 3 }
+        if (rich.size >= minNeeded || rich.size == pool.size) return rich
+        val medium = pool.filter { it.itemCount() >= 2 }
+        return if (medium.size >= minNeeded || medium.size == pool.size) medium else pool
+    }
+
+    private fun stableSlotScore(stableKey: String, slot: Long): Long {
+        var h = -3750763034362895579L xor slot
+        val normalized = stableKey.trim().lowercase()
+        for (i in 0 until normalized.length) {
+            h = (h xor normalized[i].code.toLong()) * 1099511628211L
+        }
+        h = (h xor (h ushr 30)) * -4658895280553007687L
+        h = (h xor (h ushr 27)) * -7723592293110705685L
+        return h xor (h ushr 31)
+    }
+
     /**
-     * Picks 3–4 non-pinned shelves for Hub Home's daily-rotating «Сегодня» block,
-     * rotating deterministically by [epochDay] across Spotify and YT Music categories/clips.
+     * Picks up to [maxRows] non-pinned rich shelves for Hub Home's «Сегодня» block,
+     * rotating deterministically by [epochDay] (12h half-day slot in [DualHomeRepository]),
+     * balanced across YouTube Music and Spotify and immune to unrelated shelf shifts.
      */
     fun selectDailyTodayShelves(
         spotifySections: List<DualRecSection>,
@@ -666,27 +755,50 @@ object DualHomeMerge {
         epochDay: Long,
         maxRows: Int = 4,
     ): List<DualRecSection> {
-        val spPool = spotifySections.filter {
-            it.stableKey.lowercase() !in pinnedKeys &&
-                !isPersonalHistoryOrUserShelf(it.title, it.id)
+        if (maxRows <= 0) return emptyList()
+        val spRaw = spotifySections
+            .filter {
+                it.stableKey.lowercase() !in pinnedKeys &&
+                    !isPersonalHistoryOrUserShelf(it.title, it.id)
+            }
+            .distinctBy { it.stableKey.lowercase() }
+        val ytRaw = ytmSections
+            .filter {
+                it.stableKey.lowercase() !in pinnedKeys &&
+                    !isPersonalHistoryOrUserShelf(it.title, it.id) &&
+                    "миксы для вас" !in it.title.lowercase()
+            }
+            .distinctBy { it.stableKey.lowercase() }
+
+        val ytPool = preferRichShelves(ytRaw, maxRows / 2).sortedBy { stableSlotScore("YTM|${it.stableKey}", epochDay) }
+        val spPool = preferRichShelves(spRaw, maxRows - (maxRows / 2)).sortedBy { stableSlotScore("SP|${it.stableKey}", epochDay) }
+
+        if (ytPool.isEmpty()) return spPool.take(maxRows)
+        if (spPool.isEmpty()) return ytPool.take(maxRows)
+
+        val ytTarget = (maxRows / 2).coerceAtLeast(1)
+        val spTarget = (maxRows - ytTarget).coerceAtLeast(1)
+        val ytTake = ytPool.take(ytTarget).toMutableList()
+        val spTake = spPool.take(spTarget).toMutableList()
+
+        // Backfill if either service returned fewer shelves than its target
+        var remaining = maxRows - (ytTake.size + spTake.size)
+        if (remaining > 0) {
+            val ytExtra = ytPool.drop(ytTake.size).take(remaining)
+            ytTake += ytExtra
+            remaining -= ytExtra.size
         }
-        val ytPool = ytmSections.filter {
-            it.stableKey.lowercase() !in pinnedKeys &&
-                !isPersonalHistoryOrUserShelf(it.title, it.id) &&
-                "миксы для вас" !in it.title.lowercase()
+        if (remaining > 0) {
+            spTake += spPool.drop(spTake.size).take(remaining)
         }
-        val combined = ArrayList<DualRecSection>(spPool.size + ytPool.size)
-        val n = maxOf(spPool.size, ytPool.size)
+
+        val out = ArrayList<DualRecSection>(maxRows)
+        val n = maxOf(ytTake.size, spTake.size)
         for (i in 0 until n) {
-            if (i < ytPool.size) combined += ytPool[i]
-            if (i < spPool.size) combined += spPool[i]
+            if (i < ytTake.size) out += ytTake[i]
+            if (i < spTake.size) out += spTake[i]
         }
-        val deduped = combined.distinctBy { it.stableKey.lowercase() }
-        if (deduped.size <= maxRows) return deduped
-        val shift = (((epochDay * 3L) % deduped.size).toInt() + deduped.size) % deduped.size
-        return (0 until maxRows).map { idx ->
-            deduped[(shift + idx * 2) % deduped.size]
-        }.distinctBy { it.stableKey.lowercase() }
+        return out.take(maxRows)
     }
 
     fun buildListenAgainCards(shelves: List<YtmParse.YtmShelf>): List<DualRecCard> {
@@ -863,7 +975,7 @@ class HomeFeed(
                     val spHomeSections = DualHomeMerge.buildSpotifySections(spFeed?.shelves.orEmpty(), excludePersonalHistory = true)
                     val spMfySections = DualHomeMerge.buildSpotifySections(spMadeForYouShelves, excludePersonalHistory = true)
                     val spSections = DualHomeMerge.sortSectionsUniversalFirst(
-                        (spHomeSections + spMfySections).distinctBy { it.stableKey.lowercase() },
+                        DualHomeMerge.mergeSpotifySectionLists(spHomeSections, spMfySections),
                     )
                     val spCards = spSections
                         .flatMap { it.cards }

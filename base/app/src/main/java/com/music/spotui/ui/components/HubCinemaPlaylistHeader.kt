@@ -102,7 +102,7 @@ fun HubCinemaPlaylistHeader(
                 .clip(RoundedCornerShape(0.dp)),
         ) {
             if (backdropCovers.isNotEmpty()) {
-                val blurMod = if (Build.VERSION.SDK_INT >= 31) Modifier.blur(9.dp) else Modifier
+                val blurMod = if (Build.VERSION.SDK_INT >= 31) Modifier.blur(4.dp) else Modifier
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -150,15 +150,15 @@ fun HubCinemaPlaylistHeader(
                 }
             }
 
-            // Strong vertical cinema scrim fading seamlessly into #080A0F
+            // Softened vertical cinema scrim fading into #080A0F so artwork stays recognizable
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            0.0f to Color(0x70080A0F),
-                            0.46f to Color(0xCC080A0F),
-                            0.84f to Color(0xF5080A0F),
+                            0.0f to Color(0x52080A0F),
+                            0.46f to Color(0xBF080A0F),
+                            0.84f to Color(0xF2080A0F),
                             1.0f to OrpheusColors.Background,
                         ),
                     ),
@@ -456,7 +456,7 @@ private fun DockDivider() {
 }
 
 internal fun cinemaBackdropAlpha(sdkInt: Int): Float =
-    if (sdkInt >= 31) 0.54f else 0.36f
+    if (sdkInt >= 31) 0.64f else 0.42f
 
 internal fun formatRuTrackCount(count: Int): String {
     val safe = count.coerceAtLeast(0)

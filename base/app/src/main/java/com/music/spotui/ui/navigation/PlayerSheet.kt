@@ -18,6 +18,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.navigation.NavController
 import com.music.spotui.ui.screens.PlayerScreen
@@ -100,7 +102,20 @@ fun PlayerOverlay(navController: NavController) {
             translationY = (1f - p) * from
             // A layer alpha only over the first part of the way: the open player draws plain.
             alpha = (p / SHEET_FADE).coerceIn(0f, 1f)
-        },
+        }.then(
+            // Consume all unhandled pointer events so empty background space in PlayerScreen
+            // never leaks taps down to tracks/cards behind it in NavHost.
+            if (open) {
+                Modifier.pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            event.changes.forEach { it.consume() }
+                        }
+                    }
+                }
+            } else Modifier
+        ),
     ) {
         CompositionLocalProvider(LocalPageSettled provides settled, LocalPlayerReveal provides reveal) {
             // A podcast episode gets the podcast player (±15 s, speed, sleep timer, no shuffle);

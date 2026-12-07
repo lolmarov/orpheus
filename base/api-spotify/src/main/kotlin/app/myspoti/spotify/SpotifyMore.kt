@@ -82,7 +82,7 @@ private fun shelf(section: JsonElement): Shelf? {
     if (isPromotion(section.at("data").typename()) || isPromotion(section.typename())) return null
     val items = section.list("sectionItems.items")
         .filterNot { isPromotion(it.at("content").typename()) || isPromotion(it.at("content.data").typename()) }
-        .mapNotNull { card(it.at("content")) }
+        .mapNotNull { card(it.at("content"), it.str("uri")) }
     if (items.isEmpty()) return null
     return Shelf(
         uri = section.str("uri"),

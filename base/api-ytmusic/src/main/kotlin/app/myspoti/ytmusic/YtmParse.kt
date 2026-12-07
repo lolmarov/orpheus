@@ -253,6 +253,7 @@ object YtmParse {
                     Track(
                         uri("track", videoId), title, length, artists, albumIn(rest, resolvedImgs),
                         explicit(r), playable = !greyed, uid = r.o("playlistItemData")?.s("playlistSetVideoId"),
+                        images = resolvedImgs,
                     ),
                 )
             }
@@ -287,6 +288,7 @@ object YtmParse {
                 Track(
                     uri("track", videoId), title, 0, artistsIn(sub),
                     albumIn(sub, resolvedImgs) ?: AlbumRef("", "", resolvedImgs), explicit(c),
+                    images = resolvedImgs,
                 ),
             )
         }
@@ -301,7 +303,13 @@ object YtmParse {
             val watch = watchOf(t) ?: return null
             if (isPodcastVideo(watch)) return null
             val videoId = watch.s("videoId") ?: return null
-            return Item.Song(Track(uri("track", videoId), title, splitWords(sub).firstNotNullOfOrNull(::lengthMs) ?: 0L, artistsIn(sub), albumIn(sub, imgs)))
+            val resolvedImgs = resolvedImages(imgs, videoId)
+            return Item.Song(
+                Track(
+                    uri("track", videoId), title, splitWords(sub).firstNotNullOfOrNull(::lengthMs) ?: 0L,
+                    artistsIn(sub), albumIn(sub, resolvedImgs), images = resolvedImgs,
+                ),
+            )
         }
 
         fun readWatchNextTrack(videoId: String, answer: JsonElement): Track? {
@@ -311,7 +319,7 @@ object YtmParse {
             return Track(
                 uri("track", videoId), text(r.o("title")).orEmpty(), lengthMs(text(r.o("lengthText"))) ?: 0L,
                 artistsIn(byline).ifEmpty { byline.firstOrNull()?.s("text")?.let { listOf(ArtistRef("", it)) }.orEmpty() },
-                albumIn(byline, imgs), explicit(r),
+                albumIn(byline, imgs), explicit(r), images = imgs,
             )
         }
 

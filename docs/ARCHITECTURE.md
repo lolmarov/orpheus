@@ -59,11 +59,12 @@
 1. **Однопроходный парсер YTM (`YtmParse.kt`):**
    - Внутренний `RendererReader` объединяет разбор JSON-рендереров (`musicResponsiveListItemRenderer`, `musicTwoRowItemRenderer`, `playlistPanelVideoRenderer`), устраняя двойной обход `parseShelf`.
    - `YtmShelf` отдаёт канонический типизированный список `items` (`Song`, `Video`, `AlbumItem`, `ArtistItem`, `PlaylistItem`) и `ShelfLayoutHint` (`CARDS`, `TRACKS_4ROW`, `VIDEOS_16_9`, `MIXED`).
-   - Апскейл миниатюр (`=w600-h600-l90-rj` / `=w640-h360-l90-rj`, фоллбэк `hqdefault.jpg`), сохранение треков в смешанных полках (`Находки дня`), `FEmusic_mixed_for_you` без `list=LM` и отсев подкастов локализованы внутри `:api-ytmusic`.
-2. **Глубокий модуль `HomeFeed` за двумя адаптерами (`HomeFeed.kt` + `DualHomeRepository.kt`):**
+   - Апскейл миниатюр (`=w600-h600-l90-rj` / `=w640-h360-l90-rj`, фоллбэк `hqdefault.jpg`), прямое хранение обложек в `Track.images` + `Track.bestCoverUrl()` (работает даже при `album == null`), сохранение треков в смешанных полках (`Находки дня`), `FEmusic_mixed_for_you` без `list=LM` и отсев подкастов локализованы внутри `:api` и `:api-ytmusic`.
+2. **Глубокий модуль `HomeFeed` + компактификация Spotify (`HomeFeed.kt`, `DualHomeRepository.kt`, `Api.kt`):**
    - Оркестрация `loadHome` (включая дозагрузку continuation YTM + `mixedForYou`, Spotify Home + «Для тебя» `0JQ5DAt0tbjZptfcdMSKl3`), `loadExplore`, `mergedRecents`, `LatestGenerationGate` и расчёт секций (`pinnedSections`, `dailyTodayShelves`, `sectionsFor`) сосредоточены в тестируемом `HomeFeed` поверх `SpotifyFeedAdapter` и `YtmFeedAdapter`; `DualHomeRepository` выступает singleton-фасадом.
+   - В `Api.getHomeFeed` (`compactSpotifyHomeSections`) и `DualHomeMerge.buildSpotifySections` одноимённые полки Spotify объединяются, а разрозненные 1-карточные discovery-блоки («Похоже на...», «Тем, кому нравится...») сворачиваются в единую карусель «Похоже на твои вкусы».
    - Строгие 4 «Главные рекомендации»: YTM `Мой супермикс` и `Рекомендации для вас`, Spotify `Открытия недели` и `Радар новинок` (без `EveryDayMix` и `Риплей Микс`).
-   - Порядок категорий «от универсального к узкому», конструктор «Мои категории» с drag-by-long-press в `HubFeedPrefs` / `HubFeedEditorSheet` и суточная ротация 3–4 рядов блока `Сегодня`.
+   - Порядок категорий «от универсального к узкому», конструктор «Мои категории» с drag-by-long-press в `HubFeedPrefs` / `HubFeedEditorSheet` и ротация `Сегодня` **2 раза в день** (12-часовой слот `epochDay * 2 + hour / 12`), сбалансированная между YTM и Spotify с фильтром насыщенности (`>= 3` элементов). История доступна через Bento-плитку `История` без дублирующей строки снизу экрана.
 3. **Унифицированный рендерер полок (`ShelfSection.kt`):**
    - Один параметризованный стилем компонент `ShelfSection` (`ShelfStyle.HUB` vs `ShelfStyle.YTM_NATIVE`) рендерит `CARDS`, `TRACKS_4ROW`, `VIDEOS_16_9` и `MIXED` на Главной Хаба, экранах «Все ›», конструкторе и нативной Главной YouTube Music с единым подключением меню `⋮` (`SongOptionsSheet`).
 

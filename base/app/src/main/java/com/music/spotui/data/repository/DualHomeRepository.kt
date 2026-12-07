@@ -15,7 +15,7 @@ import com.music.spotui.data.preferences.PinnedShelfRef
 import com.music.spotui.di.Graph
 import com.music.spotui.di.YtmSessionManager
 import kotlinx.coroutines.flow.StateFlow
-import java.time.LocalDate
+import java.time.LocalDateTime
 
 internal class DefaultSpotifyFeedAdapter : SpotifyFeedAdapter {
     override val isReady: Boolean
@@ -114,7 +114,7 @@ object DualHomeRepository {
         spotify = DefaultSpotifyFeedAdapter(),
         ytm = DefaultYtmFeedAdapter(),
         accounts = { AccountRepository.status.value },
-        epochDay = { LocalDate.now().toEpochDay() },
+        epochDay = { LocalDateTime.now().let { it.toLocalDate().toEpochDay() * 2L + (it.hour / 12L) } },
         pinnedKeys = { HubFeedPrefs.pinned.value.mapTo(HashSet()) { it.key.trim().lowercase() } },
     )
 

@@ -59,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -345,10 +346,15 @@ fun PortraitClipOverlay(
                         )
                     }
                 }
-                if (mediaState.qualityMenuVisible) {
+                if (mediaState.qualityMenuVisible && !mediaState.fullscreen) {
                     Popup(
                         alignment = Alignment.BottomEnd,
                         onDismissRequest = { onIntent(MediaIntent.DismissQualityMenu) },
+                        properties = PopupProperties(
+                            focusable = false,
+                            dismissOnClickOutside = false,
+                            dismissOnBackPress = true,
+                        ),
                     ) {
                         Box(Modifier.padding(bottom = 38.dp)) {
                             ClipQualityPopover(

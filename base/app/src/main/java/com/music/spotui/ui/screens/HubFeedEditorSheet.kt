@@ -369,14 +369,14 @@ fun HubFeedEditorDialog(
                                 .padding(14.dp),
                         ) {
                             Text(
-                                text = "Ниже идёт блок «Сегодня» (меняется каждый день)",
+                                text = "Ниже идёт блок «Сегодня» (меняется 2 раза в день)",
                                 color = OrpheusColors.TextPrimary,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Spacer(Modifier.height(3.dp))
                             Text(
-                                text = "Закреплённые вручную категории всегда остаются сверху над ежедневными рядами",
+                                text = "Закреплённые вручную категории всегда остаются сверху над обновляемыми полками",
                                 color = OrpheusColors.TextSecondary,
                                 fontSize = 11.5.sp,
                             )

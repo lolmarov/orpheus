@@ -1,5 +1,6 @@
 package com.music.spotui.ui.screens
 
+import app.myspoti.api.bestCoverUrl
 import com.music.spotui.ui.components.titleMarquee
 import com.music.spotui.ui.components.wideClickable
 import com.music.spotui.ui.theme.AppDestructive
@@ -446,7 +447,7 @@ class ContextViewModel(
             list.map { t ->
                 val vid = t.uri.substringAfterLast(':')
                 val singer = t.artists.joinToString(", ") { it.name }
-                val cover = t.album?.images?.maxByOrNull { it.width ?: 0 }?.url?.takeIf { it.isNotBlank() } ?: fallbackCover
+                val cover = t.bestCoverUrl().ifBlank { fallbackCover }
                 SongsModel(
                     id = "ytm:$vid".hashCode() and 0x7fffffff,
                     title = t.name,

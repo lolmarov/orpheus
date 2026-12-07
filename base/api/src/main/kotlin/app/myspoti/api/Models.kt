@@ -27,7 +27,20 @@ data class Track(
     val addedAt: String? = null,
     /** Spotify knows a music video of it (its own "switch to video"), when the answer says. */
     val hasVideo: Boolean = false,
+    /** Direct track artwork thumbnails (essential when a YT Music row omits album metadata). */
+    val images: List<Image> = emptyList(),
 )
+
+/** Best artwork URL across direct [Track.images], [Track.album] images, or YT Music video thumbnail fallback. */
+fun Track.bestCoverUrl(minPx: Int = 300): String {
+    images.best(minPx)?.url?.takeIf { it.isNotBlank() }?.let { return it }
+    album?.images?.best(minPx)?.url?.takeIf { it.isNotBlank() }?.let { return it }
+    if (uri.startsWith("ytmusic:track:")) {
+        val vid = uri.substringAfterLast(':')
+        if (vid.length == 11) return "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
+    }
+    return ""
+}
 
 data class Album(
     val uri: Uri,

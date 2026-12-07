@@ -1,5 +1,7 @@
 package app.myspoti.ytmusic
 
+import app.myspoti.api.Track
+import app.myspoti.api.bestCoverUrl
 import app.myspoti.ytmusic.YtmParse.Item
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -756,5 +758,25 @@ class YtmParseTest {
         assertEquals("Row Video", found[0].title)
         assertEquals("Artist R", found[0].subtitle)
         assertEquals("4:12", found[0].durationText)
+    }
+
+    @Test fun `rows retain direct Track images without album metadata and bestCoverUrl falls back to ytimg`() {
+        val song = YtmParse.rows(fixture("liked"))
+            .filterIsInstance<Item.Song>()
+            .map { it.track }[1]
+
+        assertNull(song.album)
+        assertTrue(song.images.isNotEmpty())
+        assertTrue(song.bestCoverUrl().contains("=w600-h600-l90-rj") || song.bestCoverUrl().startsWith("https://"))
+
+        val bareTrack = Track(
+            uri = "ytmusic:track:dQw4w9WgXcQ",
+            name = "Bare Track",
+            durationMs = 120_000L,
+            artists = emptyList(),
+            album = null,
+            images = emptyList(),
+        )
+        assertEquals("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg", bareTrack.bestCoverUrl())
     }
 }

@@ -63,7 +63,6 @@ import com.music.spotui.data.repository.DualHomeRepository
 import com.music.spotui.data.repository.DualHomeState
 import com.music.spotui.data.repository.DualRecCard
 import com.music.spotui.data.repository.DualRecSection
-import com.music.spotui.data.repository.DualRecentItem
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.data.repository.ShelfLayoutKind
 import com.music.spotui.di.Haptics
@@ -391,7 +390,7 @@ fun HubHomeScreen(navController: NavController) {
                 }
             }
 
-            // Bottom Tier: Multi-Row Daily-Rotating «Сегодня» (меняется каждый день)
+            // Bottom Tier: Multi-Row 2x-Daily Rotating «Сегодня» (меняется 2 раза в день)
             if (dailyTodayShelves.isNotEmpty()) {
                 item(key = "today-hdr") {
                     Column(Modifier.fillMaxWidth().padding(top = 18.dp)) {
@@ -417,7 +416,7 @@ fun HubHomeScreen(navController: NavController) {
                                 letterSpacing = (-0.2).sp,
                             )
                             Text(
-                                text = "меняется каждый день",
+                                text = "меняется 2 раза в день",
                                 color = OrpheusColors.TextMuted,
                                 fontSize = 11.sp,
                                 modifier = Modifier.padding(bottom = 1.dp),
@@ -439,18 +438,6 @@ fun HubHomeScreen(navController: NavController) {
                         },
                         onTrackMenu = { track -> menuSong = DualCatalogService.toSongsModel(track) },
                         onVideoClick = { YtmPlayback.playVideo(it) },
-                    )
-                }
-            }
-
-            if (state.recentlyPlayed.isNotEmpty()) {
-                item(key = "recent-hdr") {
-                    SectionHeaderRow(title = "Недавно слушал", actionLabel = null, onAction = {})
-                }
-                item(key = "recent-row") {
-                    HorizontalRecentShelf(
-                        items = state.recentlyPlayed.take(12),
-                        onClick = { YtmPlayback.openRecentItem(navController, it) },
                     )
                 }
             }
@@ -744,43 +731,6 @@ internal fun HubRecCardTile(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-    }
-}
-
-@Composable
-private fun HorizontalRecentShelf(
-    items: List<DualRecentItem>,
-    onClick: (DualRecentItem) -> Unit,
-) {
-    LazyRow(
-        contentPadding = PaddingValues(horizontal = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        items(items, key = { "${it.service}:${it.uri.ifBlank { it.id }}" }) { item ->
-            Column(
-                modifier = Modifier
-                    .width(98.dp)
-                    .pressable(0.97f) { onClick(item) },
-            ) {
-                DualCoverBox(
-                    coverUri = item.coverUri,
-                    fallbackColorArgb = if (item.service == ServiceSource.SPOTIFY) 0xFF2A1F33L else 0xFF1D2938L,
-                    fallbackTitle = item.title,
-                    cornerRadius = 14.dp,
-                    modifier = Modifier.size(98.dp),
-                    badge = { ServiceCornerBadge(item.service) },
-                )
-                Spacer(Modifier.height(7.dp))
-                Text(
-                    text = item.title,
-                    color = OrpheusColors.TextPrimary,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
     }
 }
 
