@@ -264,14 +264,34 @@ class DualHomeMergeTest {
     @Test
     fun selectDailyTodayShelvesSkipsPinnedAndRotatesAcrossDays() {
         val spSections = listOf(
-            DualRecSection("sp1", "Персональные подборки", ServiceSource.SPOTIFY, cards = listOf(spCard("p1", "daylist"))),
-            DualRecSection("sp2", "Миксы дня", ServiceSource.SPOTIFY, cards = listOf(spCard("d1", "Daily Mix 1"))),
-            DualRecSection("sp3", "Новые релизы", ServiceSource.SPOTIFY, cards = listOf(spCard("n1", "Friday"))),
+            DualRecSection("sp1", "Персональные подборки", ServiceSource.SPOTIFY, cards = listOf(spCard("p1", "daylist"), spCard("p2", "mix"), spCard("p3", "blend"))),
+            DualRecSection("sp2", "Миксы дня", ServiceSource.SPOTIFY, cards = listOf(spCard("d1", "Daily Mix 1"), spCard("d2", "Daily Mix 2"), spCard("d3", "Daily Mix 3"))),
+            DualRecSection("sp3", "Новые релизы", ServiceSource.SPOTIFY, cards = listOf(spCard("n1", "Friday"), spCard("n2", "Release 2"), spCard("n3", "Release 3"))),
         )
         val ytSections = listOf(
-            DualRecSection("yt1", "Видеоклипы для вас", ServiceSource.YTM, videos = listOf(VideoClipItem("v1", "Clip", "Art", "", "")), layoutKind = ShelfLayoutKind.VIDEOS_16_9),
-            DualRecSection("yt2", "Миксы из треков", ServiceSource.YTM, tracks = listOf(DualTrackItem("t1", "ytmusic:track:t1", "Song", "Art", service = ServiceSource.YTM, playUrl = "ytmusic:track:t1")), layoutKind = ShelfLayoutKind.TRACKS_4ROW),
-            DualRecSection("yt3", "Вы давно не слушали", ServiceSource.YTM, cards = listOf(ytmCard("o1", "Archive"))),
+            DualRecSection(
+                "yt1",
+                "Видеоклипы для вас",
+                ServiceSource.YTM,
+                videos = listOf(
+                    VideoClipItem("v1", "Clip 1", "Art", "", ""),
+                    VideoClipItem("v2", "Clip 2", "Art", "", ""),
+                    VideoClipItem("v3", "Clip 3", "Art", "", ""),
+                ),
+                layoutKind = ShelfLayoutKind.VIDEOS_16_9,
+            ),
+            DualRecSection(
+                "yt2",
+                "Миксы из треков",
+                ServiceSource.YTM,
+                tracks = listOf(
+                    DualTrackItem("t1", "ytmusic:track:t1", "Song 1", "Art", service = ServiceSource.YTM, playUrl = "ytmusic:track:t1"),
+                    DualTrackItem("t2", "ytmusic:track:t2", "Song 2", "Art", service = ServiceSource.YTM, playUrl = "ytmusic:track:t2"),
+                    DualTrackItem("t3", "ytmusic:track:t3", "Song 3", "Art", service = ServiceSource.YTM, playUrl = "ytmusic:track:t3"),
+                ),
+                layoutKind = ShelfLayoutKind.TRACKS_4ROW,
+            ),
+            DualRecSection("yt3", "Вы давно не слушали", ServiceSource.YTM, cards = listOf(ytmCard("o1", "Archive 1"), ytmCard("o2", "Archive 2"), ytmCard("o3", "Archive 3"))),
         )
         val pinnedKeys = setOf(spSections[0].stableKey.lowercase())
         val day1 = DualHomeMerge.selectDailyTodayShelves(spSections, ytSections, pinnedKeys, epochDay = 20000L, maxRows = 4)
@@ -542,5 +562,171 @@ class DualHomeMergeTest {
         assertEquals(4, selected.size)
         assertTrue(selected.all { it.cards.size >= 3 })
         assertTrue(selected.none { it.title == "Одиночная полка" })
+    }
+
+    @Test
+    fun selectDailyTodayShelvesVariantASelectsSixTopAndFourDeepWithStrictThreeItemMinimum() {
+        fun richSp(id: String, title: String, isDeep: Boolean) = DualRecSection(
+            id = id,
+            title = title,
+            service = ServiceSource.SPOTIFY,
+            cards = listOf(spCard("${id}a", "A"), spCard("${id}b", "B"), spCard("${id}c", "C")),
+            isDeep = isDeep,
+        )
+        fun richYt(id: String, title: String, isDeep: Boolean) = DualRecSection(
+            id = id,
+            title = title,
+            service = ServiceSource.YTM,
+            cards = listOf(ytmCard("${id}a", "YA"), ytmCard("${id}b", "YB"), ytmCard("${id}c", "YC")),
+            isDeep = isDeep,
+        )
+
+        val spSections = listOf(
+            richSp("spotify:section:t1", "Soundtrack your Monday late night", isDeep = false),
+            richSp("spotify:section:t2", "Любимые исполнители", isDeep = false),
+            richSp("spotify:section:t3", "Рекомендуемые станции", isDeep = false),
+            richSp("spotify:section:t4", "Похоже на твои вкусы", isDeep = false),
+            DualRecSection("sp-junk-1", "1-card junk", ServiceSource.SPOTIFY, cards = listOf(spCard("j1", "J1")), isDeep = false),
+            DualRecSection("sp-junk-2", "2-card junk", ServiceSource.SPOTIFY, cards = listOf(spCard("j2a", "J2a"), spCard("j2b", "J2b")), isDeep = false),
+            richSp("spotify:section:d1", "Альбомы с треками", isDeep = true),
+            richSp("spotify:section:d2", "Слушать вместе", isDeep = true),
+            richSp("spotify:section:d3", "Десятилетия", isDeep = true),
+        )
+        val ytSections = listOf(
+            richYt("yt-t1", "Быстрый выбор", isDeep = false),
+            richYt("yt-t2", "Послушать ещё раз", isDeep = false),
+            richYt("yt-t3", "Видеоклипы для вас", isDeep = false),
+            richYt("yt-t4", "Миксы из треков", isDeep = false),
+            DualRecSection("yt-junk-2", "2-video junk", ServiceSource.YTM, videos = listOf(VideoClipItem("v1", "V1", "A", "", ""), VideoClipItem("v2", "V2", "A", "", "")), isDeep = false),
+            richYt("yt-d1", "Кавер-версии и ремиксы", isDeep = true),
+            richYt("yt-d2", "Новые релизы", isDeep = true),
+            richYt("yt-d3", "Забытые хиты", isDeep = true),
+        )
+
+        val picked = DualHomeMerge.selectDailyTodayShelves(
+            spotifySections = spSections,
+            ytmSections = ytSections,
+            pinnedKeys = emptySet(),
+            epochDay = 42_001L,
+            maxRows = 10,
+        )
+
+        assertEquals(10, picked.size)
+        assertTrue(picked.all { it.cards.size + it.tracks.size + it.videos.size >= 3 })
+        assertTrue(picked.none { "junk" in it.title })
+
+        val topHalf = picked.take(6)
+        val deepHalf = picked.drop(6)
+        assertTrue(topHalf.all { !it.isDeep })
+        assertTrue(deepHalf.all { it.isDeep })
+        assertEquals(
+            listOf(
+                ServiceSource.YTM, ServiceSource.SPOTIFY,
+                ServiceSource.YTM, ServiceSource.SPOTIFY,
+                ServiceSource.YTM, ServiceSource.SPOTIFY,
+            ),
+            topHalf.map { it.service },
+        )
+        assertEquals(
+            listOf(ServiceSource.YTM, ServiceSource.SPOTIFY, ServiceSource.YTM, ServiceSource.SPOTIFY),
+            deepHalf.map { it.service },
+        )
+        assertEquals(picked.map { it.id }.distinct().size, picked.size)
+
+        // Strict >= 3 threshold: even when total rich shelves < 10, 1-2 item shelves must never be pulled in.
+        val sparsePicked = DualHomeMerge.selectDailyTodayShelves(
+            spotifySections = listOf(
+                richSp("sp-only", "Богатая Spotify", isDeep = false),
+                DualRecSection("sp-two", "Две карточки", ServiceSource.SPOTIFY, cards = listOf(spCard("a", "A"), spCard("b", "B"))),
+            ),
+            ytmSections = listOf(
+                richYt("yt-1", "Богатая YTM 1", isDeep = false),
+                richYt("yt-2", "Богатая YTM 2", isDeep = false),
+                DualRecSection("yt-one", "Одна карточка", ServiceSource.YTM, cards = listOf(ytmCard("y1", "Y1"))),
+            ),
+            pinnedKeys = emptySet(),
+            epochDay = 42_001L,
+            maxRows = 10,
+        )
+        assertEquals(3, sparsePicked.size)
+        assertTrue(sparsePicked.all { it.cards.size >= 3 })
+    }
+
+    @Test
+    fun selectDailyTodayShelvesExcludesPinnedByKeyAndNormalizedTitleAndMergesSpotifyDuplicates() {
+        fun richSp(id: String, title: String, cardPrefix: String, isDeep: Boolean = false) = DualRecSection(
+            id = id,
+            title = title,
+            service = ServiceSource.SPOTIFY,
+            cards = listOf(spCard("${cardPrefix}1", "A"), spCard("${cardPrefix}2", "B"), spCard("${cardPrefix}3", "C")),
+            isDeep = isDeep,
+        )
+        fun richYt(id: String, title: String) = DualRecSection(
+            id = id,
+            title = title,
+            service = ServiceSource.YTM,
+            cards = listOf(ytmCard("${id}1", "YA"), ytmCard("${id}2", "YB"), ytmCard("${id}3", "YC")),
+        )
+
+        // Merging Home + Made for You shelves with different sectionIds but matching normalized titles
+        val homeSp = listOf(
+            richSp("spotify:section:home_mfy", "Только для тебя, lolMarov", "hm", isDeep = false),
+            richSp("spotify:section:home_st", "Soundtrack your Monday morning", "st", isDeep = false),
+        )
+        val mfySp = listOf(
+            richSp("spotify:section:mfy_tab", "Только для тебя", "mfy", isDeep = true),
+            richSp("spotify:section:mfy_new", "Новые релизы", "rel", isDeep = true),
+        )
+        val mergedSp = DualHomeMerge.mergeSpotifySectionLists(homeSp, mfySp)
+        assertEquals(listOf("Только для тебя, lolMarov", "Soundtrack your Monday morning", "Новые релизы"), mergedSp.map { it.title })
+        assertEquals(6, mergedSp[0].cards.size)
+        assertEquals(false, mergedSp[0].isDeep)
+
+        // Pinning "Только для тебя, lolMarov" with old key + "Soundtrack your Monday morning" + Spotify "Новые релизы"
+        // must exclude all matching normalized titles from Spotify, WITHOUT excluding YTM "Новые релизы".
+        val pinnedRefs = listOf(
+            com.music.spotui.data.preferences.PinnedShelfRef(
+                ServiceSource.SPOTIFY,
+                "spotify:section:old_mfy_id",
+                "Только для тебя, lolMarov",
+            ),
+            com.music.spotui.data.preferences.PinnedShelfRef(
+                ServiceSource.SPOTIFY,
+                "spotify:section:old_soundtrack_id",
+                "Soundtrack your Monday morning",
+            ),
+            com.music.spotui.data.preferences.PinnedShelfRef(
+                ServiceSource.SPOTIFY,
+                "spotify:section:mfy_new",
+                "Новые релизы",
+            ),
+        )
+
+        val candidateSp = listOf(
+            richSp("spotify:section:new_mfy_id", "Только для тебя", "x1"),
+            richSp("spotify:section:new_mfy_en", "Made for you, lolMarov", "x2"),
+            richSp("spotify:section:new_soundtrack_id", "Soundtrack your Monday late night", "x3"),
+            richSp("spotify:section:mfy_new_2", "Новые релизы", "x4"),
+            richSp("spotify:section:keep_sp", "Любимые исполнители", "x5"),
+        )
+        val candidateYt = listOf(
+            richYt("yt-rel", "Новые релизы"),
+            richYt("yt-qp", "Быстрый выбор"),
+        )
+
+        val picked = DualHomeMerge.selectDailyTodayShelves(
+            spotifySections = candidateSp,
+            ytmSections = candidateYt,
+            pinnedKeys = pinnedRefs.mapTo(HashSet()) { it.key.lowercase() },
+            epochDay = 42_002L,
+            maxRows = 10,
+            pinnedRefs = pinnedRefs,
+        )
+
+        val spTitles = picked.filter { it.service == ServiceSource.SPOTIFY }.map { it.title }
+        val ytTitles = picked.filter { it.service == ServiceSource.YTM }.map { it.title }
+        assertEquals(listOf("Made for you, lolMarov", "Любимые исполнители"), spTitles)
+        assertTrue("Новые релизы" in ytTitles)
+        assertTrue(spTitles.none { "только для тебя" in it.lowercase() || "soundtrack your" in it.lowercase() || "новые релизы" in it.lowercase() })
     }
 }

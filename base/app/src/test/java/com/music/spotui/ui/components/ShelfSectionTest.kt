@@ -135,7 +135,7 @@ class ShelfSectionTest {
 
         assertTrue(hub.showCornerBadge)
         assertFalse(hub.usePagerForTracks)
-        assertFalse(hub.circularArtistCards)
+        assertTrue(hub.circularArtistCards)
         assertFalse(hub.showDownloadBadge)
         assertEquals(14.dp, hub.cardCornerRadius)
         assertEquals(14.dp, hub.videoCornerRadius)
@@ -156,5 +156,6 @@ class ShelfSectionTest {
             shelfSecondaryBlockTitle(ShelfBlock.TrackColumns(columns = listOf(listOf(track(1))), allTracks = listOf(track(1)))),
         )
         assertEquals(null, shelfSecondaryBlockTitle(ShelfBlock.Cards(listOf(card("c1")))))
+        assertTrue(shelfSecondaryBlockTitle(ShelfBlock.Videos(listOf(clip("v1")))).orEmpty().isNotBlank())
     }
 }

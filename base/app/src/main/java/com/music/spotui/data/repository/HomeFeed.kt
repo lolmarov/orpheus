@@ -111,6 +111,7 @@ data class DualRecSection(
     val isQuickPicks: Boolean = false,
     val layoutKind: ShelfLayoutKind = ShelfLayoutKind.CARDS,
     val stableKey: String = DualHomeMerge.sectionStableKey(service, id, title),
+    val isDeep: Boolean = false,
 )
 
 data class DualHomeState(
@@ -226,12 +227,41 @@ object DualHomeMerge {
         return out.distinctBy { "${it.service}:${it.uri.ifBlank { it.title }}" }
     }
 
+    internal const val TOP_HOME_SHELF_LIMIT = 7
+    internal const val MIN_TODAY_ITEMS = 3
+
+    private val whitespaceRegex = Regex("""\s+""")
+    private val trailingPunctRegex = Regex("""[.,!?:;—–-]+$""")
+
     fun sectionStableKey(service: ServiceSource, idOrUri: String, title: String): String {
         val raw = idOrUri.trim().lowercase()
         if (service == ServiceSource.SPOTIFY && (raw.startsWith("spotify:section:") || raw.startsWith("spotify:genre:"))) {
             return raw
         }
         return "${service.name.lowercase()}:${title.trim().lowercase()}"
+    }
+
+    /**
+     * Normalizes shelf titles for cross-source deduplication and pin matching,
+     * collapsing dynamic personalized prefixes like «Только для тебя…», «Made for you…»,
+     * «Сделано для тебя…», and «Soundtrack your…».
+     */
+    fun normalizeShelfTitle(title: String): String {
+        val cleaned = title
+            .trim()
+            .lowercase()
+            .replace('ё', 'е')
+            .replace(whitespaceRegex, " ")
+            .replace(trailingPunctRegex, "")
+            .trim()
+        if (cleaned.isBlank()) return ""
+        return when {
+            cleaned.startsWith("только для тебя") -> "только для тебя"
+            cleaned.startsWith("сделано для тебя") -> "сделано для тебя"
+            cleaned.startsWith("made for you") -> "made for you"
+            cleaned.startsWith("soundtrack your") -> "soundtrack your"
+            else -> cleaned
+        }
     }
 
     internal fun isPodcastShelfTitle(title: String?): Boolean {
@@ -620,7 +650,8 @@ object DualHomeMerge {
     ): List<DualRecSection> {
         val merged = LinkedHashMap<String, DualRecSection>()
         (primary + secondary).forEach { sec ->
-            val key = sec.stableKey.lowercase()
+            val normTitle = normalizeShelfTitle(sec.title)
+            val key = if (normTitle.isNotBlank()) "title:$normTitle" else "key:${sec.stableKey.lowercase()}"
             val prev = merged[key]
             merged[key] = if (prev == null) sec else prev.copy(
                 cards = (prev.cards + sec.cards).distinctBy { it.uri.ifBlank { it.id } },
@@ -752,83 +783,165 @@ object DualHomeMerge {
     }
 
     /**
-     * Picks up to [maxRows] non-pinned rich shelves for Hub Home's «Сегодня» block,
-     * rotating deterministically by [epochDay] (12h half-day slot in [DualHomeRepository]),
-     * balanced across YouTube Music and Spotify and immune to unrelated shelf shifts or 1-item junk rows.
+     * Picks up to [maxRows] non-pinned rich shelves (strictly `>= 3` items) for Hub Home's «Сегодня» block
+     * using two-tier Variant A selection:
+     * - Top tier (first [TOP_HOME_SHELF_LIMIT] shelves from native Home): up to 6 rows (`3 YTM + 3 Spotify` interleaved).
+     * - Deep tier (deeper Home shelves, Spotify "Made for You", YTM continuations): up to 4 rows (`2 YTM + 2 Spotify` interleaved).
+     * Rotates deterministically by [epochDay] (12h half-day slot in [DualHomeRepository]), backfilling deficits
+     * strictly with `>= 3`-item shelves and deduplicating pins by both `(service, stableKey)` and `(service, normalizedTitle)`.
      */
     fun selectDailyTodayShelves(
         spotifySections: List<DualRecSection>,
         ytmSections: List<DualRecSection>,
         pinnedKeys: Set<String>,
         epochDay: Long,
-        maxRows: Int = 4,
+        maxRows: Int = 10,
+        pinnedRefs: Collection<PinnedShelfRef> = emptyList(),
     ): List<DualRecSection> {
         if (maxRows <= 0) return emptyList()
-        val spRaw = spotifySections
-            .filter {
-                it.stableKey.lowercase() !in pinnedKeys &&
-                    !isPersonalHistoryOrUserShelf(it.title, it.id)
+
+        val pinnedKeySet = HashSet<String>(pinnedKeys.size + pinnedRefs.size).apply {
+            pinnedKeys.forEach { k ->
+                val norm = k.trim().lowercase()
+                if (norm.isNotBlank()) add(norm)
             }
-            .distinctBy { it.stableKey.lowercase() }
-        val ytRaw = ytmSections
-            .filter {
-                it.stableKey.lowercase() !in pinnedKeys &&
-                    !isPersonalHistoryOrUserShelf(it.title, it.id) &&
-                    "миксы для вас" !in it.title.lowercase()
+            pinnedRefs.forEach { ref ->
+                val norm = ref.key.trim().lowercase()
+                if (norm.isNotBlank()) add(norm)
             }
-            .distinctBy { it.stableKey.lowercase() }
+        }
+        val pinnedServiceKeys = pinnedRefs.mapNotNullTo(HashSet()) { ref ->
+            val norm = ref.key.trim().lowercase()
+            if (norm.isNotBlank()) ref.service to norm else null
+        }
+        val pinnedServiceTitles = HashSet<Pair<ServiceSource, String>>().apply {
+            pinnedRefs.forEach { ref ->
+                val normTitle = normalizeShelfTitle(ref.title)
+                if (normTitle.isNotBlank()) add(ref.service to normTitle)
+            }
+            (spotifySections + ytmSections).forEach { sec ->
+                val key = sec.stableKey.trim().lowercase()
+                if (key in pinnedKeySet || (sec.service to key) in pinnedServiceKeys) {
+                    val normTitle = normalizeShelfTitle(sec.title)
+                    if (normTitle.isNotBlank()) add(sec.service to normTitle)
+                }
+            }
+        }
 
-        val ytRich = ytRaw.filter { it.itemCount() >= 3 }
-        val ytNonSingle = ytRaw.filter { it.itemCount() >= 2 }
-        val spRich = spRaw.filter { it.itemCount() >= 3 }
-        val spNonSingle = spRaw.filter { it.itemCount() >= 2 }
-        val allowSingles = (ytNonSingle.size + spNonSingle.size) < maxRows
+        fun isPinnedSection(sec: DualRecSection): Boolean {
+            val key = sec.stableKey.trim().lowercase()
+            if (key in pinnedKeySet || (sec.service to key) in pinnedServiceKeys) return true
+            val normTitle = normalizeShelfTitle(sec.title)
+            return normTitle.isNotBlank() && (sec.service to normTitle) in pinnedServiceTitles
+        }
 
-        val ytTarget = (maxRows / 2).coerceAtLeast(1)
-        val spTarget = (maxRows - ytTarget).coerceAtLeast(1)
+        fun prepareRichPools(
+            sections: List<DualRecSection>,
+            extraFilter: (DualRecSection) -> Boolean = { true },
+        ): Pair<List<DualRecSection>, List<DualRecSection>> {
+            val eligible = sections.filter { sec ->
+                !isPinnedSection(sec) &&
+                    !isPersonalHistoryOrUserShelf(sec.title, sec.id) &&
+                    extraFilter(sec) &&
+                    sec.itemCount() >= MIN_TODAY_ITEMS
+            }
+            val seenKeys = HashSet<String>()
+            val seenTitles = HashSet<String>()
+            val deduped = eligible.filter { sec ->
+                val key = sec.stableKey.trim().lowercase()
+                val title = normalizeShelfTitle(sec.title)
+                val keyNew = seenKeys.add(key)
+                val titleNew = title.isBlank() || seenTitles.add(title)
+                keyNew && titleNew
+            }
+            if (deduped.isEmpty()) return emptyList<DualRecSection>() to emptyList()
 
-        fun buildPool(
-            rich: List<DualRecSection>,
-            nonSingle: List<DualRecSection>,
-            raw: List<DualRecSection>,
-            target: Int,
-            prefix: String,
+            val hasExplicitDeep = deduped.any { it.isDeep }
+            return if (hasExplicitDeep) {
+                deduped.filter { !it.isDeep } to deduped.filter { it.isDeep }
+            } else if (deduped.size > TOP_HOME_SHELF_LIMIT) {
+                deduped.take(TOP_HOME_SHELF_LIMIT) to deduped.drop(TOP_HOME_SHELF_LIMIT)
+            } else {
+                deduped to emptyList()
+            }
+        }
+
+        val (spTopRaw, spDeepRaw) = prepareRichPools(spotifySections)
+        val (ytTopRaw, ytDeepRaw) = prepareRichPools(ytmSections) { sec ->
+            "миксы для вас" !in sec.title.lowercase()
+        }
+
+        val ytTop = ytTopRaw.sortedBy { stableSlotScore("YTM|TOP|${it.stableKey}", epochDay) }
+        val spTop = spTopRaw.sortedBy { stableSlotScore("SP|TOP|${it.stableKey}", epochDay) }
+        val ytDeep = ytDeepRaw.sortedBy { stableSlotScore("YTM|DEEP|${it.stableKey}", epochDay) }
+        val spDeep = spDeepRaw.sortedBy { stableSlotScore("SP|DEEP|${it.stableKey}", epochDay) }
+
+        val topTarget = if (maxRows >= 10) 6 else ((maxRows * 3 + 2) / 5).coerceIn(1, maxRows)
+        val deepTarget = (maxRows - topTarget).coerceAtLeast(0)
+
+        val selected = ArrayList<DualRecSection>(maxRows)
+        val usedKeys = HashSet<Pair<ServiceSource, String>>()
+        val usedTitles = HashSet<Pair<ServiceSource, String>>()
+
+        fun canUse(sec: DualRecSection): Boolean {
+            val keyPair = sec.service to sec.stableKey.trim().lowercase()
+            if (keyPair in usedKeys) return false
+            val title = normalizeShelfTitle(sec.title)
+            if (title.isNotBlank() && (sec.service to title) in usedTitles) return false
+            return true
+        }
+
+        fun markUsed(sec: DualRecSection) {
+            usedKeys += sec.service to sec.stableKey.trim().lowercase()
+            val title = normalizeShelfTitle(sec.title)
+            if (title.isNotBlank()) usedTitles += sec.service to title
+        }
+
+        fun pickLayer(
+            ytPool: List<DualRecSection>,
+            spPool: List<DualRecSection>,
+            layerQuota: Int,
         ): List<DualRecSection> {
-            val chosen = when {
-                rich.size >= target -> rich
-                nonSingle.size >= target || !allowSingles -> nonSingle
-                else -> raw
+            if (layerQuota <= 0) return emptyList()
+            val ytAvail = ytPool.filter(::canUse)
+            val spAvail = spPool.filter(::canUse)
+            if (ytAvail.isEmpty() && spAvail.isEmpty()) return emptyList()
+
+            val ytDesired = if (spAvail.isEmpty()) layerQuota else (layerQuota + 1) / 2
+            val spDesired = if (ytAvail.isEmpty()) layerQuota else layerQuota - ytDesired
+
+            val ytTake = ytAvail.take(ytDesired).toMutableList()
+            val spTake = spAvail.take(spDesired).toMutableList()
+
+            var deficit = layerQuota - (ytTake.size + spTake.size)
+            if (deficit > 0) {
+                val ytExtra = ytAvail.drop(ytTake.size).take(deficit)
+                ytTake += ytExtra
+                deficit -= ytExtra.size
             }
-            return chosen.sortedBy { stableSlotScore("$prefix|${it.stableKey}", epochDay) }
+            if (deficit > 0) {
+                spTake += spAvail.drop(spTake.size).take(deficit)
+            }
+
+            val layerOut = ArrayList<DualRecSection>(ytTake.size + spTake.size)
+            val n = maxOf(ytTake.size, spTake.size)
+            for (i in 0 until n) {
+                if (i < ytTake.size) layerOut += ytTake[i]
+                if (i < spTake.size) layerOut += spTake[i]
+            }
+            layerOut.forEach(::markUsed)
+            return layerOut
         }
 
-        val ytPool = buildPool(ytRich, ytNonSingle, ytRaw, ytTarget, "YTM")
-        val spPool = buildPool(spRich, spNonSingle, spRaw, spTarget, "SP")
+        selected += pickLayer(ytTop, spTop, topTarget)
+        selected += pickLayer(ytDeep, spDeep, deepTarget)
 
-        if (ytPool.isEmpty()) return spPool.take(maxRows)
-        if (spPool.isEmpty()) return ytPool.take(maxRows)
-
-        val ytTake = ytPool.take(ytTarget).toMutableList()
-        val spTake = spPool.take(spTarget).toMutableList()
-
-        // Backfill from the richer service so we never pull 1-card rows while multi-card shelves exist.
-        var remaining = maxRows - (ytTake.size + spTake.size)
+        val remaining = maxRows - selected.size
         if (remaining > 0) {
-            val ytExtra = ytPool.drop(ytTake.size).take(remaining)
-            ytTake += ytExtra
-            remaining -= ytExtra.size
-        }
-        if (remaining > 0) {
-            spTake += spPool.drop(spTake.size).take(remaining)
+            selected += pickLayer(ytDeep + ytTop, spDeep + spTop, remaining)
         }
 
-        val out = ArrayList<DualRecSection>(maxRows)
-        val n = maxOf(ytTake.size, spTake.size)
-        for (i in 0 until n) {
-            if (i < ytTake.size) out += ytTake[i]
-            if (i < spTake.size) out += spTake[i]
-        }
-        return out.take(maxRows)
+        return selected.take(maxRows)
     }
 
     fun buildListenAgainCards(shelves: List<YtmParse.YtmShelf>): List<DualRecCard> {
@@ -881,6 +994,7 @@ class HomeFeed(
     private val pinnedKeys: () -> Set<String> = { emptySet() },
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val pinnedRefs: () -> List<PinnedShelfRef> = { emptyList() },
 ) {
     private val _homeState = MutableStateFlow(DualHomeState())
     val homeState: StateFlow<DualHomeState> = _homeState
@@ -896,6 +1010,13 @@ class HomeFeed(
         val madeForYouShelves: List<Shelf>,
         val likedCount: Int?,
         val recents: List<RecentEntry>,
+    )
+
+    private data class YtmHomeFetchBundle(
+        val firstPage: YtmParse.YtmHomePage,
+        val continuationShelves: List<YtmParse.YtmShelf>,
+        val allVideos: List<YtmParse.YtmVideoCard>,
+        val nextContinuation: String?,
     )
 
     private val ytmContinuationMutex = Mutex()
@@ -953,8 +1074,9 @@ class HomeFeed(
                 _homeState.update { it.copy(ytmChipLoading = false) }
                 return
             }
-            val chipSections = DualHomeMerge.sortSectionsUniversalFirst(
-                DualHomeMerge.mergeYtmShelves(emptyList(), DualHomeMerge.buildYtmSections(ytmHome.shelves)),
+            val chipSections = DualHomeMerge.mergeYtmShelves(
+                emptyList(),
+                DualHomeMerge.buildYtmSections(ytmHome.shelves),
             )
             val chipQuickPicks = ytmHome.quickPicks.map(DualHomeMerge::ytmTrackToDual)
             val chipListenAgain = DualHomeMerge.buildListenAgainCards(ytmHome.shelves)
@@ -1031,22 +1153,23 @@ class HomeFeed(
                         async {
                             runCatching {
                                 val first = ytm.home(null)
-                                var combinedShelves = first.shelves
+                                val contShelves = ArrayList<YtmParse.YtmShelf>()
                                 var videos = first.videos
                                 var nextToken = first.continuation
                                 var pagesFetched = 0
                                 while (pagesFetched < 2) {
                                     val token = nextToken?.takeIf { it.isNotBlank() } ?: break
                                     val more = runCatching { ytm.homeMore(token) }.getOrNull() ?: break
-                                    combinedShelves = combinedShelves + more.shelves
+                                    contShelves += more.shelves
                                     videos = (videos + more.videos).distinctBy { it.videoId }
                                     nextToken = more.continuation
                                     pagesFetched++
                                 }
-                                first.copy(
-                                    shelves = combinedShelves,
-                                    videos = videos,
-                                    continuation = nextToken,
+                                YtmHomeFetchBundle(
+                                    firstPage = first,
+                                    continuationShelves = contShelves,
+                                    allVideos = videos,
+                                    nextContinuation = nextToken,
                                 )
                             }.getOrNull()
                         }
@@ -1069,7 +1192,8 @@ class HomeFeed(
                     val spMadeForYouShelves = spBundle?.madeForYouShelves.orEmpty()
                     val spLikedCount = spBundle?.likedCount
                     val spRecents: List<RecentEntry> = spBundle?.recents.orEmpty()
-                    val ytmHome = ytmHomeDef?.await()
+                    val ytmBundle = ytmHomeDef?.await()
+                    val ytmHome = ytmBundle?.firstPage
                     val ytmMixedShelf = ytmMixedForYouDef?.await()
                     val ytmLikedCount = ytmLikedCountDef?.await()
                     val ytmHistory = ytmHistoryDef?.await().orEmpty()
@@ -1079,10 +1203,12 @@ class HomeFeed(
 
                     val freshSpSections = if (spBundle != null) {
                         val spHomeSections = DualHomeMerge.buildSpotifySections(spFeed?.shelves.orEmpty(), excludePersonalHistory = true)
+                            .mapIndexed { idx, sec ->
+                                if (idx >= DualHomeMerge.TOP_HOME_SHELF_LIMIT) sec.copy(isDeep = true) else sec
+                            }
                         val spMfySections = DualHomeMerge.buildSpotifySections(spMadeForYouShelves, excludePersonalHistory = true)
-                        DualHomeMerge.sortSectionsUniversalFirst(
-                            DualHomeMerge.mergeSpotifySectionLists(spHomeSections, spMfySections),
-                        )
+                            .map { it.copy(isDeep = true) }
+                        DualHomeMerge.mergeSpotifySectionLists(spHomeSections, spMfySections)
                     } else {
                         emptyList()
                     }
@@ -1092,10 +1218,16 @@ class HomeFeed(
                         .flatMap { it.cards }
                         .distinctBy { it.uri.ifBlank { it.id } }
 
-                    val ytmRawShelves = mergeYtmMixedShelf(ytmHome?.shelves.orEmpty(), ytmMixedShelf)
-                    val freshYtmSections = DualHomeMerge.sortSectionsUniversalFirst(
-                        DualHomeMerge.mergeYtmShelves(emptyList(), DualHomeMerge.buildYtmSections(ytmRawShelves)),
-                    )
+                    val ytmFirstRaw = mergeYtmMixedShelf(ytmHome?.shelves.orEmpty(), ytmMixedShelf)
+                    val ytmContRaw = ytmBundle?.continuationShelves.orEmpty()
+                    val ytmRawShelves = ytmFirstRaw + ytmContRaw
+                    val ytmFirstSections = DualHomeMerge.buildYtmSections(ytmFirstRaw)
+                        .mapIndexed { idx, sec ->
+                            if (idx >= DualHomeMerge.TOP_HOME_SHELF_LIMIT) sec.copy(isDeep = true) else sec
+                        }
+                    val ytmContSections = DualHomeMerge.buildYtmSections(ytmContRaw)
+                        .map { it.copy(isDeep = true) }
+                    val freshYtmSections = DualHomeMerge.mergeYtmShelves(ytmFirstSections, ytmContSections)
                     val preserveYtm = ytConnected && freshYtmSections.isEmpty() && latest.ytmShelves.isNotEmpty()
                     val ytmSections = if (preserveYtm) latest.ytmShelves else freshYtmSections
                     val ytmListenAgain = if (preserveYtm) latest.ytmListenAgain else DualHomeMerge.buildListenAgainCards(ytmRawShelves)
@@ -1103,7 +1235,7 @@ class HomeFeed(
                     val ytmVideos = if (preserveYtm) {
                         latest.ytmVideos
                     } else {
-                        ytmHome?.videos.orEmpty().map { v ->
+                        ytmBundle?.allVideos.orEmpty().map { v ->
                             VideoClipItem(v.videoId, v.title, v.subtitle, v.thumbnailUrl, v.durationText.orEmpty(), ServiceSource.YTM)
                         }
                     }
@@ -1154,7 +1286,8 @@ class HomeFeed(
                         ytmSections = ytmSections,
                         pinnedKeys = pinnedKeys(),
                         epochDay = epochDay(),
-                        maxRows = 4,
+                        maxRows = 10,
+                        pinnedRefs = pinnedRefs(),
                     )
 
                     val allConnectedReady = (!spConnected || spSections.isNotEmpty()) &&
@@ -1176,7 +1309,7 @@ class HomeFeed(
                             spotifySections = spSections,
                             ytmShelves = ytmSections,
                             ytmListenAgain = ytmListenAgain,
-                            ytmContinuation = if (preserveYtm) latestCur.ytmContinuation else ytmHome?.continuation,
+                            ytmContinuation = if (preserveYtm) latestCur.ytmContinuation else ytmBundle?.nextContinuation,
                             ytmLoadingMore = false,
                             recentlyPlayed = mergedRecents,
                             ytmChips = if (preserveYtm) latestCur.ytmChips else ytmHome?.chips.orEmpty(),
@@ -1210,6 +1343,7 @@ class HomeFeed(
                 return
             }
             val newSections = DualHomeMerge.buildYtmSections(more.shelves)
+                .let { built -> if (useChip) built else built.map { it.copy(isDeep = true) } }
             val moreVideos = more.videos.map { v ->
                 VideoClipItem(v.videoId, v.title, v.subtitle, v.thumbnailUrl, v.durationText.orEmpty(), ServiceSource.YTM)
             }
@@ -1387,17 +1521,33 @@ class HomeFeed(
         state: DualHomeState = _homeState.value,
     ): List<DualRecSection> {
         if (pinnedRefs.isEmpty()) return emptyList()
-        val byKey = (state.spotifySections + state.ytmShelves)
-            .associateBy { "${it.service.name}:${it.stableKey.lowercase()}" }
+        val all = state.spotifySections + state.ytmShelves
+        val byKey = all.associateBy { "${it.service.name}:${it.stableKey.lowercase()}" }
+        val byNormTitle = LinkedHashMap<Pair<ServiceSource, String>, DualRecSection>()
+        all.forEach { sec ->
+            val norm = DualHomeMerge.normalizeShelfTitle(sec.title)
+            if (norm.isNotBlank()) {
+                byNormTitle.putIfAbsent(sec.service to norm, sec)
+            }
+        }
+        val usedSectionIds = HashSet<Pair<ServiceSource, String>>()
         return pinnedRefs.mapNotNull { ref ->
-            byKey["${ref.service.name}:${ref.key.trim().lowercase()}"]
+            val keyMatch = byKey["${ref.service.name}:${ref.key.trim().lowercase()}"]
+            val resolved = keyMatch ?: DualHomeMerge.normalizeShelfTitle(ref.title)
+                .takeIf { it.isNotBlank() }
+                ?.let { byNormTitle[ref.service to it] }
+            if (resolved != null && usedSectionIds.add(resolved.service to resolved.id)) {
+                resolved
+            } else {
+                null
+            }
         }
     }
 
     fun dailyTodayShelves(
         pinnedRefs: List<PinnedShelfRef>,
         state: DualHomeState = _homeState.value,
-        maxRows: Int = 4,
+        maxRows: Int = 10,
     ): List<DualRecSection> {
         val keys = pinnedRefs.mapTo(HashSet()) { it.key.trim().lowercase() }
         return DualHomeMerge.selectDailyTodayShelves(
@@ -1406,6 +1556,7 @@ class HomeFeed(
             pinnedKeys = keys,
             epochDay = epochDay(),
             maxRows = maxRows,
+            pinnedRefs = pinnedRefs,
         )
     }
 

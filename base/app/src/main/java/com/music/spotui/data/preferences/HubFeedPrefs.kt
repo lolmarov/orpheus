@@ -1,6 +1,7 @@
 package com.music.spotui.data.preferences
 
 import android.content.Context
+import com.music.spotui.data.repository.DualHomeMerge
 import com.music.spotui.data.repository.ServiceSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,13 +30,23 @@ object HubFeedStore {
         return current + item.copy(key = normKey)
     }
 
-    fun remove(current: List<PinnedShelfRef>, service: ServiceSource, key: String): List<PinnedShelfRef> {
+    fun remove(current: List<PinnedShelfRef>, service: ServiceSource, key: String, title: String = ""): List<PinnedShelfRef> {
         val normKey = key.trim().lowercase()
-        return current.filterNot { it.service == service && it.key.trim().lowercase() == normKey }
+        val normTitle = DualHomeMerge.normalizeShelfTitle(title)
+        return current.filterNot {
+            it.service == service && (
+                it.key.trim().lowercase() == normKey ||
+                    (normTitle.isNotBlank() && DualHomeMerge.normalizeShelfTitle(it.title) == normTitle)
+                )
+        }
     }
 
     fun toggle(current: List<PinnedShelfRef>, item: PinnedShelfRef): List<PinnedShelfRef> =
-        if (isPinned(current, item.service, item.key)) remove(current, item.service, item.key) else add(current, item)
+        if (isPinned(current, item.service, item.key, item.title)) {
+            remove(current, item.service, item.key, item.title)
+        } else {
+            add(current, item)
+        }
 
     fun move(current: List<PinnedShelfRef>, fromIndex: Int, toIndex: Int): List<PinnedShelfRef> {
         if (fromIndex !in current.indices || toIndex !in current.indices || fromIndex == toIndex) return current
@@ -45,9 +56,18 @@ object HubFeedStore {
         return out
     }
 
-    fun isPinned(current: List<PinnedShelfRef>, service: ServiceSource, key: String): Boolean {
+    fun isPinned(
+        current: List<PinnedShelfRef>,
+        service: ServiceSource,
+        key: String,
+        title: String = "",
+    ): Boolean {
         val normKey = key.trim().lowercase()
-        return current.any { it.service == service && it.key.trim().lowercase() == normKey }
+        if (current.any { it.service == service && it.key.trim().lowercase() == normKey }) return true
+        val normTitle = DualHomeMerge.normalizeShelfTitle(title)
+        return normTitle.isNotBlank() && current.any {
+            it.service == service && DualHomeMerge.normalizeShelfTitle(it.title) == normTitle
+        }
     }
 
     fun serialize(items: List<PinnedShelfRef>): String {

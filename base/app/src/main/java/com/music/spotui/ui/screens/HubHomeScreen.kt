@@ -113,7 +113,7 @@ fun HubHomeScreen(navController: NavController) {
     }
 
     val dailyTodayShelves = remember(state, pinnedRefs) {
-        DualHomeRepository.dailyTodayShelves(pinnedRefs, state, maxRows = 4)
+        DualHomeRepository.dailyTodayShelves(pinnedRefs, state, maxRows = 10)
     }
 
     val listState = rememberLazyListState()

@@ -108,8 +108,12 @@ class HomeFeedTest {
                     Shelf(
                         uri = "spotify:section:genre",
                         title = "Мои миксы: жанры",
-                        items = listOf(MediaCard("spotify:playlist:37i9dQZF1EIx", MediaKind.PLAYLIST, "Indie Mix", "Spotify", emptyList())),
-                        total = 1,
+                        items = listOf(
+                            MediaCard("spotify:playlist:37i9dQZF1EIx", MediaKind.PLAYLIST, "Indie Mix", "Spotify", emptyList()),
+                            MediaCard("spotify:playlist:37i9dQZF1EIy", MediaKind.PLAYLIST, "Rock Mix", "Spotify", emptyList()),
+                            MediaCard("spotify:playlist:37i9dQZF1EIz", MediaKind.PLAYLIST, "Synth Mix", "Spotify", emptyList()),
+                        ),
+                        total = 3,
                     ),
                 ),
             )
@@ -122,8 +126,9 @@ class HomeFeedTest {
                     items = listOf(
                         MediaCard("spotify:playlist:37i9dQZEVXc1", MediaKind.PLAYLIST, "Открытия недели", "Spotify", emptyList()),
                         MediaCard("spotify:playlist:37i9dQZEVX2", MediaKind.PLAYLIST, "Радар новинок", "Spotify", emptyList()),
+                        MediaCard("spotify:playlist:37i9dQZEVX3", MediaKind.PLAYLIST, "Микс дня 1", "Spotify", emptyList()),
                     ),
-                    total = 2,
+                    total = 3,
                 ),
             )
         }
@@ -140,7 +145,11 @@ class HomeFeedTest {
         val forYouPl = Playlist("ytmusic:playlist:RDTMAK5uy_disc", "Рекомендации для вас", null, "YTM", emptyList(), 30)
         val replayPl = Playlist("ytmusic:playlist:RDTMAK5uy_rep", "Риплей Микс", null, "YTM", emptyList(), 20)
         val genrePl = Playlist("ytmusic:playlist:PL_N1", "Ночной синт", null, "YTM", emptyList(), 20)
+        val genrePl2 = Playlist("ytmusic:playlist:PL_N2", "Дневной синт", null, "YTM", emptyList(), 20)
+        val genrePl3 = Playlist("ytmusic:playlist:PL_N3", "Утренний синт", null, "YTM", emptyList(), 20)
         val moodPl = Playlist("ytmusic:playlist:PL_M1", "Фокус микс", null, "YTM", emptyList(), 20)
+        val moodPl2 = Playlist("ytmusic:playlist:PL_M2", "Чилл микс", null, "YTM", emptyList(), 20)
+        val moodPl3 = Playlist("ytmusic:playlist:PL_M3", "Драйв микс", null, "YTM", emptyList(), 20)
 
         yt.onHome = {
             YtmParse.YtmHomePage(
@@ -169,7 +178,11 @@ class HomeFeedTest {
                     shelves = listOf(
                         YtmParse.YtmShelf(
                             title = "Новые релизы",
-                            items = listOf(YtmParse.Item.PlaylistItem(genrePl)),
+                            items = listOf(
+                                YtmParse.Item.PlaylistItem(genrePl),
+                                YtmParse.Item.PlaylistItem(genrePl2),
+                                YtmParse.Item.PlaylistItem(genrePl3),
+                            ),
                         ),
                     ),
                     videos = listOf(YtmParse.YtmVideoCard("vid2", "Live 2", "Art", "https://img/2.jpg", "4:00")),
@@ -179,7 +192,11 @@ class HomeFeedTest {
                     shelves = listOf(
                         YtmParse.YtmShelf(
                             title = "Подборки настроения",
-                            items = listOf(YtmParse.Item.PlaylistItem(moodPl)),
+                            items = listOf(
+                                YtmParse.Item.PlaylistItem(moodPl),
+                                YtmParse.Item.PlaylistItem(moodPl2),
+                                YtmParse.Item.PlaylistItem(moodPl3),
+                            ),
                         ),
                     ),
                     continuation = "cont-3",
@@ -217,8 +234,10 @@ class HomeFeedTest {
             state.mainRecommendations.map { it.title },
         )
 
-        // Spotify sections: personal history and podcasts excluded, universal-first order
-        assertEquals(listOf("Только для тебя", "Мои миксы: жанры"), state.spotifySections.map { it.title })
+        // Spotify sections: personal history and podcasts excluded, native home order preserved before Made for You
+        assertEquals(listOf("Мои миксы: жанры", "Только для тебя"), state.spotifySections.map { it.title })
+        assertFalse(state.spotifySections[0].isDeep)
+        assertTrue(state.spotifySections[1].isDeep)
 
         // YTM sections: mixedForYou merged into «Миксы для вас», plus prefetched shelves
         assertEquals(listOf("Миксы для вас", "Новые релизы", "Подборки настроения"), state.ytmShelves.map { it.title })
@@ -606,5 +625,127 @@ class HomeFeedTest {
         assertEquals(listOf("Тренировка", "Ещё тренировка"), st.ytmChipShelves.map { it.title })
         assertEquals(listOf("vw1", "vw2"), st.ytmChipVideos.map { it.videoId })
         assertNull(st.ytmChipContinuation)
+    }
+
+    @Test
+    fun loadHomePreservesNativeOrderTracksDepthAndSelectsTenRichTodayShelvesWithTitleDedup() = runBlocking {
+        fun spShelf(id: String, title: String) = Shelf(
+            uri = "spotify:section:$id",
+            title = title,
+            items = (1..3).map { i ->
+                MediaCard("spotify:playlist:${id}_$i", MediaKind.PLAYLIST, "$title $i", "Spotify", emptyList())
+            },
+            total = 3,
+        )
+        fun ytShelf(id: String, title: String) = YtmParse.YtmShelf(
+            title = title,
+            items = (1..3).map { i ->
+                YtmParse.Item.PlaylistItem(Playlist("ytmusic:playlist:${id}_$i", "$title $i", null, "YTM", emptyList(), 10))
+            },
+        )
+
+        val sp = FakeSpotifyFeedAdapter()
+        val yt = FakeYtmFeedAdapter()
+
+        sp.onHomeFeed = { _, _ ->
+            SpotifyHomeFeed(
+                greeting = "Добрый вечер",
+                filters = emptyList(),
+                shelves = listOf(
+                    spShelf("st", "Soundtrack your Monday late night"),
+                    spShelf("artists", "Любимые исполнители"),
+                    spShelf("stations", "Рекомендуемые станции"),
+                    spShelf("home_mfy", "Только для тебя, lolMarov"),
+                ),
+            )
+        }
+        sp.onMadeForYou = {
+            listOf(
+                // Duplicate of "Только для тебя, lolMarov" with different sectionId must merge into Home position
+                spShelf("mfy_dup", "Только для тебя"),
+                spShelf("mfy_albums", "Альбомы с треками для вас"),
+                spShelf("mfy_together", "Слушать вместе"),
+                spShelf("mfy_decades", "Десятилетия"),
+            )
+        }
+
+        yt.onHome = {
+            YtmParse.YtmHomePage(
+                shelves = listOf(
+                    ytShelf("yt_qp", "Быстрый выбор"),
+                    ytShelf("yt_la", "Послушать ещё раз"),
+                    ytShelf("yt_vid", "Видеоклипы для вас"),
+                    ytShelf("yt_mix", "Миксы из треков"),
+                ),
+                continuation = "c1",
+            )
+        }
+        yt.onHomeMore = { token ->
+            if (token == "c1") {
+                YtmParse.YtmHomePage(
+                    shelves = listOf(
+                        ytShelf("yt_cov", "Кавер-версии и ремиксы"),
+                        ytShelf("yt_rel", "Новые релизы"),
+                        ytShelf("yt_old", "Забытые хиты"),
+                    ),
+                    continuation = null,
+                )
+            } else {
+                YtmParse.YtmHomePage()
+            }
+        }
+
+        val feed = HomeFeed(
+            spotify = sp,
+            ytm = yt,
+            accounts = { AccountStatus(spotifyConnected = true, ytmConnected = true) },
+            epochDay = { 50_000L },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        feed.loadHome()
+        val state = feed.homeState.value
+
+        // Native Home order preserved before Made for You / YTM continuation
+        assertEquals(
+            listOf(
+                "Soundtrack your Monday late night",
+                "Любимые исполнители",
+                "Рекомендуемые станции",
+                "Только для тебя, lolMarov",
+                "Альбомы с треками для вас",
+                "Слушать вместе",
+                "Десятилетия",
+            ),
+            state.spotifySections.map { it.title },
+        )
+        assertEquals(
+            listOf(
+                "Быстрый выбор",
+                "Послушать ещё раз",
+                "Видеоклипы для вас",
+                "Миксы из треков",
+                "Кавер-версии и ремиксы",
+                "Новые релизы",
+                "Забытые хиты",
+            ),
+            state.ytmShelves.map { it.title },
+        )
+        // Duplicate "Только для тебя" cards were merged into Home's "Только для тебя, lolMarov"
+        assertEquals(6, state.spotifySections[3].cards.size)
+
+        // Variant A Today: 6 top + 4 deep = 10 shelves
+        assertEquals(10, state.dailyTodayShelves.size)
+        assertTrue(state.dailyTodayShelves.take(6).all { !it.isDeep })
+        assertTrue(state.dailyTodayShelves.drop(6).all { it.isDeep })
+
+        // Pinning "Только для тебя" under an outdated sectionId resolves via normalized title and excludes from Today
+        val legacyPin = listOf(
+            PinnedShelfRef(ServiceSource.SPOTIFY, "spotify:section:legacy_id", "Только для тебя"),
+        )
+        val resolvedPins = feed.pinnedSections(legacyPin)
+        assertEquals(listOf("Только для тебя, lolMarov"), resolvedPins.map { it.title })
+        val todayAfterPin = feed.dailyTodayShelves(legacyPin)
+        assertTrue(todayAfterPin.none { "только для тебя" in it.title.lowercase() })
     }
 }

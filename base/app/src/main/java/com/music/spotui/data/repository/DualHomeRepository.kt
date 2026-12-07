@@ -122,6 +122,7 @@ object DualHomeRepository {
         accounts = { AccountRepository.status.value },
         epochDay = { LocalDateTime.now().let { it.toLocalDate().toEpochDay() * 2L + (it.hour / 12L) } },
         pinnedKeys = { HubFeedPrefs.pinned.value.mapTo(HashSet()) { it.key.trim().lowercase() } },
+        pinnedRefs = { HubFeedPrefs.pinned.value },
     )
 
     val homeState: StateFlow<DualHomeState> get() = feed.homeState
@@ -153,7 +154,7 @@ object DualHomeRepository {
     fun dailyTodayShelves(
         pinnedRefs: List<PinnedShelfRef>,
         state: DualHomeState = homeState.value,
-        maxRows: Int = 4,
+        maxRows: Int = 10,
     ): List<DualRecSection> = feed.dailyTodayShelves(pinnedRefs, state, maxRows)
 
     fun sectionsFor(

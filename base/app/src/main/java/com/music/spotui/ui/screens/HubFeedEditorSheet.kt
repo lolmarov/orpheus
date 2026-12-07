@@ -455,7 +455,7 @@ fun HubFeedEditorDialog(
                         }
                     },
                     headerAction = { section ->
-                        val added = HubFeedStore.isPinned(pinned, section.service, section.stableKey)
+                        val added = HubFeedStore.isPinned(pinned, section.service, section.stableKey, section.title)
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier

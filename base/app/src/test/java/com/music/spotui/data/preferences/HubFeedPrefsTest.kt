@@ -59,4 +59,23 @@ class HubFeedPrefsTest {
         val lastToFirst = HubFeedStore.move(firstToLast, 2, 0)
         assertEquals(items, lastToFirst)
     }
+
+    @Test
+    fun isPinnedAndToggleMatchNormalizedTitlesAcrossDifferentSectionIdsPerService() {
+        val current = listOf(
+            PinnedShelfRef(ServiceSource.SPOTIFY, "spotify:section:old_mfy", "Только для тебя, lolMarov"),
+            PinnedShelfRef(ServiceSource.SPOTIFY, "spotify:section:old_st", "Soundtrack your Monday morning"),
+        )
+
+        assertTrue(HubFeedStore.isPinned(current, ServiceSource.SPOTIFY, "spotify:section:new_mfy", "Только для тебя"))
+        assertTrue(HubFeedStore.isPinned(current, ServiceSource.SPOTIFY, "spotify:section:new_st", "Soundtrack your Monday late night"))
+        assertFalse(HubFeedStore.isPinned(current, ServiceSource.YTM, "ytm:только для тебя", "Только для тебя"))
+
+        val afterUntoggle = HubFeedStore.toggle(
+            current,
+            PinnedShelfRef(ServiceSource.SPOTIFY, "spotify:section:new_mfy", "Только для тебя"),
+        )
+        assertEquals(1, afterUntoggle.size)
+        assertEquals("spotify:section:old_st", afterUntoggle.single().key)
+    }
 }

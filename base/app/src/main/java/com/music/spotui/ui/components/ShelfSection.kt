@@ -72,7 +72,7 @@ enum class ShelfStyle(internal val config: ShelfStyleConfig) {
             headerLetterSpacing = (-0.2).sp,
             sectionBottomPadding = 6.dp,
             cardCornerRadius = 14.dp,
-            circularArtistCards = false,
+            circularArtistCards = true,
             showCornerBadge = true,
             titleColor = OrpheusColors.TextPrimary,
             subtitleColor = OrpheusColors.TextSecondary,
@@ -253,7 +253,11 @@ fun ShelfSection(
         ) {
             Text(
                 text = section.title.ifBlank {
-                    if (section.layoutKind == ShelfLayoutKind.VIDEOS_16_9) "Видеоклипы для вас" else "Подборки"
+                    if (section.layoutKind == ShelfLayoutKind.VIDEOS_16_9 || blocks.firstOrNull() is ShelfBlock.Videos) {
+                        "Видеоклипы для вас"
+                    } else {
+                        "Подборки"
+                    }
                 },
                 color = config.headerTitleColor,
                 fontSize = config.headerFontSize,
@@ -386,18 +390,28 @@ internal fun ShelfCardTile(
             .width(132.dp)
             .pressable(0.97f, onClick = onClick),
     ) {
-        DualCoverBox(
-            coverUri = card.coverUri,
-            fallbackColorArgb = card.fallbackColorArgb,
-            fallbackTitle = card.title,
-            cornerRadius = corner,
-            modifier = Modifier.size(132.dp),
-            badge = if (config.showCornerBadge) {
-                { ServiceCornerBadge(card.service) }
-            } else {
-                {}
-            },
-        )
+        Box(modifier = Modifier.size(132.dp)) {
+            DualCoverBox(
+                coverUri = card.coverUri,
+                fallbackColorArgb = card.fallbackColorArgb,
+                fallbackTitle = card.title,
+                cornerRadius = corner,
+                modifier = Modifier.fillMaxSize(),
+                badge = if (config.showCornerBadge && !isArtist) {
+                    { ServiceCornerBadge(card.service) }
+                } else {
+                    null
+                },
+            )
+            if (config.showCornerBadge && isArtist) {
+                ServiceCornerBadge(
+                    service = card.service,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp),
+                )
+            }
+        }
         Spacer(Modifier.height(7.dp))
         Text(
             text = card.title,
