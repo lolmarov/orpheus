@@ -266,6 +266,7 @@ fun YtmHomeScreen(navController: NavController) {
                                 )
                                 .clickable {
                                     val deselect = active
+                                    if (!deselect && chip.params.isNullOrBlank()) return@clickable
                                     selectedChip = if (deselect) null else chip.label
                                     scope.launch {
                                         if (deselect) {

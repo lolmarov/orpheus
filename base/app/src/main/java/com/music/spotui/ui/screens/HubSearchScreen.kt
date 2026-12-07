@@ -841,17 +841,18 @@ private fun GroupedDualSearchScreen(
     }
 }
 
-private sealed class HubSearchEntry(val key: String) {
+internal sealed class HubSearchEntry(val key: String) {
     data class TrackEntry(val track: DualTrackItem) : HubSearchEntry("t:${track.service}:${track.uri.ifBlank { track.id }}")
     data class VideoEntry(val video: VideoClipItem) : HubSearchEntry("v:${video.service}:${video.videoId}")
     data class CardEntry(val card: DualCardItem) : HubSearchEntry("c:${card.service}:${card.kind}:${card.uri.ifBlank { card.id }}")
 }
 
-private fun buildSectionRows(bucket: ServiceSearchBucket, filter: HubSearchFilter): List<HubSearchEntry> {
+internal fun buildSectionRows(bucket: ServiceSearchBucket, filter: HubSearchFilter): List<HubSearchEntry> {
     val rows = when (filter) {
         HubSearchFilter.ALL -> {
             bucket.tracks.take(4).map { HubSearchEntry.TrackEntry(it) } +
                 bucket.videos.take(2).map { HubSearchEntry.VideoEntry(it) } +
+                bucket.albums.take(2).map { HubSearchEntry.CardEntry(it) } +
                 bucket.playlists.take(2).map { HubSearchEntry.CardEntry(it) } +
                 bucket.artists.take(2).map { HubSearchEntry.CardEntry(it) }
         }
@@ -993,6 +994,7 @@ private fun GroupedSearchRow(
         }
         is HubSearchEntry.VideoEntry -> {
             val v = entry.video
+            val resolvedThumb = app.myspoti.api.resolveYtmCoverUri(v.thumbnailUrl, "ytmusic:track:${v.videoId}")
             val subtitle = listOfNotNull(
                 v.subtitle.takeIf { it.isNotBlank() },
                 v.durationText.takeIf { it.isNotBlank() },
@@ -1004,7 +1006,7 @@ private fun GroupedSearchRow(
                     uri = "ytmusic:track:${v.videoId}",
                     title = v.title,
                     artist = v.subtitle.ifBlank { "YouTube Music" },
-                    coverUri = v.thumbnailUrl,
+                    coverUri = resolvedThumb,
                     service = ServiceSource.YTM,
                     playUrl = "ytmusic:track:${v.videoId}",
                 ),
@@ -1019,7 +1021,7 @@ private fun GroupedSearchRow(
                 // Clean 48×48 dp square cover without corner badges
                 GlideImage(
                     transition = CrossFade,
-                    model = v.thumbnailUrl,
+                    model = resolvedThumb,
                     contentDescription = v.title,
                     contentScale = ContentScale.Crop,
                     failure = placeholder(R.drawable.placeholder),
@@ -1117,8 +1119,8 @@ private fun openDualCard(navController: NavController, card: DualCardItem) {
         }
         ServiceSource.YTM -> when (card.kind) {
             MediaKind.ARTIST -> navController.navigate(artistRoute(card.title, "ytmusic:artist:${card.id.removePrefix("ytmusic:artist:")}"))
-            MediaKind.ALBUM -> navController.navigate(albumRoute(card.title, card.artist, "ytmusic:album:${card.id}"))
-            else -> navController.navigate(playlistRoute("ytmusic:playlist:${card.id.removePrefix("VL")}", card.title))
+            MediaKind.ALBUM -> navController.navigate(albumRoute(card.title, card.artist, "ytmusic:album:${card.id.removePrefix("ytmusic:album:")}"))
+            else -> navController.navigate(playlistRoute("ytmusic:playlist:${card.id.removePrefix("ytmusic:playlist:").removePrefix("VL")}", card.title))
         }
     }
 }

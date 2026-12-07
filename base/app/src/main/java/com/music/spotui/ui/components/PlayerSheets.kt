@@ -1024,7 +1024,7 @@ private fun QueueSheetRow(
         leading()
         GlideImage(
             transition = CrossFade,
-            model = song.coverUri, contentDescription = "", contentScale = ContentScale.Crop,
+            model = app.myspoti.api.resolveYtmCoverUri(song.coverUri, song.url), contentDescription = "", contentScale = ContentScale.Crop,
             modifier = Modifier.size(48.dp).clip(RoundedCornerShape(4.dp)),
         )
         Spacer(Modifier.width(12.dp))

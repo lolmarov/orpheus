@@ -469,9 +469,10 @@ object SongPlayer {
         val contextName = p.getString("contextName", "").orEmpty()
         registerContextName(contextUri, contextName)
         currentContextUri = contextUri
+        val restoredCover = app.myspoti.api.resolveYtmCoverUri(p.getString("cover", "").orEmpty(), uri)
         _nowPlaying.value = NowPlaying(uri = uri, contextUri = contextUri, contextName = contextName)
         state.updateSongState(
-            coverUri = p.getString("cover", "").orEmpty(),
+            coverUri = restoredCover,
             title = title,
             singer = p.getString("singer", "").orEmpty(),
             playingState = false,
@@ -484,7 +485,7 @@ object SongPlayer {
         // stereo that binds first (after the app was killed too) shows it and can resume it (#142).
         PlaybackService.update(Graph.app, NowPlayingInfo(
             id = uri, title = title, artist = p.getString("singer", "").orEmpty(), album = p.getString("album", "").orEmpty(),
-            coverUrl = p.getString("cover", "").orEmpty().ifBlank { null }, durationMs = durationMs, positionMs = positionMs,
+            coverUrl = restoredCover.ifBlank { null }, durationMs = durationMs, positionMs = positionMs,
             playing = false, liked = state.likeState.value, shuffle = state.shuffle.value == true,
             episode = uri.startsWith("spotify:episode:"),
         ))

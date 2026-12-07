@@ -406,6 +406,7 @@ fun SumUpSearchScreen(
                     }, onLongClick = { menuSong = ep })
                 }
             }
+            }
             // What extensions add for this search (search.provide), under Spotify's results.
             if (filter != SearchFilter.Profiles) item {
                 com.music.spotui.extensions.ExtensionBlocks(
@@ -413,7 +414,6 @@ fun SumUpSearchScreen(
                     kotlinx.serialization.json.buildJsonObject { put("query", kotlinx.serialization.json.JsonPrimitive(text.trim())) }.toString(),
                     delayMs = 400,
                 )
-            }
             }
         }
 
@@ -813,7 +813,10 @@ fun BrowseAllSection(onCategoryClick: (genre: String, title: String) -> Unit) {
     val tiles by androidx.compose.runtime.produceState(initialValue = emptyList<BrowseTile>()) {
         val categories = runCatching { app.myspoti.host.android.MyspotiRuntime.api.home.categories() }.getOrDefault(emptyList())
         value = listOf(BrowseTile(NEW_RELEASES_GENRE, newReleases, Color(0xFFE8115B), "")) +
-            categories.filter { com.music.spotui.data.api.Features.PODCASTS || !it.title.contains("odcast", ignoreCase = true) }.map { c ->
+            categories.filter {
+                com.music.spotui.data.api.Features.PODCASTS ||
+                    !com.music.spotui.data.repository.DualHomeMerge.isExcludedExploreCategory(it.title, it.uri)
+            }.map { c ->
                 val color = runCatching { Color(android.graphics.Color.parseColor(c.color ?: "#333333")) }.getOrDefault(tone(0xFF333333))
                 BrowseTile(c.uri, c.title, color, c.images.firstOrNull()?.url.orEmpty())
             }

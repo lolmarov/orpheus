@@ -2,11 +2,14 @@ package com.music.spotui.ui.screens
 
 import app.myspoti.api.MediaKind
 import com.music.spotui.data.repository.ChartTrack
+import com.music.spotui.data.repository.DualCardItem
 import com.music.spotui.data.repository.DualExploreState
 import com.music.spotui.data.repository.DualRecCard
 import com.music.spotui.data.repository.DualTrackItem
 import com.music.spotui.data.repository.MoodItem
+import com.music.spotui.data.repository.ServiceSearchBucket
 import com.music.spotui.data.repository.ServiceSource
+import com.music.spotui.data.repository.VideoClipItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -70,5 +73,35 @@ class SearchTrendsBuilderTest {
 
         val ytmOnly = SearchTrendsBuilder.build(explore, ytmOnly = true)
         assertEquals(listOf("YTM Release"), ytmOnly.trending.map { it.label })
+    }
+
+    @Test
+    fun `buildSectionRows covers all search tabs including albums in ALL and PLAYLISTS`() {
+        val bucket = ServiceSearchBucket(
+            tracks = listOf(
+                DualTrackItem("t1", "ytmusic:track:t1", "Track 1", "Artist 1", service = ServiceSource.YTM, playUrl = "ytmusic:track:t1"),
+            ),
+            videos = listOf(
+                VideoClipItem("v1", "Video 1", "Artist 1", "", service = ServiceSource.YTM),
+            ),
+            albums = listOf(
+                DualCardItem("al1", "ytmusic:album:al1", "Album 1", "Artist 1", "", ServiceSource.YTM, MediaKind.ALBUM, artist = "Artist 1"),
+            ),
+            playlists = listOf(
+                DualCardItem("pl1", "ytmusic:playlist:pl1", "Playlist 1", "YTM", "", ServiceSource.YTM, MediaKind.PLAYLIST),
+            ),
+            artists = listOf(
+                DualCardItem("ar1", "ytmusic:artist:ar1", "Artist 1", "Исполнитель", "", ServiceSource.YTM, MediaKind.ARTIST),
+            ),
+        )
+
+        val all = buildSectionRows(bucket, HubSearchFilter.ALL)
+        assertEquals(5, all.size)
+        assertTrue(all.any { it is HubSearchEntry.CardEntry && it.card.kind == MediaKind.ALBUM })
+
+        assertEquals(1, buildSectionRows(bucket, HubSearchFilter.TRACKS).size)
+        assertEquals(1, buildSectionRows(bucket, HubSearchFilter.VIDEOS).size)
+        assertEquals(2, buildSectionRows(bucket, HubSearchFilter.PLAYLISTS).size)
+        assertEquals(1, buildSectionRows(bucket, HubSearchFilter.ARTISTS).size)
     }
 }

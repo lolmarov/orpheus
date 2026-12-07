@@ -575,7 +575,7 @@ private fun NowPlayingQueueCard(
     ) {
         GlideImage(
             transition = CrossFade,
-            model = song.coverUri,
+            model = app.myspoti.api.resolveYtmCoverUri(song.coverUri, song.url),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             loading = placeholder(R.drawable.placeholder),
@@ -638,7 +638,7 @@ private fun UnifiedQueueRow(
     ) {
         GlideImage(
             transition = CrossFade,
-            model = song.coverUri,
+            model = app.myspoti.api.resolveYtmCoverUri(song.coverUri, song.url),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             loading = placeholder(R.drawable.placeholder),

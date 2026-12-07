@@ -2,7 +2,10 @@ package com.music.spotui.data.api
 
 import com.music.spotui.data.entity.HomeItem
 import com.music.spotui.data.entity.HomeSection
+import com.music.spotui.data.repository.DualHomeMerge
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ApiHomeCompactTest {
@@ -76,5 +79,18 @@ class ApiHomeCompactTest {
         val compacted = compactSpotifyHomeSections(raw)
         assertEquals(listOf("Похоже на твои вкусы", "Только для тебя, lolMarov"), compacted.map { it.title })
         assertEquals(listOf("Indie One", "Drive One"), compacted[0].items.map { it.name })
+    }
+
+    @Test
+    fun podcastAndAudiobookCategoriesAndShelvesAreExcludedAcrossLocales() {
+        assertTrue(DualHomeMerge.isExcludedExploreCategory("Подкасты", "spotify:page:p1"))
+        assertTrue(DualHomeMerge.isExcludedExploreCategory("Аудиокниги", "spotify:page:a1"))
+        assertTrue(DualHomeMerge.isExcludedExploreCategory("Podcasts & Shows", "spotify:page:ps"))
+        assertTrue(DualHomeMerge.isExcludedExploreCategory("Music", "spotify:genre:podcasts"))
+        assertFalse(DualHomeMerge.isExcludedExploreCategory("Инди", "spotify:genre:indie"))
+
+        assertTrue(DualHomeMerge.isPodcastShelfTitle("Новые выпуски подкастов"))
+        assertTrue(DualHomeMerge.isPodcastShelfTitle("Audiobooks for you"))
+        assertFalse(DualHomeMerge.isPodcastShelfTitle("Только для тебя"))
     }
 }

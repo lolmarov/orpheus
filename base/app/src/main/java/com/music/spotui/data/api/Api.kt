@@ -437,7 +437,11 @@ class Api constructor(
             onSuccess = { feed ->
                 com.music.spotui.data.entity.HomeSubChips.learn(feed.chips)
                 val rawSections = feed.shelves.mapNotNull { shelf ->
+                    if (!Features.PODCASTS && com.music.spotui.data.repository.DualHomeMerge.isPodcastShelfTitle(shelf.title)) {
+                        return@mapNotNull null
+                    }
                     val items = shelf.items.distinctBy { it.uri }.mapNotNull(::homeItem)
+                        .filter { Features.PODCASTS || it !is HomeItem.Show }
                         .distinctBy { it::class.simpleName + "|" + it.name.lowercase() }
                     if (items.isEmpty()) null else HomeSection(title = shelf.title.orEmpty(), items = items)
                 }
