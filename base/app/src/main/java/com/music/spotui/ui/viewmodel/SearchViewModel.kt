@@ -62,8 +62,22 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
     var filter by androidx.compose.runtime.mutableStateOf(com.music.spotui.ui.screens.SearchFilter.Top)
     var hubFilter by androidx.compose.runtime.mutableStateOf(com.music.spotui.ui.screens.HubSearchFilter.ALL)
 
-    /** Runs the last search again (after an error). */
-    fun retry() = search(query)
+    /** Runs the last search again (after an error or readiness change), bypassing cached results. */
+    fun retry() {
+        if (AppModePref.mode != AppMode.SPOTIFY) {
+            searchJob?.cancel()
+            dualSearchJob?.cancel()
+            dualSuggestionsJob?.cancel()
+            val q = query.trim()
+            if (q.isNotBlank()) {
+                val scope = currentDualScope()
+                RecentDualSearches.remove(scope.scopeKey, q)
+            }
+            searchDual(query, immediate = true)
+        } else {
+            search(query)
+        }
+    }
 
     fun selectHubFilter(chip: com.music.spotui.ui.screens.HubSearchFilter) {
         if (hubFilter == chip) return
@@ -143,6 +157,26 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
         }
     }
 
+    private data class DualScope(
+        val scopeKey: String,
+        val includeSpotify: Boolean,
+        val includeYtm: Boolean,
+        val ytmFilter: YtmSearchFilter,
+    )
+
+    private fun currentDualScope(): DualScope {
+        val mode = AppModePref.mode
+        val includeSpotify = mode == AppMode.HUB && AccountRepository.status.value.spotifyConnected
+        val includeYtm = mode == AppMode.YTM || AccountRepository.status.value.ytmConnected
+        val ytmFilter = hubFilter.toYtmFilter()
+        return DualScope(
+            scopeKey = "${mode.name}:$includeSpotify:$includeYtm:${ytmFilter.name}",
+            includeSpotify = includeSpotify,
+            includeYtm = includeYtm,
+            ytmFilter = ytmFilter,
+        )
+    }
+
     private fun searchDual(query: String, immediate: Boolean = false) {
         val q = query.trim()
         if (q.isBlank()) {
@@ -152,11 +186,7 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
             _dualSuggestions.value = emptyList()
             return
         }
-        val mode = AppModePref.mode
-        val includeSpotify = mode == AppMode.HUB && AccountRepository.status.value.spotifyConnected
-        val includeYtm = mode == AppMode.YTM || AccountRepository.status.value.ytmConnected
-        val ytmFilter = hubFilter.toYtmFilter()
-        val scopeKey = "${mode.name}:$includeSpotify:$includeYtm:${ytmFilter.name}"
+        val (scopeKey, includeSpotify, includeYtm, ytmFilter) = currentDualScope()
 
         dualSuggestionsJob = viewModelScope.launch(Dispatchers.IO) {
             delay(180)
@@ -207,6 +237,7 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
 
         fun get(scope: String, query: String): DualSearchResult? = store.get(scope, query)
         fun put(scope: String, query: String, results: DualSearchResult) = store.put(scope, query, results)
+        fun remove(scope: String, query: String) = store.remove(scope, query)
     }
 
     /** The last searches by their text, for a few minutes; shared by every instance. */
@@ -251,6 +282,12 @@ internal class DualSearchCache(
         val k = cacheKey(scope, query)
         if (k.isBlank()) return
         map[k] = nowMs() to results
+    }
+
+    @Synchronized
+    fun remove(scope: String, query: String) {
+        val k = cacheKey(scope, query)
+        if (k.isNotBlank()) map.remove(k)
     }
 
     @Synchronized

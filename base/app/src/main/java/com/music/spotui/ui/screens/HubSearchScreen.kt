@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import app.myspoti.api.MediaKind
 import app.myspoti.engine.R
+import app.myspoti.host.android.MyspotiRuntime
 import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
@@ -242,6 +243,8 @@ private fun GroupedDualSearchScreen(
     val recentQueries by SearchHistoryPrefs.queries.collectAsState()
     val exploreState by DualHomeRepository.exploreState.collectAsState()
     val account by AccountRepository.status.collectAsState()
+    val spotifyReady by MyspotiRuntime.api.ready.collectAsState()
+    var lastAutoRetriedKey by remember { mutableStateOf<String?>(null) }
 
     val query = searchViewModel.query
     val activeFilter = searchViewModel.hubFilter
@@ -279,6 +282,34 @@ private fun GroupedDualSearchScreen(
 
     LaunchedEffect(account.spotifyConnected, account.ytmConnected, ytmOnlyNative) {
         DualHomeRepository.loadExplore()
+    }
+
+    LaunchedEffect(
+        spotifyReady,
+        query,
+        activeFilter,
+        loading,
+        dual.spotifyFailed,
+        dual.spotifyConnected,
+        account.spotifyConnected,
+        ytmOnlyNative,
+    ) {
+        val cleanQuery = query.trim()
+        val scopeKey = "${if (ytmOnlyNative) "YTM" else "HUB"}:${account.spotifyConnected}:${account.ytmConnected}:${activeFilter.name}"
+        val retryKey = "$scopeKey|${cleanQuery.lowercase()}"
+        if (spotifyReady &&
+            account.spotifyConnected &&
+            !ytmOnlyNative &&
+            cleanQuery.isNotBlank() &&
+            dual.spotify.isEmpty &&
+            !loading &&
+            !searchViewModel.dualLoading.value &&
+            (dual.spotifyFailed || !dual.spotifyConnected) &&
+            lastAutoRetriedKey != retryKey
+        ) {
+            lastAutoRetriedKey = retryKey
+            searchViewModel.retry()
+        }
     }
 
     menuSong?.let { sel ->

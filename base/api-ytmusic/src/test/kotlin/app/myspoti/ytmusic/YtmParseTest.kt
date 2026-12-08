@@ -1476,4 +1476,56 @@ class YtmParseTest {
         val mergedDiscover = YtmParse.mergeSearchPages("Discover", discoverPage, YtmParse.YtmSearchPage())
         assertEquals(listOf("ytmusic:track:vOrig", "ytmusic:track:vCov"), mergedDiscover.items.map { (it as Item.Song).track.uri })
     }
+
+    @Test fun `mergeSearchPages ranks Official Cyberpunk 2077 Music Video #1 ahead of unofficial exact title matches without Top Card`() {
+        val page = YtmParse.YtmSearchPage(
+            items = listOf(
+                Item.Song(Track("ytmusic:track:vBiz", "Phantom Liberty", 180_000, listOf(ArtistRef("", "Biz")), null)),
+                Item.Song(Track("ytmusic:track:vNightmare", "Phantom Liberty", 190_000, listOf(ArtistRef("", "Russian Nightmare")), null)),
+                Item.Song(
+                    Track(
+                        "ytmusic:track:vOfficial",
+                        "Dawid Podsiadło, P.T. Adamczyk — Phantom Liberty (Official Cyberpunk 2077 Music Video)",
+                        235_000,
+                        listOf(ArtistRef("", "Dawid Podsiadło")),
+                        null,
+                    ),
+                ),
+            ),
+            videos = listOf(
+                YtmParse.YtmVideoCard("vBiz", "Phantom Liberty", "Biz", ""),
+                YtmParse.YtmVideoCard("vNightmare", "Phantom Liberty", "Russian Nightmare", ""),
+                YtmParse.YtmVideoCard(
+                    "vOfficial",
+                    "Dawid Podsiadło, P.T. Adamczyk — Phantom Liberty (Official Cyberpunk 2077 Music Video)",
+                    "Dawid Podsiadło • 3:55",
+                    "",
+                ),
+            ),
+        )
+
+        val merged = YtmParse.mergeSearchPages("Phantom Liberty", page, YtmParse.YtmSearchPage())
+        assertEquals(
+            listOf("ytmusic:track:vOfficial", "ytmusic:track:vBiz", "ytmusic:track:vNightmare"),
+            merged.items.map { (it as Item.Song).track.uri },
+        )
+        assertEquals(listOf("vOfficial", "vBiz", "vNightmare"), merged.videos.map { it.videoId })
+
+        assertEquals(
+            "phantom liberty",
+            YtmParse.extractCoreTitle("dawid podsiadło, p.t. adamczyk — phantom liberty (official cyberpunk 2077 music video)"),
+        )
+        assertEquals(
+            "phantom liberty",
+            YtmParse.extractCoreTitle("dawid podsiadło - phantom liberty (from cyberpunk 2077) [official music video]"),
+        )
+        assertEquals(
+            "phantom liberty",
+            YtmParse.extractCoreTitle("dawid podsiadło — phantom liberty official cyberpunk 2077 music video"),
+        )
+        assertEquals(
+            "herald of darkness",
+            YtmParse.extractCoreTitle("herald of darkness (feat. mr. door и alan wake)"),
+        )
+    }
 }

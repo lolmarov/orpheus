@@ -13,10 +13,10 @@
 
 **Blocked by:** 05
 
-**Status:** ready-for-agent
+**Status:** done
 
 ## Acceptance criteria
-- [ ] `DualCatalogService.kt`: при `includeSpotify == true` и временной неготовности Spotify `DualSearchExecutor` ждёт `awaitSpotifyReady(4_000L)`, возвращает `spotifyConnected = includeSpotify` и `spotifyFailed = true` при таймауте (`isCacheable == false`), не отравляя `DualSearchCache`.
-- [ ] `SearchViewModel.kt` & `HubSearchScreen.kt`: `retry()` сбрасывает кэш для текущего ключа, а `HubSearchScreen` автоматически перезапрашивает поиск при переходе `spotifyReady` -> `true`, если секция Spotify ещё пустая/ошибочная.
-- [ ] `YtmParse.kt`: `Dawid Podsiadło, P.T. Adamczyk — Phantom Liberty (Official Cyberpunk 2077 Music Video)` стабильно ранжируется **#1** выше `"Phantom Liberty" — Biz` и `"Phantom Liberty" — Russian Nightmare` даже без `musicCardShelfRenderer`.
-- [ ] Добавлены юнит-тесты в `:api-ytmusic:test` и `:app:testDebugUnitTest`; `:api-ytmusic:test :app:testDebugUnitTest` проходят (0 failures, 0 errors), `:app:assembleRelease :app:collectApks` собирает свежий `Orpheus-0.3.3-alpha-ARMv8.apk`.
+- [x] `DualCatalogService.kt`: при `includeSpotify == true` и временной неготовности Spotify `DualSearchExecutor` ждёт `awaitSpotifyReady(4_000L)`, возвращает `spotifyConnected = includeSpotify` и `spotifyFailed = true` при таймауте (`isCacheable == false`), не отравляя `DualSearchCache`.
+- [x] `SearchViewModel.kt` & `HubSearchScreen.kt`: `retry()` сбрасывает кэш для текущего ключа, а `HubSearchScreen` автоматически перезапрашивает поиск при переходе `spotifyReady` -> `true`, если секция Spotify ещё пустая/ошибочная.
+- [x] `YtmParse.kt`: `Dawid Podsiadło, P.T. Adamczyk — Phantom Liberty (Official Cyberpunk 2077 Music Video)` стабильно ранжируется **#1** выше `"Phantom Liberty" — Biz` и `"Phantom Liberty" — Russian Nightmare` даже без `musicCardShelfRenderer`.
+- [x] Добавлены юнит-тесты в `:api-ytmusic:test` и `:app:testDebugUnitTest`; `:api-ytmusic:test :app:testDebugUnitTest` проходят (0 failures, 0 errors), `:app:assembleRelease :app:collectApks` собирает свежий `Orpheus-0.3.3-alpha-ARMv8.apk`.

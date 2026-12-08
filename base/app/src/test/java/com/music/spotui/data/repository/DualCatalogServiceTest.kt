@@ -264,4 +264,69 @@ class DualCatalogServiceTest {
         assertEquals(listOf("spPhantom1" to true), spLikes)
         assertEquals(listOf("u15tEo0wsQI" to true), ytmLikes)
     }
+
+    @Test
+    fun `search waits for Spotify readiness and marks timeout failure non-cacheable while keeping YTM results`() = runBlocking {
+        val spCalls = AtomicInteger(0)
+        val executor = DualSearchExecutor(
+            spotifyReady = { false },
+            awaitSpotifyReady = { false },
+            spotifySearch = { _, _ ->
+                spCalls.incrementAndGet()
+                spotifyResults("Late Spotify Song")
+            },
+            ytmSearch = { _, _ -> ytmBundle() },
+            spotifySuggestions = { _, _ -> emptyList() },
+            ytmSuggestions = { _, _ -> emptyList() },
+            buildPlayQuery = { id, title, _ -> "spotify:track:$id|$title" },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        val res = executor.search("Phantom Liberty", includeSpotify = true, includeYtm = true)
+        assertEquals(0, spCalls.get())
+        assertTrue(res.spotifyConnected)
+        assertTrue(res.spotifyFailed)
+        assertFalse(res.ytmFailed)
+        assertFalse(res.isCacheable)
+        assertTrue(res.spotify.isEmpty)
+        assertEquals(listOf("YTM Song"), res.ytm.tracks.map { it.title })
+
+        val cache = DualSearchCache()
+        cache.put("HUB:true:true:ALL", "Phantom Liberty", res)
+        assertNull(cache.get("HUB:true:true:ALL", "Phantom Liberty"))
+    }
+
+    @Test
+    fun `search executes Spotify query when awaitSpotifyReady succeeds and DualSearchCache remove invalidates entry`() = runBlocking {
+        val spCalls = AtomicInteger(0)
+        val executor = DualSearchExecutor(
+            spotifyReady = { false },
+            awaitSpotifyReady = { true },
+            spotifySearch = { _, _ ->
+                spCalls.incrementAndGet()
+                spotifyResults("Ready Spotify Song")
+            },
+            ytmSearch = { _, _ -> ytmBundle() },
+            spotifySuggestions = { _, _ -> emptyList() },
+            ytmSuggestions = { _, _ -> emptyList() },
+            buildPlayQuery = { id, title, _ -> "spotify:track:$id|$title" },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        val res = executor.search("Phantom Liberty", includeSpotify = true, includeYtm = true)
+        assertEquals(1, spCalls.get())
+        assertTrue(res.spotifyConnected)
+        assertFalse(res.spotifyFailed)
+        assertTrue(res.isCacheable)
+        assertEquals(listOf("Ready Spotify Song"), res.spotify.tracks.map { it.title })
+
+        val cache = DualSearchCache()
+        cache.put("HUB:true:true:ALL", "Phantom Liberty", res)
+        cache.put("HUB:false:true:ALL", "Phantom Liberty", res)
+        assertNotNull(cache.get("HUB:true:true:ALL", "phantom liberty"))
+
+        cache.remove("HUB:true:true:ALL", "  Phantom Liberty ")
+        assertNull(cache.get("HUB:true:true:ALL", "Phantom Liberty"))
+        assertNotNull(cache.get("HUB:false:true:ALL", "Phantom Liberty"))
+    }
 }

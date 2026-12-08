@@ -639,6 +639,49 @@ object YtmParse {
         Regex("""\bbut\s+alan\s+ruins\b""", RegexOption.IGNORE_CASE),
     )
     private val OFFICIAL_MARKER = Regex("""\b(official|music\s+video|официальн)\b""", RegexOption.IGNORE_CASE)
+    private val HAS_ALNUM_REGEX = Regex("""[\p{L}\p{N}]""")
+    private val LEADING_ARTIST_DASH_REGEX = Regex("""^.+?\s+[—–-]\s+""")
+    private val TRAILING_DASH_REGEX = Regex("""\s+[—–-]\s*$""")
+    private val TRAILING_PAREN_TAG_REGEX = Regex(
+        """\s*[\(\[]\s*(?:official\b[^\)\]]*|music\s+video|from\b[^\)\]]*|feat\.?\b[^\)\]]*|ft\.?\b[^\)\]]*|официальн[^\)\]]*)\s*[\)\]]\s*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val TRAILING_OFFICIAL_VIDEO_REGEX = Regex(
+        """\s+\bofficial(?:\s+[\p{L}\p{N}._-]+){0,4}\s+(?:music\s+)?video\s*$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private data class MatchScore(val tier: Int, val subTier: Int)
+
+    internal fun extractCoreTitle(normTitle: String): String {
+        var s = normTitle.trim()
+        if (s.isBlank()) return s
+        if (NON_ORIGINAL_MARKERS.any { it.containsMatchIn(s) }) return s
+
+        fun stripTrailingTags(input: String): String {
+            var cur = input.trim()
+            while (true) {
+                val stripped = cur
+                    .replace(TRAILING_PAREN_TAG_REGEX, "")
+                    .replace(TRAILING_OFFICIAL_VIDEO_REGEX, "")
+                    .replace(TRAILING_DASH_REGEX, "")
+                    .trim()
+                if (stripped == cur || stripped.isBlank()) break
+                cur = stripped
+            }
+            return cur
+        }
+
+        s = stripTrailingTags(s)
+        val dashMatch = LEADING_ARTIST_DASH_REGEX.find(s)
+        if (dashMatch != null) {
+            val after = s.substring(dashMatch.range.last + 1).trim()
+            if (HAS_ALNUM_REGEX.containsMatchIn(after)) {
+                s = stripTrailingTags(after)
+            }
+        }
+        return s
+    }
 
     private fun queryTokens(normQuery: String): List<String> {
         val words = QUERY_TOKEN_REGEX.findAll(normQuery).map { it.value }.toList()
@@ -655,33 +698,38 @@ object YtmParse {
         return qTokens.any { tok -> combined.contains(tok) }
     }
 
-    private fun matchTier(normQuery: String, title: String, subtitle: String): Int {
-        if (normQuery.isBlank()) return 3
+    private fun matchScore(normQuery: String, title: String, subtitle: String): MatchScore {
+        if (normQuery.isBlank()) return MatchScore(4, 1)
         val normTitle = normalizeSearchText(title)
-        if (normTitle.isBlank()) return 3
+        if (normTitle.isBlank()) return MatchScore(4, 1)
         val normSub = normalizeSearchText(subtitle)
         val isNonOriginal = NON_ORIGINAL_MARKERS.any { it.containsMatchIn(normTitle) && !it.containsMatchIn(normQuery) }
         val qTokens = queryTokens(normQuery)
         val allWordsInTitle = qTokens.isNotEmpty() && qTokens.all { normTitle.contains(it) }
         val allWordsInTitleOrSub = qTokens.isNotEmpty() && qTokens.all { normTitle.contains(it) || normSub.contains(it) }
         val isOfficial = OFFICIAL_MARKER.containsMatchIn(normTitle)
+        val subTier = if (isOfficial) 0 else 1
 
         if (isNonOriginal) {
-            return if (allWordsInTitle || normTitle.contains(normQuery)) 4 else 5
+            val tier = if (allWordsInTitle || normTitle.contains(normQuery)) 3 else 4
+            return MatchScore(tier, subTier)
         }
-        if (normTitle == normQuery) return 0
+        val coreTitle = extractCoreTitle(normTitle)
+        if (normTitle == normQuery || coreTitle == normQuery) {
+            return MatchScore(0, subTier)
+        }
         if (normTitle.length >= 3 && normQuery.contains(normTitle) && normSub.isNotBlank() &&
             normSub.split(' ', ',', '·', '•').any { tok -> tok.length >= 3 && normQuery.contains(tok) }
         ) {
-            return 0
+            return MatchScore(0, subTier)
         }
-        if (normTitle.startsWith(normQuery) || (allWordsInTitle && isOfficial) || normTitle.contains(normQuery)) {
-            return 1
+        if (normTitle.startsWith(normQuery) || coreTitle.startsWith(normQuery) || (allWordsInTitle && isOfficial)) {
+            return MatchScore(1, subTier)
         }
-        if (allWordsInTitle || (normTitle.length >= 4 && normQuery.contains(normTitle)) || allWordsInTitleOrSub) {
-            return 2
+        if (normTitle.contains(normQuery) || allWordsInTitle || (normTitle.length >= 4 && normQuery.contains(normTitle)) || allWordsInTitleOrSub) {
+            return MatchScore(2, subTier)
         }
-        return 3
+        return MatchScore(4, subTier)
     }
 
     private fun mergeTrackMetadata(first: Track, second: Track): Track {
@@ -728,20 +776,21 @@ object YtmParse {
         } else {
             mergedItems.values
                 .withIndex()
-                .sortedBy { (idx, item) ->
+                .map { (idx, item) ->
                     val title = itemTitle(item)
                     val subtitle = itemSubtitle(item)
                     val isTop = key(item) in mergedTopKeys ||
                         (item is Item.Song && item.track.uri.substringAfterLast(':') in mergedTopVideoIds) ||
                         (item is Item.Video && item.video.videoId in mergedTopVideoIds)
-                    val tier = if (isTop && isRelevantTopResult(qTokens, title, subtitle)) {
-                        -1
+                    val score = if (isTop && isRelevantTopResult(qTokens, title, subtitle)) {
+                        MatchScore(-1, 0)
                     } else {
-                        matchTier(normQuery, title, subtitle)
+                        matchScore(normQuery, title, subtitle)
                     }
-                    tier * 100_000 + idx
+                    Triple(score, idx, item)
                 }
-                .map { it.value }
+                .sortedWith(compareBy({ it.first.tier }, { it.first.subTier }, { it.second }))
+                .map { it.third }
         }
 
         val mergedVideos = LinkedHashMap<String, YtmVideoCard>()
@@ -762,16 +811,17 @@ object YtmParse {
         } else {
             mergedVideos.values
                 .withIndex()
-                .sortedBy { (idx, v) ->
+                .map { (idx, v) ->
                     val isTop = v.videoId in mergedTopVideoIds || "ytmusic:video:${v.videoId}" in mergedTopKeys
-                    val tier = if (isTop && isRelevantTopResult(qTokens, v.title, v.subtitle)) {
-                        -1
+                    val score = if (isTop && isRelevantTopResult(qTokens, v.title, v.subtitle)) {
+                        MatchScore(-1, 0)
                     } else {
-                        matchTier(normQuery, v.title, v.subtitle)
+                        matchScore(normQuery, v.title, v.subtitle)
                     }
-                    tier * 100_000 + idx
+                    Triple(score, idx, v)
                 }
-                .map { it.value }
+                .sortedWith(compareBy({ it.first.tier }, { it.first.subTier }, { it.second }))
+                .map { it.third }
         }
 
         return YtmSearchPage(

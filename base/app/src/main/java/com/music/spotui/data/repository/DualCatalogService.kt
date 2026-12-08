@@ -22,8 +22,10 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class DualCardItem(
     val id: String,
@@ -85,7 +87,12 @@ class DualSearchExecutor(
     private val buildPlayQuery: (String, String, String) -> String,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val ytmFilteredSearch: (suspend (String, Int, YtmSearchFilter) -> YtmSearchBundle)? = null,
+    private val awaitSpotifyReady: suspend (Long) -> Boolean = { spotifyReady() },
 ) {
+    private companion object {
+        const val SPOTIFY_READY_WAIT_MS = 4_000L
+    }
+
     suspend fun search(
         query: String,
         includeSpotify: Boolean,
@@ -93,15 +100,20 @@ class DualSearchExecutor(
         ytmFilter: YtmSearchFilter = YtmSearchFilter.ALL,
     ): DualSearchResult {
         val q = query.trim()
-        val spActive = includeSpotify && spotifyReady()
         val ytActive = includeYtm
         if (q.isBlank()) {
-            return DualSearchResult(spotifyConnected = spActive, ytmConnected = ytActive)
+            return DualSearchResult(spotifyConnected = includeSpotify, ytmConnected = ytActive)
         }
         return withContext(ioDispatcher) {
             coroutineScope {
-                val spDef = if (spActive) {
-                    async { runCatching { spotifySearch(q, 15) } }
+                val spDef = if (includeSpotify) {
+                    async {
+                        if (!spotifyReady() && !awaitSpotifyReady(SPOTIFY_READY_WAIT_MS)) {
+                            Result.failure(IllegalStateException("Spotify not ready"))
+                        } else {
+                            runCatching { spotifySearch(q, 15) }
+                        }
+                    }
                 } else null
                 val ytDef = if (ytActive) {
                     async { runCatching { ytmFilteredSearch?.invoke(q, 15, ytmFilter) ?: ytmSearch(q, 15) } }
@@ -237,7 +249,7 @@ class DualSearchExecutor(
                 } else ServiceSearchBucket()
 
                 DualSearchResult(
-                    spotifyConnected = spActive,
+                    spotifyConnected = includeSpotify,
                     ytmConnected = ytActive,
                     spotify = spBucket,
                     ytm = ytBucket,
@@ -420,6 +432,7 @@ object DualCatalogService {
         ytmSuggestions = { q, limit -> YtmSessionManager.metadata.suggestions(q, limit) },
         buildPlayQuery = { id, title, artist -> SongPlayer.buildSpotifyPlayQuery(id, title, artist) },
         ytmFilteredSearch = { q, limit, filter -> YtmSessionManager.metadata.searchAll(q, limit = limit, filter = filter) },
+        awaitSpotifyReady = { timeoutMs -> withTimeoutOrNull(timeoutMs) { MyspotiRuntime.api.ready.first { it } } == true },
     )
 
     suspend fun search(
@@ -429,7 +442,7 @@ object DualCatalogService {
         ytmFilter: YtmSearchFilter = YtmSearchFilter.ALL,
     ): DualSearchResult {
         val status = AccountRepository.status.value
-        val spUse = includeSpotify ?: (status.spotifyConnected && MyspotiRuntime.api.ready.value)
+        val spUse = includeSpotify ?: status.spotifyConnected
         val ytUse = includeYtm ?: status.ytmConnected
         return searchExecutor.search(query, includeSpotify = spUse, includeYtm = ytUse, ytmFilter = ytmFilter)
     }
