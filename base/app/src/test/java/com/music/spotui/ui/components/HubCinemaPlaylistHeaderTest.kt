@@ -93,4 +93,27 @@ class HubCinemaPlaylistHeaderTest {
             fallback,
         )
     }
+
+    @Test
+    fun selectCinemaBackdropCoversSupportsMosaic5AndGallery6HighResSets() {
+        val tracks = (1..8).map { i ->
+            SongsModel(
+                id = i,
+                title = "Track $i",
+                album = "",
+                singer = "Artist $i",
+                coverUri = "https://lh3.googleusercontent.com/art$i=w60-h60-l90-rj",
+                url = "ytmusic:track:vid${10000000 + i}",
+            )
+        }
+        val mosaic5 = selectCinemaBackdropCovers(pageCoverUri = "", tracks = tracks, targetCount = 5)
+        assertEquals(5, mosaic5.size)
+        assertEquals(5, mosaic5.distinct().size)
+        assertTrue(mosaic5.all { it.contains("=w600-h600") })
+
+        val gallery6 = selectCinemaBackdropCovers(pageCoverUri = "", tracks = tracks, targetCount = 6)
+        assertEquals(6, gallery6.size)
+        assertEquals(6, gallery6.distinct().size)
+        assertTrue(gallery6.none(::isLowResCoverUrl))
+    }
 }

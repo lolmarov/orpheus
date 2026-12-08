@@ -59,7 +59,7 @@
     <string name="library_error">Nie udało się wczytać Twojej biblioteki</string>
     <string name="library_empty">Twoja biblioteka jest pusta</string>
     <string name="background_playback_title">Odtwarzanie w tle</string>
-    <string name="background_playback_on">Optymalizacja baterii jest wyłączona: muzyka i Spotify Connect grają dalej przy wyłączonym ekranie.</string>
+    <string name="background_playback_on">Optymalizacja baterii jest wyłączona: muzyka gra dalej przy wyłączonym ekranie.</string>
     <string name="background_playback_off">Wyłącz optymalizację baterii, aby Android nie wstrzymywał aplikacji w tle.</string>
     <string name="background_playback_samsung">Samsung nadal może uśpić Orpheus przy wyłączonym ekranie. Dodaj aplikację do „Aplikacje nigdy nieuśpione”: Ustawienia &gt; Bateria &gt; Limity użycia w tle.</string>
     <string name="background_playback_open">Otwórz ustawienia aplikacji</string>

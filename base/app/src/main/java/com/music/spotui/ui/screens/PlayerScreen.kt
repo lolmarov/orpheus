@@ -1282,7 +1282,8 @@ private fun PlayerQualitySourcePill(
 }
 
 /**
- * Orpheus continuous 60fps scrubber supporting [ScrubberStyle.WAVE_64] and [ScrubberStyle.CLEAN_RAIL].
+ * Orpheus continuous 60fps scrubber supporting [ScrubberStyle.WAVE_96] (adaptive 96-bar loudness
+ * waveform exclusively in `AppMode.HUB` across Spotify and YTM) and [ScrubberStyle.CLEAN_RAIL].
  */
 @Composable
 fun OrpheusWaveformScrubber(
@@ -1290,13 +1291,26 @@ fun OrpheusWaveformScrubber(
     onDrag: (Float) -> Unit,
     onRelease: () -> Unit,
     modifier: Modifier = Modifier,
-    barCount: Int = ScrubberGeometry.WAVE_64_BAR_COUNT,
+    barCount: Int = ScrubberGeometry.WAVE_96_BAR_COUNT,
     style: ScrubberStyle = ScrubberStylePref.style,
     playedColor: Color = OrpheusColors.AccentCoral,
     headColor: Color = Color.White,
     unplayedColor: Color = Color(0xFF232A3E),
     mixZone: () -> ClosedFloatingPointRange<Float>? = { null },
 ) {
+    val isHub = com.music.spotui.data.preferences.AppModePref.mode == com.music.spotui.data.preferences.AppMode.HUB
+    val np by SongPlayer.nowPlaying
+    val adaptiveEnvelope = if (isHub && style == ScrubberStyle.WAVE_96) {
+        com.music.spotui.audio.WaveformEnvelopeStore.rememberEnvelope(
+            trackUri = np.uri,
+            playbackUri = np.uri.takeIf { it.isNotBlank() && !it.startsWith("spotify:") }?.let {
+                runCatching { android.net.Uri.parse(it) }.getOrNull()
+            },
+            spotifyTrackId = SongPlayer.currentTrackId.takeIf { it.isNotBlank() },
+        )
+    } else {
+        null
+    }
     var widthPx by remember { mutableFloatStateOf(1f) }
     val seekDescription = stringResource(R.string.playback_seek_description)
     val semanticProgress = remember(fraction) {
@@ -1340,16 +1354,17 @@ fun OrpheusWaveformScrubber(
     ) {
         val f = fraction().coerceIn(0f, 1f)
         val zone = mixZone()
-        when (style) {
-            ScrubberStyle.WAVE_64 -> drawWave64Scrubber(
+        when {
+            isHub && style == ScrubberStyle.WAVE_96 -> drawWave64Scrubber(
                 fraction = f,
                 barCount = barCount,
                 playedColor = playedColor,
                 headColor = headColor,
                 unplayedColor = unplayedColor,
                 mixZone = zone,
+                envelope = adaptiveEnvelope,
             )
-            ScrubberStyle.CLEAN_RAIL -> drawCleanRailScrubber(
+            else -> drawCleanRailScrubber(
                 fraction = f,
                 playedColor = playedColor,
                 headColor = headColor,
@@ -2044,7 +2059,6 @@ fun PlayerConnectRow(
     title: String,
     artist: String,
     coverUri: String,
-    onDevices: () -> Unit,
     onQueue: () -> Unit,
 ) {
     Row(
@@ -2054,18 +2068,12 @@ fun PlayerConnectRow(
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 4.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) { onDevices() },
-        ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
                 imageVector = activeDeviceIcon(),
                 tint = AppAccent,
                 modifier = Modifier.size(24.dp),
-                contentDescription = stringResource(R.string.mr_user_route_category_name),
+                contentDescription = null,
             )
             Column(modifier = Modifier.padding(start = 6.dp).widthIn(max = 220.dp)) {
                 Text(

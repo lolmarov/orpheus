@@ -154,7 +154,7 @@ fun SpotuiTheme(
             val targetRefresh = if (policy.displayRefreshCap > 0f) {
                 policy.displayRefreshCap
             } else {
-                com.music.spotui.data.preferences.DisplayRefreshRatePref.hz
+                0f
             }
             window.attributes = window.attributes.apply { preferredRefreshRate = targetRefresh }
             window.statusBarColor = Color.Transparent.toArgb()

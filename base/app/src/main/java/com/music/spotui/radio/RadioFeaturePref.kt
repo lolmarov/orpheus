@@ -23,12 +23,16 @@ object RadioFeaturePref {
         private set
 
     fun init(context: Context) {
-        on = prefs(context).getBoolean(KEY, false)
+        // Live Radio feature removed in v0.3.2-alpha.
+        on = false
+        if (prefs(context).getBoolean(KEY, false)) {
+            prefs(context).edit().putBoolean(KEY, false).apply()
+        }
     }
 
     fun set(context: Context, value: Boolean) {
-        on = value
-        prefs(context).edit().putBoolean(KEY, value).apply()
-        if (!value) RadioPlayer.stop()
+        on = false
+        prefs(context).edit().putBoolean(KEY, false).apply()
+        RadioPlayer.stop()
     }
 }

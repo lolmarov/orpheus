@@ -59,7 +59,7 @@
     <string name="library_error">Impossibile caricare la tua Libreria</string>
     <string name="library_empty">La tua Libreria è vuota</string>
     <string name="background_playback_title">Riproduzione in background</string>
-    <string name="background_playback_on">L\'ottimizzazione della batteria è disattivata: la musica e Spotify Connect continuano a schermo spento.</string>
+    <string name="background_playback_on">L\'ottimizzazione della batteria è disactivata: la musica continua a schermo spento.</string>
     <string name="background_playback_off">Disattiva l\'ottimizzazione della batteria così Android non mette in pausa l\'app in background.</string>
     <string name="background_playback_samsung">Samsung può ancora mettere Orpheus in stop a schermo spento. Aggiungila a «App mai in stop»: Impostazioni &gt; Batteria &gt; Limiti di utilizzo in background.</string>
     <string name="background_playback_open">Apri impostazioni dell\'app</string>

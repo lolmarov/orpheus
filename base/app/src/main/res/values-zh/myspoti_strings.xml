@@ -59,7 +59,7 @@
     <string name="library_error">无法加载你的音乐库</string>
     <string name="library_empty">你的音乐库是空的</string>
     <string name="background_playback_title">后台播放</string>
-    <string name="background_playback_on">电池优化已关闭：息屏后音乐和 Spotify Connect 仍会继续播放。</string>
+    <string name="background_playback_on">电池优化已关闭：息屏后音乐仍会继续播放。</string>
     <string name="background_playback_off">请关闭电池优化，以免 Android 在后台暂停应用。</string>
     <string name="background_playback_samsung">息屏后，三星系统仍可能让 Orpheus 进入休眠。请将其加入“永不休眠的应用”：设置 &gt; 电池 &gt; 后台使用限制。</string>
     <string name="background_playback_open">打开应用设置</string>

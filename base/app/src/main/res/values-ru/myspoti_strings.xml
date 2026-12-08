@@ -59,7 +59,7 @@
     <string name="library_error">Не удалось загрузить медиатеку</string>
     <string name="library_empty">Ваша медиатека пуста</string>
     <string name="background_playback_title">Фоновое воспроизведение</string>
-    <string name="background_playback_on">Оптимизация батареи отключена: музыка и Spotify Connect продолжают играть при выключенном экране.</string>
+    <string name="background_playback_on">Оптимизация батареи отключена: музыка продолжает играть при выключенном экране.</string>
     <string name="background_playback_off">Отключите оптимизацию батареи, чтобы Android не приостанавливал приложение в фоне.</string>
     <string name="background_playback_samsung">Samsung всё ещё может усыплять Orpheus при выключенном экране. Добавьте приложение в «Приложения, которые никогда не переходят в спящий режим»: Настройки &gt; Батарея &gt; Ограничения работы в фоновом режиме.</string>
     <string name="background_playback_open">Открыть настройки приложения</string>
@@ -876,9 +876,11 @@
     <!-- Экраны 08 и 09: Настройки и ИИ API -->
     <string name="settings_group_accounts">Аккаунты и сервисы</string>
     <string name="settings_group_ai">ИИ-подбор</string>
-    <string name="settings_group_playback_video">Воспроизведение и видео</string>
+    <string name="settings_group_playback_video">Воспроизведение и аудио</string>
+    <string name="settings_group_appearance">Оформление</string>
     <string name="settings_group_downloads_sources">Загрузки и источники</string>
-    <string name="settings_group_appearance_system">Оформление и система</string>
+    <string name="settings_group_lyrics">Тексты песен</string>
+    <string name="settings_group_appearance_system">Система</string>
     <string name="settings_group_about">О приложении</string>
 
     <string name="settings_account_tap_to_sign_in">Нажмите для входа</string>
@@ -894,20 +896,26 @@
     <string name="settings_download_quality_row_title">Качество скачивания</string>
     <string name="settings_extensions_sources_title">Расширения и источники</string>
     <string name="settings_offline_cache_title">Офлайн и кэш</string>
-    <string name="settings_lyrics_row_title">Текст песен</string>
-    <string name="settings_lyrics_row_detail">Перевод, романизация, синхронизация</string>
-    <string name="settings_scrubber_style_title">Стиль саунд-полосы в плеере</string>
-    <string name="settings_scrubber_style_detail">Переключает полосу прогресса между двумя плавными вариантами</string>
-    <string name="settings_scrubber_wave64">Волна 64 (Micro-Wave)</string>
+    <string name="settings_lyrics_row_title">Тексты песен</string>
+    <string name="settings_lyrics_row_detail">Перевод, синхронизация по словам, доп. источники, экран</string>
+    <string name="settings_scrubber_style_title">Стиль саунд-строки в плеере</string>
+    <string name="settings_scrubber_style_detail">В плеере Хаба: 96 столбиков по громкости трека или чистая лента</string>
+    <string name="settings_scrubber_wave64">Адаптивная волна 96</string>
     <string name="settings_scrubber_clean_rail">Чистая лента (Studio Rail)</string>
+    <string name="settings_collage_style_title">Стиль коллажа плейлистов</string>
+    <string name="settings_collage_style_detail">Оформление шапки плейлистов и Любимых треков в Хабе</string>
+    <string name="settings_collage_mosaic_5">Мозаика 5 (по умолчанию)</string>
+    <string name="settings_collage_gallery_6">Галерея 6</string>
+    <string name="settings_collage_classic_3">Классика 3</string>
     <string name="lyrics_font_large">Крупный шрифт текста</string>
     <string name="lyrics_font_large_detail">Увеличенный размер строк в плеере (Aa)</string>
-    <string name="settings_language_refresh_title">Язык и частота экрана</string>
+    <string name="settings_language_refresh_title">Система</string>
+    <string name="settings_system_detail">Язык, питание и фоновый режим</string>
     <string name="settings_refresh_rate_title">Частота экрана</string>
     <string name="settings_refresh_rate_detail">Ограничение плавности интерфейса и анимаций</string>
     <string name="settings_refresh_60">60 Гц</string>
     <string name="settings_refresh_120">120 Гц</string>
-    <string name="settings_about_orpheus_version">Orpheus 0.2.0-alpha</string>
+    <string name="settings_about_orpheus_version">Orpheus 0.3.2-alpha</string>
     <string name="settings_backup_logs_title">Резервная копия и логи</string>
     <string name="settings_backup_logs_detail">Экспорт настроек и диагностика</string>
     <string name="settings_backup_export_title">Экспорт настроек (JSON)</string>

@@ -119,7 +119,6 @@ class MainActivity : AppCompatActivity() {
         val compose = ComposeView(this).apply {
             setContent {
                 SpotuiTheme { com.music.spotui.ui.components.ProvideWindowSize {
-                    val orientation = com.music.spotui.data.preferences.OrientationPref.mode
                     val accountStatus by com.music.spotui.data.repository.AccountRepository.status.collectAsState()
                     var showingYtmLogin by androidx.compose.runtime.remember { mutableStateOf(false) }
                     androidx.compose.runtime.LaunchedEffect(accountStatus.spotifyConnected, accountStatus.hasAnyAccount) {
@@ -130,7 +129,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     // Re-checked when the window changes (unfolded, moved to DeX, split screen).
                     val config = androidx.compose.ui.platform.LocalConfiguration.current
-                    androidx.compose.runtime.LaunchedEffect(orientation, config.smallestScreenWidthDp, config.screenLayout) {
+                    androidx.compose.runtime.LaunchedEffect(config.smallestScreenWidthDp, config.screenLayout) {
                         requestedOrientation = orientationFor(config)
                     }
                     androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()) {
@@ -247,7 +246,7 @@ class MainActivity : AppCompatActivity() {
     private fun orientationFor(config: android.content.res.Configuration): Int {
         val large = tv || config.smallestScreenWidthDp >= 600 || isInMultiWindowMode || isDesktopMode(config)
         return if (large) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            else com.music.spotui.data.preferences.OrientationPref.requested()
+            else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
     }
 
     /** Samsung DeX (its own Configuration field), or a desktop-class window (Android 16 desktop windowing). */

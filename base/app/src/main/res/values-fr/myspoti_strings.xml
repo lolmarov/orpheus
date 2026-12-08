@@ -59,7 +59,7 @@
     <string name="library_error">Impossible de charger votre bibliothèque</string>
     <string name="library_empty">Votre bibliothèque est vide</string>
     <string name="background_playback_title">Lecture en arrière-plan</string>
-    <string name="background_playback_on">L\'optimisation de la batterie est désactivée : la musique et Spotify Connect continuent écran éteint.</string>
+    <string name="background_playback_on">L\'optimisation de la batterie est désactivée : la musique continue écran éteint.</string>
     <string name="background_playback_off">Désactive l\'optimisation de la batterie pour qu\'Android ne mette pas l\'app en pause en arrière-plan.</string>
     <string name="background_playback_samsung">Samsung peut encore mettre Orpheus en veille écran éteint. Ajoutez-le aux « Applications jamais en veille » : Réglages &gt; Batterie &gt; Limites d\'utilisation en arrière-plan.</string>
     <string name="background_playback_open">Ouvrir les réglages de l\'app</string>

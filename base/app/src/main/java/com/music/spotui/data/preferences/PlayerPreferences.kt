@@ -40,26 +40,49 @@ enum class ClipQuality(val maxHeight: Int?, val label: String) {
 }
 
 /**
- * Sound-bar / progress scrubber visual style in the Orpheus player (Settings > Appearance & System):
- * - [WAVE_64]: 64 dense micro-bars with continuous subpixel fill and sliding white playhead
+ * Sound-bar / progress scrubber visual style in the Orpheus Hub player (`Настройки → Оформление`):
+ * - [WAVE_96]: 96 adaptive loudness bars driven by [com.music.spotui.audio.WaveformEnvelopeStore]
  * - [CLEAN_RAIL]: smooth gradient rail with a white vertical needle and zero top tick marks
  */
 enum class ScrubberStyle {
-    WAVE_64,
+    WAVE_96,
     CLEAN_RAIL;
 
     companion object {
-        fun parse(name: String?): ScrubberStyle =
-            entries.firstOrNull { it.name.equals(name?.trim(), ignoreCase = true) } ?: WAVE_64
+        fun parse(name: String?): ScrubberStyle = when (name?.trim()?.uppercase()) {
+            "CLEAN_RAIL" -> CLEAN_RAIL
+            "WAVE_96", "WAVE_64" -> WAVE_96
+            else -> WAVE_96
+        }
     }
 }
 
 /**
- * Pure continuous geometry and subpixel interpolation math for [WAVE_64] and [CLEAN_RAIL].
+ * Playlist / Liked Songs cinema collage header layout in `AppMode.HUB` (`Настройки → Оформление`):
+ * - [MOSAIC_5]: Variant A (default) — 5 high-res 600px+ tilted editorial mosaic tiles
+ * - [GALLERY_6]: Variant B — 6 high-res 600px+ 3×2 gallery grid
+ * - [CLASSIC_3]: Variant C — classic 3 high-res tilted covers
+ */
+enum class CollageStyle {
+    MOSAIC_5,
+    GALLERY_6,
+    CLASSIC_3;
+
+    companion object {
+        fun parse(name: String?): CollageStyle =
+            entries.firstOrNull { it.name.equals(name?.trim(), ignoreCase = true) } ?: MOSAIC_5
+    }
+}
+
+/**
+ * Pure continuous geometry and subpixel interpolation math for [WAVE_96] and [CLEAN_RAIL].
  * Keeps scrubber rendering free of discrete bar-index snapping during 60fps playback and dragging.
  */
 object ScrubberGeometry {
+    const val WAVE_96_BAR_COUNT = 96
     const val WAVE_64_BAR_COUNT = 64
+    const val MIN_BAR_HEIGHT_DP = 5f
+    const val MAX_BAR_HEIGHT_DP = 28f
 
     val WAVE_64_HEIGHTS_DP = intArrayOf(
         10, 15, 19, 22, 18, 13, 9, 7,
@@ -72,11 +95,33 @@ object ScrubberGeometry {
         20, 22, 17, 11, 8, 10, 14, 12,
     )
 
-    fun barHeightDp(index: Int, count: Int = WAVE_64_BAR_COUNT): Int {
+    fun barHeightDp(index: Int, count: Int = WAVE_96_BAR_COUNT): Int {
         if (count <= 0) return WAVE_64_HEIGHTS_DP[0]
         val mapped = if (count == WAVE_64_HEIGHTS_DP.size) index
         else ((index.toFloat() / count) * WAVE_64_HEIGHTS_DP.size).toInt()
         return WAVE_64_HEIGHTS_DP[mapped.coerceIn(0, WAVE_64_HEIGHTS_DP.lastIndex)]
+    }
+
+    /**
+     * Returns bar height in dp for adaptive 96-bar loudness envelopes (`0f..1f`), falling back
+     * smoothly to [barHeightDp] when [envelope] is null/empty.
+     */
+    fun adaptiveBarHeightDp(
+        index: Int,
+        count: Int = WAVE_96_BAR_COUNT,
+        envelope: FloatArray? = null,
+    ): Float {
+        if (envelope == null || envelope.isEmpty() || count <= 0) {
+            return barHeightDp(index, count).toFloat()
+        }
+        val pos = if (count == 1 || envelope.size == 1) 0f
+        else (index.coerceIn(0, count - 1).toFloat() / (count - 1).toFloat()) * (envelope.size - 1)
+        val i0 = pos.toInt().coerceIn(0, envelope.lastIndex)
+        val i1 = (i0 + 1).coerceIn(0, envelope.lastIndex)
+        val frac = pos - i0
+        val amp = (envelope[i0] + (envelope[i1] - envelope[i0]) * frac)
+            .let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0.14f }
+        return MIN_BAR_HEIGHT_DP + amp * (MAX_BAR_HEIGHT_DP - MIN_BAR_HEIGHT_DP)
     }
 
     /** Continuous horizontal center of the playhead/needle in pixels. */
@@ -167,7 +212,7 @@ object PlayerPreferences {
 }
 
 /**
- * Persistent user choice for the player's progress scrubber style ([ScrubberStyle.WAVE_64] or [ScrubberStyle.CLEAN_RAIL]).
+ * Persistent user choice for the player's progress scrubber style ([ScrubberStyle.WAVE_96] or [ScrubberStyle.CLEAN_RAIL]).
  */
 object ScrubberStylePref {
     private const val PREF = "settings_prefs"
@@ -177,7 +222,7 @@ object ScrubberStylePref {
 
     var style by mutableStateOf(
         ScrubberStyle.parse(
-            prefs(com.music.spotui.di.Graph.app).getString(KEY_SCRUBBER_STYLE, ScrubberStyle.WAVE_64.name)
+            prefs(com.music.spotui.di.Graph.app).getString(KEY_SCRUBBER_STYLE, ScrubberStyle.WAVE_96.name)
         )
     )
         private set
@@ -185,5 +230,28 @@ object ScrubberStylePref {
     fun set(context: Context, value: ScrubberStyle) {
         style = value
         prefs(context).edit().putString(KEY_SCRUBBER_STYLE, value.name).apply()
+    }
+}
+
+/**
+ * Persistent user choice for the Hub playlist/liked collage header layout
+ * ([CollageStyle.MOSAIC_5] default, [CollageStyle.GALLERY_6], [CollageStyle.CLASSIC_3]).
+ */
+object CollageStylePref {
+    private const val PREF = "settings_prefs"
+    private const val KEY_COLLAGE_STYLE = "hub_collage_style"
+
+    private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+
+    var style by mutableStateOf(
+        CollageStyle.parse(
+            prefs(com.music.spotui.di.Graph.app).getString(KEY_COLLAGE_STYLE, CollageStyle.MOSAIC_5.name)
+        )
+    )
+        private set
+
+    fun set(context: Context, value: CollageStyle) {
+        style = value
+        prefs(context).edit().putString(KEY_COLLAGE_STYLE, value.name).apply()
     }
 }

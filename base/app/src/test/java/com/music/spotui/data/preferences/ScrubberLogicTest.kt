@@ -7,24 +7,36 @@ import org.junit.Test
 class ScrubberLogicTest {
 
     @Test
-    fun scrubberStyleParsesCaseInsensitivelyAndDefaultsToWave64() {
-        assertEquals(ScrubberStyle.WAVE_64, ScrubberStyle.parse("WAVE_64"))
-        assertEquals(ScrubberStyle.WAVE_64, ScrubberStyle.parse("wave_64"))
+    fun scrubberStyleParsesCaseInsensitivelyAndDefaultsToWave96() {
+        assertEquals(ScrubberStyle.WAVE_96, ScrubberStyle.parse("WAVE_96"))
+        assertEquals(ScrubberStyle.WAVE_96, ScrubberStyle.parse("wave_96"))
+        assertEquals(ScrubberStyle.WAVE_96, ScrubberStyle.parse("WAVE_64"))
         assertEquals(ScrubberStyle.CLEAN_RAIL, ScrubberStyle.parse("CLEAN_RAIL"))
         assertEquals(ScrubberStyle.CLEAN_RAIL, ScrubberStyle.parse("  clean_rail  "))
-        assertEquals(ScrubberStyle.WAVE_64, ScrubberStyle.parse(null))
-        assertEquals(ScrubberStyle.WAVE_64, ScrubberStyle.parse(""))
-        assertEquals(ScrubberStyle.WAVE_64, ScrubberStyle.parse("RIBBON_SPECTRUM"))
+        assertEquals(ScrubberStyle.WAVE_96, ScrubberStyle.parse(null))
+        assertEquals(ScrubberStyle.WAVE_96, ScrubberStyle.parse(""))
+        assertEquals(ScrubberStyle.WAVE_96, ScrubberStyle.parse("RIBBON_SPECTRUM"))
     }
 
     @Test
-    fun wave64ProvidesSixtyFourPositiveBarHeights() {
-        assertEquals(64, ScrubberGeometry.WAVE_64_BAR_COUNT)
-        assertEquals(64, ScrubberGeometry.WAVE_64_HEIGHTS_DP.size)
-        for (i in 0 until ScrubberGeometry.WAVE_64_BAR_COUNT) {
-            val h = ScrubberGeometry.barHeightDp(i)
-            assertTrue("bar $i height $h should be in 6..30 dp", h in 6..30)
+    fun collageStyleDefaultsToMosaic5AndParsesAllThreeVariants() {
+        assertEquals(CollageStyle.MOSAIC_5, CollageStyle.parse(null))
+        assertEquals(CollageStyle.MOSAIC_5, CollageStyle.parse(""))
+        assertEquals(CollageStyle.MOSAIC_5, CollageStyle.parse("mosaic_5"))
+        assertEquals(CollageStyle.GALLERY_6, CollageStyle.parse("GALLERY_6"))
+        assertEquals(CollageStyle.CLASSIC_3, CollageStyle.parse("classic_3"))
+    }
+
+    @Test
+    fun wave96ProvidesNinetySixAdaptiveBarHeights() {
+        assertEquals(96, ScrubberGeometry.WAVE_96_BAR_COUNT)
+        val env = FloatArray(96) { i -> (i / 95f) }
+        for (i in 0 until ScrubberGeometry.WAVE_96_BAR_COUNT) {
+            val h = ScrubberGeometry.adaptiveBarHeightDp(i, ScrubberGeometry.WAVE_96_BAR_COUNT, env)
+            assertTrue("bar $i height $h should be in 5..28 dp", h in 5f..28f)
         }
+        assertEquals(ScrubberGeometry.MIN_BAR_HEIGHT_DP, ScrubberGeometry.adaptiveBarHeightDp(0, 96, env), 0.01f)
+        assertEquals(ScrubberGeometry.MAX_BAR_HEIGHT_DP, ScrubberGeometry.adaptiveBarHeightDp(95, 96, env), 0.01f)
     }
 
     @Test

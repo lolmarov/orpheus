@@ -59,7 +59,7 @@
     <string name="library_error">Couldn\'t load your Library</string>
     <string name="library_empty">Your Library is empty</string>
     <string name="background_playback_title">Background playback</string>
-    <string name="background_playback_on">Battery optimization is off: music and Spotify Connect keep going with the screen off.</string>
+    <string name="background_playback_on">Battery optimization is off: music keeps going with the screen off.</string>
     <string name="background_playback_off">Turn off battery optimization so Android does not pause the app in the background.</string>
     <string name="background_playback_samsung">Samsung can still put Orpheus to sleep with the screen off. Add it to Never sleeping apps: Settings &gt; Battery &gt; Background usage limits.</string>
     <string name="background_playback_open">Open app settings</string>
@@ -868,9 +868,11 @@
     <!-- Screen 08 & 09: Settings & AI API Configuration -->
     <string name="settings_group_accounts">Accounts &amp; services</string>
     <string name="settings_group_ai">AI Selection</string>
-    <string name="settings_group_playback_video">Playback &amp; video</string>
+    <string name="settings_group_playback_video">Playback &amp; audio</string>
+    <string name="settings_group_appearance">Appearance</string>
     <string name="settings_group_downloads_sources">Downloads &amp; sources</string>
-    <string name="settings_group_appearance_system">Appearance &amp; system</string>
+    <string name="settings_group_lyrics">Lyrics</string>
+    <string name="settings_group_appearance_system">System</string>
     <string name="settings_group_about">About</string>
 
     <string name="settings_account_tap_to_sign_in">Tap to sign in</string>
@@ -887,19 +889,25 @@
     <string name="settings_extensions_sources_title">Extensions &amp; sources</string>
     <string name="settings_offline_cache_title">Offline &amp; cache</string>
     <string name="settings_lyrics_row_title">Lyrics</string>
-    <string name="settings_lyrics_row_detail">Translation, romanization, sync</string>
+    <string name="settings_lyrics_row_detail">Translation, word-by-word sync, extra sources, screen awake</string>
     <string name="settings_scrubber_style_title">Player sound bar style</string>
-    <string name="settings_scrubber_style_detail">Switches the progress bar between two smooth styles</string>
-    <string name="settings_scrubber_wave64">Wave 64 (Micro-Wave)</string>
+    <string name="settings_scrubber_style_detail">In Hub player: 96 adaptive loudness bars or clean studio rail</string>
+    <string name="settings_scrubber_wave64">Adaptive Wave 96</string>
     <string name="settings_scrubber_clean_rail">Clean rail (Studio Rail)</string>
+    <string name="settings_collage_style_title">Playlist collage style</string>
+    <string name="settings_collage_style_detail">Header artwork layout for playlists and Liked Songs in Hub</string>
+    <string name="settings_collage_mosaic_5">Mosaic 5 (default)</string>
+    <string name="settings_collage_gallery_6">Gallery 6</string>
+    <string name="settings_collage_classic_3">Classic 3</string>
     <string name="lyrics_font_large">Large lyrics font</string>
     <string name="lyrics_font_large_detail">Increases lyrics size in the player (Aa)</string>
-    <string name="settings_language_refresh_title">Language &amp; display rate</string>
+    <string name="settings_language_refresh_title">System</string>
+    <string name="settings_system_detail">Language, battery &amp; background playback</string>
     <string name="settings_refresh_rate_title">Display refresh rate</string>
     <string name="settings_refresh_rate_detail">Smooth UI and Canvas frame rate cap</string>
     <string name="settings_refresh_60">60 Hz</string>
     <string name="settings_refresh_120">120 Hz</string>
-    <string name="settings_about_orpheus_version">Orpheus 0.2.0-alpha</string>
+    <string name="settings_about_orpheus_version">Orpheus 0.3.2-alpha</string>
     <string name="settings_backup_logs_title">Backup &amp; logs</string>
     <string name="settings_backup_logs_detail">Settings export and diagnostics</string>
     <string name="settings_backup_export_title">Export settings (JSON)</string>

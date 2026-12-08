@@ -20,15 +20,15 @@ data class SettingsBackupSnapshot(
     val version: String,
     val doubleLike: Boolean,
     val canvasAndClips: Boolean,
-    val connectAndCast: Boolean,
     val downloadQuality: String,
     val downloadSource: String,
     val lyricTranslateLang: String,
-    val lyricsRomanization: Boolean,
     val lyricsLargeFont: Boolean,
     val lyricsWordSync: Boolean,
+    val lyricsExtraSources: Boolean,
+    val scrubberStyle: String,
+    val collageStyle: String,
     val appLanguage: String,
-    val displayRefreshHz: Int,
     val aiProvider: String,
     val aiBaseUrl: String,
     val aiModelId: String,
@@ -41,18 +41,18 @@ object SettingsBackup {
         val energy = EnergySettings.state.value
         val ai: AiConfig = AiConfigStore.current(context)
         return SettingsBackupSnapshot(
-            version = "0.2.0-alpha",
+            version = "0.3.2-alpha",
             doubleLike = DoubleLikePref.on,
             canvasAndClips = energy.canvasEnabled && MusicVideoPref.on,
-            connectAndCast = ConnectAndCastPref.on,
             downloadQuality = getDownloadQuality(context).name,
             downloadSource = getDownloadSource(context).name,
             lyricTranslateLang = getLyricTranslateLang(context),
-            lyricsRomanization = LyricsRomanizationPref.on,
             lyricsLargeFont = LyricsLargeFontPref.on,
             lyricsWordSync = isLyricsWordSync(context),
+            lyricsExtraSources = isLyricsExtraSources(context),
+            scrubberStyle = ScrubberStylePref.style.name,
+            collageStyle = CollageStylePref.style.name,
             appLanguage = AppLanguage.current(context),
-            displayRefreshHz = DisplayRefreshRatePref.hzInt,
             aiProvider = ai.provider.id,
             aiBaseUrl = ai.baseUrl,
             aiModelId = ai.modelId,
@@ -66,15 +66,15 @@ object SettingsBackup {
             put("version", snapshot.version)
             put("doubleLike", snapshot.doubleLike)
             put("canvasAndClips", snapshot.canvasAndClips)
-            put("connectAndCast", snapshot.connectAndCast)
             put("downloadQuality", snapshot.downloadQuality)
             put("downloadSource", snapshot.downloadSource)
             put("lyricTranslateLang", snapshot.lyricTranslateLang)
-            put("lyricsRomanization", snapshot.lyricsRomanization)
             put("lyricsLargeFont", snapshot.lyricsLargeFont)
             put("lyricsWordSync", snapshot.lyricsWordSync)
+            put("lyricsExtraSources", snapshot.lyricsExtraSources)
+            put("scrubberStyle", snapshot.scrubberStyle)
+            put("collageStyle", snapshot.collageStyle)
             put("appLanguage", snapshot.appLanguage)
-            put("displayRefreshHz", snapshot.displayRefreshHz)
             put(
                 "ai",
                 buildJsonObject {

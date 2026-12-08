@@ -33,7 +33,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -48,6 +50,8 @@ import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.data.preferences.CollageStyle
+import com.music.spotui.data.preferences.CollageStylePref
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.ui.theme.OrpheusColors
 
@@ -76,8 +80,14 @@ fun HubCinemaPlaylistHeader(
     }
     val svcLabel = if (isYtm) "YT MUSIC" else "SPOTIFY"
 
-    val backdropCovers = remember(page.uri, page.coverUri, page.tracks) {
-        selectCinemaBackdropCovers(page.coverUri, page.tracks)
+    val collageStyle = CollageStylePref.style
+    val targetCovers = when (collageStyle) {
+        CollageStyle.MOSAIC_5 -> 5
+        CollageStyle.GALLERY_6 -> 6
+        CollageStyle.CLASSIC_3 -> 3
+    }
+    val backdropCovers = remember(page.uri, page.coverUri, page.tracks, targetCovers) {
+        selectCinemaBackdropCovers(page.coverUri, page.tracks, targetCount = targetCovers)
     }
 
     Box(
@@ -100,48 +110,15 @@ fun HubCinemaPlaylistHeader(
                         .alpha(cinemaBackdropAlpha(Build.VERSION.SDK_INT))
                         .then(blurMod),
                 ) {
-                    // Left tilted tile
-                    GlideImage(
-                        transition = CrossFade,
-                        model = backdropCovers[0],
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(210.dp)
-                            .offset(x = (-32).dp, y = (-18).dp)
-                            .graphicsLayer { rotationZ = -13f }
-                            .clip(RoundedCornerShape(24.dp)),
-                    )
-                    // Right tilted tile
-                    GlideImage(
-                        transition = CrossFade,
-                        model = backdropCovers[1 % backdropCovers.size],
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(224.dp)
-                            .align(Alignment.TopEnd)
-                            .offset(x = 34.dp, y = (-26).dp)
-                            .graphicsLayer { rotationZ = 12f }
-                            .clip(RoundedCornerShape(26.dp)),
-                    )
-                    // Center tile
-                    GlideImage(
-                        transition = CrossFade,
-                        model = backdropCovers[2 % backdropCovers.size],
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(204.dp)
-                            .align(Alignment.TopCenter)
-                            .offset(y = 20.dp)
-                            .graphicsLayer { rotationZ = -2.5f }
-                            .clip(RoundedCornerShape(24.dp)),
-                    )
+                    when (collageStyle) {
+                        CollageStyle.MOSAIC_5 -> Mosaic5Backdrop(backdropCovers)
+                        CollageStyle.GALLERY_6 -> Gallery6Backdrop(backdropCovers)
+                        CollageStyle.CLASSIC_3 -> Classic3Backdrop(backdropCovers)
+                    }
                 }
             }
 
-            // Softened vertical cinema scrim fading into #080A0F so artwork stays recognizable
+            // Softened vertical cinema scrim fading seamlessly into #080A0F + full-bleed radial coral wash (zero seam)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -152,20 +129,16 @@ fun HubCinemaPlaylistHeader(
                             0.84f to Color(0xF2080A0F),
                             1.0f to OrpheusColors.Background,
                         ),
-                    ),
-            )
-            // Soft radial coral tint
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(220.dp)
-                    .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(OrpheusColors.AccentCoral.copy(alpha = 0.16f), Color.Transparent),
-                            radius = 520f,
-                        ),
-                    ),
+                    )
+                    .drawBehind {
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(OrpheusColors.AccentCoral.copy(alpha = 0.16f), Color.Transparent),
+                                center = Offset(size.width * 0.5f, size.height * 0.78f),
+                                radius = size.maxDimension * 0.62f,
+                            ),
+                        )
+                    },
             )
         }
 
@@ -472,9 +445,11 @@ internal fun isLowResCoverUrl(url: String): Boolean {
 internal fun selectCinemaBackdropCovers(
     pageCoverUri: String,
     tracks: List<SongsModel>,
+    targetCount: Int = 3,
 ): List<String> {
+    val count = targetCount.coerceIn(1, 6)
     val resolvedTracks = tracks
-        .take(40)
+        .take(60)
         .mapNotNull { track ->
             val ytmResolved = app.myspoti.api.resolveYtmCoverUri(track.coverUri, track.url, minPx = CINEMA_COVER_MIN_PX)
             val enlarged = app.myspoti.host.android.Covers.large(ytmResolved)
@@ -483,18 +458,164 @@ internal fun selectCinemaBackdropCovers(
         .distinct()
 
     val highRes = resolvedTracks.filterNot(::isLowResCoverUrl)
-    val selected = (highRes + resolvedTracks).distinct().take(3)
-    if (selected.size >= 3) return selected
-    if (selected.isNotEmpty()) return List(3) { i -> selected[i % selected.size] }
+    val selected = (highRes + resolvedTracks).distinct().take(count)
+    if (selected.size >= count) return selected
+    if (selected.isNotEmpty()) return List(count) { i -> selected[i % selected.size] }
 
     val resolvedPageCover = app.myspoti.host.android.Covers.large(
         app.myspoti.api.resolveYtmCoverUri(pageCoverUri, null, minPx = CINEMA_COVER_MIN_PX),
     )
     return if (resolvedPageCover.isNotBlank()) {
-        listOf(resolvedPageCover, resolvedPageCover, resolvedPageCover)
+        List(count) { resolvedPageCover }
     } else {
         emptyList()
     }
+}
+
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.Mosaic5Backdrop(covers: List<String>) {
+    // Variant A: 5 high-res asymmetric editorial mosaic tiles
+    GlideImage(
+        transition = CrossFade,
+        model = covers[0],
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier
+            .size(186.dp)
+            .offset(x = (-26).dp, y = (-18).dp)
+            .graphicsLayer { rotationZ = -11f }
+            .clip(RoundedCornerShape(22.dp)),
+    )
+    GlideImage(
+        transition = CrossFade,
+        model = covers[1 % covers.size],
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier
+            .size(174.dp)
+            .align(Alignment.TopEnd)
+            .offset(x = 24.dp, y = (-14).dp)
+            .graphicsLayer { rotationZ = 10f }
+            .clip(RoundedCornerShape(22.dp)),
+    )
+    GlideImage(
+        transition = CrossFade,
+        model = covers[2 % covers.size],
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier
+            .size(152.dp)
+            .align(Alignment.BottomStart)
+            .offset(x = 12.dp, y = 24.dp)
+            .graphicsLayer { rotationZ = 6.5f }
+            .clip(RoundedCornerShape(18.dp)),
+    )
+    GlideImage(
+        transition = CrossFade,
+        model = covers[3 % covers.size],
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier
+            .size(164.dp)
+            .align(Alignment.BottomEnd)
+            .offset(x = (-6).dp, y = 18.dp)
+            .graphicsLayer { rotationZ = -7.5f }
+            .clip(RoundedCornerShape(20.dp)),
+    )
+    GlideImage(
+        transition = CrossFade,
+        model = covers[4 % covers.size],
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier
+            .size(192.dp)
+            .align(Alignment.TopCenter)
+            .offset(y = 28.dp)
+            .graphicsLayer { rotationZ = -2f }
+            .clip(RoundedCornerShape(22.dp)),
+    )
+}
+
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+private fun Gallery6Backdrop(covers: List<String>) {
+    // Variant B: 6 high-res covers arranged in a full-bleed 3x2 gallery grid
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                scaleX = 1.12f
+                scaleY = 1.12f
+                rotationZ = -3f
+            }
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+    ) {
+        for (row in 0..1) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) {
+                for (col in 0..2) {
+                    val idx = (row * 3 + col) % covers.size
+                    GlideImage(
+                        transition = CrossFade,
+                        model = covers[idx],
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(14.dp)),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.Classic3Backdrop(covers: List<String>) {
+    // Variant C: classic 3 tilted cinema tiles
+    GlideImage(
+        transition = CrossFade,
+        model = covers[0],
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier
+            .size(210.dp)
+            .offset(x = (-32).dp, y = (-18).dp)
+            .graphicsLayer { rotationZ = -13f }
+            .clip(RoundedCornerShape(24.dp)),
+    )
+    GlideImage(
+        transition = CrossFade,
+        model = covers[1 % covers.size],
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier
+            .size(224.dp)
+            .align(Alignment.TopEnd)
+            .offset(x = 34.dp, y = (-26).dp)
+            .graphicsLayer { rotationZ = 12f }
+            .clip(RoundedCornerShape(26.dp)),
+    )
+    GlideImage(
+        transition = CrossFade,
+        model = covers[2 % covers.size],
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier
+            .size(204.dp)
+            .align(Alignment.TopCenter)
+            .offset(y = 20.dp)
+            .graphicsLayer { rotationZ = -2.5f }
+            .clip(RoundedCornerShape(24.dp)),
+    )
 }
 
 internal fun formatRuTrackCount(count: Int): String {

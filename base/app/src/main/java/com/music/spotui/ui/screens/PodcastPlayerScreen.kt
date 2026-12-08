@@ -55,7 +55,6 @@ import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.Graph
 import com.music.spotui.di.SongPlayer
-import com.music.spotui.ui.components.DevicesSheet
 import com.music.spotui.ui.components.EpisodeOptionsSheet
 import com.music.spotui.ui.components.PodcastSpeedSheet
 import com.music.spotui.ui.components.QueueSheet
@@ -146,7 +145,6 @@ fun PodcastPlayerScreen(navController: NavController) {
 
     var showSpeed by remember { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
-    var showDevices by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -164,7 +162,6 @@ fun PodcastPlayerScreen(navController: NavController) {
 
     if (showSpeed) PodcastSpeedSheet { showSpeed = false }
     if (showSleep) SleepTimerSheet { showSleep = false }
-    if (showDevices) DevicesSheet { showDevices = false }
     if (showQueue) QueueSheet(contextName = showName) { showQueue = false }
     if (showMenu) EpisodeOptionsSheet(
         song = song,
@@ -353,7 +350,6 @@ fun PodcastPlayerScreen(navController: NavController) {
                 title = title,
                 artist = showName,
                 coverUri = cover,
-                onDevices = { showDevices = true },
                 onQueue = { showQueue = true },
             )
             Spacer(Modifier.height(16.dp))

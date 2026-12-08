@@ -59,7 +59,7 @@
     <string name="library_error">Não foi possível carregar sua Biblioteca</string>
     <string name="library_empty">Sua Biblioteca está vazia</string>
     <string name="background_playback_title">Reprodução em segundo plano</string>
-    <string name="background_playback_on">A otimização da bateria está desativada: a música e o Spotify Connect continuam com a tela desligada.</string>
+    <string name="background_playback_on">A otimização da bateria está desativada: a música continua com a tela desligada.</string>
     <string name="background_playback_off">Desative a otimização da bateria para que o Android não pause o app em segundo plano.</string>
     <string name="background_playback_samsung">A Samsung ainda pode colocar o Orpheus em suspensão com a tela desligada. Adicione-o a “Apps que nunca entram em suspensão”: Configurações &gt; Bateria &gt; Limites de uso em segundo plano.</string>
     <string name="background_playback_open">Abrir configurações do app</string>

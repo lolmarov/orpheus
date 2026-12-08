@@ -632,21 +632,22 @@ fun Modifier.orpheusCoverBackdrop(
 }
 
 /**
- * Draws the 64-bar Micro-Wave scrubber with continuous subpixel fill and sliding white playhead.
+ * Draws the 96-bar Adaptive Soundbar scrubber with continuous subpixel fill and sliding white playhead.
  */
 fun DrawScope.drawWave64Scrubber(
     fraction: Float,
-    barCount: Int = ScrubberGeometry.WAVE_64_BAR_COUNT,
+    barCount: Int = ScrubberGeometry.WAVE_96_BAR_COUNT,
     playedColor: Color = OrpheusColors.AccentCoral,
     headColor: Color = Color.White,
     unplayedColor: Color = Color(0xFF232A3E),
     mixZone: ClosedFloatingPointRange<Float>? = null,
+    envelope: FloatArray? = null,
 ) {
     val count = barCount.coerceAtLeast(8)
     val f = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else 0f
     val headWidth = 2.5.dp.toPx()
     val glowWidth = 8.dp.toPx()
-    val barWidth = (size.width / (count * 2.65f)).coerceIn(1.75.dp.toPx(), 2.6.dp.toPx())
+    val barWidth = (size.width / (count * 2.15f)).coerceIn(1.3.dp.toPx(), 2.4.dp.toPx())
     val playheadX = ScrubberGeometry.playheadCenterX(f, size.width, headWidth)
     val cy = size.height / 2f
     val maxBarH = size.height * 0.88f
@@ -654,7 +655,7 @@ fun DrawScope.drawWave64Scrubber(
     val stepPx = if (count > 1) (size.width - headWidth) / (count - 1).toFloat() else size.width
 
     for (i in 0 until count) {
-        val baseDp = ScrubberGeometry.barHeightDp(i, count)
+        val baseDp = ScrubberGeometry.adaptiveBarHeightDp(i, count, envelope)
         val h = minOf(maxBarH, baseDp.dp.toPx())
         val cx = ScrubberGeometry.barCenterX(i, count, size.width, headWidth)
         val inMix = mixZone != null && (i.toFloat() / (count - 1)) in mixZone

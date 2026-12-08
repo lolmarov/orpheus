@@ -13,35 +13,20 @@ import kotlinx.coroutines.flow.asStateFlow
 private const val PREF = "settings_prefs"
 private const val KEY_LIBRARY_GRID = "library_grid_view"
 private const val KEY_LYRIC_TRANSLATE_LANG = "lyric_translate_lang"
-private const val KEY_LYRICS_EXTRA = "lyrics_extra_sources"
+internal const val KEY_LYRICS_EXTRA = "lyrics_extra_sources"
 private const val KEY_CROSSFADE = "crossfade_seconds"
 
-/** Extra lyrics sources (NetEase, Genius) when Spotify and LRCLIB have none. Off by default. */
-fun isLyricsExtraSources(c: Context): Boolean = prefs(c).getBoolean(KEY_LYRICS_EXTRA, false)
+/** Extra lyrics sources (NetEase, Genius) when Spotify and LRCLIB have none. On by default. */
+fun isLyricsExtraSources(c: Context): Boolean = prefs(c).getBoolean(KEY_LYRICS_EXTRA, true)
 fun setLyricsExtraSources(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_LYRICS_EXTRA, v).apply()
 /** The extra sources were turned off by hand (never touched: Genius is still the last resort). */
-fun isLyricsExtraSourcesOff(c: Context): Boolean = prefs(c).let { it.contains(KEY_LYRICS_EXTRA) && !it.getBoolean(KEY_LYRICS_EXTRA, false) }
+fun isLyricsExtraSourcesOff(c: Context): Boolean = prefs(c).let { it.contains(KEY_LYRICS_EXTRA) && !it.getBoolean(KEY_LYRICS_EXTRA, true) }
 
 /** Lyrics timed word by word first (karaoke); off: line by line, Spotify's first. */
 fun isLyricsWordSync(c: Context): Boolean = prefs(c).getBoolean("lyrics_word_sync", true)
 fun setLyricsWordSync(c: Context, v: Boolean) = prefs(c).edit().putBoolean("lyrics_word_sync", v).apply()
 
 private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
-
-/**
- * "Show romanization" under the lyrics' lines (the song in Latin letters), offered when the lyrics
- * carry one. Off by default; read as state by both looks, so the menu and the lines agree.
- */
-object LyricsRomanizationPref {
-    private const val KEY = "lyrics_romanization"
-    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, false))
-        private set
-
-    fun set(c: Context, value: Boolean) {
-        on = value
-        prefs(c).edit().putBoolean(KEY, value).apply()
-    }
-}
 
 /**
  * Large lyrics font size toggle (`Aa` button in Screen 15). Persisted across tracks and launches.
@@ -146,28 +131,6 @@ object AutoUpdateCheckPref {
     fun set(c: Context, value: Boolean) {
         on = value
         prefs(c).edit().putBoolean(KEY, value).apply()
-    }
-}
-
-/** Screen rotation: portrait (the default), automatic (follows the system), or landscape. */
-object OrientationPref {
-    private const val KEY = "screen_orientation"
-    const val PORTRAIT = "portrait"
-    const val AUTO = "auto"
-    const val LANDSCAPE = "landscape"
-    var mode by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getString(KEY, PORTRAIT) ?: PORTRAIT)
-        private set
-
-    fun set(c: Context, value: String) {
-        mode = value
-        prefs(c).edit().putString(KEY, value).apply()
-    }
-
-    /** The [android.content.pm.ActivityInfo] value for the chosen mode. */
-    fun requested(): Int = when (mode) {
-        AUTO -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        LANDSCAPE -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        else -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
     }
 }
 
@@ -367,46 +330,5 @@ object DoubleLikePref {
     fun set(c: Context, value: Boolean) {
         on = value
         prefs(c).edit().putBoolean(KEY, value).apply()
-    }
-}
-
-/**
- * "Spotify Connect & Cast" (Settings > Playback & Video): enables Connect mirroring and Cast
- * control from PC & TV.
- */
-object ConnectAndCastPref {
-    private const val KEY = "connect_and_cast_enabled"
-    var on by androidx.compose.runtime.mutableStateOf(
-        prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, ConnectMirrorPref.on),
-    )
-        private set
-
-    fun set(c: Context, value: Boolean) {
-        on = value
-        prefs(c).edit().putBoolean(KEY, value).apply()
-        ConnectMirrorPref.set(c, value)
-    }
-}
-
-/**
- * Preferred display refresh rate cap (Settings > Appearance & System): 60 Hz or 120 Hz.
- * Applied on the activity window unless Energy Saver forces a 60 Hz cap.
- */
-object DisplayRefreshRatePref {
-    private const val KEY = "display_refresh_rate_hz"
-    const val HZ_60 = 60
-    const val HZ_120 = 120
-
-    var hzInt by androidx.compose.runtime.mutableStateOf(
-        prefs(com.music.spotui.di.Graph.app).getInt(KEY, HZ_120).let { if (it == HZ_60) HZ_60 else HZ_120 },
-    )
-        private set
-
-    val hz: Float get() = hzInt.toFloat()
-
-    fun set(c: Context, hzValue: Int) {
-        val clean = if (hzValue == HZ_60) HZ_60 else HZ_120
-        hzInt = clean
-        prefs(c).edit().putInt(KEY, clean).apply()
     }
 }

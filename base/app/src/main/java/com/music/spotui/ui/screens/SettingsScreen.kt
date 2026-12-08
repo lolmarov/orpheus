@@ -99,27 +99,27 @@ import com.music.spotui.data.api.LyricsApi
 import com.music.spotui.data.api.rememberUpdateCheckState
 import com.music.spotui.data.offline.OfflineDownloader
 import com.music.spotui.data.offline.OfflineStore
-import com.music.spotui.data.preferences.AppShufflePref
 import com.music.spotui.data.preferences.AutoUpdateCheckPref
 import com.music.spotui.data.preferences.AutoplayPref
-import com.music.spotui.data.preferences.ConnectAndCastPref
+import com.music.spotui.data.preferences.CollageStyle
+import com.music.spotui.data.preferences.CollageStylePref
 import com.music.spotui.data.preferences.CrossfadePref
-import com.music.spotui.data.preferences.DisplayRefreshRatePref
 import com.music.spotui.data.preferences.DoubleLikePref
 import com.music.spotui.data.preferences.DownloadQuality
 import com.music.spotui.data.preferences.DownloadSyncPref
+import com.music.spotui.data.preferences.EqualizerPref
 import com.music.spotui.data.preferences.LyricsKeepAwakePref
 import com.music.spotui.data.preferences.LyricsOfflinePref
-import com.music.spotui.data.preferences.LyricsRomanizationPref
 import com.music.spotui.data.preferences.MusicVideoPref
-import com.music.spotui.data.preferences.OrientationPref
 import com.music.spotui.data.preferences.ScrubberStyle
 import com.music.spotui.data.preferences.ScrubberStylePref
 import com.music.spotui.data.preferences.SettingsBackup
+import com.music.spotui.data.preferences.StreamingQuality
 import com.music.spotui.data.preferences.TransitionPref
 import com.music.spotui.data.preferences.TransitionPref.Mode as TransitionMode
 import com.music.spotui.data.preferences.getDownloadQuality
 import com.music.spotui.data.preferences.getLyricTranslateLang
+import com.music.spotui.data.preferences.getStreamingQuality
 import com.music.spotui.data.preferences.isLyricsExtraSources
 import com.music.spotui.data.preferences.isLyricsWordSync
 import com.music.spotui.data.preferences.setLyricTranslateLang
@@ -127,10 +127,10 @@ import com.music.spotui.data.preferences.setLyricsExtraSources
 import com.music.spotui.data.preferences.setLyricsWordSync
 import com.music.spotui.data.repository.AccountRepository
 import com.music.spotui.di.Graph
+import com.music.spotui.di.LocalPlayer
 import com.music.spotui.di.SessionActions
 import com.music.spotui.di.YtmSessionManager
 import com.music.spotui.extensions.Extensions
-import com.music.spotui.radio.RadioFeaturePref
 import com.music.spotui.ui.components.AccountsList
 import com.music.spotui.ui.components.AutoMixIntro
 import com.music.spotui.ui.components.CrossfadeSlider
@@ -157,14 +157,20 @@ import java.io.File
 private val SUB_AI_API get() = SettingsSearch.SUB_AI_API
 private val SUB_AUDIO get() = SettingsSearch.SUB_AUDIO
 private val SUB_TRANSITIONS get() = SettingsSearch.SUB_TRANSITIONS
+private val SUB_APPEARANCE get() = SettingsSearch.SUB_APPEARANCE
 private val SUB_DOWNLOAD_QUALITY get() = SettingsSearch.SUB_DOWNLOAD_QUALITY
 private val SUB_STORAGE get() = SettingsSearch.SUB_STORAGE
 private val SUB_LYRICS get() = SettingsSearch.SUB_LYRICS
 private val SUB_SYSTEM get() = SettingsSearch.SUB_SYSTEM
 
+private val CONSOLE_RADIUS = 8.dp
+private val CONSOLE_SHAPE = RoundedCornerShape(CONSOLE_RADIUS)
+private val CONSOLE_ACTIVE_BG = Color(0xFF191E2D)
+
 /**
- * Screen 08: Unified Orpheus Settings in the soft matte nocturnal palette (`#0A0C12` / `#131620`),
- * organized into the 6 spec groups without legacy theme-per-service or unused clutter.
+ * Screen 08: Orpheus Settings — Variant B ("Studio Audio Console"):
+ * 2×2 live telemetry grid (`AUDIO ENGINE`, `EQ CURVE`, `TRANSITION`, `SCRUBBER`), crisp 8 dp
+ * geometry, tabular numerals, and 8 logical sections without dead/cut features.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -355,6 +361,7 @@ fun SettingsScreen(navController: NavController) {
         val headerTitle = when (sub) {
             SUB_AUDIO -> stringResource(R.string.settings_audio_automix_eq_title)
             SUB_TRANSITIONS -> stringResource(R.string.settings_transitions_title)
+            SUB_APPEARANCE -> stringResource(R.string.settings_group_appearance)
             SUB_DOWNLOAD_QUALITY -> stringResource(R.string.settings_download_quality_row_title)
             SUB_STORAGE -> stringResource(R.string.settings_offline_cache_title)
             SUB_LYRICS -> stringResource(R.string.settings_lyrics_row_title)
@@ -432,7 +439,7 @@ fun SettingsScreen(navController: NavController) {
                     }
                 }
             },
-            shape = RoundedCornerShape(14.dp),
+            shape = CONSOLE_SHAPE,
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = OrpheusColors.Surface,
                 unfocusedContainerColor = OrpheusColors.Surface,
@@ -460,7 +467,16 @@ fun SettingsScreen(navController: NavController) {
                 .padding(horizontal = 20.dp)
                 .navigationBarsPadding(),
         ) {
-            // 1. Аккаунты и сервисы
+            if (trimmedQuery.isEmpty()) {
+                StudioTelemetryGrid(
+                    onAudioEngine = { sub = SUB_AUDIO },
+                    onEqCurve = { navController.navigate(Routes.Equalizer.route) },
+                    onTransition = { sub = SUB_TRANSITIONS },
+                    onScrubber = { sub = SUB_APPEARANCE },
+                )
+            }
+
+            // 1 / АККАУНТЫ И СЕРВИСЫ
             val spotifySubtitle = if (accountStatus.spotifyConnected) {
                 val user = accountStatus.spotifyUser?.takeIf { it.isNotBlank() }
                 if (user != null) "$user · ${stringResource(R.string.settings_account_connected_suffix)}"
@@ -483,7 +499,7 @@ fun SettingsScreen(navController: NavController) {
                 matchFn(stringResource(R.string.settings_group_accounts), "")
 
             if (showAccountsGroup) {
-                SettingsGroupHeader(stringResource(R.string.settings_group_accounts))
+                SettingsGroupHeader("1 / ${stringResource(R.string.settings_group_accounts)}")
                 SettingsCard {
                     if (trimmedQuery.isEmpty() || matchFn("Spotify", spotifySubtitle)) {
                         SettingsAccountRow(
@@ -522,7 +538,7 @@ fun SettingsScreen(navController: NavController) {
                 }
             }
 
-            // 2. ИИ-подбор -> Screen 09
+            // 2 / ИИ-ПОДБОР
             val aiTitle = stringResource(R.string.settings_ai_api_title)
             val aiSubtitle = if (aiConfig.isConfigured) {
                 "${aiConfig.provider.displayName.uppercase()} · ${aiConfig.modelId}"
@@ -531,7 +547,7 @@ fun SettingsScreen(navController: NavController) {
             }
             val aiKeywords = "DeepSeek Gemini OpenAI Custom API URL LLM"
             if (matchFn(aiTitle, "$aiSubtitle $aiKeywords") || matchFn(stringResource(R.string.settings_group_ai), "")) {
-                SettingsGroupHeader(stringResource(R.string.settings_group_ai))
+                SettingsGroupHeader("2 / ${stringResource(R.string.settings_group_ai)}")
                 SettingsCard {
                     SettingsCardRow(
                         title = aiTitle,
@@ -542,31 +558,56 @@ fun SettingsScreen(navController: NavController) {
                 }
             }
 
-            // 3. Воспроизведение и видео
+            // 3 / ВОСПРОИЗВЕДЕНИЕ И АУДИО
             val audioTitle = stringResource(R.string.settings_audio_automix_eq_title)
-            val audioDetail = when (TransitionPref.mode) {
-                TransitionMode.AUTOMIX -> "${stringResource(R.string.settings_audio_automix_eq_detail)} · AutoMix"
-                TransitionMode.CROSSFADE -> "${stringResource(R.string.settings_audio_automix_eq_detail)} · ${CrossfadePref.seconds}s"
-                TransitionMode.OFF -> stringResource(R.string.settings_audio_automix_eq_detail)
+            val audioDetail = stringResource(R.string.settings_audio_automix_eq_detail)
+            val eqTitle = stringResource(R.string.equalizer_title)
+            val eqDetail = if (EqualizerPref.enabled) {
+                "${stringResource(eqPresetLabel(EqualizerPref.preset))} · ${dbText(EqualizerPref.preamp)} dB"
+            } else {
+                stringResource(R.string.equalizer_settings_detail)
+            }
+            val transTitle = stringResource(R.string.settings_transitions_title)
+            val transDetail = when (TransitionPref.mode) {
+                TransitionMode.AUTOMIX -> stringResource(R.string.settings_automix_title)
+                TransitionMode.CROSSFADE -> stringResource(R.string.settings_transition_crossfade_value, CrossfadePref.seconds)
+                TransitionMode.OFF -> stringResource(R.string.settings_crossfade_off)
             }
             val canvasTitle = stringResource(R.string.settings_canvas_clips_title)
             val canvasDetail = stringResource(R.string.settings_canvas_clips_detail)
-            val connectTitle = stringResource(R.string.settings_connect_cast_title)
-            val connectDetail = stringResource(R.string.settings_connect_cast_detail)
 
             val showPlaybackGroup = matchFn(audioTitle, audioDetail) ||
+                matchFn(eqTitle, eqDetail) ||
+                matchFn(transTitle, transDetail) ||
                 matchFn(canvasTitle, canvasDetail) ||
-                matchFn(connectTitle, connectDetail) ||
                 matchFn(stringResource(R.string.settings_group_playback_video), "")
 
             if (showPlaybackGroup) {
-                SettingsGroupHeader(stringResource(R.string.settings_group_playback_video))
+                SettingsGroupHeader("3 / ${stringResource(R.string.settings_group_playback_video)}")
                 SettingsCard {
                     if (trimmedQuery.isEmpty() || matchFn(audioTitle, audioDetail)) {
                         SettingsCardRow(
                             title = audioTitle,
                             subtitle = audioDetail,
                             onClick = { sub = SUB_AUDIO },
+                        )
+                        SettingsCardDivider()
+                    }
+                    if (trimmedQuery.isEmpty() || matchFn(eqTitle, eqDetail)) {
+                        SettingsCardRow(
+                            title = eqTitle,
+                            subtitle = eqDetail,
+                            subtitleColor = if (EqualizerPref.enabled) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
+                            onClick = { navController.navigate(Routes.Equalizer.route) },
+                        )
+                        SettingsCardDivider()
+                    }
+                    if (trimmedQuery.isEmpty() || matchFn(transTitle, transDetail)) {
+                        SettingsCardRow(
+                            title = transTitle,
+                            subtitle = transDetail,
+                            subtitleColor = if (TransitionPref.mode != TransitionMode.OFF) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
+                            onClick = { sub = SUB_TRANSITIONS },
                         )
                         SettingsCardDivider()
                     }
@@ -580,20 +621,34 @@ fun SettingsScreen(navController: NavController) {
                                 MusicVideoPref.set(ctx, enabled)
                             },
                         )
-                        SettingsCardDivider()
-                    }
-                    if (trimmedQuery.isEmpty() || matchFn(connectTitle, connectDetail)) {
-                        SettingsSwitchRow(
-                            title = connectTitle,
-                            subtitle = connectDetail,
-                            checked = ConnectAndCastPref.on,
-                            onChecked = { ConnectAndCastPref.set(ctx, it) },
-                        )
                     }
                 }
             }
 
-            // 4. Загрузки и источники
+            // 4 / ОФОРМЛЕНИЕ (Волна 96 + Коллаж 5/6/3)
+            val scrubberTitle = stringResource(R.string.settings_scrubber_style_title)
+            val scrubberDetail = stringResource(R.string.settings_scrubber_style_detail)
+            val collageTitle = stringResource(R.string.settings_collage_style_title)
+            val collageDetail = stringResource(R.string.settings_collage_style_detail)
+            val matchScrubber = trimmedQuery.isEmpty() ||
+                matchFn(scrubberTitle, "$scrubberDetail Волна 96 Wave 96 Чистая лента Clean rail Studio Rail")
+            val matchCollage = trimmedQuery.isEmpty() ||
+                matchFn(collageTitle, "$collageDetail Мозаика 5 Галерея 6 Классика 3 Mosaic Gallery Classic")
+            val showAppearanceGroup = matchScrubber || matchCollage ||
+                matchFn(stringResource(R.string.settings_group_appearance), "")
+
+            if (showAppearanceGroup) {
+                SettingsGroupHeader("4 / ${stringResource(R.string.settings_group_appearance)}")
+                if (matchScrubber) {
+                    ScrubberStyleCard()
+                    if (matchCollage) Spacer(Modifier.height(10.dp))
+                }
+                if (matchCollage) {
+                    CollageStyleCard()
+                }
+            }
+
+            // 5 / ЗАГРУЗКИ И ИСТОЧНИКИ
             val dlQualityTitle = stringResource(R.string.settings_download_quality_row_title)
             val dlQualityLabel = when (getDownloadQuality(ctx)) {
                 DownloadQuality.FLAC -> "FLAC"
@@ -621,7 +676,7 @@ fun SettingsScreen(navController: NavController) {
                 matchFn(stringResource(R.string.settings_group_downloads_sources), "")
 
             if (showDownloadsGroup) {
-                SettingsGroupHeader(stringResource(R.string.settings_group_downloads_sources))
+                SettingsGroupHeader("5 / ${stringResource(R.string.settings_group_downloads_sources)}")
                 SettingsCard {
                     if (trimmedQuery.isEmpty() || matchFn(dlQualityTitle, "$dlQualityLabel FLAC AAC")) {
                         SettingsCardRow(
@@ -649,57 +704,43 @@ fun SettingsScreen(navController: NavController) {
                 }
             }
 
-            // 5. Оформление и система (без «Тема под сервис»!)
-            val scrubberTitle = stringResource(R.string.settings_scrubber_style_title)
-            val scrubberDetail = stringResource(R.string.settings_scrubber_style_detail)
+            // 6 / ТЕКСТЫ ПЕСЕН
             val lyricsTitle = stringResource(R.string.settings_lyrics_row_title)
             val lyricsDetail = stringResource(R.string.settings_lyrics_row_detail)
+            val matchLyrics = trimmedQuery.isEmpty() || matchFn(lyricsTitle, "$lyricsDetail LRCLIB Genius NetEase") ||
+                matchFn(stringResource(R.string.settings_group_lyrics), "")
+
+            if (matchLyrics) {
+                SettingsGroupHeader("6 / ${stringResource(R.string.settings_group_lyrics)}")
+                SettingsCard {
+                    SettingsCardRow(
+                        title = lyricsTitle,
+                        subtitle = lyricsDetail,
+                        onClick = { sub = SUB_LYRICS },
+                    )
+                }
+            }
+
+            // 7 / СИСТЕМА
             val sysTitle = stringResource(R.string.settings_language_refresh_title)
             val langTag = remember { AppLanguage.current(ctx) }
             val langLabel = if (langTag == AppLanguage.SYSTEM) stringResource(R.string.language_auto) else AppLanguage.nativeName(langTag)
-            val rateLabel = if (DisplayRefreshRatePref.hzInt == DisplayRefreshRatePref.HZ_60) {
-                stringResource(R.string.settings_refresh_60)
-            } else {
-                stringResource(R.string.settings_refresh_120)
-            }
-            val sysDetail = "$langLabel · $rateLabel"
-
-            val matchScrubber = trimmedQuery.isEmpty() ||
-                matchFn(scrubberTitle, "$scrubberDetail Волна 64 Wave 64 Чистая лента Clean rail Studio Rail")
-            val matchLyrics = trimmedQuery.isEmpty() || matchFn(lyricsTitle, lyricsDetail)
-            val matchSys = trimmedQuery.isEmpty() || matchFn(sysTitle, "$sysDetail 60 120 Гц Hz")
-
-            val showSystemGroup = matchScrubber || matchLyrics || matchSys ||
+            val sysDetail = "$langLabel · ${stringResource(R.string.settings_system_detail)}"
+            val matchSys = trimmedQuery.isEmpty() || matchFn(sysTitle, sysDetail) ||
                 matchFn(stringResource(R.string.settings_group_appearance_system), "")
 
-            if (showSystemGroup) {
-                SettingsGroupHeader(stringResource(R.string.settings_group_appearance_system))
-                if (matchScrubber) {
-                    ScrubberStyleCard()
-                    if (matchLyrics || matchSys) Spacer(Modifier.height(10.dp))
-                }
-                if (matchLyrics || matchSys) {
-                    SettingsCard {
-                        if (matchLyrics) {
-                            SettingsCardRow(
-                                title = lyricsTitle,
-                                subtitle = lyricsDetail,
-                                onClick = { sub = SUB_LYRICS },
-                            )
-                            if (matchSys) SettingsCardDivider()
-                        }
-                        if (matchSys) {
-                            SettingsCardRow(
-                                title = sysTitle,
-                                subtitle = sysDetail,
-                                onClick = { sub = SUB_SYSTEM },
-                            )
-                        }
-                    }
+            if (matchSys) {
+                SettingsGroupHeader("7 / ${stringResource(R.string.settings_group_appearance_system)}")
+                SettingsCard {
+                    SettingsCardRow(
+                        title = sysTitle,
+                        subtitle = sysDetail,
+                        onClick = { sub = SUB_SYSTEM },
+                    )
                 }
             }
 
-            // 6. О приложении
+            // 8 / О ПРИЛОЖЕНИИ
             val aboutVersionTitle = stringResource(R.string.settings_about_orpheus_version)
             val backupTitle = stringResource(R.string.settings_backup_logs_title)
             val backupDetail = stringResource(R.string.settings_backup_logs_detail)
@@ -713,14 +754,14 @@ fun SettingsScreen(navController: NavController) {
                 else -> stringResource(R.string.settings_check_update_title)
             }
 
-            val showAboutGroup = matchFn(aboutVersionTitle, "$aboutSubtitle 0.2.0-alpha") ||
+            val showAboutGroup = matchFn(aboutVersionTitle, "$aboutSubtitle 0.3.2-alpha") ||
                 matchFn(backupTitle, backupDetail) ||
                 matchFn(stringResource(R.string.settings_group_about), "")
 
             if (showAboutGroup) {
-                SettingsGroupHeader(stringResource(R.string.settings_group_about))
+                SettingsGroupHeader("8 / ${stringResource(R.string.settings_group_about)}")
                 SettingsCard {
-                    if (trimmedQuery.isEmpty() || matchFn(aboutVersionTitle, "$aboutSubtitle 0.2.0-alpha")) {
+                    if (trimmedQuery.isEmpty() || matchFn(aboutVersionTitle, "$aboutSubtitle 0.3.2-alpha")) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
@@ -740,6 +781,7 @@ fun SettingsScreen(navController: NavController) {
                                     color = OrpheusColors.TextPrimary,
                                     fontSize = 14.5.sp,
                                     fontWeight = FontWeight.SemiBold,
+                                    style = TextStyle(fontFeatureSettings = "tnum"),
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
@@ -796,7 +838,7 @@ fun SettingsScreen(navController: NavController) {
                             )
                         }
                     }
-                } else if (!showAccountsGroup && !showPlaybackGroup && !showDownloadsGroup && !showSystemGroup && !showAboutGroup) {
+                } else if (!showAccountsGroup && !showPlaybackGroup && !showAppearanceGroup && !showDownloadsGroup && !matchLyrics && !matchSys && !showAboutGroup) {
                     Text(
                         text = stringResource(R.string.settings_search_empty),
                         color = OrpheusColors.TextMuted,
@@ -808,6 +850,180 @@ fun SettingsScreen(navController: NavController) {
 
             Spacer(Modifier.height(bottomBarsSpace() + 20.dp))
         }
+    }
+}
+
+@Composable
+private fun StudioTelemetryGrid(
+    onAudioEngine: () -> Unit,
+    onEqCurve: () -> Unit,
+    onTransition: () -> Unit,
+    onScrubber: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val localActive = LocalPlayer.active.value
+    val metered = DataSaver.metered
+    val streamQ = getStreamingQuality(ctx, metered)
+    val qualityTag = when (streamQ) {
+        StreamingQuality.VERY_HIGH -> "320K"
+        StreamingQuality.HIGH -> "160K"
+        StreamingQuality.NORMAL -> "96K"
+        StreamingQuality.LOW -> "24K"
+        StreamingQuality.AUTO -> "AUTO"
+    }
+    val engineHeadline = if (localActive) "24/32 PCM" else "WEBVIEW"
+    val engineDetail = if (localActive) "DSP · $qualityTag" else "DYNAMICS · $qualityTag"
+
+    val eqOn = EqualizerPref.enabled
+    val eqHeadline = if (eqOn) stringResource(eqPresetLabel(EqualizerPref.preset)).uppercase() else "BYPASS"
+    val eqDetail = if (eqOn) "PRE ${dbText(EqualizerPref.preamp)} dB" else "FLAT · 0 dB"
+
+    val transHeadline = when (TransitionPref.mode) {
+        TransitionMode.AUTOMIX -> "AUTOMIX"
+        TransitionMode.CROSSFADE -> "${CrossfadePref.seconds}S FADE"
+        TransitionMode.OFF -> "OFF"
+    }
+    val transDetail = when (TransitionPref.mode) {
+        TransitionMode.AUTOMIX -> if (AutoMix.harmonic) "HARMONIC" else "BEAT SYNC"
+        TransitionMode.CROSSFADE -> "LINEAR"
+        TransitionMode.OFF -> "0S GAP"
+    }
+
+    val scrubHeadline = when (ScrubberStylePref.style) {
+        ScrubberStyle.WAVE_96 -> "WAVE 96"
+        ScrubberStyle.CLEAN_RAIL -> "CLEAN RAIL"
+    }
+    val collageTag = when (CollageStylePref.style) {
+        CollageStyle.MOSAIC_5 -> "MOSAIC 5"
+        CollageStyle.GALLERY_6 -> "GALLERY 6"
+        CollageStyle.CLASSIC_3 -> "CLASSIC 3"
+    }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp, bottom = 6.dp),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            TelemetryTile(
+                label = "AUDIO ENGINE",
+                value = engineHeadline,
+                detail = engineDetail,
+                active = true,
+                accentColor = if (localActive) Color(0xFF4ADE80) else OrpheusColors.SpotifyBrand,
+                onClick = onAudioEngine,
+                modifier = Modifier.weight(1f),
+            )
+            TelemetryTile(
+                label = "EQ CURVE",
+                value = eqHeadline,
+                detail = eqDetail,
+                active = eqOn,
+                accentColor = if (eqOn) OrpheusColors.AccentCoral else OrpheusColors.TextMuted,
+                onClick = onEqCurve,
+                trailing = {
+                    EqCurvePreviewCanvas(
+                        gains = EqualizerPref.gains,
+                        enabled = eqOn,
+                        modifier = Modifier
+                            .size(width = 44.dp, height = 20.dp),
+                    )
+                },
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            TelemetryTile(
+                label = "TRANSITION",
+                value = transHeadline,
+                detail = transDetail,
+                active = TransitionPref.mode != TransitionMode.OFF,
+                accentColor = if (TransitionPref.mode != TransitionMode.OFF) OrpheusColors.AccentCoral else OrpheusColors.TextMuted,
+                onClick = onTransition,
+                modifier = Modifier.weight(1f),
+            )
+            TelemetryTile(
+                label = "SCRUBBER",
+                value = scrubHeadline,
+                detail = collageTag,
+                active = true,
+                accentColor = OrpheusColors.AccentCoral,
+                onClick = onScrubber,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TelemetryTile(
+    label: String,
+    value: String,
+    detail: String,
+    active: Boolean,
+    accentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    Column(
+        modifier = modifier
+            .clip(CONSOLE_SHAPE)
+            .background(OrpheusColors.Surface)
+            .border(1.dp, OrpheusColors.HairlineBorder, CONSOLE_SHAPE)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Box(
+                    Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (active) accentColor else OrpheusColors.TextMuted),
+                )
+                Text(
+                    text = label,
+                    color = OrpheusColors.TextSecondary,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.8.sp,
+                    maxLines = 1,
+                )
+            }
+            if (trailing != null) trailing()
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = value,
+            color = OrpheusColors.TextPrimary,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = TextStyle(fontFeatureSettings = "tnum"),
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = detail,
+            color = OrpheusColors.TextMuted,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = TextStyle(fontFeatureSettings = "tnum"),
+        )
     }
 }
 
@@ -858,12 +1074,6 @@ private fun SettingsSubPage(
                     onChecked = { AutoplayPref.set(ctx, it) },
                 )
                 OptionRow(
-                    label = stringResource(R.string.myspoti_shuffle_title),
-                    detail = stringResource(R.string.myspoti_shuffle_detail),
-                    checked = AppShufflePref.on,
-                    onChecked = { AppShufflePref.set(ctx, it) },
-                )
-                OptionRow(
                     label = stringResource(R.string.settings_release_notify),
                     detail = stringResource(R.string.settings_release_notify_detail),
                     checked = NewReleaseNotifier.on,
@@ -877,31 +1087,21 @@ private fun SettingsSubPage(
                     checked = keepPlaying,
                     onChecked = { keepPlaying = it; PlaybackService.setKeepsPlayingOnClose(ctx, it) },
                 )
-                var headsetSkip by remember { mutableStateOf(PlaybackService.skipsOnEpisodes(ctx)) }
-                OptionRow(
-                    label = stringResource(R.string.settings_headset_skip_title),
-                    detail = stringResource(R.string.settings_headset_skip_detail),
-                    checked = headsetSkip,
-                    onChecked = { headsetSkip = it; PlaybackService.setSkipsOnEpisodes(ctx, it) },
-                )
-                Section(R.string.settings_section_library)
-                OptionRow(
-                    label = stringResource(R.string.live_radio_settings_title),
-                    detail = stringResource(R.string.live_radio_settings_detail),
-                    checked = RadioFeaturePref.on,
-                    onChecked = { RadioFeaturePref.set(ctx, it) },
-                )
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable { navController.navigate(Routes.HiddenSongs.route) }
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
-                ) {
-                    Text(stringResource(R.string.hidden_songs_title), color = AppText, fontSize = 16.sp)
-                    Text(stringResource(R.string.hidden_songs_detail), color = AppMuted, fontSize = 12.sp)
-                }
                 if (com.music.spotui.data.api.Features.PODCASTS) {
                     SponsorBlockSettings()
+                }
+            }
+
+            SUB_APPEARANCE -> {
+                Section(R.string.settings_group_appearance)
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 6.dp),
+                ) {
+                    ScrubberStyleCard()
+                    CollageStyleCard()
                 }
             }
 
@@ -941,12 +1141,6 @@ private fun SettingsSubPage(
             SUB_LYRICS -> {
                 Section(R.string.settings_section_lyrics)
                 LyricsTranslationRow()
-                OptionRow(
-                    label = stringResource(R.string.lyrics_romanization),
-                    detail = stringResource(R.string.settings_lyrics_romanization_detail),
-                    checked = LyricsRomanizationPref.on,
-                    onChecked = { LyricsRomanizationPref.set(ctx, it) },
-                )
                 var wordSync by remember { mutableStateOf(isLyricsWordSync(ctx)) }
                 OptionRow(
                     label = stringResource(R.string.lyrics_word_sync_title),
@@ -982,10 +1176,7 @@ private fun SettingsSubPage(
 
             SUB_SYSTEM -> {
                 Section(R.string.settings_group_appearance_system)
-                ScrubberStyleCard(modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
                 LanguageRow()
-                RefreshRateRow()
-                OrientationRow()
                 Section(R.string.settings_section_data)
                 OptionRow(
                     label = stringResource(R.string.energy_saver_title),
@@ -1032,11 +1223,13 @@ private fun SettingsSubPage(
 @Composable
 private fun SettingsGroupHeader(title: String) {
     Text(
-        text = title,
+        text = title.uppercase(),
         color = OrpheusColors.TextSecondary,
-        fontSize = 12.sp,
-        fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(top = 14.dp, bottom = 8.dp),
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.9.sp,
+        style = TextStyle(fontFeatureSettings = "tnum"),
+        modifier = Modifier.padding(top = 14.dp, bottom = 7.dp),
     )
 }
 
@@ -1045,15 +1238,15 @@ private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(CONSOLE_SHAPE)
             .background(OrpheusColors.Surface)
-            .border(1.dp, OrpheusColors.HairlineBorder, RoundedCornerShape(16.dp)),
+            .border(1.dp, OrpheusColors.HairlineBorder, CONSOLE_SHAPE),
         content = content,
     )
 }
 
 /**
- * Visual radio selector for player scrubber style (`Волна 64` vs `Чистая лента`) in Settings > Оформление и система.
+ * Visual radio selector for Hub player scrubber style (`Адаптивная волна 96` vs `Чистая лента`) in `4 / ОФОРМЛЕНИЕ`.
  */
 @Composable
 private fun ScrubberStyleCard(modifier: Modifier = Modifier) {
@@ -1062,31 +1255,31 @@ private fun ScrubberStyleCard(modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(CONSOLE_SHAPE)
             .background(OrpheusColors.Surface)
-            .border(1.dp, OrpheusColors.HairlineBorder, RoundedCornerShape(20.dp))
-            .padding(16.dp),
+            .border(1.dp, OrpheusColors.HairlineBorder, CONSOLE_SHAPE)
+            .padding(14.dp),
     ) {
         Text(
             text = stringResource(R.string.settings_scrubber_style_title),
             color = OrpheusColors.TextPrimary,
-            fontSize = 15.sp,
+            fontSize = 14.5.sp,
             fontWeight = FontWeight.SemiBold,
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(3.dp))
         Text(
             text = stringResource(R.string.settings_scrubber_style_detail),
             color = OrpheusColors.TextSecondary,
             fontSize = 11.5.sp,
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
         ScrubberStyleOptionRow(
             title = stringResource(R.string.settings_scrubber_wave64),
-            style = ScrubberStyle.WAVE_64,
-            selected = current == ScrubberStyle.WAVE_64,
-            onClick = { ScrubberStylePref.set(ctx, ScrubberStyle.WAVE_64) },
+            style = ScrubberStyle.WAVE_96,
+            selected = current == ScrubberStyle.WAVE_96,
+            onClick = { ScrubberStylePref.set(ctx, ScrubberStyle.WAVE_96) },
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
         ScrubberStyleOptionRow(
             title = stringResource(R.string.settings_scrubber_clean_rail),
             style = ScrubberStyle.CLEAN_RAIL,
@@ -1103,18 +1296,18 @@ private fun ScrubberStyleOptionRow(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    val bg = if (selected) Color(0xFF191E2D) else OrpheusColors.SurfaceElevated
-    val border = if (selected) OrpheusColors.AccentCoral else Color(0xFF262E45)
+    val bg = if (selected) CONSOLE_ACTIVE_BG else OrpheusColors.SurfaceElevated
+    val border = if (selected) OrpheusColors.AccentCoral else OrpheusColors.HairlineBorder
     val borderWidth = if (selected) 1.5.dp else 1.dp
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(CONSOLE_SHAPE)
             .background(bg)
-            .border(borderWidth, border, RoundedCornerShape(14.dp))
+            .border(borderWidth, border, CONSOLE_SHAPE)
             .clickable(onClick = onClick)
-            .padding(14.dp),
+            .padding(12.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -1126,7 +1319,7 @@ private fun ScrubberStyleOptionRow(
                     .size(18.dp)
                     .clip(CircleShape)
                     .border(
-                        width = if (selected) 2.dp else 1.8.dp,
+                        width = if (selected) 2.dp else 1.5.dp,
                         color = if (selected) OrpheusColors.AccentCoral else OrpheusColors.TextMuted,
                         shape = CircleShape,
                     ),
@@ -1145,22 +1338,119 @@ private fun ScrubberStyleOptionRow(
                 color = if (selected) OrpheusColors.TextPrimary else Color(0xFFD0D6E4),
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.SemiBold,
+                style = TextStyle(fontFeatureSettings = "tnum"),
             )
         }
         Spacer(Modifier.height(10.dp))
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (style == ScrubberStyle.WAVE_64) 28.dp else 24.dp),
+                .height(if (style == ScrubberStyle.WAVE_96) 28.dp else 22.dp),
         ) {
             when (style) {
-                ScrubberStyle.WAVE_64 -> drawWave64Scrubber(
+                ScrubberStyle.WAVE_96 -> drawWave64Scrubber(
                     fraction = 0.44f,
+                    barCount = com.music.spotui.data.preferences.ScrubberGeometry.WAVE_96_BAR_COUNT,
                     unplayedColor = Color(0xFF2B344D),
                 )
                 ScrubberStyle.CLEAN_RAIL -> drawCleanRailScrubber(
                     fraction = 0.44f,
                     unplayedColor = Color(0xFF2B344D),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Visual radio selector for Hub playlist/liked collage header layout (`Мозаика 5`, `Галерея 6`, `Классика 3`).
+ */
+@Composable
+private fun CollageStyleCard(modifier: Modifier = Modifier) {
+    val ctx = LocalContext.current
+    val current = CollageStylePref.style
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(CONSOLE_SHAPE)
+            .background(OrpheusColors.Surface)
+            .border(1.dp, OrpheusColors.HairlineBorder, CONSOLE_SHAPE)
+            .padding(14.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.settings_collage_style_title),
+            color = OrpheusColors.TextPrimary,
+            fontSize = 14.5.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = stringResource(R.string.settings_collage_style_detail),
+            color = OrpheusColors.TextSecondary,
+            fontSize = 11.5.sp,
+        )
+        Spacer(Modifier.height(10.dp))
+        listOf(
+            CollageStyle.MOSAIC_5 to R.string.settings_collage_mosaic_5,
+            CollageStyle.GALLERY_6 to R.string.settings_collage_gallery_6,
+            CollageStyle.CLASSIC_3 to R.string.settings_collage_classic_3,
+        ).forEachIndexed { idx, (style, labelRes) ->
+            if (idx > 0) Spacer(Modifier.height(8.dp))
+            val selected = current == style
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(CONSOLE_SHAPE)
+                    .background(if (selected) CONSOLE_ACTIVE_BG else OrpheusColors.SurfaceElevated)
+                    .border(if (selected) 1.5.dp else 1.dp, if (selected) OrpheusColors.AccentCoral else OrpheusColors.HairlineBorder, CONSOLE_SHAPE)
+                    .clickable { CollageStylePref.set(ctx, style) }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .border(
+                            width = if (selected) 2.dp else 1.5.dp,
+                            color = if (selected) OrpheusColors.AccentCoral else OrpheusColors.TextMuted,
+                            shape = CircleShape,
+                        ),
+                ) {
+                    if (selected) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(OrpheusColors.AccentCoral),
+                        )
+                    }
+                }
+                Text(
+                    text = stringResource(labelRes),
+                    color = if (selected) OrpheusColors.TextPrimary else Color(0xFFD0D6E4),
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = when (style) {
+                        CollageStyle.MOSAIC_5 -> "5x"
+                        CollageStyle.GALLERY_6 -> "6x"
+                        CollageStyle.CLASSIC_3 -> "3x"
+                    },
+                    color = if (selected) OrpheusColors.AccentCoral else OrpheusColors.TextMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (selected) OrpheusColors.AccentCoral.copy(alpha = 0.14f) else OrpheusColors.Surface)
+                        .border(1.dp, if (selected) OrpheusColors.AccentCoral.copy(alpha = 0.4f) else OrpheusColors.HairlineBorder, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
                 )
             }
         }
@@ -1316,39 +1606,6 @@ private fun SettingsSwitchRow(
     }
 }
 
-@Composable
-private fun RefreshRateRow() {
-    val ctx = LocalContext.current
-    val currentHz = DisplayRefreshRatePref.hzInt
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
-        Text(stringResource(R.string.settings_refresh_rate_title), color = AppText, fontSize = 16.sp)
-        Text(stringResource(R.string.settings_refresh_rate_detail), color = AppMuted, fontSize = 12.sp)
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(top = 10.dp),
-        ) {
-            listOf(
-                DisplayRefreshRatePref.HZ_60 to R.string.settings_refresh_60,
-                DisplayRefreshRatePref.HZ_120 to R.string.settings_refresh_120,
-            ).forEach { (hz, labelRes) ->
-                val selected = currentHz == hz
-                Text(
-                    text = stringResource(labelRes),
-                    color = if (selected) Color.White else AppText,
-                    fontSize = 14.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(if (selected) OrpheusColors.AccentCoral else OrpheusColors.SurfaceRaised)
-                        .clickable { DisplayRefreshRatePref.set(ctx, hz) }
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                )
-            }
-        }
-    }
-}
-
-/** The order the source [action] (audio or downloads) asks in, for Settings. */
 @Composable
 private fun SourcesBlock(action: Action, navController: NavController) {
     val registry by Extensions.registry.collectAsStateWithLifecycle()
@@ -1773,34 +2030,6 @@ private fun AutoMixCacheRow() {
     }
 }
 
-@Composable
-private fun OrientationRow() {
-    val ctx = LocalContext.current
-    val pref = OrientationPref
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
-        Text(stringResource(R.string.settings_rotation_title), color = AppText, fontSize = 16.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
-            for ((value, label) in listOf(
-                pref.PORTRAIT to R.string.settings_rotation_portrait,
-                pref.AUTO to R.string.settings_rotation_auto,
-                pref.LANDSCAPE to R.string.settings_rotation_landscape,
-            )) {
-                val selected = pref.mode == value
-                Text(
-                    stringResource(label),
-                    color = if (selected) Color.White else AppText,
-                    fontSize = 14.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(if (selected) OrpheusColors.AccentCoral else OrpheusColors.SurfaceRaised)
-                        .clickable { pref.set(ctx, value) }
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                )
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LanguageRow() {
@@ -1962,10 +2191,12 @@ private fun StorageRows() {
                 Text(
                     cacheSizeLabel(mb),
                     color = if (selected) Color.White else AppText,
-                    fontSize = 14.sp,
+                    fontSize = 13.5.sp,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
                     modifier = Modifier
-                        .clip(RoundedCornerShape(50))
+                        .clip(CONSOLE_SHAPE)
                         .background(if (selected) OrpheusColors.AccentCoral else OrpheusColors.SurfaceRaised)
+                        .border(1.dp, if (selected) OrpheusColors.AccentCoral else OrpheusColors.HairlineBorder, CONSOLE_SHAPE)
                         .clickable { storage.chooseMediaCacheMb(mb) }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                 )

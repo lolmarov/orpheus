@@ -58,7 +58,7 @@
     <string name="library_error">Não foi possível carregar a tua Biblioteca</string>
     <string name="library_empty">A tua Biblioteca está vazia</string>
     <string name="background_playback_title">Reprodução em segundo plano</string>
-    <string name="background_playback_on">A otimização da bateria está desativada: a música e o Spotify Connect continuam com o ecrã desligado.</string>
+    <string name="background_playback_on">A otimização da bateria está desativada: a música continua com o ecrã desligado.</string>
     <string name="background_playback_off">Desativa a otimização da bateria para que o Android não pause a app em segundo plano.</string>
     <plurals name="local_files_count">
         <item quantity="one">%d faixa</item>

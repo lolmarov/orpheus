@@ -68,7 +68,7 @@ object LyricsApi {
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
 
     /** Set by the settings: also ask NetEase and Genius when nothing better is found. */
-    @Volatile var extraSources: Boolean = false
+    @Volatile var extraSources: Boolean = true
 
     /**
      * Set by the settings: the user turned the extra sources off by hand. Until then Genius is still

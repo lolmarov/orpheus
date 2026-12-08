@@ -5,6 +5,8 @@ import com.music.spotui.ui.theme.AppText
 
 import androidx.compose.ui.res.stringResource
 
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.foundation.background
@@ -39,7 +41,9 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -53,9 +57,12 @@ import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.GlideImage
 import com.bumptech.glide.integration.compose.placeholder
 import app.myspoti.engine.R
+import com.music.spotui.data.preferences.AppMode
+import com.music.spotui.data.preferences.AppModePref
 import com.music.spotui.di.Palette
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.theme.AppBackground
+import com.music.spotui.ui.theme.OrpheusColors
 import com.music.spotui.ui.viewmodel.PlayerViewModel
 import kotlinx.coroutines.delay
 
@@ -250,9 +257,6 @@ fun MiniPlayer() {
     // Covered by the full player: no ticks (they redrew the whole window under it).
     val frame = rememberFrameClock(songPlayingState && !com.music.spotui.ui.navigation.PlayerSheet.open.value, fps = 4)
 
-    var showDevices by remember { mutableStateOf(false) }
-    if (showDevices) DevicesSheet { showDevices = false }
-
     // Swipe the track info left/right to change track: [previous, current, next].
     val pager = androidx.compose.foundation.pager.rememberPagerState(initialPage = 1, pageCount = { 3 })
     LaunchedEffect(songId) { if (pager.currentPage != 1) pager.scrollToPage(1) }
@@ -265,6 +269,28 @@ fun MiniPlayer() {
         }
     }
 
+    if (AppModePref.mode == AppMode.HUB) {
+        HubMiniPlayerVinylSplitPill(
+            vm = vm,
+            songTitle = songTitle,
+            songSinger = songSinger,
+            songCoverUri = songCoverUri,
+            songPlayingState = songPlayingState,
+            songId = songId,
+            liked = liked,
+            np = np,
+            route = route,
+            routeLabel = routeLabel,
+            animatedTint = animatedTint,
+            outgoingTint = outgoingTint,
+            blend = blend,
+            outgoing = outgoing,
+            frame = frame,
+            pager = pager,
+        )
+        return
+    }
+
     Column(
         modifier = Modifier.pressable(0.96f) { com.music.spotui.ui.navigation.PlayerSheet.show() }
             // Where the full player rises from and sinks back to.
@@ -272,7 +298,7 @@ fun MiniPlayer() {
             .padding(horizontal = 8.dp)
             .clip(RoundedCornerShape(8.dp))
             // Drawn: the colour follows a crossfade frame by frame without recomposing the card.
-            .drawBehind { drawRect(blend?.let { androidx.compose.ui.graphics.lerp(outgoingTint, animatedTint, it.progress()) } ?: animatedTint) }
+            .drawBehind { drawRect(blend?.let { lerp(outgoingTint, animatedTint, it.progress()) } ?: animatedTint) }
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -286,14 +312,7 @@ fun MiniPlayer() {
                 modifier = Modifier.weight(1f),
             ) { page ->
                 val s = when (page) { 0 -> np.prev; 2 -> np.next; else -> null }
-                // T4: during an ad break the page publishes no track, so the song before it
-                // would sit in the mini player; an explicit ad state is shown instead.
-                val adPlaying = com.music.spotui.di.SongPlayer.adPlaying
-                // A song change that is no swipe (the end of a song, a skip from the player or
-                // the notification) crossfades instead of swapping in one frame. After a swipe the
-                // new song is already on screen (the page swiped to): no fade then, or the page
-                // jumped back to would show the old song fading out.
-                // Through a crossfade the blend below is the transition: no fade of its own.
+                val adPlaying = SongPlayer.adPlaying
                 val pageCover = app.myspoti.api.resolveYtmCoverUri(
                     s?.coverUri ?: songCoverUri,
                     s?.let { it.url.ifBlank { it.spotifyTrackId } } ?: np.uri,
@@ -315,81 +334,45 @@ fun MiniPlayer() {
                             loading = placeholder(R.drawable.placeholder),
                             contentDescription = ""
                         )
-                        // The outgoing cover dissolving into this one, laid over it.
                         if (page == 1) SongBlendCover(blend, Modifier.size(40.dp))
                     }
-                    val remote = SongPlayer.activeDevice.value
                     Column(modifier = Modifier.padding(start = 12.dp, end = 8.dp)
                         .graphicsLayer { alpha = if (page == 1) blend?.wordsAlpha() ?: 1f else 1f }) {
-                        if (remote == null) {
+                        Text(
+                            text = if (adPlaying) stringResource(R.string.ad_playing) else (m.title), color = Color.White, fontSize = 13.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            modifier = Modifier.titleMarquee(iterations = 1),
+                        )
+                        if (!adPlaying) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                             Text(
-                                text = if (adPlaying) stringResource(R.string.ad_playing) else (m.title), color = Color.White, fontSize = 13.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                // Once per song then rests: the mini player is always on screen.
-                                modifier = Modifier.titleMarquee(iterations = 1),
+                                text = m.singer, color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, lineHeight = 15.sp,
+                                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false).titleMarquee(iterations = 1),
                             )
-                            if (!adPlaying) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                // The artist yields the width: the output's name stays whole.
+                            playingExtensionName()?.let { name ->
                                 Text(
-                                    text = m.singer, color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, lineHeight = 15.sp,
+                                    text = " · $name", color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp,
                                     maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false).titleMarquee(iterations = 1),
+                                    modifier = Modifier.widthIn(max = 110.dp),
                                 )
-                                // The extension the sound comes from, discreet, as the output's name.
-                                playingExtensionName()?.let { name ->
-                                    Text(
-                                        text = " · $name", color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp,
-                                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 110.dp),
-                                    )
-                                }
-                                if (routeLabel != null) {
-                                    Icon(
-                                        imageVector = if (route.kind == AudioRoute.Kind.BLUETOOTH) Icons.Filled.BluetoothAudio else Icons.Filled.Headphones,
-                                        contentDescription = stringResource(R.string.playing_on),
-                                        tint = Color.White.copy(alpha = 0.55f),
-                                        modifier = Modifier.padding(start = 6.dp).size(12.dp),
-                                    )
-                                    Text(
-                                        text = routeLabel, color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp,
-                                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(start = 3.dp).widthIn(max = 110.dp),
-                                    )
-                                }
                             }
-                        } else {
-                            // Playing on another device: "Title • Artist", then the device in green.
-                            Text(
-                                text = androidx.compose.ui.text.buildAnnotatedString {
-                                    pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Bold, color = Color.White))
-                                    append(m.title)
-                                    pop()
-                                    pushStyle(androidx.compose.ui.text.SpanStyle(color = Color.White.copy(alpha = 0.7f)))
-                                    append(" • " + (m.singer))
-                                    pop()
-                                },
-                                fontSize = 13.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, softWrap = false,
-                                // Scrolls once per track then rests: an endless marquee in the always-visible
-                                // mini player made the whole app redraw at 120 Hz without pause.
-                                modifier = Modifier.titleMarquee(iterations = 1),
-                            )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, tint = com.music.spotui.ui.theme.AppAccent, modifier = Modifier.size(14.dp))
-                                Text(remote.name, color = com.music.spotui.ui.theme.AppAccent, fontSize = 12.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.padding(start = 4.dp))
+                            if (routeLabel != null) {
+                                Icon(
+                                    imageVector = if (route.kind == AudioRoute.Kind.BLUETOOTH) Icons.Filled.BluetoothAudio else Icons.Filled.Headphones,
+                                    contentDescription = stringResource(R.string.playing_on),
+                                    tint = Color.White.copy(alpha = 0.55f),
+                                    modifier = Modifier.padding(start = 6.dp).size(12.dp),
+                                )
+                                Text(
+                                    text = routeLabel, color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp,
+                                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(start = 3.dp).widthIn(max = 110.dp),
+                                )
                             }
                         }
                     }
                 }
                 }
             }
-            Icon(
-                painter = painterResource(id = if (SongPlayer.activeDevice.value != null) R.drawable.ic_devices else R.drawable.ic_devices),
-                tint = if (SongPlayer.activeDevice.value != null) com.music.spotui.ui.theme.AppAccent else Color.White.copy(alpha = 0.8f),
-                modifier = Modifier.pressable(0.96f) { showDevices = true }
-                    .size(22.dp)
-                    ,
-                contentDescription = stringResource(R.string.mr_user_route_category_name),
-            )
-            Spacer(modifier = Modifier.width(16.dp))
             if (SongPlayer.canLike) {
                 val npSong = com.music.spotui.ui.screens.nowPlayingSong(vm)
                 DoubleLikeHeartButton(
@@ -400,7 +383,7 @@ fun MiniPlayer() {
                     onSingleTap = { vm.updateLikeState(!liked) },
                     hitSize = 36.dp,
                     heartSize = 18.dp,
-                    likedTint = com.music.spotui.ui.theme.OrpheusColors.AccentCoral,
+                    likedTint = OrpheusColors.AccentCoral,
                     unlikedTint = Color.White.copy(alpha = 0.72f),
                 )
             }
@@ -419,18 +402,15 @@ fun MiniPlayer() {
                         }
                     }
                     .size(26.dp)
-                    
             )
         }
         // Thin progress line at the bottom of the card.
-        // Drawn every frame from the engine clock: smooth at the display refresh rate.
         androidx.compose.foundation.Canvas(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp)
                 .height(2.dp)
                 .clip(RoundedCornerShape(1.dp))
-                // Its own layer: a tick re-records these two rectangles, not the whole card.
                 .graphicsLayer()
         ) {
             frame.value
@@ -439,6 +419,232 @@ fun MiniPlayer() {
             val p = if (dur > 0f) ((o?.positionMs() ?: SongPlayer.getCurrentPosition()) / dur).coerceIn(0f, 1f) else 0f
             drawRect(Color.White.copy(alpha = 0.25f))
             drawRect(Color.White, size = size.copy(width = size.width * p))
+        }
+    }
+}
+
+/**
+ * Orpheus Hub MiniPlayer Variant C (`VinylSplitPill`):
+ * - 52 dp rounded cover art overhanging the top pill edge by 6 dp
+ * - Source micro-badge (`SP`, `YM`, `EXT`, `LOC`) + swipeable track pager
+ * - Double-Like heart button + tactile coral Play/Pause pill
+ * - Full-width coral progress bar along the bottom edge
+ */
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+private fun HubMiniPlayerVinylSplitPill(
+    vm: PlayerViewModel,
+    songTitle: String,
+    songSinger: String,
+    songCoverUri: String,
+    songPlayingState: Boolean,
+    songId: Int,
+    liked: Boolean,
+    np: SongPlayer.NowPlaying,
+    route: AudioRoute,
+    routeLabel: String?,
+    animatedTint: Color,
+    outgoingTint: Color,
+    blend: SongBlend?,
+    outgoing: SongPlayer.FadingSong?,
+    frame: androidx.compose.runtime.State<Long>,
+    pager: androidx.compose.foundation.pager.PagerState,
+) {
+    val activePage = pager.currentPage
+    val pageSong = when (activePage) { 0 -> np.prev; 2 -> np.next; else -> null }
+    val activeCover = app.myspoti.api.resolveYtmCoverUri(
+        pageSong?.coverUri ?: songCoverUri,
+        pageSong?.let { it.url.ifBlank { it.spotifyTrackId } } ?: np.uri,
+    )
+    val extName = playingExtensionName()
+    val (sourceBadge, sourceBadgeColor) = when {
+        extName != null -> "EXT" to OrpheusColors.AccentCoral
+        np.uri.startsWith("ytmusic:") || np.uri.contains("youtube", ignoreCase = true) -> "YM" to OrpheusColors.YouTubeMusicBrand
+        np.uri.startsWith("file:") || np.uri.startsWith("content:") -> "LOC" to OrpheusColors.TextSecondary
+        else -> "SP" to OrpheusColors.SpotifyBrand
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp)
+            .onGloballyPositioned { com.music.spotui.ui.navigation.PlayerSheet.miniTop = it.boundsInWindow().top }
+            .pressable(0.97f) { com.music.spotui.ui.navigation.PlayerSheet.show() },
+    ) {
+        // Floating pill surface pushed down by 6 dp so the 52 dp cover breaks its top edge cleanly
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp)
+                .shadow(10.dp, RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(14.dp))
+                .drawBehind {
+                    val tinted = lerp(outgoingTint, animatedTint, blend?.progress() ?: 1f)
+                    drawRect(lerp(OrpheusColors.Surface, tinted, 0.24f))
+                }
+                .border(1.dp, OrpheusColors.HairlineBorder, RoundedCornerShape(14.dp)),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .padding(start = 74.dp, end = 10.dp),
+            ) {
+                androidx.compose.foundation.pager.HorizontalPager(
+                    state = pager,
+                    modifier = Modifier.weight(1f),
+                ) { page ->
+                    val s = when (page) { 0 -> np.prev; 2 -> np.next; else -> null }
+                    val adPlaying = SongPlayer.adPlaying
+                    val shown = MiniSong(
+                        s?.title ?: outgoing?.title ?: songTitle,
+                        s?.singer ?: outgoing?.artist ?: songSinger,
+                        activeCover,
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = 6.dp)
+                            .graphicsLayer { alpha = if (page == 1) blend?.wordsAlpha() ?: 1f else 1f },
+                    ) {
+                        Text(
+                            text = if (adPlaying) stringResource(R.string.ad_playing) else shown.title,
+                            color = OrpheusColors.TextPrimary,
+                            fontSize = 13.5.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            modifier = Modifier.titleMarquee(iterations = 1),
+                        )
+                        if (!adPlaying) {
+                            Spacer(Modifier.height(2.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(sourceBadgeColor.copy(alpha = 0.16f))
+                                        .border(0.75.dp, sourceBadgeColor.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
+                                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                                ) {
+                                    Text(
+                                        text = sourceBadge,
+                                        color = sourceBadgeColor,
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.4.sp,
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = shown.singer,
+                                    color = OrpheusColors.TextSecondary,
+                                    fontSize = 12.sp,
+                                    lineHeight = 14.sp,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false).titleMarquee(iterations = 1),
+                                )
+                                if (routeLabel != null) {
+                                    Icon(
+                                        imageVector = if (route.kind == AudioRoute.Kind.BLUETOOTH) Icons.Filled.BluetoothAudio else Icons.Filled.Headphones,
+                                        contentDescription = null,
+                                        tint = OrpheusColors.TextMuted,
+                                        modifier = Modifier.padding(start = 5.dp).size(11.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (SongPlayer.canLike) {
+                    val npSong = com.music.spotui.ui.screens.nowPlayingSong(vm)
+                    DoubleLikeHeartButton(
+                        liked = liked,
+                        requestProvider = {
+                            com.music.spotui.data.repository.DualCatalogService.resolveNowPlayingRequest(npSong, liked)
+                        },
+                        onSingleTap = { vm.updateLikeState(!liked) },
+                        hitSize = 36.dp,
+                        heartSize = 18.dp,
+                        likedTint = OrpheusColors.AccentCoral,
+                        unlikedTint = OrpheusColors.TextSecondary,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
+
+                // Tactile coral Play/Pause pill
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .width(42.dp)
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(OrpheusColors.AccentCoral)
+                        .pressable(0.92f) {
+                            if (songPlayingState) {
+                                SongPlayer.pause()
+                                vm.updateSongState(songCoverUri, songTitle, songSinger, false, songId, vm.currentSongIndex.value, vm.currentSongAlbum.value)
+                            } else {
+                                SongPlayer.play()
+                                vm.updateSongState(songCoverUri, songTitle, songSinger, true, songId, vm.currentSongIndex.value, vm.currentSongAlbum.value)
+                            }
+                        },
+                ) {
+                    PlayPauseIcon(
+                        playing = songPlayingState,
+                        contentDescription = if (songPlayingState) stringResource(R.string.content_description_pause_button) else stringResource(R.string.content_description_play_button),
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            // Coral progress bar along the bottom edge
+            androidx.compose.foundation.Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp)
+                    .graphicsLayer(),
+            ) {
+                frame.value
+                val o = blend?.takeIf { it.outgoingWords }
+                val dur = (o?.song?.durationMs ?: SongPlayer.getDuration()).toFloat()
+                val p = if (dur > 0f) ((o?.positionMs() ?: SongPlayer.getCurrentPosition()) / dur).coerceIn(0f, 1f) else 0f
+                drawRect(Color(0xFF232A3E))
+                drawRect(OrpheusColors.AccentCoral, size = size.copy(width = size.width * p))
+            }
+        }
+
+        // Overhanging 52 dp vinyl-split cover art breaking the top edge by 6 dp
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .offset(x = 12.dp, y = 0.dp)
+                .size(52.dp)
+                .shadow(8.dp, RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(10.dp))
+                .background(OrpheusColors.SurfaceRaised)
+                .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(10.dp)),
+        ) {
+            androidx.compose.animation.Crossfade(
+                targetState = activeCover,
+                animationSpec = androidx.compose.animation.core.tween(if (activePage == 1 && blend == null) 220 else 0),
+                label = "hubMiniCover",
+            ) { url ->
+                GlideImage(
+                    transition = CrossFade,
+                    modifier = Modifier.fillMaxSize(),
+                    model = url,
+                    contentScale = ContentScale.Crop,
+                    failure = placeholder(R.drawable.placeholder),
+                    loading = placeholder(R.drawable.placeholder),
+                    contentDescription = songTitle,
+                )
+            }
+            if (activePage == 1) SongBlendCover(blend, Modifier.fillMaxSize())
         }
     }
 }

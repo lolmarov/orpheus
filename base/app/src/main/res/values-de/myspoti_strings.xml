@@ -59,7 +59,7 @@
     <string name="library_error">Deine Bibliothek konnte nicht geladen werden</string>
     <string name="library_empty">Deine Bibliothek ist leer</string>
     <string name="background_playback_title">Wiedergabe im Hintergrund</string>
-    <string name="background_playback_on">Akkuoptimierung ist aus: Musik und Spotify Connect laufen weiter, wenn der Bildschirm aus ist.</string>
+    <string name="background_playback_on">Akkuoptimierung ist aus: Musik läuft weiter, wenn der Bildschirm aus ist.</string>
     <string name="background_playback_off">Schalte die Akkuoptimierung aus, damit Android die App im Hintergrund nicht pausiert.</string>
     <string name="background_playback_samsung">Samsung kann Orpheus bei ausgeschaltetem Bildschirm trotzdem in den Ruhezustand versetzen. Füge die App zu „Nie automatisch in den Ruhezustand versetzte Apps“ hinzu: Einstellungen &gt; Akku &gt; Limits für Hintergrundnutzung.</string>
     <string name="background_playback_open">App-Einstellungen öffnen</string>

@@ -1,0 +1,459 @@
+package com.music.spotui.audio
+
+import android.media.AudioFormat
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.net.Uri
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.music.spotui.automix.AutoMix
+import com.music.spotui.automix.TrackDecoder
+import com.music.spotui.di.Graph
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.nio.ByteOrder
+import java.security.MessageDigest
+import java.util.Collections
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * Computes, caches (memory + disk), and serves 96-bar loudness envelopes (`0.14f..1.0f`)
+ * for the Orpheus Hub waveform scrubber across both Spotify and YouTube Music tracks.
+ *
+ * Sources in priority order:
+ * 1. Disk/memory cache (`cacheDir/waveform96/<sha256>.bin`)
+ * 2. `:automix` [app.myspoti.automix.TrackAnalysis.barDb] when already analysed
+ * 3. Background PCM decode via [TrackDecoder] for local / YTM / extension streams
+ * 4. Spotify track `previewUrl` decode via [MediaExtractor] + [MediaCodec]
+ * 5. Track-specific deterministic fallback contour while loading or when no stream preview exists
+ */
+object WaveformEnvelopeStore {
+    const val BAR_COUNT = 96
+    const val MIN_BAR_LEVEL = 0.14f
+    const val MAX_BAR_LEVEL = 1.0f
+    private const val MAGIC = 0x57463936 // "WF96"
+    private const val MAX_MEMORY_ENTRIES = 128
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val memoryLock = Any()
+    private val memory = object : LinkedHashMap<String, FloatArray>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FloatArray>?): Boolean =
+            size > MAX_MEMORY_ENTRIES
+    }
+    private val inFlight: MutableSet<String> = Collections.synchronizedSet(HashSet())
+
+    /** Increments whenever a background envelope decode finishes so Hub scrubbers recompose immediately. */
+    var revision by mutableIntStateOf(0)
+        private set
+
+    private fun cacheDir(): File = File(Graph.app.cacheDir, "waveform96").apply { mkdirs() }
+
+    private fun cacheFileFor(trackKey: String): File {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(trackKey.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return File(cacheDir(), "$digest.bin")
+    }
+
+    /**
+     * Remembers and returns a 96-bar loudness envelope for [trackUri] in Compose, launching
+     * asynchronous extraction/analysis once per track if not yet cached.
+     */
+    @Composable
+    fun rememberEnvelope(
+        trackUri: String,
+        playbackUri: Uri? = null,
+        spotifyTrackId: String? = null,
+    ): FloatArray {
+        val normalizedKey = remember(trackUri, spotifyTrackId) {
+            normalizeTrackKey(trackUri, spotifyTrackId)
+        }
+        val rev = revision
+        val cached = remember(normalizedKey, rev) {
+            cachedEnvelope(normalizedKey)
+        }
+        LaunchedEffect(normalizedKey, playbackUri, spotifyTrackId) {
+            if (cachedEnvelope(normalizedKey) == null) {
+                requestAsync(normalizedKey, trackUri, playbackUri, spotifyTrackId)
+            }
+        }
+        return cached ?: remember(normalizedKey) { deterministicFallback(normalizedKey) }
+    }
+
+    fun cachedEnvelope(trackKey: String): FloatArray? {
+        if (trackKey.isBlank()) return null
+        synchronized(memoryLock) {
+            memory[trackKey]?.let { return it }
+        }
+        val disk = readFromDisk(trackKey) ?: return null
+        synchronized(memoryLock) {
+            memory[trackKey] = disk
+        }
+        return disk
+    }
+
+    private fun requestAsync(
+        trackKey: String,
+        trackUri: String,
+        playbackUri: Uri?,
+        spotifyTrackId: String?,
+    ) {
+        if (trackKey.isBlank() || !inFlight.add(trackKey)) return
+        scope.launch {
+            try {
+                // 1. Check disk cache first
+                readFromDisk(trackKey)?.let { loaded ->
+                    publish(trackKey, loaded)
+                    return@launch
+                }
+
+                // 2. Check :automix TrackAnalysis.barDb if available for playbackUri
+                val resolvedLocalUri = playbackUri ?: trackUri.takeIf {
+                    it.isNotBlank() && !it.startsWith("spotify:")
+                }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+
+                if (resolvedLocalUri != null) {
+                    AutoMix.analysis(resolvedLocalUri)?.let { analysis ->
+                        if (analysis.barDb.isNotEmpty()) {
+                            val env = normalizeBarDb(
+                                barDb = analysis.barDb,
+                                barStarts = analysis.barStarts,
+                                durationSec = analysis.duration,
+                            )
+                            writeToDisk(trackKey, env)
+                            publish(trackKey, env)
+                            return@launch
+                        }
+                    }
+                }
+
+                // 3. Spotify track: resolve 30s preview URL from public Spotify embed metadata and decode audio
+                val spId = spotifyTrackId?.takeIf { it.isNotBlank() }
+                    ?: trackUri.removePrefix("spotify:track:").takeIf { trackUri.startsWith("spotify:track:") }
+                if (spId != null) {
+                    val previewUrl = runCatching<String?> { fetchSpotifyPreviewUrl(spId) }.getOrNull()
+                    if (!previewUrl.isNullOrBlank()) {
+                        val decoded = runCatching<FloatArray?> { decodeRemoteAudioToEnvelope(previewUrl) }.getOrNull()
+                        if (decoded != null) {
+                            writeToDisk(trackKey, decoded)
+                            publish(trackKey, decoded)
+                            return@launch
+                        }
+                    }
+                }
+
+                // 4. Local / YTM / Extension URI: decode PCM in background
+                if (resolvedLocalUri != null) {
+                    val decoded = runCatching {
+                        val pcm = TrackDecoder.decode(resolvedLocalUri) { false }
+                        fromPcm(pcm.mid, pcm.mid.size)
+                    }.getOrNull()
+                    if (decoded != null) {
+                        writeToDisk(trackKey, decoded)
+                        publish(trackKey, decoded)
+                        return@launch
+                    }
+                }
+            } finally {
+                inFlight.remove(trackKey)
+            }
+        }
+    }
+
+    private fun publish(trackKey: String, envelope: FloatArray) {
+        synchronized(memoryLock) {
+            memory[trackKey] = envelope
+        }
+        revision++
+    }
+
+    private fun readFromDisk(trackKey: String): FloatArray? = runCatching {
+        val file = cacheFileFor(trackKey)
+        if (!file.isFile || file.length() < 8L) return null
+        DataInputStream(file.inputStream().buffered()).use { input ->
+            if (input.readInt() != MAGIC) return null
+            val count = input.readInt()
+            if (count != BAR_COUNT) return null
+            FloatArray(count) { input.readFloat().coerceIn(MIN_BAR_LEVEL, MAX_BAR_LEVEL) }
+        }
+    }.getOrNull()
+
+    private fun writeToDisk(trackKey: String, envelope: FloatArray) {
+        runCatching {
+            val file = cacheFileFor(trackKey)
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            DataOutputStream(tmp.outputStream().buffered()).use { out ->
+                out.writeInt(MAGIC)
+                out.writeInt(envelope.size)
+                envelope.forEach { out.writeFloat(it.coerceIn(MIN_BAR_LEVEL, MAX_BAR_LEVEL)) }
+            }
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+        }
+    }
+
+    /**
+     * Decodes a short audio URL (such as a Spotify 30s CDN preview) into a 96-bar loudness envelope
+     * without retaining full PCM in memory.
+     */
+    private fun decodeRemoteAudioToEnvelope(url: String): FloatArray? {
+        val extractor = MediaExtractor()
+        var codec: MediaCodec? = null
+        try {
+            extractor.setDataSource(url, emptyMap())
+            val trackIdx = (0 until extractor.trackCount).firstOrNull { i ->
+                extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+            } ?: return null
+            extractor.selectTrack(trackIdx)
+            val format = extractor.getTrackFormat(trackIdx)
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
+            val sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44_100
+            val channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 2
+            val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else 30_000_000L
+            val estFrames = ((durationUs.coerceAtLeast(1_000_000L) / 1_000_000.0) * sampleRate).toLong().coerceAtLeast(BAR_COUNT.toLong())
+
+            codec = MediaCodec.createDecoderByType(mime)
+            codec.configure(format, null, null, 0)
+            codec.start()
+
+            val bucketSumSq = DoubleArray(BAR_COUNT)
+            val bucketCount = LongArray(BAR_COUNT)
+            var seenFrames = 0L
+            var currentEncoding = AudioFormat.ENCODING_PCM_16BIT
+            var currentChannels = channels.coerceAtLeast(1)
+            val info = MediaCodec.BufferInfo()
+            var inputDone = false
+            var outputDone = false
+
+            while (!outputDone) {
+                if (!inputDone) {
+                    val inIdx = codec.dequeueInputBuffer(10_000)
+                    if (inIdx >= 0) {
+                        val buf = codec.getInputBuffer(inIdx)!!
+                        val sampleSize = extractor.readSampleData(buf, 0)
+                        if (sampleSize < 0) {
+                            codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+                val outIdx = codec.dequeueOutputBuffer(info, 10_000)
+                when {
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val outFmt = codec.outputFormat
+                        if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            currentChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                        }
+                        if (outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            currentEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        }
+                    }
+                    outIdx >= 0 -> {
+                        val outBuf = codec.getOutputBuffer(outIdx)
+                        if (outBuf != null && info.size > 0) {
+                            outBuf.position(info.offset)
+                            outBuf.limit(info.offset + info.size)
+                            val slice = outBuf.slice().order(ByteOrder.LITTLE_ENDIAN)
+                            val isFloat = currentEncoding == AudioFormat.ENCODING_PCM_FLOAT
+                            val bytesPerSample = if (isFloat) 4 else 2
+                            val totalSamples = slice.remaining() / bytesPerSample
+                            val frames = totalSamples / currentChannels
+                            for (f in 0 until frames) {
+                                var mono = 0.0
+                                for (c in 0 until currentChannels) {
+                                    val v = if (isFloat) slice.float.toDouble() else slice.short.toDouble() / 32768.0
+                                    mono += v
+                                }
+                                mono /= currentChannels
+                                val b = (((seenFrames + f) * BAR_COUNT) / estFrames).toInt().coerceIn(0, BAR_COUNT - 1)
+                                bucketSumSq[b] += mono * mono
+                                bucketCount[b] += 1L
+                            }
+                            seenFrames += frames
+                        }
+                        codec.releaseOutputBuffer(outIdx, false)
+                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            outputDone = true
+                        }
+                    }
+                }
+            }
+            if (seenFrames == 0L) return null
+            val rmsDb = FloatArray(BAR_COUNT) { i ->
+                val cnt = bucketCount[i]
+                if (cnt <= 0L) -60f
+                else {
+                    val rms = sqrt(bucketSumSq[i] / cnt).coerceAtLeast(1e-5)
+                    (20.0 * ln(rms) / ln(10.0)).toFloat()
+                }
+            }
+            return normalizeBarDb(rmsDb, targetBars = BAR_COUNT)
+        } finally {
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            runCatching { extractor.release() }
+        }
+    }
+
+    internal fun normalizeTrackKey(trackUri: String, spotifyTrackId: String?): String {
+        val raw = trackUri.trim()
+        if (raw.isNotEmpty()) return raw
+        val sp = spotifyTrackId?.trim().orEmpty()
+        return if (sp.isNotEmpty()) "spotify:track:$sp" else ""
+    }
+
+    /**
+     * Resamples `:automix` [TrackAnalysis.barDb] (in dB) to [targetBars] normalized visual amplitudes
+     * in `[MIN_BAR_LEVEL..MAX_BAR_LEVEL]` so quiet intros and loud choruses stay distinct.
+     */
+    fun normalizeBarDb(
+        barDb: FloatArray,
+        barStarts: DoubleArray = DoubleArray(0),
+        durationSec: Double = 0.0,
+        targetBars: Int = BAR_COUNT,
+    ): FloatArray {
+        val count = targetBars.coerceAtLeast(1)
+        if (barDb.isEmpty()) return FloatArray(count) { MIN_BAR_LEVEL }
+
+        val resampledDb = FloatArray(count)
+        val useTimeline = barStarts.size == barDb.size && durationSec > 0.0
+        for (i in 0 until count) {
+            val db = if (useTimeline) {
+                val t = ((i + 0.5) / count.toDouble()) * durationSec
+                sampleByTimeline(barDb, barStarts, t)
+            } else {
+                sampleLinear(barDb, i, count)
+            }
+            resampledDb[i] = if (db.isFinite()) db else -60f
+        }
+
+        val sorted = resampledDb.sortedArray()
+        val p10 = sorted[(sorted.size * 0.10).toInt().coerceIn(0, sorted.lastIndex)]
+        val p95 = sorted[(sorted.size * 0.95).toInt().coerceIn(0, sorted.lastIndex)]
+        val low = min(p10, p95 - 10f).coerceAtLeast(-54f)
+        val high = max(p95, low + 10f).coerceAtMost(0f)
+        val span = (high - low).coerceAtLeast(10f)
+
+        return FloatArray(count) { i ->
+            val norm = ((resampledDb[i] - low) / span).coerceIn(0f, 1f)
+            val shaped = norm.toDouble().pow(0.85).toFloat()
+            (MIN_BAR_LEVEL + shaped * (MAX_BAR_LEVEL - MIN_BAR_LEVEL)).coerceIn(MIN_BAR_LEVEL, MAX_BAR_LEVEL)
+        }
+    }
+
+    /**
+     * Computes a [targetBars] normalized loudness envelope directly from mono/mid PCM samples.
+     */
+    fun fromPcm(samples: FloatArray, count: Int = samples.size, targetBars: Int = BAR_COUNT): FloatArray {
+        val bars = targetBars.coerceAtLeast(1)
+        val n = count.coerceIn(0, samples.size)
+        if (n == 0) return FloatArray(bars) { MIN_BAR_LEVEL }
+
+        val rawDb = FloatArray(bars)
+        for (b in 0 until bars) {
+            val start = ((b.toLong() * n) / bars).toInt().coerceIn(0, n - 1)
+            val end = (((b + 1).toLong() * n) / bars).toInt().coerceIn(start + 1, n)
+            var sumSq = 0.0
+            for (idx in start until end) {
+                val s = samples[idx].let { if (it.isFinite()) it.toDouble() else 0.0 }
+                sumSq += s * s
+            }
+            val rms = sqrt(sumSq / (end - start).coerceAtLeast(1)).coerceAtLeast(1e-5)
+            rawDb[b] = (20.0 * ln(rms) / ln(10.0)).toFloat()
+        }
+        return normalizeBarDb(rawDb, targetBars = bars)
+    }
+
+    /**
+     * Track-seeded musical contour used while background extraction runs or when preview audio is unavailable.
+     */
+    fun deterministicFallback(trackKey: String, targetBars: Int = BAR_COUNT): FloatArray {
+        val bars = targetBars.coerceAtLeast(1)
+        val seed = trackKey.hashCode().toLong() and 0x7fffffffL
+        val phaseA = (seed % 360L) * 0.01745329
+        val phaseB = ((seed / 17L) % 360L) * 0.01745329
+        val introLen = 0.10 + ((seed % 7L) * 0.012)
+        val outroStart = 0.84 - ((seed % 5L) * 0.015)
+
+        return FloatArray(bars) { i ->
+            val t = i.toDouble() / max(1, bars - 1)
+            val macro = when {
+                t < introLen -> 0.28 + 0.45 * (t / introLen)
+                t > outroStart -> 0.72 - 0.44 * ((t - outroStart) / (1.0 - outroStart))
+                else -> 0.62 + 0.24 * sin(t * Math.PI * 3.0 + phaseA)
+            }
+            val micro = 0.14 * cos(t * Math.PI * 19.0 + phaseB) + 0.08 * sin(t * Math.PI * 37.0 + phaseA)
+            (MIN_BAR_LEVEL + (macro + micro).toFloat().coerceIn(0.05f, 1.0f) * (MAX_BAR_LEVEL - MIN_BAR_LEVEL))
+                .coerceIn(MIN_BAR_LEVEL, MAX_BAR_LEVEL)
+        }
+    }
+
+    private fun sampleByTimeline(barDb: FloatArray, barStarts: DoubleArray, t: Double): Float {
+        var lo = 0
+        var hi = barStarts.lastIndex
+        var idx = 0
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (barStarts[mid] <= t) {
+                idx = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        return barDb[idx.coerceIn(0, barDb.lastIndex)]
+    }
+
+    private fun fetchSpotifyPreviewUrl(trackId: String): String? {
+        val cleanId = trackId.trim()
+        if (cleanId.isEmpty()) return null
+        val conn = (java.net.URL("https://open.spotify.com/embed/track/$cleanId").openConnection() as java.net.HttpURLConnection).apply {
+            connectTimeout = 5_000
+            readTimeout = 5_000
+            requestMethod = "GET"
+            setRequestProperty("User-Agent", "Mozilla/5.0")
+        }
+        return try {
+            if (conn.responseCode !in 200..299) return null
+            val html = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val match = Regex("""https://p\.scdn\.co/mp3-preview/[A-Za-z0-9_?=&%-]+""").find(html)
+            match?.value?.replace("\\u0026", "&")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun sampleLinear(barDb: FloatArray, index: Int, targetBars: Int): Float {
+        if (barDb.size == 1 || targetBars <= 1) return barDb[0]
+        val pos = (index.toFloat() / (targetBars - 1)) * (barDb.size - 1)
+        val i0 = pos.toInt().coerceIn(0, barDb.lastIndex)
+        val i1 = (i0 + 1).coerceIn(0, barDb.lastIndex)
+        val frac = pos - i0
+        val a = if (barDb[i0].isFinite()) barDb[i0] else -60f
+        val b = if (barDb[i1].isFinite()) barDb[i1] else a
+        return a + (b - a) * frac
+    }
+}

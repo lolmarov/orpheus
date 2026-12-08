@@ -25,23 +25,28 @@ class SettingsSearchTest {
     @Test fun everyPlaceIsReachable() {
         val namedPlaces = setOf(
             SettingsSearch.PLACE_TRANSITIONS,
+            SettingsSearch.PLACE_APPEARANCE,
             SettingsSearch.PLACE_STORAGE,
             SettingsSearch.PLACE_LYRICS,
         )
-        assertTrue(SettingsSearch.classic.all { it.place in namedPlaces || it.place.toIntOrNull() in 0..5 })
+        assertTrue(SettingsSearch.classic.all { it.place in namedPlaces || it.place.toIntOrNull() in 0..7 })
     }
 
-    @Test fun storageAndLyricsEntriesRouteToTheirOwnSubScreens() {
+    @Test fun storageAppearanceAndLyricsEntriesRouteToTheirOwnSubScreens() {
         val storageIds = setOf(
             R.string.settings_offline_cache_title,
             R.string.settings_download_lyrics_title,
             R.string.settings_download_sync_title,
         )
+        val appearanceIds = setOf(
+            R.string.settings_scrubber_style_title,
+            R.string.settings_collage_style_title,
+        )
         val lyricsIds = setOf(
             R.string.settings_lyrics_row_title,
             R.string.lyrics_translation_title,
-            R.string.lyrics_romanization,
             R.string.lyrics_word_sync_title,
+            R.string.lyrics_extra_title,
             R.string.settings_lyrics_keep_awake_title,
         )
 
@@ -50,6 +55,11 @@ class SettingsSearchTest {
             val entry = byTitle.getValue(id)
             assertEquals(SettingsSearch.PLACE_STORAGE, entry.place)
             assertEquals(SettingsSearch.SUB_STORAGE, SettingsSearch.subScreenForPlace(entry.place))
+        }
+        appearanceIds.forEach { id ->
+            val entry = byTitle.getValue(id)
+            assertEquals(SettingsSearch.PLACE_APPEARANCE, entry.place)
+            assertEquals(SettingsSearch.SUB_APPEARANCE, SettingsSearch.subScreenForPlace(entry.place))
         }
         lyricsIds.forEach { id ->
             val entry = byTitle.getValue(id)
@@ -60,7 +70,7 @@ class SettingsSearchTest {
         assertEquals(SettingsSearch.SUB_SYSTEM, SettingsSearch.subScreenForPlace(SettingsSearch.GROUP_SYSTEM))
     }
 
-    @Test fun removedLegacyOptionsAreAbsentFromIndex() {
+    @Test fun removedLegacyAndCutOptionsAreAbsentFromIndex() {
         val titles = SettingsSearch.classic.map { it.title }.toSet()
         assertFalse(R.string.settings_amoled_theme in titles)
         assertFalse(R.string.settings_dynamic_color_title in titles)
@@ -68,9 +78,20 @@ class SettingsSearchTest {
         assertFalse(R.string.settings_hide_dj_title in titles)
         assertFalse(R.string.settings_player_source_title in titles)
         assertFalse(R.string.settings_player_lyrics_card_title in titles)
+        // Ticket 06 cuts:
+        assertFalse(R.string.hidden_songs_title in titles)
+        assertFalse(R.string.live_radio_settings_title in titles)
+        assertFalse(R.string.settings_headset_skip_title in titles)
+        assertFalse(R.string.myspoti_shuffle_title in titles)
+        assertFalse(R.string.settings_connect_cast_title in titles)
+        assertFalse(R.string.lyrics_romanization in titles)
+        assertFalse(R.string.settings_refresh_rate_title in titles)
+        assertFalse(R.string.settings_rotation_title in titles)
+
         assertTrue(R.string.settings_double_like_title in titles)
         assertTrue(R.string.settings_ai_api_title in titles)
         assertTrue(R.string.settings_canvas_clips_title in titles)
-        assertTrue(R.string.settings_connect_cast_title in titles)
+        assertTrue(R.string.settings_collage_style_title in titles)
+        assertTrue(R.string.lyrics_extra_title in titles)
     }
 }

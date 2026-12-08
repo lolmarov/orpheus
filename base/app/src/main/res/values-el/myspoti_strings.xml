@@ -59,7 +59,7 @@
     <string name="library_error">Δεν φορτώθηκε η Βιβλιοθήκη σου</string>
     <string name="library_empty">Η Βιβλιοθήκη σου είναι άδεια</string>
     <string name="background_playback_title">Αναπαραγωγή στο παρασκήνιο</string>
-    <string name="background_playback_on">Η βελτιστοποίηση μπαταρίας είναι απενεργοποιημένη: η μουσική και το Spotify Connect συνεχίζουν με την οθόνη σβηστή.</string>
+    <string name="background_playback_on">Η βελτιστοποίηση μπαταρίας είναι απενεργοποιημένη: η μουσική συνεχίζει με την οθόνη σβηστή.</string>
     <string name="background_playback_off">Απενεργοποίησε τη βελτιστοποίηση μπαταρίας, ώστε το Android να μην σταματά την εφαρμογή στο παρασκήνιο.</string>
     <string name="background_playback_samsung">Η Samsung μπορεί και πάλι να βάλει το Orpheus σε αναστολή με την οθόνη σβηστή. Πρόσθεσέ το στις «Εφαρμογές που δεν μπαίνουν ποτέ σε αναστολή»: Ρυθμίσεις &gt; Μπαταρία &gt; Όρια χρήσης στο παρασκήνιο.</string>
     <string name="background_playback_open">Άνοιγμα ρυθμίσεων εφαρμογής</string>

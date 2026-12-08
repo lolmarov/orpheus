@@ -112,7 +112,6 @@ import com.music.spotui.data.entity.LyricLine
 import com.music.spotui.data.entity.LyricWord
 import com.music.spotui.data.entity.Lyrics
 import com.music.spotui.data.preferences.LyricsKeepAwakePref
-import com.music.spotui.data.preferences.LyricsRomanizationPref
 import com.music.spotui.data.preferences.getLyricTranslateLang
 import com.music.spotui.di.Graph
 import com.music.spotui.di.Haptics
@@ -675,27 +674,6 @@ fun LyricsScreen(
                 }
             }
 
-            if (lyrics?.hasRomanization == true) {
-                val romOn = LyricsRomanizationPref.on
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .height(30.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (romOn) Color(0xFF261622) else Color(0xFF141824))
-                        .border(1.dp, if (romOn) OrpheusColors.AccentCoral else Color(0xFF232A3D), RoundedCornerShape(12.dp))
-                        .pressable(0.94f) { LyricsRomanizationPref.set(context, !romOn) }
-                        .padding(horizontal = 10.dp),
-                ) {
-                    Text(
-                        text = "Abc",
-                        color = OrpheusColors.TextPrimary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -789,7 +767,7 @@ fun LyricsScreen(
                     val notes = remember(curLyrics, meaning) { meaning?.let { mn -> notesByLine(mn, curLyrics.lines.map { it.text }) }.orEmpty() }
                     val listState = rememberLazyListState()
                     val duet = curLyrics.hasDuet
-                    val romanizing = LyricsRomanizationPref.on && curLyrics.hasRomanization
+                    val romanizing = false
                     val staggerBase = remember(curLyrics) { (curActive - 4).coerceAtLeast(0) }
 
                     BoxWithConstraints(Modifier.fillMaxSize()) {
