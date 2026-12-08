@@ -138,14 +138,15 @@ fun HubExploreScreen(navController: NavController) {
     val spotifyReady by MyspotiRuntime.api.ready.collectAsState()
     LaunchedEffect(Unit) {
         ProfileCache.ensure(context)
-        DualHomeRepository.loadExplore()
     }
     LaunchedEffect(account.spotifyConnected, account.ytmConnected) {
-        DualHomeRepository.loadExplore(force = true)
+        DualHomeRepository.loadExplore(force = false)
     }
-    LaunchedEffect(spotifyReady, account.spotifyConnected) {
-        if (spotifyReady && account.spotifyConnected && state.spotifyCategories.isEmpty() && state.spotifyCharts.isEmpty()) {
-            DualHomeRepository.loadExplore(force = true)
+    LaunchedEffect(spotifyReady, account.spotifyConnected, state.loading) {
+        if (spotifyReady && account.spotifyConnected && !state.loading &&
+            state.spotifyCategories.isEmpty() && state.spotifyCharts.isEmpty()
+        ) {
+            DualHomeRepository.loadExplore(force = false)
         }
     }
 
@@ -404,6 +405,37 @@ fun HubExploreScreen(navController: NavController) {
                         onTrackMenu = { track -> menuSong = DualCatalogService.toSongsModel(track) },
                         onVideoClick = { YtmPlayback.playVideo(it) },
                     )
+                }
+            } else if (!state.loading && state.newReleases.isEmpty() && (account.spotifyConnected || account.ytmConnected)) {
+                item(key = "explore-retry") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 18.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(OrpheusColors.Surface)
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                    ) {
+                        Text(
+                            text = "Не удалось загрузить подборки",
+                            color = OrpheusColors.TextSecondary,
+                            fontSize = 13.sp,
+                        )
+                        Text(
+                            text = "Повторить",
+                            color = OrpheusColors.AccentCoral,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    scope.launch { DualHomeRepository.loadExplore(force = true) }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
                 }
             }
         }

@@ -19,9 +19,54 @@ import kotlinx.serialization.json.JsonElement
 
 // GraphQL entities (search, catalog, playlists) -> :api models.
 
+internal fun normalizeSpotifyImageUrl(raw: String): String {
+    val trimmed = raw.trim()
+    return when {
+        trimmed.startsWith("//") -> "https:$trimmed"
+        trimmed.startsWith("spotify:image:") -> "https://i.scdn.co/image/" + trimmed.removePrefix("spotify:image:")
+        trimmed.startsWith("spotify:mosaic:") -> "https://mosaic.scdn.co/640/" + trimmed.removePrefix("spotify:mosaic:").split(':').joinToString("")
+        else -> trimmed
+    }
+}
+
 internal fun images(sources: List<JsonElement>): List<Image> = sources.mapNotNull { s ->
-    val url = s.str("url") ?: return@mapNotNull null
+    val raw = s.str("url")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+    val url = normalizeSpotifyImageUrl(raw)
     Image(url, s.int("width") ?: s.int("maxWidth")?.takeIf { it > 0 }, s.int("height") ?: s.int("maxHeight")?.takeIf { it > 0 })
+}
+
+private fun imageItemsSources(d: JsonElement?): List<JsonElement> =
+    d.list("images.items").flatMap { item ->
+        item.list("sources")
+            .ifEmpty { item.list("image.sources") }
+            .ifEmpty { item.list("image.data.sources") }
+            .ifEmpty { item.list("data.sources") }
+            .ifEmpty { if (item.str("url") != null) listOf(item) else emptyList() }
+    }.ifEmpty {
+        d.list("images").flatMap { item ->
+            item.list("sources")
+                .ifEmpty { if (item.str("url") != null) listOf(item) else emptyList() }
+        }
+    }
+
+internal fun extractCoverOrPlaylistImages(d: JsonElement?, preferCoverArtFirst: Boolean = true): List<Image> {
+    val coverArt = d.list("coverArt.sources")
+    val avatarVisuals = d.list("visuals.avatarImage.sources")
+    val itemsImages = imageItemsSources(d)
+    val ordered = if (preferCoverArtFirst) {
+        coverArt.ifEmpty { avatarVisuals }.ifEmpty { itemsImages }
+    } else {
+        itemsImages.ifEmpty { coverArt }.ifEmpty { avatarVisuals }
+    }
+    return images(
+        ordered
+            .ifEmpty { d.list("avatar.sources") }
+            .ifEmpty { d.list("image.sources") }
+            .ifEmpty { d.list("image.data.sources") }
+            .ifEmpty { d.list("visualIdentityTrait.squareCoverImage.image.data.sources") }
+            .ifEmpty { d.list("visualIdentityTrait.image.data.sources") }
+            .ifEmpty { d.list("albumOfTrack.coverArt.sources") }
+    )
 }
 
 internal fun artistRefs(node: JsonElement?): List<ArtistRef> = node.list("items").mapNotNull { a ->
@@ -108,7 +153,7 @@ internal fun playlist(d: JsonElement?): Playlist? {
         name = d.str("name") ?: "",
         description = d.str("description")?.takeIf { it.isNotBlank() },
         owner = d.str("ownerV2.data.name"),
-        images = d.list("images.items").flatMap { images(it.list("sources")) },
+        images = extractCoverOrPlaylistImages(d, preferCoverArtFirst = false),
         trackCount = d.int("content.totalCount") ?: 0,
         editable = d.bool("currentUserCapabilities.canEditItems") ?: false,
         ownerUri = d.str("ownerV2.data.uri"),
@@ -208,12 +253,7 @@ internal fun card(wrapper: JsonElement?, fallbackUri: String? = null): app.myspo
         "PseudoPlaylist" -> d.int("count")?.toString()
         else -> null
     }
-    val images = images(
-        d.list("coverArt.sources").ifEmpty { d.list("visuals.avatarImage.sources") }
-            .ifEmpty { d.list("images.items").flatMap { it.list("sources") } }
-            .ifEmpty { d.list("avatar.sources") }.ifEmpty { d.list("image.sources") }
-            .ifEmpty { d.list("albumOfTrack.coverArt.sources") }
-    )
+    val images = extractCoverOrPlaylistImages(d, preferCoverArtFirst = true)
     return app.myspoti.api.MediaCard(uri, kind, title, subtitle, images)
 }
 

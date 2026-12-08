@@ -4,12 +4,12 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
 ## Acceptance criteria
-- [ ] `YtmParse.isWideCard` учитывает `aspectRatio == "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_SQUARE"`, поэтому квадратные треки внутри полки «Находки дня» остаются `Item.Song` (а не ошибочными видеоклипами), а `DualRecSection.itemCount()` не считает одни и те же треки дважды в `cards + tracks`.
-- [ ] В «Находках дня» не остаётся одиночный дубликат карточки «Рекомендации для вас», если она уже показана в «Главных рекомендациях».
-- [ ] В `HubExploreScreen` убран безусловный `DualHomeRepository.loadExplore(force = true)` из `LaunchedEffect(account.spotifyConnected, account.ytmConnected)` при каждом входе на экран (`force = true` вызывается только по Pull-to-Refresh / кнопке повтора), так что контент в «Обзор» больше не пропадает и не перерисовывается хаотично при переходах между вкладками.
-- [ ] Раздел `Обзор` в Хабе заметно обогащён и не копирует `Сегодня`: полки, уже показанные в `Сегодня`, исключаются, подтягивается расширенный набор категорий Spotify (10+ жанровых/эпохальных/тематических страниц) и секций YTM Explore/Charts/Albums/Artists, давая стабильную многосекционную витрину до 10 чередующихся полок под «Клипы и лайвы».
-- [ ] Плейлист Spotify «Радар новинок» (`Release Radar` / `37i9dQZEVX...`) в «Главных рекомендациях» гарантированно получает реальную обложку (`images.items` / `coverArt.sources` / дозапрос `playlists.info(uri)` / фоллбэк обложки первого трека при пустом поле) и корректно загружается в Glide.
-- [ ] Написаны и проходят юнит-тесты в `:api-ytmusic:test` и `:app:testDebugUnitTest` (проверено Gradle).
+- [x] `YtmParse.isWideCard` учитывает `aspectRatio == "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_SQUARE"`, поэтому квадратные треки внутри полки «Находки дня» остаются `Item.Song` (а не ошибочными видеоклипами), а `DualRecSection.itemCount()` не считает одни и те же треки дважды в `cards + tracks`.
+- [x] В «Находках дня» не остаётся одиночный дубликат карточки «Рекомендации для вас», если она уже показана в «Главных рекомендациях».
+- [x] В `HubExploreScreen` убран безусловный `DualHomeRepository.loadExplore(force = true)` из `LaunchedEffect(account.spotifyConnected, account.ytmConnected)` при каждом входе на экран (`force = true` вызывается только по Pull-to-Refresh / кнопке повтора), так что контент в «Обзор» больше не пропадает и не перерисовывается хаотично при переходах между вкладками.
+- [x] Раздел `Обзор` в Хабе заметно обогащён и не копирует `Сегодня`: полки, уже показанные в `Сегодня`, исключаются, подтягивается расширенный набор категорий Spotify (10+ жанровых/эпохальных/тематических страниц) и секций YTM Explore/Charts/Albums/Artists, давая стабильную многосекционную витрину до 10 чередующихся полок под «Клипы и лайвы».
+- [x] Плейлист Spotify «Радар новинок» (`Release Radar` / `37i9dQZEVX...`) в «Главных рекомендациях» гарантированно получает реальную обложку (`images.items` / `coverArt.sources` / дозапрос `playlists.info(uri)` / фоллбэк обложки первого трека при пустом поле) и корректно загружается в Glide.
+- [x] Написаны и проходят юнит-тесты в `:api-ytmusic:test` и `:app:testDebugUnitTest` (проверено Gradle).

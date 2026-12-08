@@ -5,6 +5,7 @@ import app.myspoti.api.ArtistRef
 import app.myspoti.api.BrowsePage
 import app.myspoti.api.Category
 import app.myspoti.api.HomeFeed as SpotifyHomeFeed
+import app.myspoti.api.Image
 import app.myspoti.api.MediaCard
 import app.myspoti.api.MediaKind
 import app.myspoti.api.Playlist
@@ -39,6 +40,9 @@ class HomeFeedTest {
         var onCharts: suspend (Int) -> List<Track> = { emptyList() }
         var onCategories: suspend () -> List<Category> = { emptyList() }
         var onCategoryPage: suspend (String) -> BrowsePage? = { null }
+        var onPlaylistInfo: suspend (String) -> Playlist? = { null }
+        var onPlaylistFirstTrackCover: suspend (String) -> String? = { null }
+        var onFindReleaseRadar: suspend () -> Playlist? = { null }
 
         override suspend fun awaitReady(timeoutMs: Long): Boolean = onAwaitReady(timeoutMs)
         override suspend fun homeFeed(facet: String, itemsPerShelf: Int): SpotifyHomeFeed? = onHomeFeed(facet, itemsPerShelf)
@@ -50,6 +54,9 @@ class HomeFeedTest {
         override suspend fun chartTracks(limit: Int): List<Track> = onCharts(limit)
         override suspend fun categories(): List<Category> = onCategories()
         override suspend fun categoryPage(uri: String): BrowsePage? = onCategoryPage(uri)
+        override suspend fun playlistInfo(uri: String): Playlist? = onPlaylistInfo(uri)
+        override suspend fun playlistFirstTrackCover(uri: String): String? = onPlaylistFirstTrackCover(uri)
+        override suspend fun findReleaseRadarPlaylist(): Playlist? = onFindReleaseRadar()
     }
 
     private class FakeYtmFeedAdapter : YtmFeedAdapter {
@@ -939,5 +946,152 @@ class HomeFeedTest {
         port.spotifyConnected = false
         val ytmOnlySections = loader.load(genre = "Фокус", title = "Фокус", exploreState = exploreState)
         assertEquals(listOf(ServiceSource.YTM), ytmOnlySections.map { it.service })
+    }
+
+    @Test
+    fun loadExploreIsStableWhenNotForcedFetchesTwelveCategoriesExcludesTodayAndYieldsTenShelves() = runBlocking {
+        val sp = FakeSpotifyFeedAdapter()
+        val yt = FakeYtmFeedAdapter()
+        var nowMs = 100_000L
+        var spCatCalls = 0
+        var ytExploreCalls = 0
+
+        fun spCards(prefix: String) = (1..3).map { i ->
+            MediaCard("spotify:playlist:${prefix}_$i", MediaKind.PLAYLIST, "$prefix $i", "Spotify", emptyList())
+        }
+        fun ytItems(prefix: String) = (1..3).map { i ->
+            YtmParse.Item.PlaylistItem(Playlist("ytmusic:playlist:${prefix}_$i", "$prefix $i", null, "YTM", emptyList(), 20))
+        }
+
+        val todaySpShelf = Shelf(
+            uri = "spotify:section:today_sp",
+            title = "Миксы дня",
+            items = spCards("TodaySp"),
+            total = 3,
+        )
+        sp.onHomeFeed = { _, _ -> SpotifyHomeFeed("Добрый день", emptyList(), listOf(todaySpShelf)) }
+        yt.onHome = {
+            YtmParse.YtmHomePage(
+                shelves = listOf(YtmParse.YtmShelf("Находки дня", ytItems("TodayYt"))),
+            )
+        }
+
+        val categories = (1..14).map { i ->
+            Category("spotify:page:cat$i", "Жанр $i", emptyList(), "#50B8A8")
+        }
+        sp.onCategories = {
+            spCatCalls++
+            listOf(Category("spotify:page:0JQ5DAt0tbjZptfcdMSKl3", "Для тебя", emptyList(), "#111111")) + categories
+        }
+        sp.onCategoryPage = { uri ->
+            val title = if (uri.endsWith("cat1")) "Миксы дня" else "Страница ${uri.substringAfterLast(':')}"
+            BrowsePage(uri, title, listOf(Shelf("s_$uri", title, spCards(uri), 3)))
+        }
+        yt.onExplore = {
+            ytExploreCalls++
+            YtmParse.YtmExplorePage(
+                sections = listOf(
+                    YtmParse.YtmShelf("Находки дня", ytItems("DupYt")),
+                    YtmParse.YtmShelf("Чарты YouTube Music", ytItems("Y1")),
+                    YtmParse.YtmShelf("Топ исполнителей", ytItems("Y2")),
+                    YtmParse.YtmShelf("Тренды недели", ytItems("Y3")),
+                    YtmParse.YtmShelf("Популярные альбомы", ytItems("Y4")),
+                    YtmParse.YtmShelf("Свежие подборки", ytItems("Y5")),
+                ),
+            )
+        }
+
+        val feed = HomeFeed(
+            spotify = sp,
+            ytm = yt,
+            accounts = { AccountStatus(spotifyConnected = true, ytmConnected = true) },
+            epochDay = { 20_000L },
+            clockMs = { nowMs },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        feed.loadHome()
+        assertEquals(2, feed.homeState.value.dailyTodayShelves.size)
+
+        feed.loadExplore(force = false)
+        assertEquals(1, spCatCalls)
+        assertEquals(1, ytExploreCalls)
+
+        val exp1 = feed.exploreState.value
+        assertEquals(10, exp1.exploreShelves.size)
+        assertTrue(exp1.exploreShelves.none { it.title == "Миксы дня" || it.title == "Находки дня" })
+        assertTrue(exp1.spotifyExploreShelves.size >= 10)
+
+        // Repeated loadExplore(force = false) within freshness window must NOT reload or flicker
+        nowMs += 30_000L
+        feed.loadExplore(force = false)
+        assertEquals(1, spCatCalls)
+        assertEquals(1, ytExploreCalls)
+
+        // Pull-to-refresh loadExplore(force = true) DOES reload
+        feed.loadExplore(force = true)
+        assertEquals(2, spCatCalls)
+        assertEquals(2, ytExploreCalls)
+    }
+
+    @Test
+    fun loadHomeResolvesReleaseRadarCoverViaInfoAndFirstTrackFallback() = runBlocking {
+        val sp = FakeSpotifyFeedAdapter()
+        val yt = FakeYtmFeedAdapter()
+        val rrUri = "spotify:playlist:37i9dQZEVXbTest1"
+
+        sp.onHomeFeed = { _, _ ->
+            SpotifyHomeFeed(
+                greeting = "Добрый вечер",
+                filters = emptyList(),
+                shelves = listOf(
+                    Shelf(
+                        uri = "spotify:section:home",
+                        title = "Только для тебя",
+                        items = listOf(
+                            MediaCard("spotify:playlist:37i9dQZEVXc1", MediaKind.PLAYLIST, "Открытия недели", "Spotify", emptyList()),
+                            MediaCard(rrUri, MediaKind.PLAYLIST, "Радар новинок", "Spotify", emptyList()),
+                        ),
+                        total = 2,
+                    ),
+                ),
+            )
+        }
+        sp.onPlaylistInfo = { uri ->
+            assertEquals(rrUri, uri)
+            Playlist(
+                uri = uri,
+                name = "Радар новинок",
+                description = null,
+                owner = "Spotify",
+                images = listOf(Image("https://newjams-images.scdn.co/rr-info.jpg", 640, 640)),
+                trackCount = 30,
+            )
+        }
+
+        val feed = HomeFeed(
+            spotify = sp,
+            ytm = yt,
+            accounts = { AccountStatus(spotifyConnected = true, ytmConnected = false) },
+            epochDay = { 20_000L },
+            clockMs = { 100_000L },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        feed.loadHome()
+        val rrAfterInfo = feed.homeState.value.mainRecommendations.first { it.uri == rrUri }
+        assertEquals("https://newjams-images.scdn.co/rr-info.jpg", rrAfterInfo.coverUri)
+
+        // When playlistInfo also lacks images, fall back to first track cover
+        sp.onPlaylistInfo = { uri ->
+            Playlist(uri, "Радар новинок", null, "Spotify", emptyList(), 30)
+        }
+        sp.onPlaylistFirstTrackCover = { uri ->
+            assertEquals(rrUri, uri)
+            "https://i.scdn.co/image/first-track-cover"
+        }
+        feed.loadHome(force = true)
+        val rrAfterTrack = feed.homeState.value.mainRecommendations.first { it.uri == rrUri }
+        assertEquals("https://i.scdn.co/image/first-track-cover", rrAfterTrack.coverUri)
     }
 }

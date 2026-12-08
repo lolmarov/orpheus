@@ -232,11 +232,13 @@ object YtmParse {
             words.filterNot { LENGTH.matches(it) }.joinToString(" · ")
 
         fun isWideCard(imgs: List<Image>, container: JsonObject? = null): Boolean {
-            val crop = container?.o("thumbnailRenderer")?.o("musicThumbnailRenderer")?.s("thumbnailCrop")
             val aspect = container?.s("aspectRatio")
+                ?: container?.o("thumbnailRenderer")?.o("musicThumbnailRenderer")?.s("aspectRatio")
+            if (aspect?.contains("16_9") == true) return true
+            if (aspect?.contains("SQUARE", ignoreCase = true) == true) return false
+            val crop = container?.o("thumbnailRenderer")?.o("musicThumbnailRenderer")?.s("thumbnailCrop")
             return imgs.any { (it.width ?: 0) > (it.height ?: 0) && (it.height ?: 0) > 0 } ||
-                crop == "MUSIC_THUMBNAIL_CROP_UNSPECIFIED" ||
-                aspect?.contains("16_9") == true
+                crop == "MUSIC_THUMBNAIL_CROP_UNSPECIFIED"
         }
 
         fun resolvedImages(imgs: List<Image>, videoId: String): List<Image> =
@@ -377,7 +379,7 @@ object YtmParse {
                 val resolvedImgs = resolvedImages(imgs, videoId)
                 return Item.Song(
                     Track(
-                        uri("track", videoId), title, 0, artistsIn(sub),
+                        uri("track", videoId), title, 0, artistsIn(sub).ifEmpty { fallbackArtistsFromRuns(sub) },
                         albumIn(sub, resolvedImgs) ?: AlbumRef("", "", resolvedImgs), explicit(c),
                         images = resolvedImgs,
                     ),
@@ -925,20 +927,23 @@ object YtmParse {
             YtmMoodTile(title, id, ep.s("params"), stripe)
         }
 
-    /** Parses `FEmusic_explore` + optional `FEmusic_charts` + `FEmusic_moods_and_genres`. */
+    /** Parses `FEmusic_explore` + optional `FEmusic_charts`, `FEmusic_moods_and_genres`, and `FEmusic_new_releases`. */
     fun explorePage(
         exploreAnswer: JsonElement,
         chartsAnswer: JsonElement? = null,
         moodsAnswer: JsonElement? = null,
+        newReleasesAnswer: JsonElement? = null,
     ): YtmExplorePage {
         val exploreShelves = collectShelvesInOrder(exploreAnswer).mapNotNull { parseShelf(it, quickPicksFound = true) }
         val chartShelves = chartsAnswer?.let { collectShelvesInOrder(it).mapNotNull { s -> parseShelf(s, quickPicksFound = true) } }.orEmpty()
-        val sections = (exploreShelves + chartShelves).distinctBy {
-            "${it.title}:${it.items.size}:${it.layoutHint}"
+        val newReleaseShelves = newReleasesAnswer?.let { collectShelvesInOrder(it).mapNotNull { s -> parseShelf(s, quickPicksFound = true) } }.orEmpty()
+        val sections = (exploreShelves + chartShelves + newReleaseShelves).distinctBy {
+            "${it.title.trim().lowercase()}:${it.items.size}:${it.layoutHint}"
         }
 
         val albums = (
             cards(exploreAnswer).filterIsInstance<Item.AlbumItem>().map { it.album } +
+                newReleasesAnswer?.let { cards(it).filterIsInstance<Item.AlbumItem>().map { a -> a.album } }.orEmpty() +
                 sections.flatMap { it.items }.filterIsInstance<Item.AlbumItem>().map { it.album }
             ).distinctBy { it.uri }
 
@@ -962,6 +967,10 @@ object YtmParse {
                 deep(exploreAnswer, "musicTwoRowItemRenderer")
                     .mapNotNull { (RendererReader.readTwoRow(it, allowVideoTypeAsVideo = true) as? Item.Video)?.video } +
                 chartsAnswer?.let {
+                    deep(it, "musicTwoRowItemRenderer")
+                        .mapNotNull { c -> (RendererReader.readTwoRow(c, allowVideoTypeAsVideo = true) as? Item.Video)?.video }
+                }.orEmpty() +
+                newReleasesAnswer?.let {
                     deep(it, "musicTwoRowItemRenderer")
                         .mapNotNull { c -> (RendererReader.readTwoRow(c, allowVideoTypeAsVideo = true) as? Item.Video)?.video }
                 }.orEmpty()

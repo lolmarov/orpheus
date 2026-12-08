@@ -202,8 +202,9 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
         val exploreDef = async { runCatching { api.browse(EXPLORE) }.getOrNull() }
         val chartsDef = async { runCatching { api.browse(CHARTS) }.getOrNull() }
         val moodsDef = async { runCatching { api.browse(MOODS) }.getOrNull() }
+        val newReleasesDef = async { runCatching { api.browse(NEW_RELEASES) }.getOrNull() }
         val exp = exploreDef.await() ?: return@coroutineScope YtmExplorePage()
-        YtmParse.explorePage(exp, chartsDef.await(), moodsDef.await())
+        YtmParse.explorePage(exp, chartsDef.await(), moodsDef.await(), newReleasesDef.await())
     }
 
     suspend fun like(videoId: String) {
@@ -230,6 +231,7 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
         const val MIXED_FOR_YOU = "FEmusic_mixed_for_you"
         const val SAMPLES = "FEmusic_immersive"
         const val EXPLORE = "FEmusic_explore"
+        const val NEW_RELEASES = "FEmusic_new_releases"
         const val CHARTS = "FEmusic_charts"
         const val MOODS = "FEmusic_moods_and_genres"
         const val LIKED_MUSIC = "VLLM"

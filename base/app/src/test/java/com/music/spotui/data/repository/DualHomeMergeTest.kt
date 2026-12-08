@@ -841,4 +841,119 @@ class DualHomeMergeTest {
         // Redundant "Новые альбомы и синглы" is deprioritized behind the 3 non-redundant YTM shelves
         assertTrue(selected.none { it.title == "Новые альбомы и синглы" })
     }
+
+    @Test
+    fun itemCountDoesNotDoubleCountSongsAndDailyDiscoveriesStripsDuplicateMainRecommendation() {
+        val songs = (1..9).map { i ->
+            Track(
+                uri = "ytmusic:track:sq$i",
+                name = "Song $i",
+                durationMs = 180_000L,
+                artists = listOf(ArtistRef("ytmusic:artist:UC$i", "Artist $i")),
+                album = null,
+            )
+        }
+        val forYouPl = Playlist("ytmusic:playlist:RDTMAK5uy_disc", "Рекомендации для вас", null, "YTM", emptyList(), 30)
+
+        // 9 songs + 1 playlist = 10 unique items (NOT 19)
+        val builtRich = DualHomeMerge.buildYtmSections(
+            listOf(
+                YtmParse.YtmShelf(
+                    title = "Находки дня",
+                    items = songs.map { YtmParse.Item.Song(it) } + YtmParse.Item.PlaylistItem(forYouPl),
+                    layoutHint = YtmParse.ShelfLayoutHint.MIXED,
+                ),
+            ),
+        ).single()
+        assertEquals(10, with(DualHomeMerge) { builtRich.itemCount() })
+
+        // 1 song + 1 playlist = 2 unique items (NOT 3), so it must NOT qualify for >= 3 threshold
+        val builtTwo = DualHomeMerge.buildYtmSections(
+            listOf(
+                YtmParse.YtmShelf(
+                    title = "Находки дня",
+                    items = listOf(YtmParse.Item.Song(songs.first()), YtmParse.Item.PlaylistItem(forYouPl)),
+                    layoutHint = YtmParse.ShelfLayoutHint.MIXED,
+                ),
+            ),
+        ).single()
+        assertEquals(2, with(DualHomeMerge) { builtTwo.itemCount() })
+
+        // When «Находки дня» has only «Рекомендации для вас» (already in Main Recommendations), drop it from Today
+        val loneDup = DualRecSection(
+            id = "yt-dd-only-dup",
+            title = "Находки дня",
+            service = ServiceSource.YTM,
+            cards = listOf(ytmCard("RDTMAK5uy_disc", "Рекомендации для вас")),
+        )
+        val mainRecs = listOf(ytmCard("RDTMAK5uy_disc", "Рекомендации для вас"))
+        val todayAfterLoneDup = DualHomeMerge.selectDailyTodayShelves(
+            spotifySections = emptyList(),
+            ytmSections = listOf(loneDup),
+            pinnedKeys = emptySet(),
+            epochDay = 100L,
+            maxRows = 10,
+            mainRecommendations = mainRecs,
+        )
+        assertTrue(todayAfterLoneDup.isEmpty())
+
+        // When «Находки дня» has 9 square songs + «Рекомендации для вас», strip duplicate and keep 9 songs as CARDS
+        val todayRich = DualHomeMerge.selectDailyTodayShelves(
+            spotifySections = emptyList(),
+            ytmSections = listOf(builtRich),
+            pinnedKeys = emptySet(),
+            epochDay = 100L,
+            maxRows = 10,
+            mainRecommendations = mainRecs,
+        )
+        assertEquals(1, todayRich.size)
+        val sanitized = todayRich.single()
+        assertEquals(ShelfLayoutKind.CARDS, sanitized.layoutKind)
+        assertEquals(9, sanitized.cards.size)
+        assertTrue(sanitized.cards.none { it.title == "Рекомендации для вас" })
+    }
+
+    @Test
+    fun selectExploreShelvesExcludesTodayShelvesAndSupportsTenAlternatingRows() {
+        fun spShelf(id: String, title: String) = DualRecSection(
+            id = id,
+            title = title,
+            service = ServiceSource.SPOTIFY,
+            cards = listOf(spCard("${id}1", "A"), spCard("${id}2", "B"), spCard("${id}3", "C")),
+        )
+        fun ytShelf(id: String, title: String) = DualRecSection(
+            id = id,
+            title = title,
+            service = ServiceSource.YTM,
+            cards = listOf(ytmCard("${id}1", "YA"), ytmCard("${id}2", "YB"), ytmCard("${id}3", "YC")),
+        )
+
+        val spExplore = (1..6).map { i -> spShelf("sp$i", "SP Genre $i") } + spShelf("sp-dup", "Миксы дня")
+        val ytExplore = (1..6).map { i -> ytShelf("yt$i", "YT Discovery $i") } + ytShelf("yt-dup", "Находки дня")
+        val today = listOf(
+            spShelf("sp-today", "Миксы дня"),
+            ytShelf("yt-today", "Находки дня"),
+        )
+
+        val selected = DualHomeMerge.selectExploreShelves(
+            spotifyShelves = spExplore,
+            ytmShelves = ytExplore,
+            maxRows = 10,
+            excludedShelves = today,
+        )
+        assertEquals(10, selected.size)
+        assertTrue(selected.none { it.title == "Миксы дня" || it.title == "Находки дня" })
+        assertEquals(5, selected.count { it.service == ServiceSource.SPOTIFY })
+        assertEquals(5, selected.count { it.service == ServiceSource.YTM })
+    }
+
+    @Test
+    fun mergeDualCardsPreferringCoverUpgradesBlankCoverFromSecondaryCard() {
+        val blank = DualRecCard("37i9dQZEVXb1", "spotify:playlist:37i9dQZEVXb1", "Радар новинок", "Spotify", "", ServiceSource.SPOTIFY)
+        val withArt = DualRecCard("37i9dQZEVXb1", "spotify:playlist:37i9dQZEVXb1", "Радар новинок", "Spotify", "https://newjams-images.scdn.co/rr.jpg", ServiceSource.SPOTIFY)
+
+        val merged = DualHomeMerge.mergeDualCardsPreferringCover(listOf(blank, withArt))
+        assertEquals(1, merged.size)
+        assertEquals("https://newjams-images.scdn.co/rr.jpg", merged.single().coverUri)
+    }
 }

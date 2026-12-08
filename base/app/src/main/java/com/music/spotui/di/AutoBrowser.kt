@@ -455,7 +455,16 @@ object AutoBrowser {
 class ArtworkProvider : android.content.ContentProvider() {
     companion object {
         private val AUTHORITY = app.myspoti.engine.BuildConfig.APPLICATION_ID + ".artwork"
-        private val allowedHosts = setOf("i.scdn.co", "mosaic.scdn.co", "image-cdn-ak.spotifycdn.com", "image-cdn-fa.spotifycdn.com", "thisis-images.spotifycdn.com", "seeded-session-images.scdn.co", "pickasso.spotifycdn.com")
+        private val allowedHosts = setOf(
+            "i.scdn.co",
+            "mosaic.scdn.co",
+            "newjams-images.scdn.co",
+            "image-cdn-ak.spotifycdn.com",
+            "image-cdn-fa.spotifycdn.com",
+            "thisis-images.spotifycdn.com",
+            "seeded-session-images.scdn.co",
+            "pickasso.spotifycdn.com",
+        )
 
         /** A downloaded song's cover: its file (the car is offline), else the CDN image. */
         fun uriForDownloaded(t: com.music.spotui.data.offline.OfflineTrack): Uri? {

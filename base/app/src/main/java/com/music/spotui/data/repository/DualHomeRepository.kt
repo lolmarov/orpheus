@@ -5,6 +5,7 @@ import app.myspoti.api.BrowsePage
 import app.myspoti.api.Category
 import app.myspoti.api.HomeFeed as SpotifyHomeFeed
 import app.myspoti.api.MediaKind
+import app.myspoti.api.Playlist
 import app.myspoti.api.RecentEntry
 import app.myspoti.api.Shelf
 import app.myspoti.api.TimeRange
@@ -94,6 +95,36 @@ internal class DefaultSpotifyFeedAdapter : SpotifyFeedAdapter {
 
     override suspend fun categoryPage(uri: String): BrowsePage? =
         MyspotiRuntime.api.home.category(uri)
+
+    override suspend fun playlistInfo(uri: String): Playlist? =
+        runCatching { MyspotiRuntime.api.playlists.playlist(uri) }.getOrNull()
+
+    override suspend fun playlistFirstTrackCover(uri: String): String? {
+        val tracks = runCatching { MyspotiRuntime.api.playlists.tracks(uri, 0, 5).items }.getOrDefault(emptyList())
+        return tracks.firstNotNullOfOrNull { track ->
+            DualHomeMerge.bestCover(track.album?.images.orEmpty()).takeIf { it.isNotBlank() }
+        }
+    }
+
+    override suspend fun findReleaseRadarPlaylist(): Playlist? {
+        fun isReleaseRadar(p: Playlist): Boolean {
+            val u = p.uri.lowercase()
+            val t = p.name.lowercase()
+            val isRadarUri = u.startsWith("spotify:playlist:37i9dqzevx") && !u.startsWith("spotify:playlist:37i9dqzevxc")
+            val isRadarTitle = "радар новинок" in t || "release radar" in t
+            return isRadarUri || isRadarTitle
+        }
+        val fromMine = runCatching { MyspotiRuntime.api.playlists.mine() }.getOrDefault(emptyList())
+            .firstOrNull(::isReleaseRadar)
+        if (fromMine != null) return fromMine
+        val fromSearch = runCatching { MyspotiRuntime.api.search.playlists("Release Radar", limit = 6).items }
+            .getOrDefault(emptyList())
+            .firstOrNull { p ->
+                val u = p.uri.lowercase()
+                u.startsWith("spotify:playlist:37i9dqzevx") && !u.startsWith("spotify:playlist:37i9dqzevxc")
+            }
+        return fromSearch
+    }
 }
 
 internal class DefaultYtmFeedAdapter : YtmFeedAdapter {

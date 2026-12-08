@@ -1203,4 +1203,123 @@ class YtmParseTest {
         assertEquals(listOf("vidUNTYPED1"), videosPage.videos.map { it.videoId })
         assertEquals("https://i.ytimg.com/vi/vidUNTYPED1/hqdefault.jpg", videosPage.videos.single().thumbnailUrl)
     }
+
+    @Test fun `Daily Discoveries shelf keeps 9 square aspectRatio songs as Item_Song even with MUSIC_THUMBNAIL_CROP_UNSPECIFIED`() {
+        val songItems = (1..9).joinToString(",") { i ->
+            """
+            {
+              "musicTwoRowItemRenderer": {
+                "aspectRatio": "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_SQUARE",
+                "title": { "runs": [{ "text": "Square Song $i", "navigationEndpoint": { "watchEndpoint": { "videoId": "vidSQ$i", "watchEndpointMusicSupportedConfigs": { "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_ATV" } } } } }] },
+                "subtitle": { "runs": [{ "text": "Artist $i" }] },
+                "navigationEndpoint": { "watchEndpoint": { "videoId": "vidSQ$i" } },
+                "thumbnailRenderer": {
+                  "musicThumbnailRenderer": {
+                    "thumbnailCrop": "MUSIC_THUMBNAIL_CROP_UNSPECIFIED",
+                    "thumbnail": { "thumbnails": [{ "url": "https://lh3.googleusercontent.com/sq$i=w226-h226-l90-rj", "width": 226, "height": 226 }] }
+                  }
+                }
+              }
+            }
+            """.trimIndent()
+        }
+        val rawHome = """
+            {
+              "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                  "tabs": [{
+                    "tabRenderer": {
+                      "content": {
+                        "sectionListRenderer": {
+                          "contents": [{
+                            "musicCarouselShelfRenderer": {
+                              "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [{ "text": "Находки дня" }] } } },
+                              "contents": [
+                                $songItems,
+                                {
+                                  "musicTwoRowItemRenderer": {
+                                    "aspectRatio": "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_SQUARE",
+                                    "title": { "runs": [{ "text": "Рекомендации для вас" }] },
+                                    "subtitle": { "runs": [{ "text": "YouTube Music" }] },
+                                    "navigationEndpoint": { "browseEndpoint": { "browseId": "VLRDTMAK5uy_nGQKSMIkpr4o9VI_2i56pkGliD6FQRo50", "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_PLAYLIST" } } } },
+                                    "thumbnailRenderer": { "musicThumbnailRenderer": { "thumbnailCrop": "MUSIC_THUMBNAIL_CROP_UNSPECIFIED", "thumbnail": { "thumbnails": [{ "url": "https://lh3.googleusercontent.com/disc=w226-h226-l90-rj", "width": 226, "height": 226 }] } } }
+                                  }
+                                }
+                              ]
+                            }
+                          }]
+                        }
+                      }
+                    }
+                  }]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val home = YtmParse.homePage(Json.parseToJsonElement(rawHome))
+        val picks = home.shelves.single { it.title == "Находки дня" }
+        val songs = picks.items.filterIsInstance<Item.Song>().map { it.track }
+        val playlists = picks.items.filterIsInstance<Item.PlaylistItem>().map { it.playlist }
+        val videos = picks.items.filterIsInstance<Item.Video>()
+
+        assertEquals(9, songs.size)
+        assertTrue(videos.isEmpty())
+        assertEquals(listOf("Рекомендации для вас"), playlists.map { it.name })
+        assertEquals("Artist 1", songs.first().artists.single().name)
+        assertEquals("https://lh3.googleusercontent.com/sq1=w600-h600-l90-rj", songs.first().bestCoverUrl())
+    }
+
+    @Test fun `explorePage incorporates newReleasesAnswer albums and sections`() {
+        val exploreRaw = """
+            {
+              "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                  "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": {
+                    "contents": [{
+                      "musicCarouselShelfRenderer": {
+                        "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [{ "text": "Тренды" }] } } },
+                        "contents": [{
+                          "musicTwoRowItemRenderer": {
+                            "title": { "runs": [{ "text": "Trending Mix" }] },
+                            "navigationEndpoint": { "browseEndpoint": { "browseId": "VLPLtrend1", "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_PLAYLIST" } } } }
+                          }
+                        }]
+                      }
+                    }]
+                  } } } }]
+                }
+              }
+            }
+        """.trimIndent()
+        val newReleasesRaw = """
+            {
+              "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                  "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": {
+                    "contents": [{
+                      "musicCarouselShelfRenderer": {
+                        "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [{ "text": "Новые альбомы и синглы" }] } } },
+                        "contents": [{
+                          "musicTwoRowItemRenderer": {
+                            "title": { "runs": [{ "text": "Fresh Album" }] },
+                            "subtitle": { "runs": [{ "text": "Album" }, { "text": "•" }, { "text": "2026" }] },
+                            "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREb_fresh1", "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_ALBUM" } } } }
+                          }
+                        }]
+                      }
+                    }]
+                  } } } }]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val page = YtmParse.explorePage(
+            exploreAnswer = Json.parseToJsonElement(exploreRaw),
+            newReleasesAnswer = Json.parseToJsonElement(newReleasesRaw),
+        )
+        assertEquals(listOf("ytmusic:album:MPREb_fresh1"), page.newReleases.map { it.uri })
+        assertEquals(listOf("Тренды", "Новые альбомы и синглы"), page.sections.map { it.title })
+    }
 }

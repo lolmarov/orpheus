@@ -225,15 +225,16 @@ fun DualCoverBox(
     cornerRadius: Dp = 14.dp,
     badge: (@Composable () -> Unit)? = null,
 ) {
+    val resolvedCover = remember(coverUri) { spotifyImageUrl(coverUri) ?: coverUri }
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(cornerRadius))
             .background(Color(fallbackColorArgb)),
     ) {
-        if (coverUri.isNotBlank()) {
+        if (resolvedCover.isNotBlank()) {
             GlideImage(
                 transition = CrossFade,
-                model = coverUri,
+                model = resolvedCover,
                 contentDescription = fallbackTitle,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
