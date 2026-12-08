@@ -537,13 +537,13 @@
     <string name="settings_hide_dj_title">DJ ausblenden</string>
     <string name="settings_hide_dj_detail">Entfernt den Spotify-DJ von der Startseite</string>
     <string name="settings_player_modes_title">Zufall und Wiederholen im Player</string>
-    <string name="settings_player_modes_detail">Aus, die Kapsel des Players enthält nur die Geräte-Taste, wie in 2.1.0</string>
+    <string name="settings_player_modes_detail">Was die untere Leiste des Players zeigt</string>
     <string name="settings_player_lyrics_card_title">Songtext-Vorschau im Player</string>
     <string name="settings_player_lyrics_card_detail">Die Songtext-Karte unter dem Player. Aus: Ein Wischen nach oben auf dem Cover öffnet den Songtext weiterhin.</string>
     <string name="settings_player_source_title">Quelle und Qualität im Player</string>
     <string name="settings_player_source_detail">Die Zeile, die sagt, was wie läuft. Aus: Klangqualität und Stats for nerds stehen im Menü des Players.</string>
     <string name="settings_player_capsule_title">Kapsel im Player</string>
-    <string name="settings_player_capsule_detail">Die Tasten unten im Player. Aus: „Hören auf“ steht im Menü des Players.</string>
+    <string name="settings_player_capsule_detail">Die Tasten unten im Player. Aus: sie wandern ins Menü des Players.</string>
     <string name="settings_search">Einstellungen durchsuchen</string>
     <string name="settings_search_hint">Einstellung suchen</string>
     <string name="settings_search_empty">Keine Einstellung passt.</string>

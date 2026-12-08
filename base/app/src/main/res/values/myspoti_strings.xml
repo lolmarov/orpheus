@@ -572,13 +572,13 @@
     <string name="settings_hide_dj_title">Hide the DJ</string>
     <string name="settings_hide_dj_detail">Removes Spotify\'s DJ from Home</string>
     <string name="settings_player_modes_title">Shuffle and repeat in the player</string>
-    <string name="settings_player_modes_detail">Off, the player\'s capsule holds only the devices button, as in 2.1.0</string>
+    <string name="settings_player_modes_detail">What the player\'s bottom row shows</string>
     <string name="settings_player_lyrics_card_title">Lyrics preview in the player</string>
     <string name="settings_player_lyrics_card_detail">The lyrics card under the player. Off, a flick up on the cover still opens the lyrics.</string>
     <string name="settings_player_source_title">Source and quality in the player</string>
     <string name="settings_player_source_detail">The line that says what plays and how. Off, Sound quality and Stats for nerds are in the player\'s menu.</string>
     <string name="settings_player_capsule_title">Capsule in the player</string>
-    <string name="settings_player_capsule_detail">The buttons at the bottom of the player. Off, Listen on is in the player\'s menu.</string>
+    <string name="settings_player_capsule_detail">The buttons at the bottom of the player. Off, they move into the player\'s menu.</string>
     <string name="settings_search">Search settings</string>
     <string name="settings_search_hint">Search settings</string>
     <string name="settings_search_empty">No setting matches.</string>
@@ -877,8 +877,8 @@
 
     <string name="settings_account_tap_to_sign_in">Tap to sign in</string>
     <string name="settings_account_connected_suffix">Connected</string>
-    <string name="settings_ai_api_title">Provider, API key &amp; model</string>
-    <string name="settings_ai_api_not_configured">Not configured · tap to enter API key</string>
+    <string name="settings_ai_api_title">AI DJ</string>
+    <string name="settings_ai_api_not_configured">Not set up · tap to configure</string>
     <string name="settings_audio_automix_eq_title">Sound, AutoMix &amp; equalizer</string>
     <string name="settings_audio_automix_eq_detail">Streaming quality · transitions · 10-band EQ</string>
     <string name="settings_canvas_clips_title">Canvas &amp; clips</string>
@@ -914,7 +914,7 @@
     <string name="settings_backup_export_detail">Saves preferences without API keys or cookies</string>
     <string name="settings_backup_export_failed">Could not export settings</string>
 
-    <string name="ai_api_screen_title">AI DJ · API &amp; model</string>
+    <string name="ai_api_screen_title">AI DJ</string>
     <string name="ai_api_provider_label">Provider</string>
     <string name="ai_api_provider_custom">Custom URL</string>
     <string name="ai_api_base_url_label">Base URL</string>

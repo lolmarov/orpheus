@@ -567,13 +567,13 @@
     <string name="settings_hide_dj_title">Скрыть DJ</string>
     <string name="settings_hide_dj_detail">Убирает DJ Spotify с главной</string>
     <string name="settings_player_modes_title">Перемешивание и повтор в плеере</string>
-    <string name="settings_player_modes_detail">Выкл. — в капсуле плеера только кнопка устройств, как в 2.1.0</string>
+    <string name="settings_player_modes_detail">Что показывать в нижней панели плеера</string>
     <string name="settings_player_lyrics_card_title">Превью текста в плеере</string>
     <string name="settings_player_lyrics_card_detail">Карточка с текстом под плеером. Если выключено, свайп вверх по обложке всё равно открывает текст.</string>
     <string name="settings_player_source_title">Источник и качество в плеере</string>
     <string name="settings_player_source_detail">Строка о том, что и как играет. Если выключено, «Качество звука» и Stats for nerds — в меню плеера.</string>
     <string name="settings_player_capsule_title">Капсула в плеере</string>
-    <string name="settings_player_capsule_detail">Кнопки внизу плеера. Если выключено, «Слушать на» — в меню плеера.</string>
+    <string name="settings_player_capsule_detail">Кнопки внизу плеера. Если выключено, они уходят в меню плеера.</string>
     <string name="settings_search">Поиск в настройках</string>
     <string name="settings_search_hint">Найти настройку</string>
     <string name="settings_search_empty">Нет подходящих настроек.</string>
@@ -885,8 +885,8 @@
 
     <string name="settings_account_tap_to_sign_in">Нажмите для входа</string>
     <string name="settings_account_connected_suffix">Подключён</string>
-    <string name="settings_ai_api_title">Провайдер, API-ключ и модель</string>
-    <string name="settings_ai_api_not_configured">Не настроен · нажмите для ввода ключа</string>
+    <string name="settings_ai_api_title">ИИ DJ</string>
+    <string name="settings_ai_api_not_configured">Не включён · нажмите, чтобы настроить</string>
     <string name="settings_audio_automix_eq_title">Звук, AutoMix и эквалайзер</string>
     <string name="settings_audio_automix_eq_detail">Качество звука · переходы · эквалайзер</string>
     <string name="settings_canvas_clips_title">Canvas и клипы</string>
@@ -922,7 +922,7 @@
     <string name="settings_backup_export_detail">Сохраняет параметры без API-ключей и cookie</string>
     <string name="settings_backup_export_failed">Не удалось экспортировать настройки</string>
 
-    <string name="ai_api_screen_title">ИИ DJ · API и модель</string>
+    <string name="ai_api_screen_title">ИИ DJ</string>
     <string name="ai_api_provider_label">Провайдер</string>
     <string name="ai_api_provider_custom">Свой URL</string>
     <string name="ai_api_base_url_label">Base URL</string>

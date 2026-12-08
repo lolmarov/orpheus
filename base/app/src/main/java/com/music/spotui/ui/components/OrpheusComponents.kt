@@ -304,7 +304,7 @@ fun AiWaveformGlyph(color: Color = OrpheusColors.AccentCoral, modifier: Modifier
 
 /**
  * Handles tapping the AI DJ trigger across Hub Home, Explore, and YTM Home:
- * - If no BYOK AI API key is configured, opens a clean dialog routing straight to Screen 09.
+ * - If no AI service is configured yet, opens a clean dialog routing straight to the setup screen.
  * - Otherwise opens [AiDjPromptSheet] and launches a live ephemeral [AiDjSessionManager] stream.
  */
 @Composable
@@ -327,14 +327,14 @@ fun AiDjLaunchHost(
             containerColor = OrpheusColors.SurfaceRaised,
             title = {
                 Text(
-                    text = "Настройте ИИ API",
+                    text = "Включите ИИ DJ",
                     color = OrpheusColors.TextPrimary,
                     fontWeight = FontWeight.Bold,
                 )
             },
             text = {
                 Text(
-                    text = "Чтобы ИИ DJ запускал живой поток из Spotify и YouTube Music, укажите API-ключ и модель в настройках.",
+                    text = "ИИ DJ собирает подборки и живые потоки треков по твоему запросу и настроению. Осталось выбрать сервис и модель.",
                     color = OrpheusColors.TextSecondary,
                     fontSize = 13.5.sp,
                 )
@@ -347,7 +347,7 @@ fun AiDjLaunchHost(
                     },
                 ) {
                     Text(
-                        text = "Настройки ИИ API",
+                        text = "Настроить ИИ DJ",
                         color = OrpheusColors.AccentCoral,
                         fontWeight = FontWeight.Bold,
                     )
@@ -365,7 +365,7 @@ fun AiDjLaunchHost(
         return
     }
 
-    val providerBadge = "${aiConfig.provider.displayName} · ${aiConfig.modelId}"
+    val providerBadge = aiConfig.provider.displayName
     AiDjPromptSheet(
         initialPrompt = initialPrompt,
         providerBadge = providerBadge,
@@ -407,7 +407,7 @@ fun AiDjLaunchHost(
 @Composable
 fun AiDjPromptSheet(
     initialPrompt: String = "",
-    providerBadge: String = "ИИ DJ · BYOK API",
+    providerBadge: String = "ИИ DJ",
     isLoading: Boolean = false,
     errorMessage: String? = null,
     onDismiss: () -> Unit,
@@ -415,9 +415,9 @@ fun AiDjPromptSheet(
 ) {
     var prompt by remember(initialPrompt) { mutableStateOf(initialPrompt) }
     val presets = listOf(
-        "Игровые OST" to "ОСТы из Cyberpunk 2077 и NieR:Automata, тёмный синт",
-        "Ночной синт" to "Лайтовый вечерний синтвейв и инди без вокала",
-        "Под вкус" to "Энергичный поток на основе моих лайков",
+        "Игровые OST" to "Саундтреки из Cyberpunk 2077 и NieR:Automata",
+        "Ночной синт" to "Спокойный вечерний синтвейв и инди",
+        "Под вкус" to "Энергичный поток по моим лайкам",
     )
 
     LookSheet(
@@ -460,7 +460,7 @@ fun AiDjPromptSheet(
                 }
             }
             Text(
-                text = "Напиши настроение, игру, жанр или оставь пустым — ИИ сразу запустит живой поток из Spotify и YT Music.",
+                text = "Напиши настроение, игру или жанр — или оставь пустым, и ИИ DJ сразу соберёт поток.",
                 color = OrpheusColors.TextSecondary,
                 fontSize = 12.sp,
                 lineHeight = 16.sp,
@@ -473,7 +473,7 @@ fun AiDjPromptSheet(
                 maxLines = 4,
                 placeholder = {
                     Text(
-                        text = "Например: ОСТ популярный из аниме или вайбовая лёгкая музыка под работу",
+                        text = "Например: саундтреки из любимой игры или спокойная музыка под работу",
                         color = OrpheusColors.TextMuted,
                         fontSize = 13.sp,
                     )

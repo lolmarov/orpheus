@@ -87,22 +87,35 @@ object WaveformEnvelopeStore {
             normalizeTrackKey(trackUri, spotifyTrackId)
         }
         val rev = revision
+        // Only the in-memory map is read while composing: a disk read here would stall the
+        // frame (the cache directory is shared storage). Disk hits land by way of publish().
         val cached = remember(normalizedKey, rev) {
-            cachedEnvelope(normalizedKey)
+            memoryEnvelope(normalizedKey)
         }
         LaunchedEffect(normalizedKey, playbackUri, spotifyTrackId) {
-            if (cachedEnvelope(normalizedKey) == null) {
+            // requestAsync re-reads the disk on the IO dispatcher and de-dupes in-flight work.
+            if (memoryEnvelope(normalizedKey) == null) {
                 requestAsync(normalizedKey, trackUri, playbackUri, spotifyTrackId)
             }
         }
         return cached ?: remember(normalizedKey) { deterministicFallback(normalizedKey) }
     }
 
-    fun cachedEnvelope(trackKey: String): FloatArray? {
+    private fun memoryEnvelope(trackKey: String): FloatArray? {
         if (trackKey.isBlank()) return null
         synchronized(memoryLock) {
             memory[trackKey]?.let { return it }
         }
+        return null
+    }
+
+    /**
+     * The cached envelope for [trackKey], memory first and then the disk cache. Blocking: call it
+     * off the main thread (composition reads [memoryEnvelope] only).
+     */
+    fun cachedEnvelope(trackKey: String): FloatArray? {
+        memoryEnvelope(trackKey)?.let { return it }
+        if (trackKey.isBlank()) return null
         val disk = readFromDisk(trackKey) ?: return null
         synchronized(memoryLock) {
             memory[trackKey] = disk

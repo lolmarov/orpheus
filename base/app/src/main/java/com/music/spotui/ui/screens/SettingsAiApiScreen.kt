@@ -210,6 +210,13 @@ fun SettingsAiApiScreen(
                 .padding(horizontal = 20.dp),
         ) {
             Text(
+                text = "Собирает подборки и живые потоки треков по твоему запросу и настроению.",
+                color = OrpheusColors.TextSecondary,
+                fontSize = 13.sp,
+                lineHeight = 17.sp,
+                modifier = Modifier.padding(top = 2.dp, bottom = 16.dp),
+            )
+            Text(
                 text = stringResource(R.string.ai_api_provider_label),
                 color = OrpheusColors.TextSecondary,
                 fontSize = 12.sp,

@@ -1,6 +1,6 @@
 # План работ Orpheus (`v0.3.2-alpha` поверх ветки `orpheus-0.3.0-alpha`)
 
-> **Статус:** **В работе (`v0.3.2-alpha`)** — спека [docs/spec-0.3.2-alpha.md](file:///e:/Work/Projects/orpheus/docs/spec-0.3.2-alpha.md) и тикеты [docs/tickets-v0.3.2/](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.2) созданы по согласованным вариантам из [docs/orpheus-design.figcraft](file:///e:/Work/Projects/orpheus/docs/orpheus-design.figcraft). Выполнение идёт строго по **1 Hydrogen-сессии на 1 тикет**.
+> **Статус:** **Готово (`v0.3.2-alpha`)** — спека [docs/spec-0.3.2-alpha.md](file:///e:/Work/Projects/orpheus/docs/spec-0.3.2-alpha.md) и тикеты [docs/tickets-v0.3.2/](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.2) выполнены полностью (01–07). Ветка `orpheus-0.3.0-alpha`, релизные APK собраны.
 
 ---
 
@@ -13,7 +13,7 @@
 3. **Мини-плеер Хаба:** **Вариант C (`VinylSplitPill`)** (`08_MiniPlayer_C_VinylSplitPill` с выступающей обложкой), применяется **только в `AppMode.HUB`**; кнопка и экран «Слушать на» вырезаются во всех 3 режимах.
 4. **Саунд-строка (адаптивная волна):** **96 столбиков** по реальной громкости трека (`TrackWaveformRepository` / `:automix`), работает **только в плеере Хаба (`AppMode.HUB`)**, но как для **Spotify**, так и для **YouTube Music**, расширений и загрузок.
 5. **Единый Эквалайзер и Переходы:** 1 общий Эквалайзер в Настройках для всех режимов (24/32-bit PCM в `EqualizerProcessor` + Android 9+ `DynamicsProcessing` для Spotify WebView); переделанный экран `Переходы` и плавные переходы во всех 3 режимах (включая стыки `Spotify ↔ YTM` в Хабе).
-6. **ИИ DJ 2.1:** `FRANCHISE_OST` / альбомный поиск OST + снятие лимита 1 артист / 6 треков на конкретных OST/композиторах + Stage 3.5 LLM-верификатор очереди.
+6. **ИИ DJ:** `FRANCHISE_OST` / альбомный поиск OST + снятие лимита 1 артист / 6 треков на конкретных OST/композиторах + Stage 3.5 LLM-верификатор очереди. В пользовательском интерфейсе движок не описывается технически — только результат: «Собирает подборки и живые потоки треков по твоему запросу и настроению».
 7. **Архитектурный принцип режимов:** `AppMode.SPOTIFY` и `AppMode.YTM` сохраняют аутентичный облик оригиналов (без подкастов и ограничений, но без `Spotify Connect`/`Cast`/«Слушать на»), а `AppMode.HUB` объединяет фирменные паттерны Orpheus.
 
 ---
@@ -26,7 +26,7 @@
 - [x] **Тикет 04:** ИИ DJ 2.1 (`FRANCHISE_OST`, альбомный поиск, отключение 1-artist окна для OST, Stage 3.5 LLM-верификатор кандидатов) — [04-ai-dj-2-1-ost-album-retrieval-and-llm-reranker.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.2/04-ai-dj-2-1-ost-album-retrieval-and-llm-reranker.md)
 - [x] **Тикет 05:** Единый Эквалайзер во всех режимах (24/32-bit `EqualizerProcessor` + `DynamicsProcessing` для Spotify) и Переходы (новый UI + работа во всех режимах) — [05-unified-equalizer-and-all-modes-transitions.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.2/05-unified-equalizer-and-all-modes-transitions.md)
 - [x] **Тикет 06:** Редизайн Настроек **Вариант B** + чистка функций + `Оформление` (Волна 96 в Хабе + Коллаж 5/6/3 со снятым швом) + Мини-плеер **Вариант C** в Хабе (без «Слушать на») — [06-settings-b-redesign-cleanup-waveform96-collage3-miniplayer-c.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.2/06-settings-b-redesign-cleanup-waveform96-collage3-miniplayer-c.md)
-- [ ] **Тикет 07:** Финальный аудит 3 режимов, синхронизация `.md` (`Plan.md`, `DESIGN.md`, `PRODUCT.md`, `docs/ARCHITECTURE.md`), прогон всех тестов и сборка Release APK — [07-final-audit-living-docs-tests-and-release-apks.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.2/07-final-audit-living-docs-tests-and-release-apks.md)
+- [x] **Тикет 07:** Финальный аудит 3 режимов, синхронизация `.md` (`Plan.md`, `DESIGN.md`, `PRODUCT.md`, `docs/ARCHITECTURE.md`), прогон всех тестов и сборка Release APK — [07-final-audit-living-docs-tests-and-release-apks.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.2/07-final-audit-living-docs-tests-and-release-apks.md)
 
 ---
 
