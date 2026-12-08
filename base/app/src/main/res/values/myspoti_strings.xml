@@ -639,8 +639,8 @@
     <string name="lan_failed">%1$s did not accept the login. Open it once with the Spotify app, then try again.</string>
     <string name="lan_others">%1$d more on this network need the Spotify app to log them in first</string>
     <string name="equalizer_title">Equalizer</string>
-    <string name="equalizer_settings_detail">Equalizer, speed and silence skipping for songs from extensions, downloads and local files</string>
-    <string name="equalizer_scope">For songs from extensions, downloads and local files, which the app plays itself. Spotify\'s own songs play in Spotify\'s web player, whose sound the app cannot reach: nothing on this page changes them, nor what plays on a Cast device.</string>
+    <string name="equalizer_settings_detail">Unified 10-band equalizer for Spotify, YouTube Music, Hub, extensions, and downloads</string>
+    <string name="equalizer_scope">The 10-band equalizer and preamp apply across all modes: Spotify (via system DynamicsProcessing), YouTube Music, Hub, extensions (including 24/32-bit FLAC), and downloads. Spatial audio, speed, and silence skipping apply in the local player (YouTube Music, extensions, downloads, and files).</string>
     <string name="equalizer_enable">Use the equalizer</string>
     <string name="equalizer_enable_detail">Off, or with every band at 0 dB, the sound passes untouched (a lossless stream stays lossless).</string>
     <string name="equalizer_preset">Preset</string>
@@ -703,9 +703,10 @@
     <string name="voice_search">Search by voice</string>
     <string name="voice_search_unavailable">Voice search needs the Google app installed</string>
     <string name="settings_transitions_title">Transitions</string>
-    <string name="settings_transitions_detail">How songs from extensions, downloads and phone files follow each other. Spotify streams always change with a short fade.</string>
+    <string name="settings_transitions_detail">Works across all modes: smooth fade in Spotify, overlap or AutoMix in YouTube Music, extensions and downloads, plus smooth Spotify ↔ YTM handoffs in Hub queues.</string>
+    <string name="settings_transition_crossfade_short">Crossfade</string>
     <string name="settings_transition_off_detail">Each song ends, then the next one starts.</string>
-    <string name="settings_transition_crossfade_detail">The end of a song fades into the next one.</string>
+    <string name="settings_transition_crossfade_detail">Smooth 1–12 s overlap in the local player, volume fade in Spotify, and seamless engine handoff in mixed Hub queues.</string>
     <string name="settings_transition_automix_detail">Mixes like a DJ: on the beat, at the end of a phrase, tempos matched. The mix shows on the seek bar and the cover pulses with it.</string>
     <string name="settings_transition_crossfade_value">Crossfade %1$d s</string>
     <string name="settings_crossfade_length">Length</string>

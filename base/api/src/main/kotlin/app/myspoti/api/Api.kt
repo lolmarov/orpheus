@@ -39,6 +39,8 @@ interface Player {
     suspend fun pause()
     /** [pause] after a fade of [fadeMs] (the sleep timer); cancelling it keeps playing. */
     suspend fun pauseSlowly(fadeMs: Long) = pause()
+    /** Arms a smooth fade-in over [fadeMs] once the next track's audio begins. */
+    suspend fun fadeIn(fadeMs: Long) {}
     suspend fun resume()
     suspend fun seek(positionMs: Long)
     suspend fun next()

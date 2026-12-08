@@ -71,6 +71,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1405,6 +1406,96 @@ private fun TransitionsLink(onOpen: () -> Unit) {
 }
 
 @Composable
+private fun TransitionModeCard(
+    title: String,
+    badge: String,
+    description: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    extraContent: (@Composable ColumnScope.() -> Unit)? = null,
+) {
+    val shape = RoundedCornerShape(8.dp)
+    val bg = if (selected) Color(0xFF191E2D) else OrpheusColors.Surface
+    val border = if (selected) OrpheusColors.AccentCoral else OrpheusColors.HairlineBorder
+    val borderWidth = if (selected) 1.5.dp else 1.dp
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(bg)
+            .border(borderWidth, border, shape)
+            .clickable(onClick = onClick)
+            .padding(14.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .border(
+                        width = if (selected) 2.dp else 1.5.dp,
+                        color = if (selected) OrpheusColors.AccentCoral else OrpheusColors.TextMuted,
+                        shape = CircleShape,
+                    ),
+            ) {
+                if (selected) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(OrpheusColors.AccentCoral),
+                    )
+                }
+            }
+            Text(
+                text = title,
+                color = if (selected) OrpheusColors.TextPrimary else Color(0xFFD0D6E4),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = badge,
+                color = if (selected) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (selected) OrpheusColors.AccentCoral.copy(alpha = 0.14f) else OrpheusColors.SurfaceRaised)
+                    .border(
+                        width = 1.dp,
+                        color = if (selected) OrpheusColors.AccentCoral.copy(alpha = 0.4f) else OrpheusColors.HairlineBorder,
+                        shape = RoundedCornerShape(6.dp),
+                    )
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            )
+        }
+        Text(
+            text = description,
+            color = if (selected) OrpheusColors.TextSecondary else OrpheusColors.TextMuted,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            modifier = Modifier.padding(start = 28.dp, top = 6.dp),
+        )
+        if (selected && extraContent != null) {
+            HorizontalDivider(
+                color = OrpheusColors.Divider,
+                thickness = 1.dp,
+                modifier = Modifier.padding(top = 12.dp, bottom = 10.dp),
+            )
+            extraContent()
+        }
+    }
+}
+
+@Composable
 private fun TransitionsRow() {
     val ctx = LocalContext.current
     val transition = TransitionPref
@@ -1412,168 +1503,231 @@ private fun TransitionsRow() {
     val mode = transition.mode
     var intro by remember { mutableStateOf(false) }
 
+    val studioShape = RoundedCornerShape(8.dp)
+
     @Composable
-    fun Chip(label: String, selected: Boolean, onClick: () -> Unit) = Text(
+    fun ConsoleChip(label: String, selected: Boolean, onClick: () -> Unit) = Text(
         label,
-        color = if (selected) Color.White else AppText,
-        fontSize = 14.sp,
+        color = if (selected) Color.White else OrpheusColors.TextPrimary,
+        fontSize = 13.sp,
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
         modifier = Modifier
-            .clip(RoundedCornerShape(50))
+            .clip(studioShape)
             .background(if (selected) OrpheusColors.AccentCoral else OrpheusColors.SurfaceRaised)
+            .border(
+                width = 1.dp,
+                color = if (selected) OrpheusColors.AccentCoral else OrpheusColors.HairlineBorder,
+                shape = studioShape,
+            )
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 7.dp),
     )
 
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
-        Text(stringResource(R.string.settings_transitions_title), color = AppText, fontSize = 16.sp)
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
         Text(
-            stringResource(R.string.settings_transitions_detail),
-            color = AppMuted,
+            text = stringResource(R.string.settings_transitions_detail),
+            color = OrpheusColors.TextSecondary,
             fontSize = 12.sp,
-            modifier = Modifier.padding(top = 2.dp),
+            lineHeight = 17.sp,
         )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(top = 10.dp),
-        ) {
-            Chip(stringResource(R.string.settings_crossfade_off), mode == TransitionMode.OFF) { transition.set(ctx, TransitionMode.OFF) }
-            Chip(stringResource(R.string.settings_crossfade_title), mode == TransitionMode.CROSSFADE) { transition.set(ctx, TransitionMode.CROSSFADE) }
-            Chip(stringResource(R.string.settings_automix_title), mode == TransitionMode.AUTOMIX) {
+
+        TransitionModeCard(
+            title = stringResource(R.string.settings_crossfade_off),
+            badge = "0 s",
+            description = stringResource(R.string.settings_transition_off_detail),
+            selected = mode == TransitionMode.OFF,
+            onClick = { transition.set(ctx, TransitionMode.OFF) },
+        )
+
+        TransitionModeCard(
+            title = stringResource(R.string.settings_transition_crossfade_short),
+            badge = if (mode == TransitionMode.CROSSFADE) {
+                stringResource(R.string.settings_crossfade_seconds, CrossfadePref.seconds)
+            } else {
+                "1–${CrossfadePref.MAX} s"
+            },
+            description = stringResource(R.string.settings_transition_crossfade_detail),
+            selected = mode == TransitionMode.CROSSFADE,
+            onClick = { transition.set(ctx, TransitionMode.CROSSFADE) },
+            extraContent = {
+                CrossfadeSlider(
+                    accent = OrpheusColors.AccentCoral,
+                    text = OrpheusColors.TextPrimary,
+                    muted = OrpheusColors.TextSecondary,
+                )
+            },
+        )
+
+        TransitionModeCard(
+            title = stringResource(R.string.settings_automix_title),
+            badge = "DJ",
+            description = stringResource(R.string.settings_transition_automix_detail),
+            selected = mode == TransitionMode.AUTOMIX,
+            onClick = {
                 transition.set(ctx, TransitionMode.AUTOMIX)
                 if (!AutoMixIntro.seen) intro = true
-            }
-        }
-        Text(
-            stringResource(
-                when (mode) {
-                    TransitionMode.OFF -> R.string.settings_transition_off_detail
-                    TransitionMode.CROSSFADE -> R.string.settings_transition_crossfade_detail
-                    TransitionMode.AUTOMIX -> R.string.settings_transition_automix_detail
-                },
-            ),
-            color = AppMuted,
-            fontSize = 12.sp,
-            modifier = Modifier.padding(top = 8.dp),
+            },
+            extraContent = {
+                Text(
+                    text = stringResource(R.string.settings_automix_detail),
+                    color = OrpheusColors.TextSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                )
+                autoMixReasonText(automix.whyNot())?.let {
+                    Text(
+                        text = stringResource(it),
+                        color = OrpheusColors.AccentCoral,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+            },
         )
-        if (mode == TransitionMode.AUTOMIX) {
-            Text(
-                stringResource(R.string.settings_automix_detail),
-                color = AppMuted,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(top = 8.dp),
-            )
-            autoMixReasonText(automix.whyNot())?.let {
-                Text(stringResource(it), color = OrpheusColors.AccentCoral, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
-            }
-        }
-        if (mode == TransitionMode.CROSSFADE) {
-            CrossfadeSlider(OrpheusColors.AccentCoral, AppText, AppMuted, Modifier.padding(top = 12.dp))
-        }
     }
     if (mode == TransitionMode.AUTOMIX) {
-        OptionRow(
-            stringResource(R.string.settings_automix_session),
-            stringResource(R.string.settings_automix_session_detail),
-            checked = automix.sessionDj,
-            onChecked = automix::changeSessionDj,
-        )
-        OptionRow(
-            stringResource(R.string.settings_automix_segue),
-            stringResource(R.string.settings_automix_segue_detail),
-            checked = automix.segue,
-            onChecked = automix::changeSegue,
-        )
-        OptionRow(
-            stringResource(R.string.settings_automix_album_order),
-            stringResource(R.string.settings_automix_album_order_detail),
-            checked = automix.albumOrder,
-            onChecked = automix::changeAlbumOrder,
-        )
-        if (com.music.spotui.data.api.Features.PODCASTS) {
-            OptionRow(
-                stringResource(R.string.settings_automix_podcasts),
-                stringResource(R.string.settings_automix_podcasts_detail),
-                checked = automix.mixPodcasts,
-                onChecked = automix::changeMixPodcasts,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .clip(studioShape)
+                .background(OrpheusColors.Surface)
+                .border(1.dp, OrpheusColors.HairlineBorder, studioShape),
+        ) {
+            SettingsSwitchRow(
+                title = stringResource(R.string.settings_automix_session),
+                subtitle = stringResource(R.string.settings_automix_session_detail),
+                checked = automix.sessionDj,
+                onChecked = automix::changeSessionDj,
+            )
+            SettingsCardDivider()
+            SettingsSwitchRow(
+                title = stringResource(R.string.settings_automix_segue),
+                subtitle = stringResource(R.string.settings_automix_segue_detail),
+                checked = automix.segue,
+                onChecked = automix::changeSegue,
+            )
+            SettingsCardDivider()
+            SettingsSwitchRow(
+                title = stringResource(R.string.settings_automix_album_order),
+                subtitle = stringResource(R.string.settings_automix_album_order_detail),
+                checked = automix.albumOrder,
+                onChecked = automix::changeAlbumOrder,
+            )
+            if (com.music.spotui.data.api.Features.PODCASTS) {
+                SettingsCardDivider()
+                SettingsSwitchRow(
+                    title = stringResource(R.string.settings_automix_podcasts),
+                    subtitle = stringResource(R.string.settings_automix_podcasts_detail),
+                    checked = automix.mixPodcasts,
+                    onChecked = automix::changeMixPodcasts,
+                )
+            }
+            SettingsCardDivider()
+            SettingsSwitchRow(
+                title = stringResource(R.string.settings_automix_harmonic),
+                subtitle = stringResource(R.string.settings_automix_harmonic_detail),
+                checked = automix.harmonic,
+                onChecked = automix::changeHarmonic,
+            )
+            SettingsCardDivider()
+            SettingsSwitchRow(
+                title = stringResource(R.string.settings_automix_eq),
+                subtitle = stringResource(R.string.settings_automix_eq_detail),
+                checked = automix.djEq,
+                onChecked = automix::changeDjEq,
+            )
+            SettingsCardDivider()
+            SettingsSwitchRow(
+                title = stringResource(R.string.settings_automix_show),
+                subtitle = stringResource(R.string.settings_automix_show_detail),
+                checked = automix.showInPlayer,
+                onChecked = automix::changeShowInPlayer,
+            )
+            SettingsCardDivider()
+            SettingsSwitchRow(
+                title = stringResource(R.string.settings_automix_mobile_data),
+                subtitle = stringResource(R.string.settings_automix_mobile_data_detail),
+                checked = automix.analyzeOnMobileData,
+                onChecked = automix::changeAnalyzeOnMobileData,
             )
         }
-        OptionRow(
-            stringResource(R.string.settings_automix_harmonic),
-            stringResource(R.string.settings_automix_harmonic_detail),
-            checked = automix.harmonic,
-            onChecked = automix::changeHarmonic,
-        )
-        OptionRow(
-            stringResource(R.string.settings_automix_eq),
-            stringResource(R.string.settings_automix_eq_detail),
-            checked = automix.djEq,
-            onChecked = automix::changeDjEq,
-        )
-        OptionRow(
-            stringResource(R.string.settings_automix_show),
-            stringResource(R.string.settings_automix_show_detail),
-            checked = automix.showInPlayer,
-            onChecked = automix::changeShowInPlayer,
-        )
-        OptionRow(
-            stringResource(R.string.settings_automix_mobile_data),
-            stringResource(R.string.settings_automix_mobile_data_detail),
-            checked = automix.analyzeOnMobileData,
-            onChecked = automix::changeAnalyzeOnMobileData,
-        )
 
         @OptIn(ExperimentalLayoutApi::class)
         @Composable
         fun Choices(title: Int, detail: Int?, labels: List<Int>, selected: Int, pick: (Int) -> Unit) =
-            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
-                Text(stringResource(title), color = AppText, fontSize = 16.sp)
-                detail?.let { Text(stringResource(it), color = AppMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp)) }
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text(stringResource(title), color = OrpheusColors.TextPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                detail?.let {
+                    Text(stringResource(it), color = OrpheusColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+                }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(top = 10.dp),
                 ) {
-                    labels.forEachIndexed { i, l -> Chip(stringResource(l), selected == i) { pick(i) } }
+                    labels.forEachIndexed { i, l -> ConsoleChip(stringResource(l), selected == i) { pick(i) } }
                 }
             }
-        Choices(
-            R.string.settings_automix_on_next,
-            R.string.settings_automix_on_next_detail,
-            listOf(R.string.settings_automix_next_cut, R.string.settings_automix_next_quick, R.string.settings_automix_next_full),
-            automix.nextStyle,
-            automix::changeNextStyle,
-        )
-        Choices(
-            R.string.settings_automix_style,
-            R.string.settings_automix_style_detail,
-            listOf(R.string.settings_automix_style_blend, R.string.settings_automix_style_cut, R.string.settings_automix_style_fade),
-            automix.style,
-            automix::changeStyle,
-        )
-        Choices(
-            R.string.settings_automix_length,
-            R.string.settings_automix_length_detail,
-            listOf(R.string.settings_automix_length_short, R.string.settings_automix_length_auto, R.string.settings_automix_length_long),
-            automix.mixLength,
-            automix::changeMixLength,
-        )
-        Choices(
-            R.string.settings_automix_tempo,
-            R.string.settings_automix_tempo_detail,
-            listOf(R.string.settings_automix_tempo_strict, R.string.settings_automix_tempo_normal, R.string.settings_automix_tempo_wide),
-            automix.tempoRange,
-            automix::changeTempoRange,
-        )
-        if (automix.showInPlayer) {
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .clip(studioShape)
+                .background(OrpheusColors.Surface)
+                .border(1.dp, OrpheusColors.HairlineBorder, studioShape),
+        ) {
             Choices(
-                R.string.settings_automix_pulse,
-                null,
-                listOf(R.string.settings_crossfade_off, R.string.settings_automix_pulse_subtle, R.string.settings_automix_pulse_strong),
-                automix.pulseLevel,
-                automix::changePulseLevel,
+                R.string.settings_automix_on_next,
+                R.string.settings_automix_on_next_detail,
+                listOf(R.string.settings_automix_next_cut, R.string.settings_automix_next_quick, R.string.settings_automix_next_full),
+                automix.nextStyle,
+                automix::changeNextStyle,
             )
+            SettingsCardDivider()
+            Choices(
+                R.string.settings_automix_style,
+                R.string.settings_automix_style_detail,
+                listOf(R.string.settings_automix_style_blend, R.string.settings_automix_style_cut, R.string.settings_automix_style_fade),
+                automix.style,
+                automix::changeStyle,
+            )
+            SettingsCardDivider()
+            Choices(
+                R.string.settings_automix_length,
+                R.string.settings_automix_length_detail,
+                listOf(R.string.settings_automix_length_short, R.string.settings_automix_length_auto, R.string.settings_automix_length_long),
+                automix.mixLength,
+                automix::changeMixLength,
+            )
+            SettingsCardDivider()
+            Choices(
+                R.string.settings_automix_tempo,
+                R.string.settings_automix_tempo_detail,
+                listOf(R.string.settings_automix_tempo_strict, R.string.settings_automix_tempo_normal, R.string.settings_automix_tempo_wide),
+                automix.tempoRange,
+                automix::changeTempoRange,
+            )
+            if (automix.showInPlayer) {
+                SettingsCardDivider()
+                Choices(
+                    R.string.settings_automix_pulse,
+                    null,
+                    listOf(R.string.settings_crossfade_off, R.string.settings_automix_pulse_subtle, R.string.settings_automix_pulse_strong),
+                    automix.pulseLevel,
+                    automix::changePulseLevel,
+                )
+            }
+            SettingsCardDivider()
+            AutoMixCacheRow()
         }
-        AutoMixCacheRow()
     }
     if (intro) {
         AlertDialog(

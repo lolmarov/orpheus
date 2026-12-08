@@ -30,13 +30,13 @@ enum class EqPreset(val gains: FloatArray, val preamp: Float) {
 }
 
 /**
- * The equalizer, speed and silence skipping of the local player (ExoPlayer: extensions' streams,
- * downloads, the phone's files). Spotify's own songs play in the Web Player, whose decoded sound
- * the app never gets: none of this applies to them, nor to a Cast device. Kept across launches.
+ * The unified equalizer (all modes: Spotify WebView via [com.music.spotui.di.SystemEqBridge]
+ * `DynamicsProcessing`, plus [com.music.spotui.di.LocalPlayer] via `EqualizerProcessor` for
+ * YouTube Music, extensions, downloads, and local files), and the local player's spatial audio,
+ * speed, and silence skipping. Kept across launches.
  *
- * Speed: 0.5× to 2× for everything the local player plays, 1× by default (podcasts streamed by
- * Spotify keep their own speed, the podcast player's). Off 1×, Spotify does not follow the song
- * (see ConnectMirror): its page plays at 1× only.
+ * Speed: 0.5× to 2× for everything the local player plays, 1× by default. Off 1×, Spotify does
+ * not follow the song (see ConnectMirror): its page plays at 1× only.
  *
  * Spatial audio: the stereo widened by mid/side processing (see SpatialProcessor), off by default,
  * on its own switch (the equalizer may be off).
@@ -136,9 +136,10 @@ object EqualizerPref {
         if (save) prefs(c).edit().putFloat("spatial_width", spatialWidth).apply()
     }
 
-    /** Hands the curve and the width to the players' audio stages (read on their audio threads). */
+    /** Hands the curve and the width to the players' audio stages and system EQ bridge. */
     private fun push() {
         Equalizer.current = if (enabled) EqTuning(gains, preamp) else null
         Spatial.current = if (spatial) spatialWidth else null
+        com.music.spotui.di.SystemEqBridge.sync()
     }
 }

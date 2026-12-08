@@ -159,6 +159,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
      */
     val drmMissing: kotlinx.coroutines.flow.StateFlow<Boolean> = _drmMissing
 
+    /** Whether an external queue (such as Hub's mixed AI DJ queue) has a next track after this one. */
+    @Volatile var hasExternalNext: () -> Boolean = { false }
     /** Reloads the Web Player page (set by the host); used when a stalled player does not recover. */
     @Volatile var reloadHost: (suspend () -> Unit)? = null
     /**
@@ -1883,7 +1885,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         }
         if (remaining <= 0 || remaining > window) return
         // Nothing after it: a fade-out into silence is not a crossfade.
-        if (s.next == null && upcoming().isEmpty()) return
+        if (s.next == null && upcoming().isEmpty() && !hasExternalNext()) return
         val own = (media?.own ?: 1.0).coerceIn(0.0, 1.0)
         // Silent already (volume at 0): there is nothing to fade.
         if (own <= 0.001) return
@@ -2053,6 +2055,23 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     /** The sleep timer's end: the same pause over [fadeMs], and the level back for the next play. A cancel keeps the song playing. */
     override suspend fun pauseSlowly(fadeMs: Long) = pauseOver(fadeMs)
+
+    override suspend fun fadeIn(fadeMs: Long) {
+        if (fadeMs <= 0L) return
+        val quiet = _adPlaying.value || adMuted || localMuted || clipHushed || lastMedia?.active == false
+        if (quiet) return
+        fadeBackTo = lastMedia?.own?.takeIf { it > 0.01 } ?: 1.0
+        fadeBack?.cancel()
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            runCatching {
+                bridge.call("media.rise", buildJsonObject { put("ms", fadeMs); put("wait", RISE_WAIT_MS) },
+                    timeoutMs = LEVEL_TIMEOUT_MS, quiet = true)
+            }
+        }
+        fadeBack = scope.launch {
+            try { delay(RISE_WAIT_MS + fadeMs + 200) } finally { fadeBackTo = null }
+        }
+    }
 
     private suspend fun pauseOver(fadeMs: Long) {
         // A long fade is still playing: the song is only marked paused once it is.

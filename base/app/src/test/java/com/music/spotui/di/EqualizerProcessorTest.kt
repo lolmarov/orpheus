@@ -81,8 +81,127 @@ class EqualizerProcessorTest {
 
     @Test fun otherEncodingsPassUntouched() {
         val p = EqualizerProcessor { EqTuning(FloatArray(10) { 6f }, 0f) }
-        p.configure(AudioProcessor.AudioFormat(rate, 2, C.ENCODING_PCM_24BIT))
+        p.configure(AudioProcessor.AudioFormat(rate, 2, C.ENCODING_PCM_8BIT))
         assertFalse(p.isActive)
+        p.configure(AudioProcessor.AudioFormat(rate, 2, C.ENCODING_AC3))
+        assertFalse(p.isActive)
+    }
+
+    private fun run24(p: EqualizerProcessor, input: IntArray, bigEndian: Boolean, channels: Int = 2): IntArray {
+        val out = ArrayList<Int>(input.size)
+        var at = 0
+        while (at < input.size) {
+            val n = minOf(4096 * channels, input.size - at)
+            val buf = ByteBuffer.allocateDirect(n * 3)
+            for (i in 0 until n) {
+                val v = input[at + i]
+                if (bigEndian) {
+                    buf.put(((v ushr 16) and 0xFF).toByte())
+                    buf.put(((v ushr 8) and 0xFF).toByte())
+                    buf.put((v and 0xFF).toByte())
+                } else {
+                    buf.put((v and 0xFF).toByte())
+                    buf.put(((v ushr 8) and 0xFF).toByte())
+                    buf.put(((v ushr 16) and 0xFF).toByte())
+                }
+            }
+            buf.flip()
+            p.queueInput(buf)
+            assertFalse("all 24-bit input consumed", buf.hasRemaining())
+            val o = p.output
+            while (o.remaining() >= 3) {
+                val v = if (bigEndian) {
+                    val b0 = o.get().toInt()
+                    val b1 = o.get().toInt() and 0xFF
+                    val b2 = o.get().toInt() and 0xFF
+                    (b0 shl 16) or (b1 shl 8) or b2
+                } else {
+                    val b0 = o.get().toInt() and 0xFF
+                    val b1 = o.get().toInt() and 0xFF
+                    val b2 = o.get().toInt()
+                    (b2 shl 16) or (b1 shl 8) or b0
+                }
+                out += v
+            }
+            at += n
+        }
+        return out.toIntArray()
+    }
+
+    private fun run32(p: EqualizerProcessor, input: IntArray, channels: Int = 2): IntArray {
+        val out = ArrayList<Int>(input.size)
+        var at = 0
+        while (at < input.size) {
+            val n = minOf(4096 * channels, input.size - at)
+            val buf = ByteBuffer.allocateDirect(n * 4).order(ByteOrder.nativeOrder())
+            for (i in 0 until n) buf.putInt(input[at + i])
+            buf.flip()
+            p.queueInput(buf)
+            assertFalse("all 32-bit input consumed", buf.hasRemaining())
+            val o = p.output.order(ByteOrder.nativeOrder())
+            while (o.remaining() >= 4) out += o.int
+            at += n
+        }
+        return out.toIntArray()
+    }
+
+    private fun sineInt(hz: Double, amplitude: Double, scale: Double, frames: Int, channels: Int = 2): IntArray =
+        IntArray(frames * channels) { i -> (amplitude * scale * sin(2 * PI * hz * (i / channels) / rate)).roundToInt() }
+
+    private fun rmsInt(s: IntArray, from: Int): Double {
+        var sum = 0.0
+        for (i in from until s.size) sum += s[i].toDouble() * s[i]
+        return sqrt(sum / (s.size - from))
+    }
+
+    @Test fun pcm24BitLittleEndianWorksAndCopiesWhenOff() {
+        val off = processor(null, encoding = C.ENCODING_PCM_24BIT)
+        assertTrue(off.isActive)
+        val extremes = intArrayOf(8388607, -8388608, 0, 123456, -654321, 1, -1)
+        assertArrayEquals(extremes, run24(off, extremes, bigEndian = false))
+
+        val gains = FloatArray(10).also { it[5] = 6f } // 1 kHz
+        val atBand = sineInt(1000.0, 0.2, 8388607.0, rate)
+        val raised = run24(processor(EqTuning(gains, 0f), encoding = C.ENCODING_PCM_24BIT), atBand, bigEndian = false)
+        assertEquals(6.0, db(rmsInt(raised, 2 * 4410) / rmsInt(atBand, 2 * 4410)), 0.3)
+
+        val far = sineInt(125.0, 0.2, 8388607.0, rate)
+        val kept = run24(processor(EqTuning(gains, 0f), encoding = C.ENCODING_PCM_24BIT), far, bigEndian = false)
+        assertEquals(0.0, db(rmsInt(kept, 2 * 4410) / rmsInt(far, 2 * 4410)), 0.3)
+    }
+
+    @Test fun pcm24BitBigEndianWorksAndLimitsPeaks() {
+        val off = processor(null, encoding = C.ENCODING_PCM_24BIT_BIG_ENDIAN)
+        assertTrue(off.isActive)
+        val extremes = intArrayOf(8388607, -8388608, 0, 424242, -424242)
+        assertArrayEquals(extremes, run24(off, extremes, bigEndian = true))
+
+        val gains = FloatArray(10).also { it[5] = -6f } // 1 kHz cut
+        val atBand = sineInt(1000.0, 0.3, 8388607.0, rate)
+        val cut = run24(processor(EqTuning(gains, 0f), encoding = C.ENCODING_PCM_24BIT_BIG_ENDIAN), atBand, bigEndian = true)
+        assertEquals(-6.0, db(rmsInt(cut, 2 * 4410) / rmsInt(atBand, 2 * 4410)), 0.3)
+
+        val boost = FloatArray(10) { if (it < 3) 12f else 0f }
+        val loud = sineInt(60.0, 0.95, 8388607.0, rate)
+        val limited = run24(processor(EqTuning(boost, 0f), encoding = C.ENCODING_PCM_24BIT_BIG_ENDIAN), loud, bigEndian = true)
+        val peak = limited.maxOf { abs(it) }
+        assertTrue("24-bit BE under ceiling: $peak", peak <= (0.9886 * 8388608).toInt() + 8)
+    }
+
+    @Test fun pcm32BitWorksAndScalesPreamp() {
+        val off = processor(null, encoding = C.ENCODING_PCM_32BIT)
+        assertTrue(off.isActive)
+        val extremes = intArrayOf(Int.MAX_VALUE, Int.MIN_VALUE, 0, 1_000_000_000, -1_000_000_000)
+        assertArrayEquals(extremes, run32(off, extremes))
+
+        val input = sineInt(440.0, 0.5, Int.MAX_VALUE.toDouble(), rate / 4)
+        val halved = run32(processor(EqTuning(FloatArray(10), -6.0206f), encoding = C.ENCODING_PCM_32BIT), input)
+        for (i in input.indices) assertEquals(input[i] / 2.0, halved[i].toDouble(), 256.0)
+
+        val gains = FloatArray(10).also { it[5] = 6f }
+        val atBand = sineInt(1000.0, 0.2, Int.MAX_VALUE.toDouble(), rate)
+        val raised = run32(processor(EqTuning(gains, 0f), encoding = C.ENCODING_PCM_32BIT), atBand)
+        assertEquals(6.0, db(rmsInt(raised, 2 * 4410) / rmsInt(atBand, 2 * 4410)), 0.3)
     }
 
     @Test fun oneBandRaisesItsFrequencyOnly() {

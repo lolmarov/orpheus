@@ -820,6 +820,18 @@ object AiDjSessionManager {
 
     fun isActiveSession(): Boolean = controller.isActiveSession()
 
+    fun hasUpcomingTrack(): Boolean {
+        val cur = state.value
+        if (!cur.active) return false
+        return cur.currentIndex + 1 in cur.entries.indices || !cur.shifting
+    }
+
+    fun hasNextSpotifyTrack(): Boolean {
+        val cur = state.value
+        if (!cur.active) return false
+        return cur.entries.getOrNull(cur.currentIndex + 1)?.track?.service == ServiceSource.SPOTIFY
+    }
+
     suspend fun startPromptSession(prompt: String): Result<AiDjWave> =
         controller.startPromptSession(prompt)
 

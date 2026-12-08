@@ -407,6 +407,9 @@ object SongPlayer {
                 }
             }
         }
+        MyspotiRuntime.spotify.player.hasExternalNext = {
+            com.music.spotui.ai.AiDjSessionManager.hasUpcomingTrack()
+        }
         PlaybackService.controls = Controls
     }
 
@@ -1314,10 +1317,20 @@ object SongPlayer {
             app.myspoti.host.android.Logbook.log("audio: $it, Spotify plays $routedId")
         }
         routeAsk.incrementAndGet(); routingState.value = null
-        LocalPlayer.stop()
-        cancelBurst()
         val episodeId = song.removePrefix("episode:").takeIf { song.startsWith("episode:") }
-        val trackId = episodeId ?: spotifyTrackIdForPlayback(song) ?: return
+        val trackId = episodeId ?: spotifyTrackIdForPlayback(song) ?: run { LocalPlayer.stop(); return }
+        val wasLocalPlaying = LocalPlayer.active.value && LocalPlayer.isPlaying()
+        val curLocal = if (LocalPlayer.active.value) LocalPlayer.current() else null
+        val sameLocalTrack = curLocal != null && (
+            (episodeId == null && LocalPlayer.spotifyIdOf(curLocal) == trackId) ||
+                (episodeId != null && curLocal.uri.toString().endsWith(episodeId))
+            )
+        val automixOn = com.music.spotui.automix.AutoMix.on
+        val crossfadeSec = com.music.spotui.data.preferences.CrossfadePref.seconds
+        val fadeOutMs = if (!startPaused) EngineTransitionPolicy.handoffFadeOutMs(sameLocalTrack, wasLocalPlaying, automixOn, crossfadeSec) else 0L
+        val fadeInMs = if (!startPaused) EngineTransitionPolicy.handoffFadeInMs(sameLocalTrack, wasLocalPlaying, automixOn, crossfadeSec) else 0L
+        LocalPlayer.stop(fadeOutMs = fadeOutMs)
+        cancelBurst()
         val itemUri = if (episodeId != null) "spotify:episode:$episodeId" else SPOTIFY_TRACK_PREFIX + trackId
         val ctx = if (alone) null else contextUri ?: contextRegistry[song]
         // What a smart shuffle ending brings back: the order of the last play that was not one.
@@ -1332,6 +1345,7 @@ object SongPlayer {
         transport { isLatest ->
             playChecked(itemUri, isLatest) {
                 Log.d(TAG, "playing $itemUri in ${ctx ?: "no context"}: ${queueTag()}")
+                if (fadeInMs > 0L && !startPaused) runCatching { api.player.fadeIn(fadeInMs) }
                 if (ctx != null) {
                     val sent = order?.takeIf { ctx == contextUri }
                     api.player.play(ctx, trackUri = itemUri, index = rowIndex(song, ctx, sent), positionMs = positionMs, order = sent)
@@ -3348,19 +3362,23 @@ object SongPlayer {
     }
 
     /** A local file starts: Spotify pauses (wherever it plays). */
-    fun pauseEngineForLocal() {
+    fun pauseEngineForLocal(fadeOutMs: Long = 0L) {
         // A song the extensions were asked for has its answer, or other files play: older answers play nothing.
         routeAsk.incrementAndGet(); routingState.value = null
         localStartedAt = SystemClock.elapsedRealtime()
         // What the page reported last (the screens may already show the song asked for).
         engineUriBeforeLocal = lastPageUri
         engineRepaused = false
+        val engineWasPlaying = playing && !LocalPlayer.active.value
         // Bump transport generation and cancel any in-flight Spotify play/seek before pausing.
         transportGen.incrementAndGet()
         runningTransport?.cancel()
         seekJob?.cancel()
         if (!ConnectMirror.running) {
-            transport(waitReady = false, pullBack = false, checkAfter = false) { api.player.pause() }
+            transport(waitReady = false, pullBack = false, checkAfter = false) {
+                if (fadeOutMs > 0L && engineWasPlaying) api.player.pauseSlowly(fadeOutMs)
+                else api.player.pause()
+            }
         }
         playing = false
         // The local player keeps the output open itself; the engine's states, which

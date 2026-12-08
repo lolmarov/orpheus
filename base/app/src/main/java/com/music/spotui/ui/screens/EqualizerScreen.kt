@@ -45,9 +45,10 @@ import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.tone
 
 /**
- * Settings > Playback > Equalizer (Classic): the local player's equalizer (on/off, a preset, ten
- * bands and the preamp), its spatial audio, speed and silence skipping (see [EqualizerPref]). Says
- * first what it applies to: never Spotify's own songs, whose sound the app does not get.
+ * Settings > Playback > Equalizer: the unified 10-band equalizer and preamp for all modes
+ * (Spotify WebView via system DynamicsProcessing + LocalPlayer via EqualizerProcessor for YTM,
+ * extensions, downloads, and local files), plus LocalPlayer's spatial audio, speed, and silence
+ * skipping (see [EqualizerPref]).
  */
 @Composable
 fun EqualizerScreen(navController: NavController) {

@@ -21,6 +21,7 @@ import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sqrt
 import kotlin.math.tan
 
@@ -59,15 +60,16 @@ object Equalizer {
  * Off, or on with a flat curve (every band and the preamp at 0 dB), it copies its input as it
  * came: a lossless stream stays bit for bit what the extension gave. A change glides over a few
  * milliseconds rather than stepping (no click); a curve that would push a peak past full scale is
- * caught by a peak limiter at -0.1 dBFS rather than clipped. 16-bit and float PCM; anything else
- * passes untouched (the processor is then inactive).
+ * caught by a peak limiter at -0.1 dBFS rather than clipped. Supports 16-bit, 24-bit (little-endian
+ * and big-endian), 32-bit integer, and float PCM; anything else passes untouched (the processor is
+ * then inactive).
  */
 @UnstableApi
 class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.current }) : BaseAudioProcessor() {
     private val slots = EqBands.COUNT
     private var channels = 0
     private var sampleRate = 0
-    private var float = false
+    private var encoding = C.ENCODING_INVALID
 
     private val currentGain = FloatArray(slots)
     private var currentPreamp = 0f
@@ -89,11 +91,11 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val enc = inputAudioFormat.encoding
-        if ((enc != C.ENCODING_PCM_16BIT && enc != C.ENCODING_PCM_FLOAT) || inputAudioFormat.channelCount < 1 || inputAudioFormat.sampleRate <= 0)
+        if (bytesPerSample(enc) == 0 || inputAudioFormat.channelCount < 1 || inputAudioFormat.sampleRate <= 0)
             return AudioProcessor.AudioFormat.NOT_SET
         channels = inputAudioFormat.channelCount
         sampleRate = inputAudioFormat.sampleRate
-        float = enc == C.ENCODING_PCM_FLOAT
+        encoding = enc
         state = FloatArray(channels * slots * 2)
         frame = FloatArray(channels)
         // Held 50 ms after a peak (longer than a period of the lowest band), then back up in about 200 ms.
@@ -111,7 +113,7 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
     }
 
     override fun onReset() {
-        channels = 0; sampleRate = 0; state = FloatArray(0); frame = FloatArray(0)
+        channels = 0; sampleRate = 0; encoding = C.ENCODING_INVALID; state = FloatArray(0); frame = FloatArray(0)
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -126,7 +128,8 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
             out.flip()
             return
         }
-        val bytes = if (float) 4 else 2
+        val bytes = bytesPerSample(encoding)
+        if (bytes == 0) return
         val frameBytes = bytes * channels
         val frames = inputBuffer.remaining() / frameBytes
         if (frames == 0) return
@@ -144,7 +147,7 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
             repeat(block) {
                 var peak = 0f
                 for (c in 0 until channels) {
-                    var s = if (float) inputBuffer.float else inputBuffer.short * (1f / 32768f)
+                    var s = readSample(inputBuffer)
                     for (k in 0 until n) s = section(active[k], c, s)
                     s *= preamp
                     frame[c] = s
@@ -159,14 +162,62 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
                 else limiterGain += (1f - limiterGain) * release
                 limiterGain = min(need, limiterGain)
                 for (c in 0 until channels) {
-                    val s = frame[c] * limiterGain
-                    if (float) out.putFloat(s) else out.putShort((s * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
+                    writeSample(out, frame[c] * limiterGain)
                 }
             }
             flushDenormals(n)
             left -= block
         }
         out.flip()
+    }
+
+    private fun bytesPerSample(enc: Int): Int = when (enc) {
+        C.ENCODING_PCM_16BIT -> 2
+        C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> 3
+        C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 4
+        else -> 0
+    }
+
+    private fun readSample(buf: ByteBuffer): Float = when (encoding) {
+        C.ENCODING_PCM_16BIT -> buf.short * (1f / 32768f)
+        C.ENCODING_PCM_24BIT -> {
+            val b0 = buf.get().toInt() and 0xFF
+            val b1 = buf.get().toInt() and 0xFF
+            val b2 = buf.get().toInt()
+            ((b2 shl 16) or (b1 shl 8) or b0) * (1f / 8388608f)
+        }
+        C.ENCODING_PCM_24BIT_BIG_ENDIAN -> {
+            val b0 = buf.get().toInt()
+            val b1 = buf.get().toInt() and 0xFF
+            val b2 = buf.get().toInt() and 0xFF
+            ((b0 shl 16) or (b1 shl 8) or b2) * (1f / 8388608f)
+        }
+        C.ENCODING_PCM_32BIT -> buf.int * (1f / 2147483648f)
+        C.ENCODING_PCM_FLOAT -> buf.float
+        else -> 0f
+    }
+
+    private fun writeSample(buf: ByteBuffer, s: Float) {
+        when (encoding) {
+            C.ENCODING_PCM_16BIT -> buf.putShort((s * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
+            C.ENCODING_PCM_24BIT -> {
+                val v = (s * 8388608f).roundToInt().coerceIn(-8388608, 8388607)
+                buf.put((v and 0xFF).toByte())
+                buf.put(((v ushr 8) and 0xFF).toByte())
+                buf.put(((v ushr 16) and 0xFF).toByte())
+            }
+            C.ENCODING_PCM_24BIT_BIG_ENDIAN -> {
+                val v = (s * 8388608f).roundToInt().coerceIn(-8388608, 8388607)
+                buf.put(((v ushr 16) and 0xFF).toByte())
+                buf.put(((v ushr 8) and 0xFF).toByte())
+                buf.put((v and 0xFF).toByte())
+            }
+            C.ENCODING_PCM_32BIT -> {
+                val v = (s.toDouble() * 2147483648.0).roundToLong().coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+                buf.putInt(v)
+            }
+            C.ENCODING_PCM_FLOAT -> buf.putFloat(s)
+        }
     }
 
     /** No band and no preamp left to glide down: the copy can take over. */

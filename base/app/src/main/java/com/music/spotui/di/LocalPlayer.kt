@@ -535,14 +535,38 @@ object LocalPlayer {
      */
     fun play(list: List<LocalTrack>, index: Int, shuffle: Boolean = false, context: String? = null, contextUri: String = "", startMs: Long = 0L, continues: Boolean = false, paused: Boolean = false) {
         if (list.isEmpty()) return
+        val pickedTrack = list.getOrNull(index.coerceIn(0, list.lastIndex))
+        val pickedSpotify = pickedTrack?.let(::spotifyId).orEmpty()
+        val pickedYtm = ytmVideoIdOf(pickedTrack)
+        val wasLocalActive = active.value
+        val wasLocalPlaying = wasLocalActive && isPlaying()
+        val wasSpotifyPlaying = !wasLocalActive && SongPlayer.isPlaying()
+        val curLocal = if (wasLocalActive) current() else null
+        val sameTrack = when {
+            wasLocalActive && curLocal != null ->
+                (pickedSpotify.isNotBlank() && spotifyId(curLocal) == pickedSpotify) ||
+                    (pickedYtm != null && ytmVideoIdOf(curLocal) == pickedYtm)
+            !wasLocalActive -> pickedSpotify.isNotBlank() && pickedSpotify == SongPlayer.currentTrackId
+            else -> false
+        }
+        val automixOn = com.music.spotui.automix.AutoMix.on
+        val crossfadeSec = CrossfadePref.seconds
+        val fadeOutMs = if (!paused) EngineTransitionPolicy.handoffFadeOutMs(sameTrack, wasLocalPlaying || wasSpotifyPlaying, automixOn, crossfadeSec) else 0L
+        val fadeInMs = if (!paused) EngineTransitionPolicy.handoffFadeInMs(sameTrack, wasLocalPlaying || wasSpotifyPlaying, automixOn, crossfadeSec) else 0L
         // Another song picked: repeat once was for the song left.
         val shown = SongPlayer.nowPlaying.value.uri.substringAfterLast(':')
-        val picked = list.getOrNull(index.coerceIn(0, list.lastIndex))?.let(::spotifyId).orEmpty()
+        val picked = pickedSpotify
         if (SongPlayer.repeatMode.value == LocalRepeat.ONCE && (picked.isBlank() || picked != shown)) {
             log("repeat once: cancelled (another song picked), back to off")
             SongPlayer.setRepeatMode(LocalRepeat.OFF)
         }
-        SongPlayer.pauseEngineForLocal()
+        SongPlayer.pauseEngineForLocal(fadeOutMs = if (wasSpotifyPlaying) fadeOutMs else 0L)
+        if (wasLocalPlaying && fadeOutMs > 0L) {
+            endFade()
+            detachForFadeOut(fadeOutMs)
+        } else {
+            cancelHandoffFadeOut()
+        }
         forgetRadio(); this.continues = continues
         // A station is a queue of its own: no Spotify songs after it, and its reconnect tries start afresh.
         val isStation = list.singleOrNull()?.isRadio == true
@@ -566,6 +590,7 @@ object LocalPlayer {
         listName = context ?: Graph.app.getString(app.myspoti.engine.R.string.local_files_title)
         listUri = contextUri
         active.value = true
+        SystemEqBridge.sync(localActive = true)
         endFade()
         val p = player()
         p.shuffleModeEnabled = false
@@ -583,16 +608,21 @@ object LocalPlayer {
         if (took >= 50) log("setMediaItems: ${order.size} songs in $took ms")
         p.prepare()
         if (shuffle && !whole && !isStation) setShuffle(true)
-        if (!paused) p.play()
+        if (!paused) {
+            if (fadeInMs > 0L && !CastPlayback.active) startHandoffFadeIn(p, fadeInMs)
+            else p.volume = 1f
+            p.play()
+        }
         continueIfLast(p)
     }
 
     /** Back to Spotify: stop and forget the local queue. */
-    fun stop() {
+    fun stop(fadeOutMs: Long = 0L) {
         if (!active.value) return
         CastPlayback.stop(back = false)
         endFade()
         active.value = false
+        SystemEqBridge.sync(localActive = false)
         listUri = ""; listName = ""
         ahead?.cancel(); ahead = null
         OfflineSwitchController.onLocalStopped()
@@ -601,7 +631,12 @@ object LocalPlayer {
         SongPlayer.unmuteMirror()
         forgetRadio(); continues = false; deletedDownloads.clear()
         handler.removeCallbacks(radioSteady)
-        exo?.let { it.stop(); it.clearMediaItems() }
+        if (fadeOutMs > 0L && exo?.isPlaying == true && !CastPlayback.active) {
+            detachForFadeOut(fadeOutMs)
+        } else {
+            cancelHandoffFadeOut()
+            exo?.let { it.stop(); it.clearMediaItems() }
+        }
         tracks.clear(); unshuffled = null
         queued.clear(); playingQueued = null; radioSongs.clear()
         SongPlayer.restoreEngineQueue()
@@ -1446,10 +1481,80 @@ object LocalPlayer {
     private var noFadeFor = -1
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
 
+    // ── Cross-engine handoff fades (Spotify <-> YTM/LocalPlayer in Hub mixed queues) ──
+    private var handoffOutPlayer: ExoPlayer? = null
+    private var handoffOutRunnable: Runnable? = null
+    private var handoffInStartAt = 0L
+    private var handoffInMs = 0L
+    private var externalFadeActive = false
+    private var externalFadeStartPos = 0L
+    private var externalFadeMs = 0L
+
+    private fun cancelHandoffFadeOut() {
+        handoffOutRunnable?.let { handler.removeCallbacks(it) }
+        handoffOutRunnable = null
+        handoffOutPlayer?.let { runCatching { it.stop(); it.release() } }
+        handoffOutPlayer = null
+    }
+
+    private fun detachForFadeOut(durationMs: Long) {
+        cancelHandoffFadeOut()
+        val old = exo ?: return
+        mainListener?.let(old::removeListener)
+        mainListener = null
+        deckEq?.release()
+        deckEq = null
+        exo = null
+        old.setAudioAttributes(audioAttributes, false)
+        old.setHandleAudioBecomingNoisy(false)
+        handoffOutPlayer = old
+        val startVol = old.volume.coerceIn(0f, 1f)
+        val startedAt = android.os.SystemClock.uptimeMillis()
+        val r = object : Runnable {
+            override fun run() {
+                if (handoffOutPlayer !== old) return
+                val t = ((android.os.SystemClock.uptimeMillis() - startedAt).toFloat() / durationMs).coerceIn(0f, 1f)
+                old.volume = startVol * CrossfadeRamp.outgoingGain(t)
+                if (t >= 1f) {
+                    cancelHandoffFadeOut()
+                } else {
+                    handler.postDelayed(this, 25L)
+                }
+            }
+        }
+        handoffOutRunnable = r
+        handler.post(r)
+    }
+
+    private fun startHandoffFadeIn(p: ExoPlayer, durationMs: Long) {
+        p.volume = 0f
+        handoffInStartAt = 0L
+        handoffInMs = durationMs
+        handler.removeCallbacks(tick)
+        handler.postDelayed(tick, 20L)
+    }
+
     private val tick: Runnable = object : Runnable {
         override fun run() {
             handler.removeCallbacks(this)
             val p = exo ?: return
+            if (handoffInMs > 0L && outgoing == null && mix == null) {
+                if (!p.isPlaying) {
+                    if (p.playWhenReady) handler.postDelayed(this, 25L)
+                    return
+                }
+                if (handoffInStartAt == 0L) handoffInStartAt = android.os.SystemClock.uptimeMillis()
+                val t = ((android.os.SystemClock.uptimeMillis() - handoffInStartAt).toFloat() / handoffInMs).coerceIn(0f, 1f)
+                p.volume = CrossfadeRamp.incomingGain(t)
+                if (t >= 1f) {
+                    p.volume = 1f
+                    handoffInMs = 0L
+                    handoffInStartAt = 0L
+                } else {
+                    handler.postDelayed(this, 25L)
+                    return
+                }
+            }
             if (outgoing != null && mix == null) {
                 val t = CrossfadeRamp.progress(p.currentPosition, fadeMs)
                 p.volume = CrossfadeRamp.incomingGain(t)
@@ -1462,8 +1567,33 @@ object LocalPlayer {
                 return
             }
             if (!p.isPlaying) return
+            if (externalFadeActive) {
+                val t = ((p.currentPosition - externalFadeStartPos).toFloat() / externalFadeMs.coerceAtLeast(1L)).coerceIn(0f, 1f)
+                p.volume = CrossfadeRamp.outgoingGain(t)
+                val remaining = (p.duration - p.currentPosition).coerceAtLeast(0L)
+                if (t >= 1f || remaining <= 500L) {
+                    externalFadeActive = false
+                    if (atEnd(p)) return
+                } else {
+                    handler.postDelayed(this, 40)
+                    return
+                }
+            }
+            val dur = p.duration.takeIf { it > 0 } ?: 0L
             if (!preparingFade && p.currentMediaItemIndex != noFadeFor && canFade(p) &&
-                CrossfadeRamp.shouldStart(CrossfadePref.seconds, p.duration.takeIf { it > 0 } ?: 0L, p.currentPosition)) beginFade(p)
+                CrossfadeRamp.shouldStart(CrossfadePref.seconds, dur, p.currentPosition)) beginFade(p)
+            else if (p.nextMediaItemIndex == C.INDEX_UNSET && !LocalRepeat.loopsSong(repeat, p.mediaItemCount) &&
+                !CastPlayback.active && p.playWhenReady && com.music.spotui.ai.AiDjSessionManager.hasNextSpotifyTrack()
+            ) {
+                val fadeSec = EngineTransitionPolicy.effectiveFadeSeconds(com.music.spotui.automix.AutoMix.on, CrossfadePref.seconds)
+                if (fadeSec > 0 && CrossfadeRamp.shouldStart(fadeSec, dur, p.currentPosition)) {
+                    externalFadeActive = true
+                    externalFadeStartPos = p.currentPosition
+                    externalFadeMs = (dur - p.currentPosition).coerceAtLeast(500L)
+                    handler.postDelayed(this, 40)
+                    return
+                }
+            }
             handler.postDelayed(this, 200)
         }
     }
@@ -1554,6 +1684,9 @@ object LocalPlayer {
         fadeTimeoutRunnable?.let { handler.removeCallbacks(it) }
         fadeTimeoutRunnable = null
         preparingFade = false
+        handoffInMs = 0L
+        handoffInStartAt = 0L
+        externalFadeActive = false
         preparingFadePlayer?.let { it.stop(); it.release() }
         preparingFadePlayer = null
         outgoing?.let { it.stop(); it.release() }
@@ -1583,7 +1716,11 @@ object LocalPlayer {
         p.play()
     }
     /** The sleep timer's fade: the player's volume (a crossfade owns it while it runs, the fade then goes on after it). */
-    fun setGain(gain: Float) { if (outgoing == null && mix == null) exo?.volume = gain }
+    fun setGain(gain: Float) {
+        handoffInMs = 0L
+        handoffInStartAt = 0L
+        if (outgoing == null && mix == null) exo?.volume = gain
+    }
     fun pause() { if (CastPlayback.active) CastPlayback.pause() else exo?.pause() }
     fun next() {
         com.music.spotui.ai.PlaybackTelemetry.onUserSkip()

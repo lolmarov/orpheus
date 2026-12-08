@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -35,8 +36,14 @@ fun CrossfadeSlider(accent: Color, text: Color, muted: Color, modifier: Modifier
     var value by remember(CrossfadePref.seconds) { mutableFloatStateOf(CrossfadePref.seconds.coerceIn(1, CrossfadePref.MAX).toFloat()) }
     Column(modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth()) {
-            Text(stringResource(R.string.settings_crossfade_length), color = text, fontSize = 16.sp, modifier = Modifier.weight(1f))
-            Text(stringResource(R.string.settings_crossfade_seconds, value.roundToInt()), color = accent, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.settings_crossfade_length), color = text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            Text(
+                stringResource(R.string.settings_crossfade_seconds, value.roundToInt()),
+                color = accent,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+            )
         }
         Slider(
             value = value,

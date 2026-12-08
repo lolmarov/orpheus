@@ -646,8 +646,8 @@
     <string name="lan_failed">%1$s не принял вход. Откройте его один раз в приложении Spotify и повторите попытку.</string>
     <string name="lan_others">Ещё %1$d устройств в этой сети сначала нужно подключить через приложение Spotify</string>
     <string name="equalizer_title">Эквалайзер</string>
-    <string name="equalizer_settings_detail">Эквалайзер, скорость и пропуск тишины для песен из расширений, загрузок и локальных файлов</string>
-    <string name="equalizer_scope">Для песен из расширений, загрузок и локальных файлов, которые приложение воспроизводит само. Собственные песни Spotify играют в веб-плеере Spotify, до звука которого приложение не дотягивается: ничто на этой странице их не меняет, как и то, что играет на устройстве Cast.</string>
+    <string name="equalizer_settings_detail">Единый 10-полосный эквалайзер для Spotify, YouTube Music, Хаба, расширений и загрузок</string>
+    <string name="equalizer_scope">Единый 10-полосный эквалайзер и предусилитель работают во всех режимах: Spotify (через системный DynamicsProcessing), YouTube Music, Хаб, расширения (включая 24/32-бит FLAC) и загрузки. Пространственный звук, скорость и пропуск тишины применяются в локальном плеере (YouTube Music, расширения, загрузки и файлы).</string>
     <string name="equalizer_enable">Использовать эквалайзер</string>
     <string name="equalizer_enable_detail">Выключенный или со всеми полосами на 0 дБ, звук проходит нетронутым (поток без потерь остаётся без потерь).</string>
     <string name="equalizer_preset">Пресет</string>
@@ -709,9 +709,10 @@
     <string name="voice_search">Голосовой поиск</string>
     <string name="voice_search_unavailable">Для голосового поиска нужно приложение Google</string>
     <string name="settings_transitions_title">Переходы</string>
-    <string name="settings_transitions_detail">Как сменяют друг друга треки из расширений, загрузок и файлов телефона. Потоки Spotify всегда сменяются коротким затуханием.</string>
+    <string name="settings_transitions_detail">Работают во всех режимах: затухание в Spotify, наложение или AutoMix в YouTube Music, расширениях и загрузках, а также плавный стык между Spotify и YTM в смешанной очереди Хаба.</string>
+    <string name="settings_transition_crossfade_short">Плавный переход</string>
     <string name="settings_transition_off_detail">Каждый трек заканчивается, затем начинается следующий.</string>
-    <string name="settings_transition_crossfade_detail">Конец трека плавно переходит в следующий.</string>
+    <string name="settings_transition_crossfade_detail">Плавное затухание и наложение на 1–12 с в локальном плеере, затухание в Spotify и мягкий стык на смене движка в Хабе.</string>
     <string name="settings_transition_automix_detail">Сводит как диджей: в такт, в конце фразы, с выровненным темпом. Сведение видно на полосе воспроизведения, а обложка пульсирует вместе с ним.</string>
     <string name="settings_transition_crossfade_value">Кроссфейд %1$d с</string>
     <string name="settings_crossfade_length">Длительность</string>
