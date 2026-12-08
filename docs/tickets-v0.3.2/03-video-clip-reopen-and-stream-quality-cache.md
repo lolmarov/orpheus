@@ -4,9 +4,9 @@
 
 **Blocked by:** None (sequential after 02 in orchestration)
 
-**Status:** ready-for-agent
+**Status:** done
 
 ## Acceptance criteria
-- [ ] При сворачивании плеера (`surfaces == 0`) декодирование клипа в `PlayerMediaSession` / `MusicVideoController` корректно ставится на паузу без потери синхронизации, а при разворачивании (`surfaces: 0 → 1` и `TextureView.SurfaceTextureListener.onSurfaceTextureAvailable`) выполняется принудительная перепривязка `setVideoTextureView`, `seekTo(CLOSEST_SYNC)` на текущую позицию и возобновление воспроизведения — видео стабильно отображает кадры без чёрного экрана.
-- [ ] Резолвленная метка качества потока (`SP · AAC 128 kbit/s`, `SP · OGG 320 kbit/s`, `YM · OPUS ...`, `MC/TD · FLAC ...`) кэшируется в синглтон-кэше по `trackUri` вне жизненного цикла `PlayerScreen`, благодаря чему при сворачивании и повторном открытии плеера без смены трека бейдж качества отображается мгновенно без исчезновения и повторной 1.5s задержки.
-- [ ] Написаны и проходят юнит-тесты в `:app:testDebugUnitTest` (проверено Gradle).
+- [x] При сворачивании плеера (`surfaces == 0`) декодирование клипа в `PlayerMediaSession` / `MusicVideoController` корректно ставится на паузу без потери синхронизации, а при разворачивании (`surfaces: 0 → 1` и `TextureView.SurfaceTextureListener.onSurfaceTextureAvailable`) выполняется принудительная перепривязка `setVideoTextureView`, `seekTo(CLOSEST_SYNC)` на текущую позицию и возобновление воспроизведения — видео стабильно отображает кадры без чёрного экрана.
+- [x] Резолвленная метка качества потока (`SP · AAC 128 kbit/s`, `SP · OGG 320 kbit/s`, `YM · OPUS ...`, `MC/TD · FLAC ...`) кэшируется в синглтон-кэше по `trackUri` вне жизненного цикла `PlayerScreen`, благодаря чему при сворачивании и повторном открытии плеера без смены трека бейдж качества отображается мгновенно без исчезновения и повторной 1.5s задержки.
+- [x] Написаны и проходят юнит-тесты в `:app:testDebugUnitTest` (проверено Gradle).

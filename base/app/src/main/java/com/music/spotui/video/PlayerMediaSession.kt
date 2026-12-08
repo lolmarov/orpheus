@@ -236,6 +236,7 @@ sealed interface MediaIntent {
     data object AttachPlayerScreen : MediaIntent
     data object DetachPlayerScreen : MediaIntent
     data class SetSurfaces(val count: Int) : MediaIntent
+    data object SurfaceAvailable : MediaIntent
     data object OnForeground : MediaIntent
     data object OnBackground : MediaIntent
     data object ClearSession : MediaIntent
@@ -345,6 +346,7 @@ class PlayerMediaSession(
                 _state.update { it.copy(playerScreenAttached = playerScreens > 0) }
             }
             is MediaIntent.SetSurfaces -> handleSetSurfaces(intent.count)
+            MediaIntent.SurfaceAvailable -> handleSurfaceAvailable()
             MediaIntent.OnForeground -> handleOnForeground()
             MediaIntent.OnBackground -> handleOnBackground()
             MediaIntent.ClearSession -> handleClearSession()
@@ -629,7 +631,8 @@ class PlayerMediaSession(
 
     private fun handleSetSurfaces(count: Int) {
         val normalized = count.coerceAtLeast(0)
-        if (_state.value.surfaces == normalized && normalized > 0) {
+        val prev = _state.value.surfaces
+        if (prev == normalized && normalized > 0) {
             (_state.value.clipState as? ClipState.Ready)?.let(::ensureRefinementIfEligible)
             return
         }
@@ -637,13 +640,30 @@ class PlayerMediaSession(
         surfaceIdleJob?.cancel()
         surfaceIdleJob = null
         if (normalized > 0) {
-            (_state.value.clipState as? ClipState.Ready)?.let(::ensureRefinementIfEligible)
+            val cur = _state.value
+            val ready = (cur.clipState as? ClipState.Ready)?.takeIf { it.trackId == cur.trackKey }
+            if (prev == 0 && cur.clipOn && ready != null) {
+                startIfEligible(ready)
+            } else {
+                ready?.let(::ensureRefinementIfEligible)
+            }
         } else {
+            if (prev > 0 && _state.value.clipOn) {
+                setHushed(false)
+                playback.stop(clearMedia = false)
+            }
             surfaceIdleJob = scope.launch {
                 delayFn(surfaceIdleGraceMs)
                 if (_state.value.surfaces == 0) refineJob?.cancel()
             }
         }
+    }
+
+    private fun handleSurfaceAvailable() {
+        val cur = _state.value
+        if (!cur.clipOn || cur.surfaces <= 0 || !cur.appVisible || cur.hasRemoteDevice) return
+        val ready = (cur.clipState as? ClipState.Ready)?.takeIf { it.trackId == cur.trackKey } ?: return
+        startIfEligible(ready)
     }
 
     private fun handleSetClipOn(value: Boolean, withHaptic: Boolean) {

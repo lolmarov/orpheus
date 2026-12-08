@@ -79,6 +79,37 @@ import kotlinx.coroutines.delay
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
+private class ClipTextureView(context: android.content.Context) : android.view.TextureView(context) {
+    private var exoListener: SurfaceTextureListener? = null
+    var onSurfaceAvailableCallback: ((android.view.TextureView) -> Unit)? = null
+
+    private val delegateListener = object : SurfaceTextureListener {
+        override fun onSurfaceTextureAvailable(surface: android.graphics.SurfaceTexture, width: Int, height: Int) {
+            exoListener?.onSurfaceTextureAvailable(surface, width, height)
+            onSurfaceAvailableCallback?.invoke(this@ClipTextureView)
+        }
+
+        override fun onSurfaceTextureSizeChanged(surface: android.graphics.SurfaceTexture, width: Int, height: Int) {
+            exoListener?.onSurfaceTextureSizeChanged(surface, width, height)
+        }
+
+        override fun onSurfaceTextureDestroyed(surface: android.graphics.SurfaceTexture): Boolean {
+            return exoListener?.onSurfaceTextureDestroyed(surface) ?: true
+        }
+
+        override fun onSurfaceTextureUpdated(surface: android.graphics.SurfaceTexture) {
+            exoListener?.onSurfaceTextureUpdated(surface)
+        }
+    }
+
+    override fun getSurfaceTextureListener(): SurfaceTextureListener? = exoListener
+
+    override fun setSurfaceTextureListener(listener: SurfaceTextureListener?) {
+        exoListener = listener
+        super.setSurfaceTextureListener(if (listener == null) null else delegateListener)
+    }
+}
+
 /**
  * The music video (YouTube, synced to Spotify/YTM by [MusicVideoController]) rendered by
  * ExoPlayer into a TextureView: a normal view, so it scrolls, clips and animates with
@@ -93,24 +124,32 @@ fun VideoSurface(
     onTap: (() -> Unit)? = null,
 ) {
     val ratio = MusicVideoController.aspect.floatValue.coerceIn(0.4f, 3f)
-    var view by remember { mutableStateOf<android.view.TextureView?>(null) }
+    var view by remember { mutableStateOf<ClipTextureView?>(null) }
     val player = MusicVideoController.player
     // In the picture-in-picture window only its own surface shows the clip; outside it, never that one.
     val mine = pip == MusicVideoController.inPip.value
+    val currentAttached by rememberUpdatedState(player != null && active && mine)
     DisposableEffect(player, view, active, mine) {
         val v = view
         val attached = player != null && v != null && active && mine
-        if (attached) {
-            player.setVideoTextureView(v)
-            MusicVideoController.surfaces++
+        if (player != null && v != null && active && mine) {
+            MusicVideoController.attachSurface(player, v)
         }
         onDispose {
-            if (attached) MusicVideoController.surfaces--
-            if (player != null && v != null) player.clearVideoTextureView(v)
+            MusicVideoController.detachSurface(player, v, decrementSurface = attached)
         }
     }
     androidx.compose.ui.viewinterop.AndroidView(
-        factory = { ctx -> android.view.TextureView(ctx).also { view = it } },
+        factory = { ctx ->
+            ClipTextureView(ctx).also { tv ->
+                tv.onSurfaceAvailableCallback = { readyView ->
+                    if (currentAttached) {
+                        MusicVideoController.onSurfaceTextureAvailable(readyView)
+                    }
+                }
+                view = tv
+            }
+        },
         modifier = modifier
             .then(
                 if (fitHeight) Modifier.aspectRatio(ratio, matchHeightConstraintsFirst = true)

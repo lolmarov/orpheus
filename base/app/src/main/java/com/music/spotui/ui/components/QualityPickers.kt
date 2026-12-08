@@ -67,7 +67,11 @@ fun StreamingQualityPicker(modifier: Modifier = Modifier, cellular: Boolean = fa
                 .takeIf { premium == true || current == StreamingQuality.VERY_HIGH },
         ),
         selected = current,
-        onSelect = { current = it; setStreamingQuality(ctx, it, cellular) },
+        onSelect = {
+            current = it
+            setStreamingQuality(ctx, it, cellular)
+            com.music.spotui.extensions.StreamQualityCache.invalidatePrefix("spotify:")
+        },
         modifier = modifier,
     )
 }

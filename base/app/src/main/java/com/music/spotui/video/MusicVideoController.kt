@@ -129,6 +129,7 @@ object MusicVideoController {
     private val hwDecoders = HashMap<String, Boolean>()
     private val hushLock = Mutex()
     private var syncJob: Job? = null
+    private var boundTextureView: android.view.TextureView? = null
     @Volatile private var warmedFor: String? = null
 
     private val playbackPort = object : ClipPlaybackPort {
@@ -198,8 +199,10 @@ object MusicVideoController {
                 p.prepare()
                 warmedFor = key
             }
+            boundTextureView?.let { rebindTextureView(p, it) }
+            p.setSeekParameters(SeekParameters.CLOSEST_SYNC)
             p.seekTo(ready.map.toVideo((SongPlayer.getCurrentPosition() - outputLagMs()).coerceAtLeast(0)))
-            p.playWhenReady = SongPlayer.isPlaying() && !SongPlayer.isBuffering
+            p.playWhenReady = SongPlayer.isPlaying() && !SongPlayer.isBuffering && session.state.value.surfaces > 0
             p.addListener(object : Player.Listener {
                 override fun onRenderedFirstFrame() {
                     Log.i(TAG, "first frame ${SystemClock.elapsedRealtime() - t0} ms after the switch")
@@ -314,6 +317,34 @@ object MusicVideoController {
     var surfaces: Int
         get() = session.state.value.surfaces
         set(value) { session.dispatch(MediaIntent.SetSurfaces(value)) }
+
+    @androidx.annotation.MainThread
+    fun attachSurface(player: ExoPlayer, view: android.view.TextureView) {
+        boundTextureView = view
+        player.setVideoTextureView(view)
+        surfaces++
+    }
+
+    @androidx.annotation.MainThread
+    fun detachSurface(player: ExoPlayer?, view: android.view.TextureView?, decrementSurface: Boolean) {
+        if (boundTextureView === view) boundTextureView = null
+        if (player != null && view != null) player.clearVideoTextureView(view)
+        if (decrementSurface) surfaces--
+    }
+
+    @androidx.annotation.MainThread
+    fun onSurfaceTextureAvailable(view: android.view.TextureView) {
+        if (boundTextureView !== view) return
+        player?.let { rebindTextureView(it, view) }
+        session.dispatch(MediaIntent.SurfaceAvailable)
+    }
+
+    private fun rebindTextureView(player: ExoPlayer, view: android.view.TextureView) {
+        if (view.isAvailable) {
+            player.clearVideoTextureView(view)
+        }
+        player.setVideoTextureView(view)
+    }
 
     val wantVideo: Boolean get() = session.state.value.wantVideo
     val inForeground: Boolean get() = session.state.value.appVisible

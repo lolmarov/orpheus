@@ -551,4 +551,59 @@ class PlayerMediaSessionTest {
         assertFalse(shouldShowQualityPopup(isCurrentPage = true, qualityMenuVisible = true, fullscreen = true))
         assertFalse(shouldShowQualityPopup(isCurrentPage = true, qualityMenuVisible = false, fullscreen = false))
     }
+
+    @Test
+    fun `collapsing player pauses clip and reopening re-syncs playback`() = withSession(
+        initialPreferredMode = PreferredMediaMode.CLIP
+    ) { session, resolver, playback, _, _, _, _, _ ->
+        resolver.recent["t1"] = readyClip("t1")
+        session.setTrack("t1")
+        session.dispatch(MediaIntent.Prepare("t1", "T1", "A1", 180_000L))
+        session.dispatch(MediaIntent.SetSurfaces(1))
+        session.dispatch(MediaIntent.SetClipSound(true))
+        session.dispatch(MediaIntent.SetHush(true))
+
+        val startsBeforeCollapse = playback.starts.size
+        val stopsBeforeCollapse = playback.stops.size
+        assertTrue(session.state.value.clipOn)
+        assertTrue(session.state.value.hushed)
+
+        // Collapse player (surfaces: 1 -> 0): pauses video without clearing prepared media and un-hushes
+        session.dispatch(MediaIntent.SetSurfaces(0))
+        assertEquals(0, session.state.value.surfaces)
+        assertTrue(session.state.value.clipOn)
+        assertFalse(session.state.value.hushed)
+        assertEquals(stopsBeforeCollapse + 1, playback.stops.size)
+        assertFalse(playback.stops.last())
+
+        // Reopen player (surfaces: 0 -> 1): forces re-sync/start on active clip
+        session.dispatch(MediaIntent.SetSurfaces(1))
+        assertEquals(1, session.state.value.surfaces)
+        assertEquals(startsBeforeCollapse + 1, playback.starts.size)
+
+        // TextureView SurfaceTextureListener.onSurfaceTextureAvailable: re-syncs again cleanly
+        session.dispatch(MediaIntent.SurfaceAvailable)
+        assertEquals(startsBeforeCollapse + 2, playback.starts.size)
+    }
+
+    @Test
+    fun `surface available intent is ignored when no surface or clip inactive`() = withSession(
+        initialPreferredMode = PreferredMediaMode.CLIP
+    ) { session, resolver, playback, _, _, _, _, _ ->
+        resolver.recent["t1"] = readyClip("t1")
+        session.setTrack("t1")
+        session.dispatch(MediaIntent.Prepare("t1", "T1", "A1", 180_000L))
+        val startsBefore = playback.starts.size
+
+        // surfaces == 0 -> SurfaceAvailable must not trigger start
+        session.dispatch(MediaIntent.SurfaceAvailable)
+        assertEquals(startsBefore, playback.starts.size)
+
+        // Clip turned off with surfaces == 1 -> SurfaceAvailable must not trigger start
+        session.dispatch(MediaIntent.SetSurfaces(1))
+        session.dispatch(MediaIntent.SetPreferredMode(PreferredMediaMode.AUDIO))
+        val startsAfterAudio = playback.starts.size
+        session.dispatch(MediaIntent.SurfaceAvailable)
+        assertEquals(startsAfterAudio, playback.starts.size)
+    }
 }

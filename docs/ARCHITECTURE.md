@@ -37,9 +37,10 @@
 1. Треки YouTube Music (`ytmusic://track/<videoId>`) проходят через `YtmAudioResolver`:
    - Если подключено расширение уровня lossless (например Monochrome), оно опрашивается первым (`YtmResolverEngine.askExtension`).
    - Иначе `YouTubeSource.info()` получает аудиопотоки через NewPipeExtractor и выбирает лучший `averageBitrate`.
-2. Формирование строки качества для `PlayerQualitySourcePill`:
+2. Формирование и кеширование строки качества для `PlayerQualitySourcePill`:
    - `ExtensionAudio.compactStreamLabel(...)` нормализует провайдера (`YM`, `SP`, `MC`, `TD`), извлекает реальный кодек (`OPUS`, `AAC`, `OGG`, `FLAC` с разрядностью/частотой; голый `WEBM` от YTM отображается как `OPUS`) и битрейт в `kbit/s` (с фоллбэком на `exoBitrateKbps` из активного трека ExoPlayer).
    - Итог в интерфейсе: `YM · OPUS 131 kbit/s`, `YM · AAC 128 kbit/s`, `SP · OGG 320 kbit/s`, `MC · FLAC 16/44.1`.
+   - Процессный LRU-синглтон `StreamQualityCache` (`StreamQualityStore`, до 256 записей, `StateFlow`) кеширует резолвленную метку по нормализованному `trackUri` вне жизненного цикла `PlayerScreen`, поэтому при сворачивании и повторном открытии плеера без смены трека бейдж качества отображается мгновенно без 1.5s ожидания (с автоинвалидацией `spotify:` при смене настройки стримингового качества).
 
 ---
 
@@ -49,7 +50,7 @@
   - `PlayerPreferences` хранит и публикует настройки (`ClipQuality`, `PreferredMediaMode`) без обратной зависимости на контроллер.
   - `ClipResolver` (`YouTubeClipResolver`) изолирует поиск видеоклипа, кэширование на диске и построение `AudioAlign.TimeMap`.
   - `PlayerMediaSession` объединяет переходы режимов (`MediaVisualMode`: `AUDIO`, `CANVAS`, `CANVAS_CLEAN`, `CLIP`, `FULLSCREEN`), таймер скрытия оверлея, выбор качества и безопасный сброс `ClipHushState` при смене трека за узким `ClipPlaybackPort`.
-  - `MusicVideoController` реализует `ClipPlaybackPort` поверх ExoPlayer с буфером `15s min / 45s max / 1.2s playback / 2.5s rebuffer`, `8s` back-buffer, deadband синхронизации `120 ms` (гистерезис до `60 ms`) и кулдауном `seekTo >= 2s`.
+  - `MusicVideoController` реализует `ClipPlaybackPort` поверх ExoPlayer с буфером `15s min / 45s max / 1.2s playback / 2.5s rebuffer`, `8s` back-buffer, deadband синхронизации `120 ms` (гистерезис до `60 ms`) и кулдауном `seekTo >= 2s`. При сворачивании плеера (`surfaces == 0`) декодирование клипа ставится на паузу без сброса подготовленного медиа (`stop(clearMedia = false)` + сброс `hushed`), а при разворачивании (`surfaces: 0 → 1` и `ClipTextureView.SurfaceTextureListener.onSurfaceTextureAvailable` → `MediaIntent.SurfaceAvailable`) принудительно перепривязывается `setVideoTextureView`, выполняется `seekTo(SeekParameters.CLOSEST_SYNC)` на актуальную позицию и запускается `playWhenReady`.
 - **Выбор качества (`ClipQuality`) и общие оверлеи (`MusicVideo.kt`):**
   - Поддерживаются `AUTO`, `1080p HD`, `720p HD`, `480p`, `360p` через общую шестерёнку `⚙` и `ClipQualityPopover` без паузы основного звука.
   - Портретный `Popup` в `PortraitClipOverlay` монтируется строго при `shouldShowQualityPopup(isCurrentPage, qualityMenuVisible, fullscreen)` (исключая дублирование от предкомпозированных страниц), повторное нажатие на шестерёнку закрывает меню в портрете и фуллскрине, а тап мимо поповера в `VideoFullscreenOverlay` вызывает `MediaIntent.DismissQualityMenu`.

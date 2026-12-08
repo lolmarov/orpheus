@@ -153,8 +153,20 @@ fun playingSourceLabel(): String {
     // A source picked in the quality sheet for this session: said, discreetly, at the line's end.
     val temporary = com.music.spotui.extensions.Extensions.sessionSource.collectAsState().value?.let { stringResource(R.string.source_pick_tag) }
     if (SongPlayer.routing) return ""
-    val label = if (!com.music.spotui.di.LocalPlayer.active.value) spotifyQualityLabel(uri) else remember(uri, answers, downloaded) {
-        com.music.spotui.di.LocalPlayer.current()?.let { com.music.spotui.extensions.ExtensionAudio.sourceLabel(it, downloaded) }.orEmpty()
+    val label = if (!com.music.spotui.di.LocalPlayer.active.value) {
+        spotifyQualityLabel(uri)
+    } else {
+        val cacheEntries by com.music.spotui.extensions.StreamQualityCache.entries.collectAsState()
+        val key = remember(uri) { com.music.spotui.extensions.StreamQualityCache.normalizeUri(uri) }
+        val resolved = remember(uri, answers, downloaded) {
+            com.music.spotui.di.LocalPlayer.current()?.let { com.music.spotui.extensions.ExtensionAudio.sourceLabel(it, downloaded) }.orEmpty()
+        }
+        LaunchedEffect(key, resolved) {
+            if (key.isNotBlank() && resolved.isNotBlank()) {
+                com.music.spotui.extensions.StreamQualityCache.put(key, resolved)
+            }
+        }
+        resolved.ifBlank { cacheEntries[key]?.takeUnless { it.startsWith("SP · ") }.orEmpty() }
     }
     return if (temporary == null || label.isBlank() || uri.startsWith("spotify:episode:")) label else "$label · $temporary"
 }
@@ -168,15 +180,22 @@ private const val QUALITY_TRIES = 15
 @Composable
 private fun spotifyQualityLabel(uri: String): String {
     if (SongPlayer.activeDevice.value != null || uri.isBlank()) return ""
-    val label by androidx.compose.runtime.produceState("", uri) {
-        value = ""
+    val key = remember(uri) { com.music.spotui.extensions.StreamQualityCache.normalizeUri(uri) }
+    val cacheEntries by com.music.spotui.extensions.StreamQualityCache.entries.collectAsState()
+    val cached = cacheEntries[key]?.takeIf { it.startsWith("SP · ") }.orEmpty()
+    LaunchedEffect(key, cached) {
+        if (key.isBlank() || cached.isNotBlank()) return@LaunchedEffect
         repeat(QUALITY_TRIES) { i ->
             kotlinx.coroutines.delay(if (i == 0) 1500L else 2000L)
             val (bitrate, mime) = app.myspoti.host.android.MyspotiRuntime.spotify.player.audioInfo()
-            if (bitrate > 0) { value = "SP · ${codecName(mime)} ${bitrate / 1000} kbit/s"; return@produceState }
+            val formatted = com.music.spotui.extensions.StreamQualityCache.formatSpotifyLabel(bitrate, mime)
+            if (formatted != null) {
+                com.music.spotui.extensions.StreamQualityCache.put(key, formatted)
+                return@LaunchedEffect
+            }
         }
     }
-    return label
+    return cached
 }
 
 /** The name of the extension streaming the song playing, for the mini player; null otherwise (see [playingSourceLabel]). */
@@ -339,7 +358,13 @@ fun QualitySheet(onDismiss: () -> Unit) {
                 ?: ""
         } else {
             val (bitrate, mime) = app.myspoti.host.android.MyspotiRuntime.spotify.player.audioInfo()
-            if (bitrate <= 0) "" else "${codecName(mime)} · ${bitrate / 1000} kbit/s"
+            if (bitrate <= 0) "" else {
+                com.music.spotui.extensions.StreamQualityCache.formatSpotifyLabel(bitrate, mime)?.let { cachedLabel ->
+                    val uri = SongPlayer.nowPlaying.value.uri
+                    if (uri.isNotBlank()) com.music.spotui.extensions.StreamQualityCache.put(uri, cachedLabel)
+                }
+                "${codecName(mime)} · ${bitrate / 1000} kbit/s"
+            }
         }
     }
     com.music.spotui.ui.components.LookSheet(onDismissRequest = onDismiss, containerColor = SheetColor) {
@@ -373,14 +398,8 @@ fun QualitySheet(onDismiss: () -> Unit) {
     }
 }
 
-internal fun codecName(mime: String): String = when {
-    "mp4a" in mime -> "AAC"
-    "flac" in mime -> "FLAC"
-    "opus" in mime -> "Opus"
-    "vorbis" in mime -> "Ogg Vorbis"
-    "mpeg" in mime -> "MP3"
-    else -> mime.substringBefore(';').substringAfter('/').uppercase()
-}
+internal fun codecName(mime: String): String =
+    com.music.spotui.extensions.StreamQualityCache.codecName(mime)
 
 /** Spotify Jam: listen together. Free accounts can join (Spotify keeps starting one to Premium). */
 @Composable
