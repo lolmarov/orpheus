@@ -1,6 +1,6 @@
 # План работ Orpheus (`v0.3.3-alpha` поверх ветки `orpheus-0.3.0-alpha`)
 
-> **Статус:** **Завершён (`v0.3.3-alpha`)** — макет [docs/orpheus-design.figcraft](file:///e:/Work/Projects/orpheus/docs/orpheus-design.figcraft) (страница `v0.3.3-alpha Redesign`) и спецификация [docs/spec-0.3.3-alpha.md](file:///e:/Work/Projects/orpheus/docs/spec-0.3.3-alpha.md) реализованы во всех 4 вертикальных тикетах.
+> **Статус:** **Завершён (`v0.3.3-alpha`)** — макет [docs/orpheus-design.figcraft](file:///e:/Work/Projects/orpheus/docs/orpheus-design.figcraft) (страница `v0.3.3-alpha Redesign`) и спецификация [docs/spec-0.3.3-alpha.md](file:///e:/Work/Projects/orpheus/docs/spec-0.3.3-alpha.md) реализованы во всех 5 вертикальных тикетах.
 
 ---
 
@@ -22,7 +22,7 @@
 - [x] **Тикет 02:** Статические веса типографики (400–800 TTF) и обновлённая сочная палитра `OrpheusColors` в Хабе — [02-typography-static-weights-and-vibrant-orpheus-palette.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.3/02-typography-static-weights-and-vibrant-orpheus-palette.md)
 - [x] **Тикет 03:** Переделка Настроек с нуля (Вариант B), подэкран «Оформление» и два варианта Мини-плеера Хаба (`FROSTED_PILL` / `GLASS_STAGE`) с размытым градиентом обложки — [03-settings-b-redesign-appearance-hub-and-dual-miniplayer.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.3/03-settings-b-redesign-appearance-hub-and-dual-miniplayer.md)
 - [x] **Тикет 04:** Шапка плейлистов (одиночная чёткая обложка `B`/`A`, `Онлайн/Офлайн` в доке, удаление загрузок Вариант 1), Скелетон Хаба `B`, живые доки, полный прогон тестов и Release APK — [04-playlist-header-single-cover-delete-button-skeleton-b-and-release-apks.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.3/04-playlist-header-single-cover-delete-button-skeleton-b-and-release-apks.md)
-- [ ] **Тикет 05:** Поиск YTM (анонимный `WEB_REMIX` без cookies + приоритет Top Result и оригиналов + дедупликация клипов в UI) и версия `0.3.3-alpha` (`versionCode = 205`) — [05-ytm-search-anon-web-remix-ranking-dedup-and-version-bump.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.3/05-ytm-search-anon-web-remix-ranking-dedup-and-version-bump.md)
+- [x] **Тикет 05:** Поиск YTM (анонимный `WEB_REMIX` без cookies + приоритет Top Result и оригиналов + дедупликация клипов в UI) и версия `0.3.3-alpha` (`versionCode = 205`) — [05-ytm-search-anon-web-remix-ranking-dedup-and-version-bump.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.3/05-ytm-search-anon-web-remix-ranking-dedup-and-version-bump.md)
 
 ---
 

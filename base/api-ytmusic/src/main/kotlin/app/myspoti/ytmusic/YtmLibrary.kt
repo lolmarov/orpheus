@@ -284,33 +284,43 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
             filter: YtmSearchFilter,
             assumeVideo: Boolean = filter == YtmSearchFilter.VIDEOS,
         ): YtmParse.YtmSearchPage = coroutineScope {
-            val webDef = async {
+            val anonDef = async {
                 try {
-                    Result.success(YtmParse.searchAll(api.search(query, filter, InnerTubeClient.WEB_REMIX), assumeVideo = assumeVideo))
+                    Result.success(
+                        YtmParse.searchAll(
+                            api.search(query, filter, InnerTubeClient.WEB_REMIX, sendAuth = false),
+                            assumeVideo = assumeVideo,
+                        ),
+                    )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
                     Result.failure(t)
                 }
             }
-            val androidDef = async {
+            val authDef = async {
                 try {
-                    Result.success(YtmParse.searchAll(api.search(query, filter, InnerTubeClient.ANDROID_MUSIC), assumeVideo = assumeVideo))
+                    Result.success(
+                        YtmParse.searchAll(
+                            api.search(query, filter, InnerTubeClient.WEB_REMIX, sendAuth = true),
+                            assumeVideo = assumeVideo,
+                        ),
+                    )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
                     Result.failure(t)
                 }
             }
-            val webRes = webDef.await()
-            val androidRes = androidDef.await()
-            if (webRes.isFailure && androidRes.isFailure) {
-                throw webRes.exceptionOrNull()!!
+            val anonRes = anonDef.await()
+            val authRes = authDef.await()
+            if (anonRes.isFailure && authRes.isFailure) {
+                throw anonRes.exceptionOrNull()!!
             }
             YtmParse.mergeSearchPages(
                 query = query,
-                primary = webRes.getOrDefault(YtmParse.YtmSearchPage()),
-                secondary = androidRes.getOrDefault(YtmParse.YtmSearchPage()),
+                primary = anonRes.getOrDefault(YtmParse.YtmSearchPage()),
+                secondary = authRes.getOrDefault(YtmParse.YtmSearchPage()),
             )
         }
     }
@@ -334,7 +344,7 @@ class YtmMetadata(private val api: InnerTube) : Search, Catalog {
     private suspend fun found(query: String, filter: YtmSearchFilter) =
         YtmLibrary.dualSearchPages(api, query, filter, assumeVideo = filter == YtmSearchFilter.VIDEOS).items
 
-    /** Dual-client (`WEB_REMIX` + `ANDROID_MUSIC`) search returning catalog [SearchResults] and [YtmParse.YtmVideoCard]s. */
+    /** Dual-session (`WEB_REMIX` anonymous + authenticated) search returning catalog [SearchResults] and [YtmParse.YtmVideoCard]s. */
     suspend fun searchAll(
         query: String,
         limit: Int = 15,

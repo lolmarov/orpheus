@@ -1,5 +1,6 @@
 package app.myspoti.ytmusic
 
+import app.myspoti.api.ArtistRef
 import app.myspoti.api.Track
 import app.myspoti.api.bestCoverUrl
 import app.myspoti.api.resolveYtmCoverUri
@@ -1354,5 +1355,125 @@ class YtmParseTest {
         )
         assertEquals(listOf("ytmusic:track:u15tEo0wsQI"), page.charts.map { it.uri })
         assertEquals("Dawid Podsiadło", page.charts.single().artists.single().name)
+    }
+
+    @Test fun `searchAll tracks topResultKeys from card shelf only and mergeSearchPages ranks Top Result first ahead of covers and live performances`() {
+        val heraldRaw = """
+            {
+              "contents": {
+                "tabbedSearchResultsRenderer": {
+                  "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": {
+                    "contents": [{
+                      "musicCardShelfRenderer": {
+                        "title": {
+                          "runs": [{
+                            "text": "Herald of Darkness (feat. Mr. Door и Alan Wake)",
+                            "navigationEndpoint": {
+                              "watchEndpoint": {
+                                "videoId": "vidHeraldTop",
+                                "watchEndpointMusicSupportedConfigs": { "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_ATV" } }
+                              }
+                            }
+                          }]
+                        },
+                        "subtitle": { "runs": [{ "text": "Old Gods of Asgard" }, { "text": " • " }, { "text": "13:48" }] },
+                        "contents": [
+                          {
+                            "musicResponsiveListItemRenderer": {
+                              "flexColumns": [
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Herald of Darkness (Musical Performance)", "navigationEndpoint": { "watchEndpoint": { "videoId": "vidTgaPerf" } } }] } } },
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "thegameawards" }] } } }
+                              ]
+                            }
+                          },
+                          {
+                            "musicResponsiveListItemRenderer": {
+                              "flexColumns": [
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Herald of Darkness", "navigationEndpoint": { "watchEndpoint": { "videoId": "vidGameSpot" } } }] } } },
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "GameSpot" }] } } }
+                              ]
+                            }
+                          },
+                          {
+                            "musicResponsiveListItemRenderer": {
+                              "flexColumns": [
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Herald of Darkness (Cover)", "navigationEndpoint": { "watchEndpoint": { "videoId": "vidLittleV" } } }] } } },
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Little V." }] } } }
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    }]
+                  } } } }]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val parsed = YtmParse.searchAll(Json.parseToJsonElement(heraldRaw))
+        assertEquals(setOf("ytmusic:track:vidHeraldTop"), parsed.topResultKeys)
+        assertEquals(setOf("vidHeraldTop"), parsed.topResultVideoIds)
+
+        // Put GameSpot exact-title item first in secondary to ensure Top Result still wins #1
+        val reorderedSecondary = YtmParse.YtmSearchPage(
+            items = listOf(
+                parsed.items.first { (it as Item.Song).track.uri.endsWith("vidGameSpot") },
+                parsed.items.first { (it as Item.Song).track.uri.endsWith("vidTgaPerf") },
+                parsed.items.first { (it as Item.Song).track.uri.endsWith("vidLittleV") },
+                parsed.items.first { (it as Item.Song).track.uri.endsWith("vidHeraldTop") },
+            ),
+            topResultKeys = parsed.topResultKeys,
+            topResultVideoIds = parsed.topResultVideoIds,
+        )
+        val merged = YtmParse.mergeSearchPages(
+            query = "Herald of Darkness",
+            primary = reorderedSecondary,
+            secondary = YtmParse.YtmSearchPage(),
+        )
+        assertEquals(
+            listOf(
+                "ytmusic:track:vidHeraldTop",
+                "ytmusic:track:vidGameSpot",
+                "ytmusic:track:vidTgaPerf",
+                "ytmusic:track:vidLittleV",
+            ),
+            merged.items.map { (it as Item.Song).track.uri },
+        )
+    }
+
+    @Test fun `mergeSearchPages ranks Official Music Video ahead of AMV, french ver, sub espanol, piano, acapella, and covers`() {
+        val page = YtmParse.YtmSearchPage(
+            items = listOf(
+                Item.Song(Track("ytmusic:track:vAmv", "Phantom Liberty (Piksly AMV)", 200_000, listOf(ArtistRef("", "Piksly")), null)),
+                Item.Song(Track("ytmusic:track:vFrench", "Phantom Liberty (French ver.)", 200_000, listOf(ArtistRef("", "Pernelle")), null)),
+                Item.Song(Track("ytmusic:track:vSub", "Phantom Liberty (Sub. Español)", 200_000, listOf(ArtistRef("", "Sub")), null)),
+                Item.Song(Track("ytmusic:track:vPiano", "Phantom Liberty (Piano Version)", 200_000, listOf(ArtistRef("", "Pianist")), null)),
+                Item.Song(Track("ytmusic:track:vAcapella", "Phantom Liberty (Acapella)", 200_000, listOf(ArtistRef("", "Singer")), null)),
+                Item.Song(Track("ytmusic:track:vRuins", "Herald of Darkness (but Alan ruins it)", 200_000, listOf(ArtistRef("", "Meme")), null)),
+                Item.Song(Track("ytmusic:track:vOfficial", "Dawid Podsiadło, P.T. Adamczyk — Phantom Liberty (Official Cyberpunk 2077 Music Video)", 235_000, listOf(ArtistRef("", "Dawid Podsiadło")), null)),
+            ),
+            videos = listOf(
+                YtmParse.YtmVideoCard("vAmv", "Phantom Liberty (Piksly AMV)", "Piksly", ""),
+                YtmParse.YtmVideoCard("vFrench", "Phantom Liberty (French ver.)", "Pernelle", ""),
+                YtmParse.YtmVideoCard("vLive", "Phantom Liberty (Live Performance)", "Live", ""),
+                YtmParse.YtmVideoCard("vCoverRu", "Phantom Liberty (Кавер)", "Cover", ""),
+                YtmParse.YtmVideoCard("vOfficial", "Dawid Podsiadło, P.T. Adamczyk — Phantom Liberty (Official Cyberpunk 2077 Music Video)", "Cyberpunk 2077", ""),
+            ),
+        )
+
+        val merged = YtmParse.mergeSearchPages("Phantom Liberty", page, YtmParse.YtmSearchPage())
+        assertEquals("ytmusic:track:vOfficial", (merged.items.first() as Item.Song).track.uri)
+        assertEquals("vOfficial", merged.videos.first().videoId)
+
+        // Ensure words containing "cover" as substring (e.g., "Discover") are NOT penalized as covers
+        val discoverPage = YtmParse.YtmSearchPage(
+            items = listOf(
+                Item.Song(Track("ytmusic:track:vCov", "Discover (Acoustic Cover)", 180_000, listOf(ArtistRef("", "Cover")), null)),
+                Item.Song(Track("ytmusic:track:vOrig", "Discover", 180_000, listOf(ArtistRef("", "Artist")), null)),
+            ),
+        )
+        val mergedDiscover = YtmParse.mergeSearchPages("Discover", discoverPage, YtmParse.YtmSearchPage())
+        assertEquals(listOf("ytmusic:track:vOrig", "ytmusic:track:vCov"), mergedDiscover.items.map { (it as Item.Song).track.uri })
     }
 }

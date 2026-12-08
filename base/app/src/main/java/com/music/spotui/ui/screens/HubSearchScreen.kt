@@ -876,8 +876,17 @@ internal sealed class HubSearchEntry(val key: String) {
 internal fun buildSectionRows(bucket: ServiceSearchBucket, filter: HubSearchFilter): List<HubSearchEntry> {
     val rows = when (filter) {
         HubSearchFilter.ALL -> {
-            bucket.tracks.take(4).map { HubSearchEntry.TrackEntry(it) } +
-                bucket.videos.take(2).map { HubSearchEntry.VideoEntry(it) } +
+            val displayedTracks = bucket.tracks.take(6)
+            val displayedTrackVideoIds = buildSet {
+                displayedTracks.forEach { t ->
+                    if (t.id.isNotBlank()) add(t.id)
+                    val fromUri = t.uri.substringAfterLast(':')
+                    if (fromUri.isNotBlank()) add(fromUri)
+                }
+            }
+            val uniqueVideos = bucket.videos.filterNot { it.videoId in displayedTrackVideoIds }
+            displayedTracks.map { HubSearchEntry.TrackEntry(it) } +
+                uniqueVideos.take(5).map { HubSearchEntry.VideoEntry(it) } +
                 bucket.albums.take(2).map { HubSearchEntry.CardEntry(it) } +
                 bucket.playlists.take(2).map { HubSearchEntry.CardEntry(it) } +
                 bucket.artists.take(2).map { HubSearchEntry.CardEntry(it) }

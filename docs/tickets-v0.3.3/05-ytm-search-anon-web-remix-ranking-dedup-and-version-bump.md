@@ -16,11 +16,11 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
 ## Acceptance criteria
-- [ ] `InnerTube.kt` & `YtmLibrary.kt`: `dualSearchPages` делает основной поиск через анонимный `WEB_REMIX` (`sendAuth = false`) + доп. проход с авторизованным `WEB_REMIX` (`sendAuth = true`), не теряя официальные треки/клипы уровня `Phantom Liberty`.
-- [ ] `YtmParse.kt`: Top Result из `musicCardShelfRenderer` сохраняет первое место перед дочерними строками «СЛУШАЙТЕ НА YOUTUBE», а оригинальные `Official` треки/клипы опережают AMV, каверы и лайвы.
-- [ ] `HubSearchScreen.kt`: вкладка `ALL` не дублирует одинаковые `videoId` между треками и клипами и показывает до 6 треков + до 5 уникальных видео/клипов.
-- [ ] `base/app/build.gradle.kts`: `version = "0.3.3-alpha"`, `versionCode = 205`.
-- [ ] Новые/обновлённые юнит-тесты в `:api-ytmusic:test` и `:app:testDebugUnitTest` проходят (0 failures, 0 errors), а `:app:assembleRelease :app:collectApks` собирает `Orpheus-0.3.3-alpha-ARMv8.apk`.
+- [x] `InnerTube.kt` & `YtmLibrary.kt`: `dualSearchPages` делает основной поиск через анонимный `WEB_REMIX` (`sendAuth = false`) + доп. проход с авторизованным `WEB_REMIX` (`sendAuth = true`), не теряя официальные треки/клипы уровня `Phantom Liberty`.
+- [x] `YtmParse.kt`: Top Result из `musicCardShelfRenderer` сохраняет первое место перед дочерними строками «СЛУШАЙТЕ НА YOUTUBE», а оригинальные `Official` треки/клипы опережают AMV, каверы и лайвы.
+- [x] `HubSearchScreen.kt`: вкладка `ALL` не дублирует одинаковые `videoId` между треками и клипами и показывает до 6 треков + до 5 уникальных видео/клипов.
+- [x] `base/app/build.gradle.kts`: `version = "0.3.3-alpha"`, `versionCode = 205`.
+- [x] Новые/обновлённые юнит-тесты в `:api-ytmusic:test` и `:app:testDebugUnitTest` проходят (0 failures, 0 errors), а `:app:assembleRelease :app:collectApks` собирает `Orpheus-0.3.3-alpha-ARMv8.apk`.

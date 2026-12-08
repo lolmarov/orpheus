@@ -515,6 +515,8 @@ object YtmParse {
     data class YtmSearchPage(
         val items: List<Item> = emptyList(),
         val videos: List<YtmVideoCard> = emptyList(),
+        val topResultKeys: Set<String> = emptySet(),
+        val topResultVideoIds: Set<String> = emptySet(),
     )
 
     private fun isVideoSearchShelf(title: String): Boolean =
@@ -530,6 +532,8 @@ object YtmParse {
     fun searchAll(answer: JsonElement, assumeVideo: Boolean = false): YtmSearchPage {
         val items = ArrayList<Item>()
         val videos = ArrayList<YtmVideoCard>()
+        val topResultKeys = LinkedHashSet<String>()
+        val topResultVideoIds = LinkedHashSet<String>()
         val seen = java.util.IdentityHashMap<JsonObject, Boolean>()
 
         fun walkSearch(node: JsonElement?, inVideoShelf: Boolean) {
@@ -539,8 +543,20 @@ object YtmParse {
                     when {
                         k == "musicCardShelfRenderer" && v is JsonObject -> {
                             if (seen.put(v, true) == null) {
-                                RendererReader.readTopResult(v, forceVideo = inVideoShelf, allowVideoTypeAsVideo = false)?.let { items += it }
-                                (RendererReader.readTopResult(v, forceVideo = inVideoShelf, allowVideoTypeAsVideo = true) as? Item.Video)?.let { videos += it.video }
+                                RendererReader.readTopResult(v, forceVideo = inVideoShelf, allowVideoTypeAsVideo = false)?.let {
+                                    items += it
+                                    topResultKeys += key(it)
+                                    when (it) {
+                                        is Item.Song -> it.track.uri.substringAfterLast(':').takeIf { id -> id.isNotBlank() }?.let(topResultVideoIds::add)
+                                        is Item.Video -> topResultVideoIds += it.video.videoId
+                                        else -> {}
+                                    }
+                                }
+                                (RendererReader.readTopResult(v, forceVideo = inVideoShelf, allowVideoTypeAsVideo = true) as? Item.Video)?.let {
+                                    videos += it.video
+                                    topResultKeys += key(it)
+                                    topResultVideoIds += it.video.videoId
+                                }
                                 v.a("contents")?.let { walkSearch(it, inVideoShelf) }
                             }
                         }
@@ -582,6 +598,8 @@ object YtmParse {
         return YtmSearchPage(
             items = items.distinctBy(::key),
             videos = videos.distinctBy { it.videoId },
+            topResultKeys = topResultKeys,
+            topResultVideoIds = topResultVideoIds,
         )
     }
 
@@ -607,23 +625,63 @@ object YtmParse {
         is Item.PlaylistItem -> item.playlist.owner.orEmpty()
     }
 
+    private val QUERY_TOKEN_REGEX = Regex("""[\p{L}\p{N}]+""")
+    private val NON_ORIGINAL_MARKERS = listOf(
+        Regex("""\bcover\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bкавер\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bamv\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bsub\.?\s*espa[ñn]ol\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bfrench\s+ver\.?\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bpiano\s+version\b""", RegexOption.IGNORE_CASE),
+        Regex("""\ba?\s*cap+el+a\b""", RegexOption.IGNORE_CASE),
+        Regex("""\blive\s+performance\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bmusical\s+performance\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bbut\s+alan\s+ruins\b""", RegexOption.IGNORE_CASE),
+    )
+    private val OFFICIAL_MARKER = Regex("""\b(official|music\s+video|официальн)\b""", RegexOption.IGNORE_CASE)
+
+    private fun queryTokens(normQuery: String): List<String> {
+        val words = QUERY_TOKEN_REGEX.findAll(normQuery).map { it.value }.toList()
+        return words.filter { it.length >= 3 }.ifEmpty { words }
+    }
+
+    private fun isRelevantTopResult(
+        qTokens: List<String>,
+        title: String,
+        subtitle: String,
+    ): Boolean {
+        if (qTokens.isEmpty()) return false
+        val combined = "${normalizeSearchText(title)} ${normalizeSearchText(subtitle)}"
+        return qTokens.any { tok -> combined.contains(tok) }
+    }
+
     private fun matchTier(normQuery: String, title: String, subtitle: String): Int {
-        if (normQuery.isBlank()) return 2
+        if (normQuery.isBlank()) return 3
         val normTitle = normalizeSearchText(title)
-        if (normTitle.isBlank()) return 2
-        if (normTitle == normQuery) return 0
+        if (normTitle.isBlank()) return 3
         val normSub = normalizeSearchText(subtitle)
+        val isNonOriginal = NON_ORIGINAL_MARKERS.any { it.containsMatchIn(normTitle) && !it.containsMatchIn(normQuery) }
+        val qTokens = queryTokens(normQuery)
+        val allWordsInTitle = qTokens.isNotEmpty() && qTokens.all { normTitle.contains(it) }
+        val allWordsInTitleOrSub = qTokens.isNotEmpty() && qTokens.all { normTitle.contains(it) || normSub.contains(it) }
+        val isOfficial = OFFICIAL_MARKER.containsMatchIn(normTitle)
+
+        if (isNonOriginal) {
+            return if (allWordsInTitle || normTitle.contains(normQuery)) 4 else 5
+        }
+        if (normTitle == normQuery) return 0
         if (normTitle.length >= 3 && normQuery.contains(normTitle) && normSub.isNotBlank() &&
             normSub.split(' ', ',', '·', '•').any { tok -> tok.length >= 3 && normQuery.contains(tok) }
         ) {
             return 0
         }
-        if (normTitle.startsWith(normQuery) || normTitle.contains(normQuery) ||
-            (normTitle.length >= 4 && normQuery.contains(normTitle))
-        ) {
+        if (normTitle.startsWith(normQuery) || (allWordsInTitle && isOfficial) || normTitle.contains(normQuery)) {
             return 1
         }
-        return 2
+        if (allWordsInTitle || (normTitle.length >= 4 && normQuery.contains(normTitle)) || allWordsInTitleOrSub) {
+            return 2
+        }
+        return 3
     }
 
     private fun mergeTrackMetadata(first: Track, second: Track): Track {
@@ -641,8 +699,9 @@ object YtmParse {
     }
 
     /**
-     * Merges and deduplicates [primary] (`WEB_REMIX`) and [secondary] (`ANDROID_MUSIC`) search pages
-     * by `videoId`/URI while preserving order and promoting exact query matches to the front.
+     * Merges and deduplicates [primary] (anonymous `WEB_REMIX`) and [secondary] (authenticated `WEB_REMIX`)
+     * search pages by `videoId`/URI while preserving order, keeping relevant Top Results first, and
+     * ranking official/original matches ahead of covers, AMVs, and live performances.
      */
     fun mergeSearchPages(
         query: String,
@@ -650,6 +709,9 @@ object YtmParse {
         secondary: YtmSearchPage,
     ): YtmSearchPage {
         val normQuery = normalizeSearchText(query)
+        val qTokens = queryTokens(normQuery)
+        val mergedTopKeys = primary.topResultKeys + secondary.topResultKeys
+        val mergedTopVideoIds = primary.topResultVideoIds + secondary.topResultVideoIds
 
         val mergedItems = LinkedHashMap<String, Item>()
         for (item in primary.items + secondary.items) {
@@ -667,7 +729,17 @@ object YtmParse {
             mergedItems.values
                 .withIndex()
                 .sortedBy { (idx, item) ->
-                    matchTier(normQuery, itemTitle(item), itemSubtitle(item)) * 100_000 + idx
+                    val title = itemTitle(item)
+                    val subtitle = itemSubtitle(item)
+                    val isTop = key(item) in mergedTopKeys ||
+                        (item is Item.Song && item.track.uri.substringAfterLast(':') in mergedTopVideoIds) ||
+                        (item is Item.Video && item.video.videoId in mergedTopVideoIds)
+                    val tier = if (isTop && isRelevantTopResult(qTokens, title, subtitle)) {
+                        -1
+                    } else {
+                        matchTier(normQuery, title, subtitle)
+                    }
+                    tier * 100_000 + idx
                 }
                 .map { it.value }
         }
@@ -691,12 +763,23 @@ object YtmParse {
             mergedVideos.values
                 .withIndex()
                 .sortedBy { (idx, v) ->
-                    matchTier(normQuery, v.title, v.subtitle) * 100_000 + idx
+                    val isTop = v.videoId in mergedTopVideoIds || "ytmusic:video:${v.videoId}" in mergedTopKeys
+                    val tier = if (isTop && isRelevantTopResult(qTokens, v.title, v.subtitle)) {
+                        -1
+                    } else {
+                        matchTier(normQuery, v.title, v.subtitle)
+                    }
+                    tier * 100_000 + idx
                 }
                 .map { it.value }
         }
 
-        return YtmSearchPage(items = orderedItems, videos = orderedVideos)
+        return YtmSearchPage(
+            items = orderedItems,
+            videos = orderedVideos,
+            topResultKeys = mergedTopKeys,
+            topResultVideoIds = mergedTopVideoIds,
+        )
     }
 
     /** Parses query autocomplete strings from `music/get_search_suggestions` in response order. */

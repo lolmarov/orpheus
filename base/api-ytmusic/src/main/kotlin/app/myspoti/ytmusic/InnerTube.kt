@@ -89,6 +89,7 @@ class InnerTube(
         query: String,
         params: String? = null,
         client: InnerTubeClient = InnerTubeClient.WEB_REMIX,
+        sendAuth: Boolean = true,
     ): JsonObject = post(
         "search",
         body(client) {
@@ -97,13 +98,15 @@ class InnerTube(
         },
         requireAuth = false,
         client = client,
+        sendAuth = sendAuth,
     )
 
     suspend fun search(
         query: String,
         filter: YtmSearchFilter,
         client: InnerTubeClient = InnerTubeClient.WEB_REMIX,
-    ): JsonObject = search(query, filter.params, client)
+        sendAuth: Boolean = true,
+    ): JsonObject = search(query, filter.params, client, sendAuth)
 
     /** Live autocomplete suggestions for [query] via YouTube Music's `music/get_search_suggestions`. */
     suspend fun searchSuggestions(query: String): JsonObject =
@@ -176,10 +179,12 @@ class InnerTube(
         query: Map<String, String> = emptyMap(),
         requireAuth: Boolean = true,
         client: InnerTubeClient = InnerTubeClient.WEB_REMIX,
+        sendAuth: Boolean = true,
     ): JsonObject {
         val isAndroid = client == InnerTubeClient.ANDROID_MUSIC
-        val cookie = if (isAndroid && !requireAuth) null else cookies()?.takeIf { it.isNotBlank() }
-        val sapisid = if (isAndroid && !requireAuth) null else Ytm.sapisid(cookie)
+        val attachAuth = sendAuth && !(isAndroid && !requireAuth)
+        val cookie = if (!attachAuth) null else cookies()?.takeIf { it.isNotBlank() }
+        val sapisid = if (!attachAuth) null else Ytm.sapisid(cookie)
         if (requireAuth && sapisid == null) throw SignedOut(Ytm.PROVIDER)
 
         fun buildRequest(sendCookie: String?, sendSapisid: String?): Request {

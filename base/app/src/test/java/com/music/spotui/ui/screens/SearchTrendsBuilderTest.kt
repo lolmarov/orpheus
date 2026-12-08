@@ -104,4 +104,34 @@ class SearchTrendsBuilderTest {
         assertEquals(2, buildSectionRows(bucket, HubSearchFilter.PLAYLISTS).size)
         assertEquals(1, buildSectionRows(bucket, HubSearchFilter.ARTISTS).size)
     }
+
+    @Test
+    fun `buildSectionRows ALL deduplicates videoIds already shown in top 6 tracks and shows up to 5 unique videos`() {
+        val tracks = (1..7).map { i ->
+            val vid = if (i == 1) "u15tEo0wsQI" else "trk$i"
+            DualTrackItem(vid, "ytmusic:track:$vid", "Track $i", "Artist", service = ServiceSource.YTM, playUrl = "ytmusic:track:$vid")
+        }
+        val videos = listOf(
+            VideoClipItem("u15tEo0wsQI", "Phantom Liberty", "Dawid Podsiadło", "", service = ServiceSource.YTM),
+            VideoClipItem("vid2", "Official Music Video", "Dawid Podsiadło", "", service = ServiceSource.YTM),
+            VideoClipItem("vid3", "Cyberpunk 2077 Clip", "Cyberpunk", "", service = ServiceSource.YTM),
+            VideoClipItem("vid4", "Clip 4", "Artist", "", service = ServiceSource.YTM),
+            VideoClipItem("vid5", "Clip 5", "Artist", "", service = ServiceSource.YTM),
+            VideoClipItem("vid6", "Clip 6", "Artist", "", service = ServiceSource.YTM),
+            VideoClipItem("vid7", "Clip 7", "Artist", "", service = ServiceSource.YTM),
+        )
+        val bucket = ServiceSearchBucket(tracks = tracks, videos = videos)
+
+        val allRows = buildSectionRows(bucket, HubSearchFilter.ALL)
+        val trackRows = allRows.filterIsInstance<HubSearchEntry.TrackEntry>()
+        val videoRows = allRows.filterIsInstance<HubSearchEntry.VideoEntry>()
+
+        assertEquals(6, trackRows.size)
+        assertEquals(listOf("vid2", "vid3", "vid4", "vid5", "vid6"), videoRows.map { it.video.videoId })
+
+        // VIDEOS tab still preserves the full unfiltered list including u15tEo0wsQI
+        val videosTab = buildSectionRows(bucket, HubSearchFilter.VIDEOS).filterIsInstance<HubSearchEntry.VideoEntry>()
+        assertEquals(7, videosTab.size)
+        assertEquals("u15tEo0wsQI", videosTab.first().video.videoId)
+    }
 }
