@@ -1,9 +1,9 @@
 package com.music.spotui.ui.screens
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,6 +52,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -105,7 +107,15 @@ enum class HubSearchFilter(val label: String) {
     TRACKS("Треки"),
     VIDEOS("Видео / клипы"),
     PLAYLISTS("Плейлисты"),
-    ARTISTS("Артисты"),
+    ARTISTS("Артисты");
+
+    fun toYtmFilter(): app.myspoti.ytmusic.YtmSearchFilter = when (this) {
+        ALL -> app.myspoti.ytmusic.YtmSearchFilter.ALL
+        TRACKS -> app.myspoti.ytmusic.YtmSearchFilter.SONGS
+        VIDEOS -> app.myspoti.ytmusic.YtmSearchFilter.VIDEOS
+        PLAYLISTS -> app.myspoti.ytmusic.YtmSearchFilter.PLAYLISTS
+        ARTISTS -> app.myspoti.ytmusic.YtmSearchFilter.ARTISTS
+    }
 }
 
 data class SearchTrendItem(
@@ -193,7 +203,6 @@ object SearchTrendsBuilder {
  * Filter chips (`Всё`, `Треки`, `Видео / клипы`, `Плейлисты`, `Артисты`) and two clear sections
  * (**Spotify** and **YouTube Music**) with clean `48×48 dp` covers without corner badges.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HubSearchScreen(
     navController: NavController,
@@ -221,7 +230,6 @@ fun YtmSearchScreen(
     )
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GroupedDualSearchScreen(
     navController: NavController,
@@ -290,20 +298,36 @@ private fun GroupedDualSearchScreen(
     val bgColor = if (ytmOnlyNative) OrpheusColors.YtmBackground else OrpheusColors.Background
     val fieldBg = if (ytmOnlyNative) OrpheusColors.YtmSurface else OrpheusColors.Surface
     val dividerColor = if (ytmOnlyNative) Color(0xFF222222) else OrpheusColors.Divider
+    val initial = ProfileCache.name?.trim()?.firstOrNull()?.uppercase()
+        ?: account.ytmUser?.trim()?.firstOrNull()?.uppercase()
+        ?: "M"
 
-    LazyColumn(
-        state = listState,
-        contentPadding = PaddingValues(bottom = bottomBarsSpace() + 16.dp),
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .background(bgColor),
     ) {
-        item(key = "header") {
-            val initial = ProfileCache.name?.trim()?.firstOrNull()?.uppercase()
-                ?: account.ytmUser?.trim()?.firstOrNull()?.uppercase()
-                ?: "M"
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(bgColor)
+                .statusBarsPadding()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent(PointerEventPass.Main).changes.forEach { it.consume() }
+                        }
+                    }
+                }
+                .padding(bottom = 10.dp),
+        ) {
             OrpheusHeader(
-                title = if (ytmOnlyNative) "Поиск" else "Поиск",
+                title = "Поиск",
                 showLyreLogo = !ytmOnlyNative,
                 showYtmLogo = ytmOnlyNative,
                 avatarUrl = if (ytmOnlyNative) null else ProfileCache.imageUrl,
@@ -311,136 +335,136 @@ private fun GroupedDualSearchScreen(
                 avatarBg = if (ytmOnlyNative) OrpheusColors.YtmSurfaceRaised else OrpheusColors.SurfaceRaised,
                 textColor = if (ytmOnlyNative) Color.White else OrpheusColors.TextPrimary,
                 onAvatarClick = { navController.navigate(Routes.Settings.route) },
+                applyStatusBarsPadding = false,
             )
-        }
-
-        stickyHeader(key = "search-bar") {
-            Column(
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(bgColor)
-                    .padding(bottom = 8.dp),
+                    .padding(horizontal = 20.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp),
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(fieldBg)
+                        .padding(horizontal = 14.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(fieldBg)
-                            .padding(horizontal = 14.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = null,
-                            tint = OrpheusColors.TextSecondary,
-                            modifier = Modifier.size(18.dp),
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = null,
+                        tint = OrpheusColors.TextSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (query.isEmpty()) {
+                            Text(
+                                text = "Треки, клипы, альбомы, артисты…",
+                                color = OrpheusColors.TextSecondary,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        BasicTextField(
+                            value = query,
+                            onValueChange = { searchViewModel.search(it) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { submitQuery(query) }),
+                            textStyle = TextStyle(
+                                color = if (ytmOnlyNative) Color.White else OrpheusColors.TextPrimary,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            cursorBrush = SolidColor(if (ytmOnlyNative) Color.White else OrpheusColors.AccentCoral),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(focusRequester),
                         )
-                        Spacer(Modifier.width(10.dp))
-                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                            if (query.isEmpty()) {
-                                Text(
-                                    text = "Треки, клипы, альбомы, артисты…",
-                                    color = OrpheusColors.TextSecondary,
-                                    fontSize = 14.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            BasicTextField(
-                                value = query,
-                                onValueChange = { searchViewModel.search(it) },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = { submitQuery(query) }),
-                                textStyle = TextStyle(
-                                    color = if (ytmOnlyNative) Color.White else OrpheusColors.TextPrimary,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                cursorBrush = SolidColor(if (ytmOnlyNative) Color.White else OrpheusColors.AccentCoral),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(focusRequester),
-                            )
-                        }
-                        if (query.isNotEmpty()) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Очистить",
-                                tint = OrpheusColors.TextMuted,
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .clickable { searchViewModel.search("") },
-                            )
-                        }
+                    }
+                    if (query.isNotEmpty()) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Очистить",
+                            tint = OrpheusColors.TextMuted,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clickable { searchViewModel.search("") },
+                        )
+                    }
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(fieldBg)
+                        .pressable(0.92f) { launchVoiceSearch(context) },
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Mic,
+                        contentDescription = stringResource(R.string.voice_search),
+                        tint = if (ytmOnlyNative) Color.White else OrpheusColors.TextPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp),
+            ) {
+                HubSearchFilter.entries.forEach { chip ->
+                    val active = activeFilter == chip
+                    val chipBg = when {
+                        ytmOnlyNative && active -> Color.White
+                        ytmOnlyNative -> Color(0xFF1D1D1D)
+                        active -> OrpheusColors.SurfaceMuted
+                        else -> OrpheusColors.Surface
+                    }
+                    val chipText = when {
+                        ytmOnlyNative && active -> Color(0xFF030303)
+                        ytmOnlyNative -> Color.White
+                        active -> OrpheusColors.TextPrimary
+                        else -> OrpheusColors.TextSecondary
                     }
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(fieldBg)
-                            .pressable(0.92f) { launchVoiceSearch(context) },
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(chipBg)
+                            .clickable { searchViewModel.selectHubFilter(chip) }
+                            .padding(horizontal = 13.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Mic,
-                            contentDescription = stringResource(R.string.voice_search),
-                            tint = if (ytmOnlyNative) Color.White else OrpheusColors.TextPrimary,
-                            modifier = Modifier.size(20.dp),
+                        Text(
+                            text = chip.label,
+                            color = chipText,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
                         )
-                    }
-                }
-
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp),
-                ) {
-                    HubSearchFilter.entries.forEach { chip ->
-                        val active = activeFilter == chip
-                        val chipBg = when {
-                            ytmOnlyNative && active -> Color.White
-                            ytmOnlyNative -> Color(0xFF1D1D1D)
-                            active -> OrpheusColors.SurfaceMuted
-                            else -> OrpheusColors.Surface
-                        }
-                        val chipText = when {
-                            ytmOnlyNative && active -> Color(0xFF030303)
-                            ytmOnlyNative -> Color.White
-                            active -> OrpheusColors.TextPrimary
-                            else -> OrpheusColors.TextSecondary
-                        }
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .height(32.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(chipBg)
-                                .clickable { searchViewModel.hubFilter = chip }
-                                .padding(horizontal = 13.dp),
-                        ) {
-                            Text(
-                                text = chip.label,
-                                color = chipText,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
                     }
                 }
             }
         }
+
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(bottom = bottomBarsSpace() + 16.dp),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(bgColor),
+        ) {
 
         if (query.isBlank()) {
             val headingColor = if (ytmOnlyNative) Color.White else OrpheusColors.TextPrimary
@@ -678,7 +702,9 @@ private fun GroupedDualSearchScreen(
             val spRows = buildSectionRows(dual.spotify, activeFilter)
             if (spRows.isEmpty()) {
                 item(key = "sp-empty") {
-                    if (dual.spotifyFailed) {
+                    if (loading && activeFilter != HubSearchFilter.VIDEOS) {
+                        SkeletonList(count = 3, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp))
+                    } else if (dual.spotifyFailed) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -761,7 +787,9 @@ private fun GroupedDualSearchScreen(
             val ytRows = buildSectionRows(dual.ytm, activeFilter)
             if (ytRows.isEmpty()) {
                 item(key = "ytm-empty") {
-                    if (dual.ytmFailed) {
+                    if (loading) {
+                        SkeletonList(count = 4, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp))
+                    } else if (dual.ytmFailed) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -838,6 +866,7 @@ private fun GroupedDualSearchScreen(
                 }
             }
         }
+    }
     }
 }
 

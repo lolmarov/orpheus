@@ -422,4 +422,72 @@ class InnerTubeTest {
         val all = lib.likedTracks(0, 10)
         assertEquals(listOf("ytmusic:track:vidAAAAAAA1", "ytmusic:track:vidAAAAAAA2", "ytmusic:track:vidAAAAAAA3"), all.items.map { it.uri })
     }
+
+    @Test fun `RU country is neutralized to US while keeping hl ru and non-RU countries`() = runTest {
+        val rec = Recorded { _, _ -> fixtureText("search") }
+        val ruTube = InnerTube(
+            OkHttpClient.Builder().addInterceptor(rec).build(),
+            cookies = { null },
+            clientVersion = { "1.2.3" },
+            language = { "ru" },
+            country = { "RU" },
+        )
+        ruTube.search("Phantom Liberty")
+        val ruClient = Json.parseToJsonElement(rec.requests.last().second)
+            .jsonObject["context"]!!.jsonObject["client"]!!.jsonObject
+        assertEquals("ru", ruClient["hl"]!!.jsonPrimitive.content)
+        assertEquals("US", ruClient["gl"]!!.jsonPrimitive.content)
+
+        val deTube = InnerTube(
+            OkHttpClient.Builder().addInterceptor(rec).build(),
+            cookies = { null },
+            clientVersion = { "1.2.3" },
+            language = { "de" },
+            country = { "de" },
+        )
+        deTube.search("Phantom Liberty")
+        val deClient = Json.parseToJsonElement(rec.requests.last().second)
+            .jsonObject["context"]!!.jsonObject["client"]!!.jsonObject
+        assertEquals("de", deClient["hl"]!!.jsonPrimitive.content)
+        assertEquals("DE", deClient["gl"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun `search sends official YTM tab filter params for SONGS, VIDEOS, ALBUMS, PLAYLISTS, ARTISTS`() = runTest {
+        val rec = Recorded { _, _ -> fixtureText("search") }
+        val tube = api(rec, cookies = null)
+        val meta = YtmMetadata(tube)
+        val lib = YtmLibrary(tube)
+
+        meta.searchAll("Phantom Liberty", filter = YtmSearchFilter.ALL)
+        meta.tracks("Phantom Liberty")
+        lib.searchVideos("Phantom Liberty")
+        meta.albums("Phantom Liberty")
+        meta.playlists("Phantom Liberty")
+        meta.artists("Phantom Liberty")
+
+        val sentParams = rec.requests.map { (_, body) ->
+            Json.parseToJsonElement(body).jsonObject["params"]?.jsonPrimitive?.content
+        }
+        assertEquals(
+            listOf(
+                null,
+                YtmSearchFilter.SONGS.params,
+                YtmSearchFilter.VIDEOS.params,
+                YtmSearchFilter.ALBUMS.params,
+                YtmSearchFilter.PLAYLISTS.params,
+                YtmSearchFilter.ARTISTS.params,
+            ),
+            sentParams,
+        )
+    }
+
+    @Test fun `YtmMetadata tracks falls back to ALL when SONGS filter yields no songs`() = runTest {
+        val rec = Recorded { _, body ->
+            val params = Json.parseToJsonElement(body).jsonObject["params"]?.jsonPrimitive?.content
+            if (params == YtmSearchFilter.SONGS.params) "{}" else fixtureText("search")
+        }
+        val tracks = YtmMetadata(api(rec, cookies = null)).tracks("Phantom Liberty", 0, 10).items
+        assertEquals(2, tracks.size)
+        assertEquals(2, rec.requests.size)
+    }
 }

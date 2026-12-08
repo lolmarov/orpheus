@@ -10,6 +10,7 @@ import app.myspoti.api.bestCoverUrl
 import app.myspoti.host.android.Logbook
 import app.myspoti.host.android.MyspotiRuntime
 import app.myspoti.ytmusic.YtmSearchBundle
+import app.myspoti.ytmusic.YtmSearchFilter
 import com.music.spotui.data.api.EditablePlaylists
 import com.music.spotui.data.api.SpotifySync
 import com.music.spotui.data.entity.SongsModel
@@ -83,11 +84,13 @@ class DualSearchExecutor(
     private val ytmSuggestions: suspend (String, Int) -> List<String>,
     private val buildPlayQuery: (String, String, String) -> String,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val ytmFilteredSearch: (suspend (String, Int, YtmSearchFilter) -> YtmSearchBundle)? = null,
 ) {
     suspend fun search(
         query: String,
         includeSpotify: Boolean,
         includeYtm: Boolean,
+        ytmFilter: YtmSearchFilter = YtmSearchFilter.ALL,
     ): DualSearchResult {
         val q = query.trim()
         val spActive = includeSpotify && spotifyReady()
@@ -101,7 +104,7 @@ class DualSearchExecutor(
                     async { runCatching { spotifySearch(q, 15) } }
                 } else null
                 val ytDef = if (ytActive) {
-                    async { runCatching { ytmSearch(q, 15) } }
+                    async { runCatching { ytmFilteredSearch?.invoke(q, 15, ytmFilter) ?: ytmSearch(q, 15) } }
                 } else null
 
                 val spOutcome = spDef?.await()
@@ -416,17 +419,19 @@ object DualCatalogService {
         spotifySuggestions = { q, limit -> MyspotiRuntime.api.search.suggestions(q, limit) },
         ytmSuggestions = { q, limit -> YtmSessionManager.metadata.suggestions(q, limit) },
         buildPlayQuery = { id, title, artist -> SongPlayer.buildSpotifyPlayQuery(id, title, artist) },
+        ytmFilteredSearch = { q, limit, filter -> YtmSessionManager.metadata.searchAll(q, limit = limit, filter = filter) },
     )
 
     suspend fun search(
         query: String,
         includeSpotify: Boolean? = null,
         includeYtm: Boolean? = null,
+        ytmFilter: YtmSearchFilter = YtmSearchFilter.ALL,
     ): DualSearchResult {
         val status = AccountRepository.status.value
         val spUse = includeSpotify ?: (status.spotifyConnected && MyspotiRuntime.api.ready.value)
         val ytUse = includeYtm ?: status.ytmConnected
-        return searchExecutor.search(query, includeSpotify = spUse, includeYtm = ytUse)
+        return searchExecutor.search(query, includeSpotify = spUse, includeYtm = ytUse, ytmFilter = ytmFilter)
     }
 
     suspend fun suggestions(

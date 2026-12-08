@@ -85,36 +85,76 @@ object YtmParse {
     private fun videoType(watch: JsonObject?): String? =
         watch?.o("watchEndpointMusicSupportedConfigs")?.o("watchEndpointMusicConfig")?.s("musicVideoType")
 
-    private val W_H_PARAM = Regex("""=w\d+-h\d+[^&?\s]*""")
-    private val S_PARAM = Regex("""=s\d+[^&?\s]*""")
+    private val W_H_PARAM = Regex("""=w(\d+)-h(\d+)[^&?\s]*""")
+    private val S_PARAM = Regex("""=s(\d+)[^&?\s]*""")
 
-    /** Upgrades Google / YTM artwork URLs from blurry `w120-h120` thumbnails to crisp 600px / 16:9 covers. */
+    /**
+     * Strips `?sqp=...&rs=...` crop parameters on `i.ytimg.com` and upgrades Google / YTM
+     * artwork URLs (`yt3.googleusercontent.com`, `lh3.googleusercontent.com`, `ggpht.com`)
+     * to `=w600-h600-l90-rj` (`=w640-h360-l90-rj` for 16:9).
+     */
     fun upgradeThumbnailUrl(rawUrl: String, isWide: Boolean = false): String {
-        val normalized = rawUrl.trim().let { if (it.startsWith("//")) "https:$it" else it }
+        val normalized = app.myspoti.api.cleanYtmThumbnailUrl(rawUrl)
         if (!normalized.contains("googleusercontent.com", ignoreCase = true) &&
             !normalized.contains("ggpht.com", ignoreCase = true)
         ) {
             return normalized
         }
-        val targetWh = if (isWide) "=w640-h360-l90-rj" else "=w600-h600-l90-rj"
-        return when {
-            W_H_PARAM.containsMatchIn(normalized) -> W_H_PARAM.replace(normalized, targetWh)
-            S_PARAM.containsMatchIn(normalized) -> S_PARAM.replace(normalized, "=s600-c-k-c0x00ffffff-no-rj")
-            else -> normalized
+        val targetW = if (isWide) 640 else 600
+        val targetH = if (isWide) 360 else 600
+        val targetWh = "=w$targetW-h$targetH-l90-rj"
+        val wh = W_H_PARAM.find(normalized)
+        if (wh != null) {
+            val w = wh.groupValues[1].toIntOrNull() ?: 0
+            val h = wh.groupValues[2].toIntOrNull() ?: 0
+            return if (w >= targetW && h >= targetH) normalized else normalized.replaceRange(wh.range, targetWh)
         }
+        val sMatch = S_PARAM.find(normalized)
+        if (sMatch != null) {
+            val s = sMatch.groupValues[1].toIntOrNull() ?: 0
+            return if (s >= targetW) normalized else normalized.replaceRange(sMatch.range, targetWh)
+        }
+        return normalized
     }
 
     private fun fallbackVideoThumb(videoId: String): Image =
         Image("https://i.ytimg.com/vi/$videoId/hqdefault.jpg", 480, 360)
 
+    private fun inferYtimgDimensions(url: String): Pair<Int, Int>? = when {
+        url.contains("/maxresdefault.", ignoreCase = true) -> 1280 to 720
+        url.contains("/sddefault.", ignoreCase = true) -> 640 to 480
+        url.contains("/hqdefault.", ignoreCase = true) -> 480 to 360
+        url.contains("/mqdefault.", ignoreCase = true) -> 320 to 180
+        else -> null
+    }
+
     fun images(o: JsonObject?): List<Image> {
         val list = o?.let { deep(it, "thumbnail").firstNotNullOfOrNull { t -> t.a("thumbnails") } ?: it.a("thumbnails") }
         return list?.mapNotNull { it.o() }?.mapNotNull { t ->
             val raw = t.s("url")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val w = (t["width"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
-            val h = (t["height"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
-            val isWide = w != null && h != null && h > 0 && w.toFloat() / h.toFloat() >= 1.3f
-            Image(upgradeThumbnailUrl(raw, isWide), w, h)
+            val rawW = (t["width"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+            val rawH = (t["height"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+            val isWide = rawW != null && rawH != null && rawH > 0 && rawW.toFloat() / rawH.toFloat() >= 1.3f
+            val upgraded = upgradeThumbnailUrl(raw, isWide)
+            val whMatch = W_H_PARAM.find(upgraded)
+            val (outW, outH) = when {
+                whMatch != null -> {
+                    val uw = whMatch.groupValues[1].toIntOrNull()
+                    val uh = whMatch.groupValues[2].toIntOrNull()
+                    (uw ?: rawW) to (uh ?: rawH)
+                }
+                upgraded != raw.trim().let { if (it.startsWith("//")) "https:$it" else it } &&
+                    upgraded.contains("ytimg.com", ignoreCase = true) -> {
+                    val inferred = inferYtimgDimensions(upgraded)
+                    if (inferred != null && (rawW == null || rawH == null || rawW > rawH)) {
+                        maxOf(rawW ?: 0, inferred.first) to maxOf(rawH ?: 0, inferred.second)
+                    } else {
+                        rawW to rawH
+                    }
+                }
+                else -> rawW to rawH
+            }
+            Image(upgraded, outW, outH)
         }?.sortedByDescending { (it.width ?: 0) * (it.height ?: 0) }.orEmpty()
     }
 
@@ -133,6 +173,7 @@ object YtmParse {
     private const val CHANNEL = "MUSIC_PAGE_TYPE_USER_CHANNEL"
     private const val PLAYLIST = "MUSIC_PAGE_TYPE_PLAYLIST"
     private const val EPISODE = "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"
+    private val CONTAINER_PAGE_TYPES = setOf(ALBUM, ARTIST, LIBRARY_ARTIST, CHANNEL, PLAYLIST)
 
     private fun uri(kind: String, id: String) = "${Ytm.PROVIDER}:$kind:$id"
     fun playlistUri(browseId: String) = uri("playlist", browseId.removePrefix("VL"))
@@ -271,10 +312,19 @@ object YtmParse {
             val title = text(flex.getOrNull(0)) ?: titleRuns.firstOrNull()?.s("text") ?: return null
             val rest = flex.drop(1).flatMap(::runs)
             val imgs = images(r.o("thumbnail"))
-            val watch = titleRuns.firstNotNullOfOrNull { watchEndpoint(it) } ?: watchEndpoint(r, checkOverlay = true)
-            val videoId = r.o("playlistItemData")?.s("videoId") ?: watch?.s("videoId")
-            val browse = browseOf(r) ?: titleRuns.firstNotNullOfOrNull(::browseOf)
-            if (videoId != null && (browse == null || browse.second == null)) {
+            val directWatch = titleRuns.firstNotNullOfOrNull { watchEndpoint(it) } ?: watchEndpoint(r, checkOverlay = false)
+            val overlayWatch = watchEndpoint(r, checkOverlay = true)
+            val watch = directWatch ?: overlayWatch
+            val playlistVideoId = r.o("playlistItemData")?.s("videoId")
+            val videoId = playlistVideoId ?: watch?.s("videoId")
+            val topBrowse = browseOf(r)
+            val browse = topBrowse ?: titleRuns.firstNotNullOfOrNull(::browseOf)
+            val isExplicitContainerRow =
+                directWatch == null &&
+                    playlistVideoId == null &&
+                    topBrowse != null &&
+                    topBrowse.second in CONTAINER_PAGE_TYPES
+            if (videoId != null && !isExplicitContainerRow) {
                 if (isPodcastVideo(watch)) return null
                 val vType = videoType(watch)
                 val words = splitWords(rest)
@@ -304,43 +354,54 @@ object YtmParse {
             isVideoShelf: Boolean = false,
             allowVideoTypeAsVideo: Boolean = false,
         ): Item? {
+            val titleRuns = runs(c.o("title"))
             val title = text(c.o("title")) ?: return null
             val sub = runs(c.o("subtitle"))
             val imgs = images(c.o("thumbnailRenderer") ?: c.o("thumbnail"))
+            val directWatch = titleRuns.firstNotNullOfOrNull { watchEndpoint(it) } ?: watchEndpoint(c, checkOverlay = false)
             val browse = browseOf(c)
-            if (browse != null) {
+            if (directWatch == null && browse != null && browse.second in CONTAINER_PAGE_TYPES) {
                 return readCard(title, browse.first, browse.second, sub, imgs)
             }
-            val watch = watchEndpoint(c, checkOverlay = true) ?: return null
-            val videoId = watch.s("videoId") ?: return null
-            if (isPodcastVideo(watch)) return null
-            val vType = videoType(watch)
-            val asVideo = isWideCard(imgs, c) || isVideoShelf || (allowVideoTypeAsVideo && (vType == OMV || vType == UGC))
-            if (asVideo) {
-                val words = splitWords(sub)
-                val duration = durationFrom(words)
-                return Item.Video(YtmVideoCard(videoId, title, subtitleWithoutDuration(words), bestThumbUrl(imgs, videoId), duration))
+            val watch = directWatch ?: watchEndpoint(c, checkOverlay = true)
+            if (watch != null) {
+                val videoId = watch.s("videoId") ?: return null
+                if (isPodcastVideo(watch)) return null
+                val vType = videoType(watch)
+                val asVideo = isWideCard(imgs, c) || isVideoShelf || (allowVideoTypeAsVideo && (vType == OMV || vType == UGC))
+                if (asVideo) {
+                    val words = splitWords(sub)
+                    val duration = durationFrom(words)
+                    return Item.Video(YtmVideoCard(videoId, title, subtitleWithoutDuration(words), bestThumbUrl(imgs, videoId), duration))
+                }
+                val resolvedImgs = resolvedImages(imgs, videoId)
+                return Item.Song(
+                    Track(
+                        uri("track", videoId), title, 0, artistsIn(sub),
+                        albumIn(sub, resolvedImgs) ?: AlbumRef("", "", resolvedImgs), explicit(c),
+                        images = resolvedImgs,
+                    ),
+                )
             }
-            val resolvedImgs = resolvedImages(imgs, videoId)
-            return Item.Song(
-                Track(
-                    uri("track", videoId), title, 0, artistsIn(sub),
-                    albumIn(sub, resolvedImgs) ?: AlbumRef("", "", resolvedImgs), explicit(c),
-                    images = resolvedImgs,
-                ),
-            )
+            val (id, type) = browse ?: return null
+            return readCard(title, id, type, sub, imgs)
         }
 
-        fun readTopResult(c: JsonObject, allowVideoTypeAsVideo: Boolean = false): Item? {
+        fun readTopResult(
+            c: JsonObject,
+            forceVideo: Boolean = false,
+            allowVideoTypeAsVideo: Boolean = false,
+        ): Item? {
             val titleRuns = runs(c.o("title"))
             val title = text(c.o("title")) ?: return null
             val sub = runs(c.o("subtitle"))
             val imgs = images(c.o("thumbnail") ?: c.o("thumbnailRenderer"))
-            val directBrowse = titleRuns.firstNotNullOfOrNull(::browseOf) ?: browseOf(c)
-            if (directBrowse != null) {
+            val directWatch = titleRuns.firstNotNullOfOrNull(::watchEndpoint) ?: watchEndpoint(c, checkOverlay = false)
+            val directBrowse = browseOf(c) ?: titleRuns.firstNotNullOfOrNull(::browseOf)
+            if (directWatch == null && directBrowse != null && directBrowse.second in CONTAINER_PAGE_TYPES) {
                 return readCard(title, directBrowse.first, directBrowse.second, sub, imgs)
             }
-            val watch = titleRuns.firstNotNullOfOrNull(::watchEndpoint)
+            val watch = directWatch
                 ?: watchEndpoint(c, checkOverlay = true)
                 ?: watchFromButtons(c)
             if (watch != null) {
@@ -348,7 +409,7 @@ object YtmParse {
                 val videoId = watch.s("videoId") ?: return null
                 val words = splitWords(sub)
                 val vType = videoType(watch)
-                val isVideo = allowVideoTypeAsVideo && (vType == OMV || vType == UGC || isWideCard(imgs, c) || isVideoKindLabel(words.firstOrNull()))
+                val isVideo = forceVideo || (allowVideoTypeAsVideo && (vType == OMV || vType == UGC || isWideCard(imgs, c) || isVideoKindLabel(words.firstOrNull())))
                 if (isVideo) {
                     return Item.Video(YtmVideoCard(videoId, title, subtitleWithoutDuration(words), bestThumbUrl(imgs, videoId), durationFrom(words)))
                 }
@@ -360,6 +421,9 @@ object YtmParse {
                         albumIn(sub, resolvedImgs), explicit(c), images = resolvedImgs,
                     ),
                 )
+            }
+            if (directBrowse != null) {
+                return readCard(title, directBrowse.first, directBrowse.second, sub, imgs)
             }
             val fallbackBrowse = browseFromButtons(c) ?: return null
             return readCard(title, fallbackBrowse.first, fallbackBrowse.second, sub, imgs)
@@ -460,7 +524,7 @@ object YtmParse {
      * 2026 `itemSectionRenderer` wrappers, and `musicCardShelfRenderer` (both top card and nested `contents`),
      * returning canonical [items] and video clips without duplicate passes.
      */
-    fun searchAll(answer: JsonElement): YtmSearchPage {
+    fun searchAll(answer: JsonElement, assumeVideo: Boolean = false): YtmSearchPage {
         val items = ArrayList<Item>()
         val videos = ArrayList<YtmVideoCard>()
         val seen = java.util.IdentityHashMap<JsonObject, Boolean>()
@@ -472,9 +536,9 @@ object YtmParse {
                     when {
                         k == "musicCardShelfRenderer" && v is JsonObject -> {
                             if (seen.put(v, true) == null) {
-                                RendererReader.readTopResult(v, allowVideoTypeAsVideo = false)?.let { items += it }
-                                (RendererReader.readTopResult(v, allowVideoTypeAsVideo = true) as? Item.Video)?.let { videos += it.video }
-                                v.a("contents")?.let { walkSearch(it, false) }
+                                RendererReader.readTopResult(v, forceVideo = inVideoShelf, allowVideoTypeAsVideo = false)?.let { items += it }
+                                (RendererReader.readTopResult(v, forceVideo = inVideoShelf, allowVideoTypeAsVideo = true) as? Item.Video)?.let { videos += it.video }
+                                v.a("contents")?.let { walkSearch(it, inVideoShelf) }
                             }
                         }
                         (k == "musicShelfRenderer" || k == "musicShelfContinuation" ||
@@ -491,7 +555,7 @@ object YtmParse {
                                 val parsed = RendererReader.readRow(v, forceVideo = inVideoShelf, allowVideoTypeAsVideo = false)
                                 if (parsed != null) items += parsed
                                 val video = if (parsed is Item.Video) parsed.video
-                                else (RendererReader.readRow(v, forceVideo = false, allowVideoTypeAsVideo = true) as? Item.Video)?.video
+                                else (RendererReader.readRow(v, forceVideo = inVideoShelf, allowVideoTypeAsVideo = true) as? Item.Video)?.video
                                 if (video != null) videos += video
                             }
                         }
@@ -511,7 +575,7 @@ object YtmParse {
             }
         }
 
-        walkSearch(answer, false)
+        walkSearch(answer, assumeVideo)
         return YtmSearchPage(
             items = items.distinctBy(::key),
             videos = videos.distinctBy { it.videoId },

@@ -982,4 +982,225 @@ class YtmParseTest {
         )
         assertEquals("", resolveYtmCoverUri("", "spotify:track:4uLU6hMCjMI75M1A2tKUQC"))
     }
+
+    @Test fun `upgradeThumbnailUrl and images clean ytimg sqp params and update Image dimensions`() {
+        val cleaned = YtmParse.upgradeThumbnailUrl(
+            "https://i.ytimg.com/vi/u15tEo0wsQI/sddefault.jpg?sqp=-oaymwEWCJADEOEBIAQqCghqEJQEGHgg6AJIWg&rs=AMzJL3abc",
+            isWide = true,
+        )
+        assertEquals("https://i.ytimg.com/vi/u15tEo0wsQI/sddefault.jpg", cleaned)
+        assertEquals(
+            "https://i.ytimg.com/vi/u15tEo0wsQI/hqdefault.jpg",
+            resolveYtmCoverUri("https://i.ytimg.com/vi/u15tEo0wsQI/hqdefault.jpg?sqp=123&rs=456", null),
+        )
+        assertEquals(
+            "https://yt3.googleusercontent.com/artist1=w600-h600-l90-rj",
+            YtmParse.upgradeThumbnailUrl("https://yt3.googleusercontent.com/artist1=s120-c-k-c0x00ffffff-no-rj"),
+        )
+        assertEquals(
+            "https://yt3.googleusercontent.com/artist1=w600-h600-l90-rj",
+            resolveYtmCoverUri("https://yt3.googleusercontent.com/artist1=s60-c-k-c0x00ffffff-no-rj", null),
+        )
+
+        val thumbJson = """
+            {
+              "thumbnail": {
+                "thumbnails": [
+                  { "url": "https://lh3.googleusercontent.com/cov=w60-h60-l90-rj", "width": 60, "height": 60 },
+                  { "url": "https://lh3.googleusercontent.com/cov=w120-h120-l90-rj", "width": 120, "height": 120 }
+                ]
+              }
+            }
+        """.trimIndent()
+        val parsedImgs = YtmParse.images(Json.parseToJsonElement(thumbJson) as JsonObject)
+        assertEquals(600, parsedImgs.first().width)
+        assertEquals(600, parsedImgs.first().height)
+        assertEquals("https://lh3.googleusercontent.com/cov=w600-h600-l90-rj", parsedImgs.first().url)
+
+        val wideJson = """
+            {
+              "thumbnail": {
+                "thumbnails": [
+                  { "url": "https://lh3.googleusercontent.com/vid=w320-h180-l90-rj", "width": 320, "height": 180 },
+                  { "url": "https://i.ytimg.com/vi/u15tEo0wsQI/sddefault.jpg?sqp=-oaymwEW&rs=AMz", "width": 320, "height": 180 }
+                ]
+              }
+            }
+        """.trimIndent()
+        val wideImgs = YtmParse.images(Json.parseToJsonElement(wideJson) as JsonObject)
+        assertTrue(wideImgs.any { it.url == "https://lh3.googleusercontent.com/vid=w640-h360-l90-rj" && it.width == 640 && it.height == 360 })
+        assertTrue(wideImgs.any { it.url == "https://i.ytimg.com/vi/u15tEo0wsQI/sddefault.jpg" && it.width == 640 && it.height == 480 })
+    }
+
+    @Test fun `readRow and searchAll keep official songs and clips that have auxiliary browseEndpoints in runs`() {
+        val raw = """
+            {
+              "contents": {
+                "tabbedSearchResultsRenderer": {
+                  "tabs": [{
+                    "tabRenderer": {
+                      "content": {
+                        "sectionListRenderer": {
+                          "contents": [
+                            {
+                              "itemSectionRenderer": {
+                                "contents": [
+                                  {
+                                    "musicCardShelfRenderer": {
+                                      "title": {
+                                        "runs": [
+                                          {
+                                            "text": "Phantom Liberty",
+                                            "navigationEndpoint": {
+                                              "watchEndpoint": {
+                                                "videoId": "u15tEo0wsQI",
+                                                "watchEndpointMusicSupportedConfigs": {
+                                                  "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_OMV" }
+                                                }
+                                              }
+                                            }
+                                          },
+                                          {
+                                            "text": " (Cyberpunk 2077)",
+                                            "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREb_cyber2077" } }
+                                          }
+                                        ]
+                                      },
+                                      "subtitle": {
+                                        "runs": [
+                                          { "text": "Видео" },
+                                          { "text": " • " },
+                                          { "text": "Dawid Podsiadło" },
+                                          { "text": " • " },
+                                          { "text": "3:55" }
+                                        ]
+                                      },
+                                      "thumbnail": {
+                                        "musicThumbnailRenderer": {
+                                          "thumbnail": {
+                                            "thumbnails": [
+                                              { "url": "https://i.ytimg.com/vi/u15tEo0wsQI/sddefault.jpg?sqp=123&rs=456", "width": 320, "height": 180 }
+                                            ]
+                                          }
+                                        }
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "musicShelfRenderer": {
+                                      "title": { "runs": [{ "text": "Треки" }] },
+                                      "contents": [
+                                        {
+                                          "musicResponsiveListItemRenderer": {
+                                            "flexColumns": [
+                                              {
+                                                "musicResponsiveListItemFlexColumnRenderer": {
+                                                  "text": {
+                                                    "runs": [
+                                                      {
+                                                        "text": "Phantom Liberty",
+                                                        "navigationEndpoint": {
+                                                          "watchEndpoint": {
+                                                            "videoId": "vidPhantom1",
+                                                            "watchEndpointMusicSupportedConfigs": {
+                                                              "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_ATV" }
+                                                            }
+                                                          }
+                                                        }
+                                                      },
+                                                      {
+                                                        "text": " — Soundtrack",
+                                                        "navigationEndpoint": {
+                                                          "browseEndpoint": {
+                                                            "browseId": "MPREb_phantom1",
+                                                            "browseEndpointContextSupportedConfigs": {
+                                                              "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_ALBUM" }
+                                                            }
+                                                          }
+                                                        }
+                                                      }
+                                                    ]
+                                                  }
+                                                }
+                                              },
+                                              {
+                                                "musicResponsiveListItemFlexColumnRenderer": {
+                                                  "text": {
+                                                    "runs": [
+                                                      {
+                                                        "text": "Dawid Podsiadło",
+                                                        "navigationEndpoint": {
+                                                          "browseEndpoint": {
+                                                            "browseId": "UCdawid0001",
+                                                            "browseEndpointContextSupportedConfigs": {
+                                                              "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_ARTIST" }
+                                                            }
+                                                          }
+                                                        }
+                                                      },
+                                                      { "text": " • " },
+                                                      { "text": "3:55" }
+                                                    ]
+                                                  }
+                                                }
+                                              }
+                                            ],
+                                            "thumbnail": {
+                                              "musicThumbnailRenderer": {
+                                                "thumbnail": {
+                                                  "thumbnails": [
+                                                    { "url": "https://lh3.googleusercontent.com/pl=w120-h120-l90-rj", "width": 120, "height": 120 }
+                                                  ]
+                                                }
+                                              }
+                                            }
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  }
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val page = YtmParse.searchAll(Json.parseToJsonElement(raw))
+        val songUris = page.items.filterIsInstance<Item.Song>().map { it.track.uri }
+        assertTrue("ytmusic:track:u15tEo0wsQI" in songUris)
+        assertTrue("ytmusic:track:vidPhantom1" in songUris)
+        assertEquals(listOf("u15tEo0wsQI"), page.videos.map { it.videoId })
+        assertEquals("https://i.ytimg.com/vi/u15tEo0wsQI/sddefault.jpg", page.videos.single().thumbnailUrl)
+        val songTrack = page.items.filterIsInstance<Item.Song>().first { it.track.uri == "ytmusic:track:vidPhantom1" }.track
+        assertEquals("https://lh3.googleusercontent.com/pl=w600-h600-l90-rj", songTrack.bestCoverUrl())
+
+        // assumeVideo = true (VIDEOS tab filter even without shelf title) captures all clips
+        val untitledVideoRow = """
+            {
+              "contents": {
+                "musicShelfRenderer": {
+                  "contents": [{
+                    "musicResponsiveListItemRenderer": {
+                      "flexColumns": [
+                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Clip Untyped", "navigationEndpoint": { "watchEndpoint": { "videoId": "vidUNTYPED1" } } }] } } },
+                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Dawid Podsiadło" }] } } }
+                      ],
+                      "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://i.ytimg.com/vi/vidUNTYPED1/hqdefault.jpg?sqp=1&rs=2", "width": 120, "height": 90 }] } } }
+                    }
+                  }]
+                }
+              }
+            }
+        """.trimIndent()
+        val videosPage = YtmParse.searchAll(Json.parseToJsonElement(untitledVideoRow), assumeVideo = true)
+        assertEquals(listOf("vidUNTYPED1"), videosPage.videos.map { it.videoId })
+        assertEquals("https://i.ytimg.com/vi/vidUNTYPED1/hqdefault.jpg", videosPage.videos.single().thumbnailUrl)
+    }
 }

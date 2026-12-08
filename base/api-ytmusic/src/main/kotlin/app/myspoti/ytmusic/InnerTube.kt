@@ -24,6 +24,18 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 
 /**
+ * Official YouTube Music search tab filter `params` tokens (`music.youtube.com/youtubei/v1/search`).
+ */
+enum class YtmSearchFilter(val params: String?) {
+    ALL(null),
+    SONGS("EgWKAQIIAWoKEAkQChAFEAMQBA%3D%3D"),
+    VIDEOS("EgWKAQIQAWoKEAkQChAFEAMQBA%3D%3D"),
+    ALBUMS("EgWKAQIYAWoKEAkQChAFEAMQBA%3D%3D"),
+    PLAYLISTS("EgWKAQIoAWoKEAkQChAFEAMQBA%3D%3D"),
+    ARTISTS("EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D"),
+}
+
+/**
  * The web app's own API (`music.youtube.com/youtubei/v1/…`) on the user's session: the cookies of
  * their sign-in ([cookies], read from the host's browser when asked) and the auth header made from
  * them. Only reads (browse, search, the watch-next list): nothing that gets a stream, nothing that
@@ -43,8 +55,8 @@ class InnerTube(
             putJsonObject("client") {
                 put("clientName", "WEB_REMIX")
                 put("clientVersion", clientVersion())
-                put("hl", language())
-                put("gl", country())
+                put("hl", language().trim().ifBlank { "en" })
+                put("gl", sanitizeCountry(country()))
             }
         }
     }
@@ -57,7 +69,16 @@ class InnerTube(
     /** The next page of a list, by the token its previous page gave. */
     suspend fun browseMore(token: String): JsonObject = post("browse", body { put("continuation", token) }, mapOf("ctoken" to token, "continuation" to token, "type" to "next"))
 
-    suspend fun search(query: String): JsonObject = post("search", body { put("query", query) }, requireAuth = false)
+    suspend fun search(query: String, params: String? = null): JsonObject = post(
+        "search",
+        body {
+            put("query", query)
+            if (!params.isNullOrBlank()) put("params", params)
+        },
+        requireAuth = false,
+    )
+
+    suspend fun search(query: String, filter: YtmSearchFilter): JsonObject = search(query, filter.params)
 
     /** Live autocomplete suggestions for [query] via YouTube Music's `music/get_search_suggestions`. */
     suspend fun searchSuggestions(query: String): JsonObject =
@@ -178,5 +199,14 @@ class InnerTube(
         const val DESKTOP_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
         private val JSON = "application/json".toMediaType()
         private val json = Json { ignoreUnknownKeys = true }
+
+        /**
+         * Normalizes country code (`gl`) and strips geo-restricting `"RU"` to `"US"` so official
+         * releases and music videos remain searchable while preserving `hl` UI localization.
+         */
+        fun sanitizeCountry(raw: String?): String {
+            val cc = raw?.trim()?.uppercase().orEmpty()
+            return if (cc.length == 2 && cc != "RU") cc else "US"
+        }
     }
 }

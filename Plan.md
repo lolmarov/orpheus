@@ -20,7 +20,7 @@
 
 ## Чеклист тикетов `v0.3.2-alpha` (`docs/tickets-v0.3.2/`)
 
-- [ ] **Тикет 01:** Поиск YTM (`gl`, tab `params`, `readRow`), обложки 600px+ (`?sqp=` cleanup), шапка `HubSearchScreen` (`statusBarsPadding()` + барьер касаний) и Двойной лайк — [01-ytm-search-geo-covers-ui-and-double-like.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.2/01-ytm-search-geo-covers-ui-and-double-like.md)
+- [x] **Тикет 01:** Поиск YTM (`gl`, tab `params`, `readRow`), обложки 600px+ (`?sqp=` cleanup), шапка `HubSearchScreen` (`statusBarsPadding()` + барьер касаний) и Двойной лайк — [01-ytm-search-geo-covers-ui-and-double-like.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.2/01-ytm-search-geo-covers-ui-and-double-like.md)
 - [ ] **Тикет 02:** «Находки дня» (`isWideCard` + `itemCount()`), стабильный богатый «Обзор» Хаба (без `force = true`) и обложка Spotify «Радар новинок» — [02-hub-daily-discoveries-stable-rich-explore-and-release-radar-cover.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.2/02-hub-daily-discoveries-stable-rich-explore-and-release-radar-cover.md)
 - [ ] **Тикет 03:** Исправление чёрного экрана видеоклипов YouTube при сворачивании (`TextureView` re-sync) и кэш бейджа качества потока (`SP · AAC 128 kbit/s`) — [03-video-clip-reopen-and-stream-quality-cache.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.2/03-video-clip-reopen-and-stream-quality-cache.md)
 - [ ] **Тикет 04:** ИИ DJ 2.1 (`FRANCHISE_OST`, альбомный поиск, отключение 1-artist окна для OST, Stage 3.5 LLM-верификатор кандидатов) — [04-ai-dj-2-1-ost-album-retrieval-and-llm-reranker.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.2/04-ai-dj-2-1-ost-album-retrieval-and-llm-reranker.md)

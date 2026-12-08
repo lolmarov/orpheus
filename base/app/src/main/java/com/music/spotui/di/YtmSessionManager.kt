@@ -35,6 +35,9 @@ object YtmSessionManager {
         HiddenPageHost(Graph.app, PROFILE, Ytm.ORIGIN, Ytm.SESSION_URLS, null)
     }
 
+    internal fun countryForLocale(locale: Locale = Locale.getDefault()): String =
+        InnerTube.sanitizeCountry(locale.country)
+
     val account: YtmAccount by lazy {
         YtmAccount(
             host = host,
@@ -42,7 +45,7 @@ object YtmSessionManager {
             http = MyspotiRuntime.apiHttp,
             scope = MyspotiRuntime.scope,
             language = { Locale.getDefault().language.ifBlank { "en" } },
-            country = { Locale.getDefault().country.takeIf { it.length == 2 } ?: "US" },
+            country = { countryForLocale() },
         ).also { a -> a.bridge.logger = { line -> Logbook.log("ytmusic $line") } }
     }
 

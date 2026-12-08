@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.myspoti.ytmusic.YtmSearchFilter
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.SearchResults
 import com.music.spotui.data.entity.SongsModel
@@ -63,6 +64,15 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
 
     /** Runs the last search again (after an error). */
     fun retry() = search(query)
+
+    fun selectHubFilter(chip: com.music.spotui.ui.screens.HubSearchFilter) {
+        if (hubFilter == chip) return
+        hubFilter = chip
+        if (AppModePref.mode != AppMode.SPOTIFY && query.isNotBlank()) {
+            dualSearchJob?.cancel()
+            searchDual(query, immediate = true)
+        }
+    }
 
     init {
         // Start empty — results come from live searches, not the rate-limited
@@ -133,7 +143,7 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
         }
     }
 
-    private fun searchDual(query: String) {
+    private fun searchDual(query: String, immediate: Boolean = false) {
         val q = query.trim()
         if (q.isBlank()) {
             _dualLoading.value = false
@@ -145,7 +155,8 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
         val mode = AppModePref.mode
         val includeSpotify = mode == AppMode.HUB && AccountRepository.status.value.spotifyConnected
         val includeYtm = mode == AppMode.YTM || AccountRepository.status.value.ytmConnected
-        val scopeKey = "${mode.name}:$includeSpotify:$includeYtm"
+        val ytmFilter = hubFilter.toYtmFilter()
+        val scopeKey = "${mode.name}:$includeSpotify:$includeYtm:${ytmFilter.name}"
 
         dualSuggestionsJob = viewModelScope.launch(Dispatchers.IO) {
             delay(180)
@@ -169,12 +180,13 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
         _dualLoading.value = true
         _dualError.value = false
         dualSearchJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(280)
+            if (!immediate) delay(280)
             runCatching {
                 DualCatalogService.search(
                     query = q,
                     includeSpotify = includeSpotify,
                     includeYtm = includeYtm,
+                    ytmFilter = ytmFilter,
                 )
             }
                 .onSuccess { res ->

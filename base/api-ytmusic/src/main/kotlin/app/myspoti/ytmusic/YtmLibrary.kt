@@ -223,7 +223,7 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
     }
 
     suspend fun searchVideos(query: String): List<YtmParse.YtmVideoCard> =
-        YtmParse.searchVideos(api.search(query))
+        YtmParse.searchAll(api.search(query, YtmSearchFilter.VIDEOS), assumeVideo = true).videos
 
     companion object {
         const val HOME = "FEmusic_home"
@@ -263,11 +263,19 @@ class YtmMetadata(private val api: InnerTube) : Search, Catalog {
     private fun <T> one(items: List<T>, offset: Int, limit: Int) =
         if (offset > 0) Page(emptyList<T>(), offset, items.size, null) else Page(items.take(limit), 0, items.size, null)
 
-    private suspend fun found(query: String) = YtmParse.search(api.search(query))
+    private suspend fun found(query: String, filter: YtmSearchFilter) =
+        YtmParse.searchAll(api.search(query, filter), assumeVideo = filter == YtmSearchFilter.VIDEOS).items
 
     /** Single-request search returning both catalog [SearchResults] and parsed [YtmParse.YtmVideoCard]s. */
-    suspend fun searchAll(query: String, limit: Int = 15): YtmSearchBundle {
-        val page = YtmParse.searchAll(api.search(query))
+    suspend fun searchAll(
+        query: String,
+        limit: Int = 15,
+        filter: YtmSearchFilter = YtmSearchFilter.ALL,
+    ): YtmSearchBundle {
+        val page = YtmParse.searchAll(
+            answer = api.search(query, filter),
+            assumeVideo = filter == YtmSearchFilter.VIDEOS,
+        )
         val items = page.items
         val results = SearchResults(
             one(items.filterIsInstance<Item.Song>().map { it.track }, 0, limit),
@@ -280,10 +288,23 @@ class YtmMetadata(private val api: InnerTube) : Search, Catalog {
 
     override suspend fun all(query: String, limit: Int): SearchResults = searchAll(query, limit).results
 
-    override suspend fun tracks(query: String, offset: Int, limit: Int) = one(if (offset > 0) emptyList() else found(query).filterIsInstance<Item.Song>().map { it.track }, offset, limit)
-    override suspend fun artists(query: String, offset: Int, limit: Int) = one(if (offset > 0) emptyList() else found(query).filterIsInstance<Item.ArtistItem>().map { it.artist }, offset, limit)
-    override suspend fun albums(query: String, offset: Int, limit: Int) = one(if (offset > 0) emptyList() else found(query).filterIsInstance<Item.AlbumItem>().map { it.album }, offset, limit)
-    override suspend fun playlists(query: String, offset: Int, limit: Int) = one(if (offset > 0) emptyList() else found(query).filterIsInstance<Item.PlaylistItem>().map { it.playlist }, offset, limit)
+    override suspend fun tracks(query: String, offset: Int, limit: Int): Page<Track> {
+        if (offset > 0) return Page(emptyList(), offset, 0, null)
+        val songFiltered = found(query, YtmSearchFilter.SONGS).filterIsInstance<Item.Song>().map { it.track }
+        val resolved = songFiltered.ifEmpty {
+            found(query, YtmSearchFilter.ALL).filterIsInstance<Item.Song>().map { it.track }
+        }
+        return one(resolved, offset, limit)
+    }
+
+    override suspend fun artists(query: String, offset: Int, limit: Int) =
+        one(if (offset > 0) emptyList() else found(query, YtmSearchFilter.ARTISTS).filterIsInstance<Item.ArtistItem>().map { it.artist }, offset, limit)
+
+    override suspend fun albums(query: String, offset: Int, limit: Int) =
+        one(if (offset > 0) emptyList() else found(query, YtmSearchFilter.ALBUMS).filterIsInstance<Item.AlbumItem>().map { it.album }, offset, limit)
+
+    override suspend fun playlists(query: String, offset: Int, limit: Int) =
+        one(if (offset > 0) emptyList() else found(query, YtmSearchFilter.PLAYLISTS).filterIsInstance<Item.PlaylistItem>().map { it.playlist }, offset, limit)
     override suspend fun shows(query: String, offset: Int, limit: Int) = Page(emptyList<MediaCard>(), offset, 0, null)
     override suspend fun episodes(query: String, offset: Int, limit: Int) = Page(emptyList<Episode>(), offset, 0, null)
     override suspend fun audiobooks(query: String, offset: Int, limit: Int) = Page(emptyList<MediaCard>(), offset, 0, null)

@@ -128,13 +128,14 @@ fun OrpheusHeader(
     onSearchClick: (() -> Unit)? = null,
     onAvatarClick: () -> Unit,
     modifier: Modifier = Modifier,
+    applyStatusBarsPadding: Boolean = true,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
         modifier = modifier
             .fillMaxWidth()
-            .statusBarsPadding()
+            .then(if (applyStatusBarsPadding) Modifier.statusBarsPadding() else Modifier)
             .padding(horizontal = 20.dp, vertical = 12.dp),
     ) {
         Row(

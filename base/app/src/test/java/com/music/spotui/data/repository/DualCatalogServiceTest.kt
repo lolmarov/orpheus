@@ -10,6 +10,9 @@ import app.myspoti.api.SearchResults
 import app.myspoti.api.Track
 import app.myspoti.ytmusic.YtmParse
 import app.myspoti.ytmusic.YtmSearchBundle
+import app.myspoti.ytmusic.YtmSearchFilter
+import com.music.spotui.di.YtmSessionManager
+import com.music.spotui.ui.screens.HubSearchFilter
 import com.music.spotui.ui.viewmodel.DualSearchCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -20,6 +23,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
 class DualCatalogServiceTest {
@@ -182,5 +186,82 @@ class DualCatalogServiceTest {
 
         val sug = executor.suggestions("daft", limit = 6, includeSpotify = true, includeYtm = true)
         assertEquals(listOf("daft punk", "daft punk live"), sug)
+    }
+
+    @Test
+    fun `search forwards YTM tab filters, isolates cache by filter, and neutralizes RU geo`() = runBlocking {
+        val seenFilters = mutableListOf<YtmSearchFilter>()
+        val executor = DualSearchExecutor(
+            spotifyReady = { false },
+            spotifySearch = { _, _ -> emptySearchResults() },
+            ytmSearch = { _, _ -> ytmBundle() },
+            spotifySuggestions = { _, _ -> emptyList() },
+            ytmSuggestions = { _, _ -> emptyList() },
+            buildPlayQuery = { id, _, _ -> id },
+            ioDispatcher = Dispatchers.Unconfined,
+            ytmFilteredSearch = { _, _, filter ->
+                seenFilters += filter
+                ytmBundle()
+            },
+        )
+
+        val allRes = executor.search("Phantom Liberty", includeSpotify = false, includeYtm = true, ytmFilter = HubSearchFilter.ALL.toYtmFilter())
+        val tracksRes = executor.search("Phantom Liberty", includeSpotify = false, includeYtm = true, ytmFilter = HubSearchFilter.TRACKS.toYtmFilter())
+        val videosRes = executor.search("Phantom Liberty", includeSpotify = false, includeYtm = true, ytmFilter = HubSearchFilter.VIDEOS.toYtmFilter())
+        executor.search("Phantom Liberty", includeSpotify = false, includeYtm = true, ytmFilter = HubSearchFilter.PLAYLISTS.toYtmFilter())
+        executor.search("Phantom Liberty", includeSpotify = false, includeYtm = true, ytmFilter = HubSearchFilter.ARTISTS.toYtmFilter())
+
+        assertEquals(
+            listOf(
+                YtmSearchFilter.ALL,
+                YtmSearchFilter.SONGS,
+                YtmSearchFilter.VIDEOS,
+                YtmSearchFilter.PLAYLISTS,
+                YtmSearchFilter.ARTISTS,
+            ),
+            seenFilters,
+        )
+
+        val cache = DualSearchCache()
+        cache.put("HUB:false:true:ALL", "Phantom Liberty", allRes)
+        cache.put("HUB:false:true:SONGS", "Phantom Liberty", tracksRes)
+        assertNotNull(cache.get("HUB:false:true:ALL", "phantom liberty"))
+        assertNotNull(cache.get("HUB:false:true:SONGS", "phantom liberty"))
+        assertNull(cache.get("HUB:false:true:VIDEOS", "phantom liberty"))
+        assertTrue(videosRes.isCacheable)
+
+        assertEquals("US", YtmSessionManager.countryForLocale(Locale.Builder().setLanguage("ru").setRegion("RU").build()))
+        assertEquals("GB", YtmSessionManager.countryForLocale(Locale.Builder().setLanguage("en").setRegion("GB").build()))
+    }
+
+    @Test
+    fun `double like matches Phantom Liberty with Dawid Podsiadlo when YTM returns clean track metadata`() = runBlocking {
+        val ytmLikes = mutableListOf<Pair<String, Boolean>>()
+        val spLikes = mutableListOf<Pair<String, Boolean>>()
+        val engine = DoubleLikeEngine(
+            likeSpotify = { id, liked -> spLikes += id to liked; true },
+            likeYtm = { id, _, _, _, liked -> ytmLikes += id to liked; true },
+            fetchSpotifyTrack = { null },
+            fetchYtmTrack = { null },
+            searchSpotify = { emptyList() },
+            searchYtm = { _ ->
+                listOf(
+                    MatchableTrack("u15tEo0wsQI", "Phantom Liberty", "Dawid Podsiadło, P.T. Adamczyk", durationMs = 235_000L),
+                )
+            },
+        )
+        val phase = engine.performDoubleLike(
+            DoubleLikeRequest(
+                service = ServiceSource.SPOTIFY,
+                trackId = "spPhantom1",
+                title = "Phantom Liberty",
+                artist = "Dawid Podsiadło, P.T. Adamczyk",
+                durationMs = 235_000L,
+                currentlyLiked = false,
+            ),
+        )
+        assertEquals(DoubleLikePhase.DualLiked, phase)
+        assertEquals(listOf("spPhantom1" to true), spLikes)
+        assertEquals(listOf("u15tEo0wsQI" to true), ytmLikes)
     }
 }

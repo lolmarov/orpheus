@@ -58,7 +58,31 @@ fun extractYtmVideoId(uriOrUrl: String?): String? {
 }
 
 /**
+ * Strips crop/resize query parameters (`sqp`, `rs`) from YouTube image CDN URLs (`i.ytimg.com`)
+ * and normalizes protocol-relative URLs to `https:`.
+ */
+fun cleanYtmThumbnailUrl(rawUrl: String): String {
+    val normalized = rawUrl.trim().let { if (it.startsWith("//")) "https:$it" else it }
+    if (!normalized.contains("ytimg.com", ignoreCase = true) || !normalized.contains('?')) {
+        return normalized
+    }
+    val hashIdx = normalized.indexOf('#')
+    val withoutFragment = if (hashIdx >= 0) normalized.substring(0, hashIdx) else normalized
+    val fragment = if (hashIdx >= 0) normalized.substring(hashIdx) else ""
+    val qIdx = withoutFragment.indexOf('?')
+    if (qIdx < 0) return normalized
+    val base = withoutFragment.substring(0, qIdx)
+    val query = withoutFragment.substring(qIdx + 1)
+    val kept = query.split('&').filter { param ->
+        val key = param.substringBefore('=').lowercase()
+        param.isNotBlank() && key != "sqp" && key != "rs"
+    }
+    return if (kept.isEmpty()) base + fragment else "$base?${kept.joinToString("&")}$fragment"
+}
+
+/**
  * Resolves and upscales YouTube Music artwork:
+ * - Strips `?sqp=...&rs=...` crop parameters on `i.ytimg.com`.
  * - Upgrades Google / YTM thumbnail URLs (`googleusercontent.com` / `ggpht.com`) to at least [minPx]
  *   (e.g. `=w600-h600-l90-rj`, preserving 16:9 wide aspect as `=w640-h360-l90-rj`).
  * - Falls back to `https://i.ytimg.com/vi/<11-char-vid>/hqdefault.jpg` when [coverUri] is blank
@@ -67,7 +91,7 @@ fun extractYtmVideoId(uriOrUrl: String?): String? {
 fun resolveYtmCoverUri(coverUri: String?, uriOrUrl: String?, minPx: Int = 600): String {
     val rawCover = coverUri?.trim().orEmpty()
     if (rawCover.isNotEmpty()) {
-        val normalized = if (rawCover.startsWith("//")) "https:$rawCover" else rawCover
+        val normalized = cleanYtmThumbnailUrl(rawCover)
         if (!normalized.contains("googleusercontent.com", ignoreCase = true) &&
             !normalized.contains("ggpht.com", ignoreCase = true)
         ) {
@@ -90,7 +114,7 @@ fun resolveYtmCoverUri(coverUri: String?, uriOrUrl: String?, minPx: Int = 600): 
         val sMatch = GOOGLE_S_PARAM_PATTERN.find(normalized)
         if (sMatch != null) {
             val s = sMatch.groupValues[1].toIntOrNull() ?: 0
-            return if (s >= targetPx) normalized else normalized.replaceRange(sMatch.range, "=s$targetPx-c-k-c0x00ffffff-no-rj")
+            return if (s >= targetPx) normalized else normalized.replaceRange(sMatch.range, "=w$targetPx-h$targetPx-l90-rj")
         }
         return normalized
     }
