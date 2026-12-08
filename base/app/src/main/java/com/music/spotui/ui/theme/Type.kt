@@ -9,23 +9,18 @@ import androidx.compose.ui.unit.sp
 import app.myspoti.engine.R
 
 /**
- * UI typeface: Manrope (SIL Open Font License 1.1, licenses/Manrope-OFL.txt), a free
- * geometric sans close to the official app's look. One variable font file, each weight
- * picked through its "wght" axis (200 to 800: the heaviest cut asks for 900 and gets 800).
- * It has Latin, Cyrillic and Greek glyphs. The Figtree it replaced had no Cyrillic, so Android
- * drew those letters with the system font and a Russian or Ukrainian interface jumped between
- * two typefaces (issue #62).
+ * UI typeface: Manrope (SIL Open Font License 1.1), a free geometric sans close to the official
+ * app's look. Each weight (400..800) is bundled as an independent static TTF without an `fvar`
+ * table so OEM Android renderers (RealmeUI / ColorOS / Xiaomi) never fall back to ExtraLight 200.
+ * All five static cuts cover Latin, Cyrillic, and Greek glyphs.
  */
-@OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
-private fun sans(weight: Int) = Font(
-    R.font.app_sans,
-    weight = FontWeight(weight),
-    variationSettings = androidx.compose.ui.text.font.FontVariation.Settings(
-        androidx.compose.ui.text.font.FontVariation.weight(weight),
-    ),
+internal val ownSans = FontFamily(
+    Font(R.font.app_sans_regular, FontWeight.Normal),
+    Font(R.font.app_sans_medium, FontWeight.Medium),
+    Font(R.font.app_sans_semibold, FontWeight.SemiBold),
+    Font(R.font.app_sans_bold, FontWeight.Bold),
+    Font(R.font.app_sans_extrabold, FontWeight.ExtraBold),
 )
-
-private val ownSans = FontFamily(sans(400), sans(500), sans(600), sans(700), sans(800), sans(900))
 
 /** The app's font: Manrope, or the phone's system font when chosen in the settings (AppFontPref). */
 val AppSans: FontFamily get() = if (com.music.spotui.data.preferences.AppFontPref.system) FontFamily.Default else ownSans
@@ -48,7 +43,7 @@ private fun typography(family: FontFamily): Typography {
     )
 }
 
-private val ownTypography by lazy { typography(ownSans) }
+internal val ownTypography by lazy { typography(ownSans) }
 private val systemTypography by lazy { typography(FontFamily.Default) }
 
 val Typography: Typography get() = if (com.music.spotui.data.preferences.AppFontPref.system) systemTypography else ownTypography

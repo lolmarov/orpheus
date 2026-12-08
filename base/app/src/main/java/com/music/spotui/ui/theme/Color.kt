@@ -10,31 +10,31 @@ import com.music.spotui.data.preferences.AppModePref
  * Brand gradient (#FF9052 -> #FF4569 -> #CA24A5) is strictly restricted to [OrpheusLyreMark].
  */
 object OrpheusColors {
-    val Background = Color(0xFF0A0C12)
-    val Surface = Color(0xFF131620)
-    val SurfaceElevated = Color(0xFF161A26)
-    val SurfaceRaised = Color(0xFF1B1F2E)
-    val SurfaceMuted = Color(0xFF242B3E)
-    val HairlineBorder = Color(0xFF22293D)
-    val Divider = Color(0xFF1D2233)
-    val TextPrimary = Color(0xFFF2F4F8)
-    val TextSecondary = Color(0xFF8C95AA)
-    val TextMuted = Color(0xFF5A6378)
-    val AccentCoral = Color(0xFFE6536D)
+    val Background = Color(0xFF0A090E)
+    val Surface = Color(0xFF15131C)
+    val SurfaceElevated = Color(0xFF1A1723)
+    val SurfaceRaised = Color(0xFF221E2D)
+    val SurfaceMuted = Color(0xFF2B2638)
+    val HairlineBorder = Color(0xFF282334)
+    val Divider = Color(0xFF1E1A28)
+    val TextPrimary = Color(0xFFF7F8FC)
+    val TextSecondary = Color(0xFFA09AB0)
+    val TextMuted = Color(0xFF6E687F)
+    val AccentCoral = Color(0xFFFF4F6D)
 
-    val SpotifyBrand = Color(0xFF1DB954)
-    val YouTubeMusicBrand = Color(0xFFE5394F)
+    val SpotifyBrand = Color(0xFF1ED760)
+    val YouTubeMusicBrand = Color(0xFFFF3D5A)
 
     val YtmBackground = Color(0xFF030303)
     val YtmSurface = Color(0xFF181818)
     val YtmSurfaceRaised = Color(0xFF212121)
     val YtmAccent = Color(0xFFFF0033)
 
-    val OrbBackground = Color(0xFF171B28)
-    val OrbBorder = Color(0xFF2A324A)
-    val SwitcherBorder = Color(0xFF2B334B)
-    val SwitcherInactive = Color(0xFF131724)
-    val SwitcherActive = Color(0xFF29314A)
+    val OrbBackground = Color(0xFF171420)
+    val OrbBorder = Color(0xFF322B42)
+    val SwitcherBorder = Color(0xFF312A42)
+    val SwitcherInactive = Color(0xFF15131C)
+    val SwitcherActive = Color(0xFF2C253B)
 }
 
 /** The page: black with the AMOLED setting (an extension's look never undoes it), else the active mode's background. */
