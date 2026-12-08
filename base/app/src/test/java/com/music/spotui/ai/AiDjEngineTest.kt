@@ -38,14 +38,23 @@ class AiDjEngineTest {
     private class FakeCatalogGateway(
         private val playlistsByQuery: Map<String, List<DualCardItem>> = emptyMap(),
         private val tracksByPlaylist: Map<String, List<CandidateTrack>> = emptyMap(),
+        private val albumsByQuery: Map<String, List<DualCardItem>> = emptyMap(),
+        private val tracksByAlbum: Map<String, List<CandidateTrack>> = emptyMap(),
         private val tracksByQuery: Map<String, List<CandidateTrack>> = emptyMap(),
         private val relatedByArtist: Map<String, List<CandidateTrack>> = emptyMap(),
         private val recommendedByPlaylist: Map<String, List<CandidateTrack>> = emptyMap(),
         private val radioByTrack: Map<String, List<CandidateTrack>> = emptyMap(),
+        private val charts: List<CandidateTrack> = emptyList(),
         private val supermix: List<CandidateTrack> = emptyList(),
         private val upNextByVideo: Map<String, List<CandidateTrack>> = emptyMap(),
         private val library: LibraryTasteSnapshot = LibraryTasteSnapshot(),
     ) : CatalogGateway {
+        val chartCalls = AtomicInteger(0)
+        val supermixCalls = AtomicInteger(0)
+        val radioCalls = AtomicInteger(0)
+        val upNextCalls = AtomicInteger(0)
+        val albumSearchCalls = AtomicInteger(0)
+
         override suspend fun searchPlaylists(query: String, limit: Int): List<DualCardItem> {
             val q = query.lowercase()
             return playlistsByQuery.entries
@@ -57,15 +66,32 @@ class AiDjEngineTest {
         override suspend fun playlistTracks(playlistUri: String, service: ServiceSource, limit: Int): List<CandidateTrack> =
             tracksByPlaylist[playlistUri]?.take(limit) ?: emptyList()
 
+        override suspend fun searchAlbums(query: String, limit: Int): List<DualCardItem> {
+            albumSearchCalls.incrementAndGet()
+            val q = query.lowercase()
+            return albumsByQuery.entries
+                .firstOrNull { (k, _) -> k.lowercase() in q || q in k.lowercase() }
+                ?.value?.take(limit)
+                ?: emptyList()
+        }
+
+        override suspend fun albumTracks(albumUri: String, service: ServiceSource, limit: Int): List<CandidateTrack> =
+            tracksByAlbum[albumUri]?.take(limit) ?: emptyList()
+
         override suspend fun searchTracks(query: String, limit: Int): List<CandidateTrack> {
             val q = query.lowercase()
             val exact = tracksByQuery.entries
                 .firstOrNull { (k, _) -> k.lowercase() in q || q in k.lowercase() }
                 ?.value
             if (exact != null) return exact.take(limit)
-            return tracksByPlaylist.values.flatten()
+            return (tracksByAlbum.values.flatten() + tracksByPlaylist.values.flatten())
                 .filter { "${it.artist} ${it.title}".lowercase().let { full -> q.split(' ').all { w -> w in full } } }
                 .take(limit)
+        }
+
+        override suspend fun chartTracks(limit: Int): List<CandidateTrack> {
+            chartCalls.incrementAndGet()
+            return charts.take(limit)
         }
 
         override suspend fun recommendedForPlaylist(playlistUri: String, limit: Int, skipTrackUris: List<String>): List<CandidateTrack> =
@@ -74,13 +100,20 @@ class AiDjEngineTest {
         override suspend fun relatedArtistTracks(artistQuery: String, limit: Int): List<CandidateTrack> =
             relatedByArtist[artistQuery]?.take(limit) ?: emptyList()
 
-        override suspend fun trackRadio(trackUri: String, service: ServiceSource, limit: Int): List<CandidateTrack> =
-            radioByTrack[trackUri]?.take(limit) ?: emptyList()
+        override suspend fun trackRadio(trackUri: String, service: ServiceSource, limit: Int): List<CandidateTrack> {
+            radioCalls.incrementAndGet()
+            return radioByTrack[trackUri]?.take(limit) ?: emptyList()
+        }
 
-        override suspend fun ytmSupermixTracks(limit: Int): List<CandidateTrack> = supermix.take(limit)
+        override suspend fun ytmSupermixTracks(limit: Int): List<CandidateTrack> {
+            supermixCalls.incrementAndGet()
+            return supermix.take(limit)
+        }
 
-        override suspend fun ytmUpNextTracks(videoId: String, limit: Int): List<CandidateTrack> =
-            upNextByVideo[videoId]?.take(limit) ?: emptyList()
+        override suspend fun ytmUpNextTracks(videoId: String, limit: Int): List<CandidateTrack> {
+            upNextCalls.incrementAndGet()
+            return upNextByVideo[videoId]?.take(limit) ?: emptyList()
+        }
 
         override suspend fun readLibrarySnapshot(): LibraryTasteSnapshot = library
     }
@@ -335,17 +368,19 @@ class AiDjEngineTest {
 
         val engineA = AiDjEngine(retrySucceedsLlm, { configuredAi }, gateway, memory, { null }, { now })
         val waveA = engineA.startWave("ОСТ популярный из аниме").getOrThrow()
-        assertEquals("Expected exactly 1 retry", 2, retrySucceedsLlm.calls.get())
+        val stage1CallsA = retrySucceedsLlm.systemPrompts.count { "DjDirective" in it }
+        assertEquals("Expected exactly 1 Stage-1 retry", 2, stage1CallsA)
+        assertEquals("Expected 2 Stage-1 + 1 Stage-3.5 verifier call", 3, retrySucceedsLlm.calls.get())
         assertFalse(waveA.usedFallback)
         assertTrue(waveA.tracks.size >= 8)
 
-        // Case B: Both calls return invalid JSON -> safe fallback using retrievalQueries without crash
+        // Case B: Both calls return invalid JSON -> safe fallback using retrievalQueries without crash (and skips Stage 3.5)
         val alwaysGarbageLlm = FakeLlmClient { _, _, _ ->
             Result.failure(IllegalStateException("Ответ модели не содержит корректный JSON"))
         }
         val engineB = AiDjEngine(alwaysGarbageLlm, { configuredAi }, gateway, TasteMemory(clock = { now }), { null }, { now })
         val waveB = engineB.startWave("ОСТ популярный из аниме").getOrThrow()
-        assertEquals("Expected initial + 1 retry", 2, alwaysGarbageLlm.calls.get())
+        assertEquals("Expected initial + 1 retry (no Stage 3.5 after Stage 1 failure)", 2, alwaysGarbageLlm.calls.get())
         assertTrue(waveB.usedFallback)
         assertEquals(DjIntentMode.EXPLICIT_THEME, waveB.directive.intentMode)
         assertEquals(PopularityTier.MAINSTREAM_HITS, waveB.directive.popularityTier)
@@ -448,5 +483,275 @@ class AiDjEngineTest {
         val res = engine.startWave("Драйв музыка")
         assertTrue(res.isFailure)
         assertTrue(res.exceptionOrNull() is AiNotConfiguredException)
+    }
+
+    @Test
+    fun `FRANCHISE_OST retrieves official album tracks, relaxes artist window, and rejects unrelated anime via Stage 3_5`() = runBlocking {
+        val now = 1_700_000_000_000L
+        val memory = TasteMemory(clock = { now })
+        memory.syncLibrarySnapshot(
+            LibraryTasteSnapshot(
+                spotifyLikedTracks = (1..5).map { i ->
+                    TasteSeedTrack("rap_$i", "spotify:track:rap_$i", "Track $i", "PersonalRapper", genreHints = listOf("rap"))
+                },
+            ),
+            atMs = now,
+        )
+
+        val llm = FakeLlmClient { idx, sys, _ ->
+            if (idx == 1) {
+                Result.success(
+                    """
+                    {
+                      "intentMode": "FRANCHISE_OST",
+                      "tasteBlend": 0.0,
+                      "popularityTier": "BALANCED",
+                      "energyArc": { "bpmMin": 75, "bpmMax": 165, "vocalPolicy": "ANY", "dynamicsCurve": "WAVE_PEAKS" },
+                      "retrievalQueries": ["Gachiakuta Original Soundtrack", "Gachiakuta OST Taku Iwasaki"],
+                      "anchorPicks": [],
+                      "djLine": "Официальный саундтрек Gachiakuta от Таку Ивасаки."
+                    }
+                    """.trimIndent(),
+                )
+            } else {
+                assertTrue("Expected Stage 3.5 verifier prompt", "Stage 3.5" in sys)
+                Result.success(
+                    """
+                    {
+                      "verifiedIds": ["g_fiery", "g_2", "g_3", "g_4", "g_5", "g_6", "g_7", "g_8", "g_9"]
+                    }
+                    """.trimIndent(),
+                )
+            }
+        }
+
+        val gachiakutaTracks = listOf(
+            track("g_fiery", "Taku Iwasaki", "Fiery", pop = 0.85),
+            track("g_2", "Taku Iwasaki", "Rudo's Resolve", pop = 0.78),
+            track("g_3", "Taku Iwasaki", "Cleaners District", pop = 0.76),
+            track("g_4", "Taku Iwasaki", "Jinki Awakening", pop = 0.75),
+            track("g_5", "Taku Iwasaki", "Abyssal Sky", pop = 0.74),
+            track("g_6", "Taku Iwasaki", "Trash Beast", service = ServiceSource.YTM, pop = 0.73),
+            track("g_7", "Taku Iwasaki", "Watchman Series", pop = 0.72),
+            track("g_8", "Taku Iwasaki", "Ground Zero", pop = 0.71),
+            track("g_9", "Taku Iwasaki", "Sphere Edge", pop = 0.70),
+        )
+        val unrelatedNoise = listOf(
+            track("jjk", "King Gnu", "SPECIALZ", pop = 0.99),
+            track("aot", "SiM", "The Rumbling", pop = 0.98),
+            track("tg", "TK from Ling tosite sigure", "Unravel", pop = 0.97),
+        )
+
+        val gateway = FakeCatalogGateway(
+            albumsByQuery = mapOf(
+                "Gachiakuta Original Soundtrack" to listOf(
+                    DualCardItem("alb_g", "spotify:album:alb_g", "Gachiakuta (Original Soundtrack)", "Taku Iwasaki", "", ServiceSource.SPOTIFY, MediaKind.ALBUM),
+                ),
+            ),
+            tracksByAlbum = mapOf("spotify:album:alb_g" to gachiakutaTracks),
+            playlistsByQuery = mapOf(
+                "Gachiakuta" to listOf(DualCardItem("pl_noise", "spotify:playlist:pl_noise", "Anime Openings 2025", "", "", ServiceSource.SPOTIFY, MediaKind.PLAYLIST)),
+            ),
+            tracksByPlaylist = mapOf("spotify:playlist:pl_noise" to unrelatedNoise),
+            tracksByQuery = mapOf("Gachiakuta" to unrelatedNoise + gachiakutaTracks.take(1)),
+            charts = listOf(track("chart1", "Pop Star", "Chart Hit", pop = 0.99)),
+            supermix = listOf(track("sup1", "Random Artist", "Supermix Song", pop = 0.99)),
+        )
+
+        val engine = AiDjEngine(llm, { configuredAi }, gateway, memory, { null }, { now })
+        val wave = engine.startWave("ОСТ Гачиакута").getOrThrow()
+
+        assertEquals(DjIntentMode.FRANCHISE_OST, wave.directive.intentMode)
+        assertTrue(wave.usedVerifier)
+        assertEquals(2, llm.calls.get())
+        assertTrue(gateway.albumSearchCalls.get() > 0)
+        assertEquals(0, gateway.chartCalls.get())
+        assertEquals(0, gateway.supermixCalls.get())
+        assertEquals(0, gateway.radioCalls.get())
+        assertEquals(0, gateway.upNextCalls.get())
+        assertEquals(9, wave.tracks.size)
+        assertTrue("All 9 tracks must come from Gachiakuta OST", wave.tracks.all { it.artist == "Taku Iwasaki" })
+        assertFalse(wave.tracks.any { it.id in setOf("jjk", "aot", "tg", "chart1", "sup1") })
+    }
+
+    @Test
+    fun `narrow FRANCHISE_OST returns honest short wave instead of padding with unrelated anime`() = runBlocking {
+        val now = 1_700_000_000_000L
+        val memory = TasteMemory(clock = { now })
+
+        val llm = FakeLlmClient { idx, _, _ ->
+            if (idx == 1) {
+                Result.success(
+                    """
+                    {
+                      "intentMode": "FRANCHISE_OST",
+                      "tasteBlend": 0.0,
+                      "popularityTier": "BALANCED",
+                      "energyArc": { "bpmMin": 80, "bpmMax": 160, "vocalPolicy": "ANY", "dynamicsCurve": "WAVE_PEAKS" },
+                      "retrievalQueries": ["Gachiakuta OST"],
+                      "anchorPicks": [],
+                      "djLine": "Только найденные треки из Gachiakuta."
+                    }
+                    """.trimIndent(),
+                )
+            } else {
+                Result.success("""{"verifiedIds": ["g1", "g2", "g3", "g4"]}""")
+            }
+        }
+
+        val mixedCandidates = listOf(
+            track("g1", "Taku Iwasaki", "Fiery", pop = 0.85),
+            track("g2", "Paledusk", "HUGs", pop = 0.82),
+            track("g3", "Mori Calliope", "Let's Just Crash", pop = 0.80),
+            track("g4", "Taku Iwasaki", "Rudo", pop = 0.74),
+            track("noise1", "King Gnu", "SPECIALZ", pop = 0.99),
+            track("noise2", "SiM", "The Rumbling", pop = 0.98),
+            track("noise3", "TK", "Unravel", pop = 0.97),
+            track("noise4", "YOASOBI", "Idol", pop = 0.99),
+            track("noise5", "LiSA", "Gurenge", pop = 0.96),
+        )
+
+        val gateway = FakeCatalogGateway(
+            tracksByQuery = mapOf("Gachiakuta OST" to mixedCandidates),
+        )
+
+        val engine = AiDjEngine(llm, { configuredAi }, gateway, memory, { null }, { now })
+        val wave = engine.startWave("ОСТ Гачиакута").getOrThrow()
+
+        assertTrue(wave.usedVerifier)
+        assertEquals(listOf("g1", "g2", "g3", "g4"), wave.tracks.map { it.id })
+    }
+
+    @Test
+    fun `calm vibe prompt blocks charts supermix TasteIsland radio and Stage 3_5 filters jarring tracks`() = runBlocking {
+        val now = 1_700_000_000_000L
+        val memory = TasteMemory(clock = { now })
+        memory.syncLibrarySnapshot(
+            LibraryTasteSnapshot(
+                spotifyLikedTracks = listOf(
+                    TasteSeedTrack("m1", "spotify:track:m1", "Psychosocial", "Slipknot", genreHints = listOf("metal")),
+                    TasteSeedTrack("m2", "spotify:track:m2", "Master of Puppets", "Metallica", genreHints = listOf("metal")),
+                    TasteSeedTrack("m3", "spotify:track:m3", "Duality", "Slipknot", genreHints = listOf("metal")),
+                ),
+            ),
+            atMs = now,
+        )
+
+        val llm = FakeLlmClient { idx, _, _ ->
+            if (idx == 1) {
+                Result.success(
+                    """
+                    {
+                      "intentMode": "MOOD_ACTIVITY",
+                      "tasteBlend": 0.60,
+                      "popularityTier": "BALANCED",
+                      "energyArc": { "bpmMin": 70, "bpmMax": 112, "vocalPolicy": "SOFT_VOCALS", "dynamicsCurve": "STEADY_FOCUS" },
+                      "retrievalQueries": ["calm chill lofi ambient"],
+                      "anchorPicks": [{ "artist": "Tycho", "title": "Awake" }],
+                      "djLine": "Спокойный ровный вайб."
+                    }
+                    """.trimIndent(),
+                )
+            } else {
+                Result.success("""{"verifiedIds": ["c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8"]}""")
+            }
+        }
+
+        val calmPlaylist = listOf(
+            track("jarring", "ClubDJ", "BASS PARTY ANTHEM", pop = 0.96, bpm = 110.0, loudness = -7.0, vocalRisk = 0.5f),
+            track("c1", "Tycho", "Awake", pop = 0.88, bpm = 94.0, loudness = -14.0, vocalRisk = 0.05f),
+            track("c2", "Nujabes", "Feather", pop = 0.87, bpm = 90.0, loudness = -13.0, vocalRisk = 0.25f),
+            track("c3", "Bonobo", "Cirrus", pop = 0.86, bpm = 100.0, loudness = -13.5, vocalRisk = 0.10f),
+            track("c4", "Khruangbin", "White Gloves", pop = 0.84, bpm = 86.0, loudness = -14.0, vocalRisk = 0.25f),
+            track("c5", "Kiasmos", "Blurred", pop = 0.82, bpm = 104.0, loudness = -13.0, vocalRisk = 0.05f),
+            track("c6", "Emancipator", "Maps", pop = 0.81, bpm = 92.0, loudness = -14.5, vocalRisk = 0.05f),
+            track("c7", "Jinsang", "Affection", pop = 0.80, bpm = 82.0, loudness = -15.0, vocalRisk = 0.05f),
+            track("c8", "Ólafur Arnalds", "Near Light", pop = 0.79, bpm = 88.0, loudness = -16.0, vocalRisk = 0.02f),
+        )
+
+        val gateway = FakeCatalogGateway(
+            playlistsByQuery = mapOf(
+                "calm chill lofi ambient" to listOf(DualCardItem("pl_calm", "spotify:playlist:pl_calm", "Calm Chill", "", "", ServiceSource.SPOTIFY, MediaKind.PLAYLIST)),
+            ),
+            tracksByPlaylist = mapOf("spotify:playlist:pl_calm" to calmPlaylist),
+            charts = listOf(track("chart_bad", "Top Rapper", "Club Banger", pop = 0.99)),
+            supermix = listOf(track("sup_bad", "Slipknot", "Psychosocial", pop = 0.99)),
+            radioByTrack = mapOf("spotify:track:c1" to listOf(track("rad_bad", "Radio Noise", "Loud Pop", pop = 0.99))),
+        )
+
+        val engine = AiDjEngine(llm, { configuredAi }, gateway, memory, { null }, { now })
+        val wave = engine.startWave("спокойный вайб").getOrThrow()
+
+        assertTrue(wave.usedVerifier)
+        assertEquals(0, gateway.chartCalls.get())
+        assertEquals(0, gateway.supermixCalls.get())
+        assertEquals(0, gateway.radioCalls.get())
+        assertEquals(0, gateway.upNextCalls.get())
+        assertEquals(8, wave.tracks.size)
+        assertFalse(wave.tracks.any { it.id in setOf("jarring", "chart_bad", "sup_bad", "rad_bad") })
+    }
+
+    @Test
+    fun `Stage 3_5 verifier failure falls back safely to deterministic WaveScorer`() = runBlocking {
+        val now = 1_700_000_000_000L
+        val memory = TasteMemory(clock = { now })
+
+        val llm = FakeLlmClient { idx, _, _ ->
+            if (idx == 1) {
+                Result.success(
+                    """
+                    {
+                      "intentMode": "FRANCHISE_OST",
+                      "tasteBlend": 0.0,
+                      "popularityTier": "BALANCED",
+                      "energyArc": { "bpmMin": 75, "bpmMax": 165, "vocalPolicy": "ANY", "dynamicsCurve": "WAVE_PEAKS" },
+                      "retrievalQueries": ["Gachiakuta Original Soundtrack"],
+                      "anchorPicks": [],
+                      "djLine": "Gachiakuta OST."
+                    }
+                    """.trimIndent(),
+                )
+            } else {
+                Result.failure(java.io.IOException("Simulated Stage 3.5 timeout"))
+            }
+        }
+
+        val gachiakutaTracks = (1..8).map { i ->
+            track("g_$i", "Taku Iwasaki", "Gachiakuta Track $i", pop = 0.80)
+        }
+        val gateway = FakeCatalogGateway(
+            albumsByQuery = mapOf(
+                "Gachiakuta Original Soundtrack" to listOf(
+                    DualCardItem("alb_g", "spotify:album:alb_g", "Gachiakuta (Original Soundtrack)", "Taku Iwasaki", "", ServiceSource.SPOTIFY, MediaKind.ALBUM),
+                ),
+            ),
+            tracksByAlbum = mapOf("spotify:album:alb_g" to gachiakutaTracks),
+        )
+
+        val engine = AiDjEngine(llm, { configuredAi }, gateway, memory, { null }, { now })
+        val wave = engine.startWave("ОСТ Гачиакута").getOrThrow()
+
+        assertFalse(wave.usedVerifier)
+        assertEquals(8, wave.tracks.size)
+        assertTrue(wave.tracks.all { it.artist == "Taku Iwasaki" })
+    }
+
+    @Test
+    fun `DirectorPrompt has no JJK AoT bias and DirectorFallback classifies franchise OST accurately`() {
+        val sys = DirectorPrompt.systemPrompt()
+        assertFalse("Jujutsu" in sys)
+        assertFalse("Attack on Titan" in sys)
+        assertFalse("Demon Slayer" in sys)
+        assertTrue("FRANCHISE_OST" in sys)
+
+        val gachiakuta = DirectorFallback.build("ОСТ Гачиакута", TastePromptContext(), TimeBucket.DAY)
+        assertEquals(DjIntentMode.FRANCHISE_OST, gachiakuta.intentMode)
+        assertEquals(0.0f, gachiakuta.tasteBlend)
+        assertTrue(gachiakuta.retrievalQueries.any { "Гачиакута" in it })
+        assertFalse(gachiakuta.retrievalQueries.any { "Top Anime Openings" in it })
+
+        val generalAnime = DirectorFallback.build("ОСТ популярный из аниме", TastePromptContext(), TimeBucket.DAY)
+        assertEquals(DjIntentMode.EXPLICIT_THEME, generalAnime.intentMode)
+        assertEquals(PopularityTier.MAINSTREAM_HITS, generalAnime.popularityTier)
     }
 }

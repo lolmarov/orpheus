@@ -222,4 +222,47 @@ class WaveScorerTest {
         )
         assertTrue("Explicit song request should bypass cooldown", explicitWave.any { it.id == "played_recent" })
     }
+
+    @Test
+    fun `FRANCHISE_OST relaxes single-artist window and prioritizes ALBUM_MINED tracks`() {
+        val memory = TasteMemory()
+        val directive = DjDirective(
+            intentMode = DjIntentMode.FRANCHISE_OST,
+            tasteBlend = 0f,
+            popularityTier = PopularityTier.BALANCED,
+            energyArc = EnergyArc(75, 165, VocalPolicy.ANY, DynamicsCurve.WAVE_PEAKS),
+            retrievalQueries = listOf("Gachiakuta Original Soundtrack", "Taku Iwasaki"),
+            anchorPicks = emptyList(),
+            djLine = "OST Гачиакута.",
+        )
+
+        val ostTracks = (1..9).map { i ->
+            cand(
+                id = "ost_$i",
+                artist = "Taku Iwasaki",
+                title = if (i == 1) "Fiery" else "Gachiakuta Theme $i",
+                popularity = 0.72,
+                sourceKind = CandidateSource.ALBUM_MINED,
+            )
+        }
+        val unrelatedOpenings = listOf(
+            cand("jjk", "King Gnu", "SPECIALZ", popularity = 0.98, sourceKind = CandidateSource.PLAYLIST_MINED),
+            cand("aot", "SiM", "The Rumbling", popularity = 0.97, sourceKind = CandidateSource.PLAYLIST_MINED),
+            cand("tg", "TK", "Unravel", popularity = 0.96, sourceKind = CandidateSource.PLAYLIST_MINED),
+        )
+
+        val wave = WaveScorer.selectWave(
+            candidates = unrelatedOpenings + ostTracks,
+            directive = directive,
+            tasteMemory = memory,
+            prompt = "ОСТ Гачиакута",
+            waveSize = 9,
+        )
+
+        assertEquals(9, wave.size)
+        assertTrue("All 9 tracks should be Taku Iwasaki OST tracks", wave.all { it.artist == "Taku Iwasaki" })
+        assertFalse(WaveScorer.shouldEnforceArtistWindow(directive, "ОСТ Гачиакута"))
+        assertTrue(WaveScorer.shouldEnforceArtistWindow(directive.copy(intentMode = DjIntentMode.MOOD_ACTIVITY), "спокойный вайб"))
+        assertFalse(WaveScorer.shouldEnforceArtistWindow(directive.copy(intentMode = DjIntentMode.ARTIST_SEED), "треки Taku Iwasaki"))
+    }
 }

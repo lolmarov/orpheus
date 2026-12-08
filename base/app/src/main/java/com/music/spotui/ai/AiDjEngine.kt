@@ -30,6 +30,7 @@ data class AiDjWave(
     val directive: DjDirective,
     val island: TasteIsland? = null,
     val usedFallback: Boolean = false,
+    val usedVerifier: Boolean = false,
     val createdAtMs: Long = System.currentTimeMillis(),
 )
 
@@ -82,6 +83,7 @@ class AiDjEngine(
     private val prefetchScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
     private val retriever = CandidateRetriever(catalogGateway, analysisLookup)
+    private val verifier = CandidateVerifier(llmClient)
     private val waveCounter = AtomicInteger(0)
 
     private val prefetchLock = Any()
@@ -250,20 +252,20 @@ class AiDjEngine(
         )
 
         // Stage 2: Global Multi-Source Retrieval (40–80 candidates)
-        var retrieval = retriever.retrieve(directive, tasteContext)
+        var retrieval = retriever.retrieve(directive, tasteContext, userPrompt = prompt)
         var effectiveDirective = directive
         var effectiveFallback = usedFallback
 
         // If 0 anchors resolved AND 0 candidates came back, retry retrieval with safe fallback queries.
         if (retrieval.candidates.isEmpty()) {
             val fallbackDirective = DirectorFallback.build(prompt, tasteContext, timeBucket, directive)
-            retrieval = retriever.retrieve(fallbackDirective, tasteContext)
+            retrieval = retriever.retrieve(fallbackDirective, tasteContext, userPrompt = prompt)
             effectiveDirective = fallbackDirective
             effectiveFallback = true
         }
 
-        // Stage 3 & 4: Deterministic WaveScorer + Sequencing
-        var selected = WaveScorer.selectWave(
+        // Stage 3: Deterministic hard filtering, deduplication & preliminary scoring
+        var prepared = WaveScorer.prepareCandidates(
             candidates = retrieval.candidates,
             directive = effectiveDirective,
             tasteMemory = tasteMemory,
@@ -276,10 +278,11 @@ class AiDjEngine(
         )
 
         // Last-resort relaxation if excludeTrackKeys or strict cooldown emptied the entire pool
-        if (selected.isEmpty() && retrieval.candidates.isNotEmpty()) {
-            selected = WaveScorer.selectWave(
+        if (prepared.scored.isEmpty() && retrieval.candidates.isNotEmpty()) {
+            val relaxedDirective = effectiveDirective.copy(popularityTier = PopularityTier.BALANCED)
+            prepared = WaveScorer.prepareCandidates(
                 candidates = retrieval.candidates,
-                directive = effectiveDirective.copy(popularityTier = PopularityTier.BALANCED),
+                directive = relaxedDirective,
                 tasteMemory = tasteMemory,
                 activeIsland = tasteContext.activeIsland,
                 timeBucket = timeBucket,
@@ -288,6 +291,28 @@ class AiDjEngine(
                 waveSize = waveSize,
                 nowMs = nowMs,
             )
+        }
+
+        // Stage 3.5: Fast second LLM verification & reranking when Stage 1 LLM succeeded and prompt is non-blank
+        val verifiedCandidates = if (!usedFallback && prompt.isNotBlank() && prepared.scored.isNotEmpty()) {
+            verifier.verifyAndRerank(
+                config = config,
+                userPrompt = prompt,
+                directive = effectiveDirective,
+                candidates = prepared.scored.map { it.first },
+            )
+        } else null
+
+        val usedVerifier = verifiedCandidates != null
+        val selected = if (verifiedCandidates != null) {
+            WaveScorer.finalizeVerifiedWave(
+                verified = verifiedCandidates,
+                directive = effectiveDirective,
+                prompt = prompt,
+                waveSize = waveSize,
+            )
+        } else {
+            WaveScorer.finalizeDeterministicWave(prepared, effectiveDirective)
         }
 
         if (recordInAntiRepeat && selected.isNotEmpty()) {
@@ -301,6 +326,7 @@ class AiDjEngine(
             directive = effectiveDirective,
             island = tasteContext.activeIsland,
             usedFallback = effectiveFallback,
+            usedVerifier = usedVerifier,
             createdAtMs = nowMs,
         )
     }

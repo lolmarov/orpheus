@@ -15,6 +15,7 @@ import java.util.Locale
  * High-level musical intent classified by Stage 1 LLM Music Director.
  */
 enum class DjIntentMode {
+    FRANCHISE_OST,
     EXPLICIT_THEME,
     MOOD_ACTIVITY,
     ARTIST_SEED,
@@ -25,6 +26,7 @@ enum class DjIntentMode {
         fun parse(raw: String?): DjIntentMode? {
             val norm = raw?.trim()?.uppercase(Locale.ROOT)?.replace('-', '_')?.replace(' ', '_') ?: return null
             return when (norm) {
+                "FRANCHISE_OST", "OST", "SOUNDTRACK", "FRANCHISE", "ALBUM", "ANIME_OST", "GAME_OST" -> FRANCHISE_OST
                 "EXPLICIT_THEME", "THEME", "GENRE_THEME" -> EXPLICIT_THEME
                 "MOOD_ACTIVITY", "MOOD", "ACTIVITY" -> MOOD_ACTIVITY
                 "ARTIST_SEED", "ARTIST", "SEED" -> ARTIST_SEED
@@ -138,12 +140,12 @@ data class DjDirective(
  */
 object DirectorPrompt {
     fun systemPrompt(): String = """
-Ты — музыкальный директор Orpheus ИИ DJ 2.0.
+Ты — музыкальный директор Orpheus ИИ DJ 2.1.
 Твоя задача — перевести запрос слушателя и контекст вкуса в СТРОГИЙ JSON формата DjDirective (без markdown-комментариев и без лишнего текста).
 
 Схема JSON:
 {
-  "intentMode": "EXPLICIT_THEME | MOOD_ACTIVITY | ARTIST_SEED | OPEN_FLOW",
+  "intentMode": "FRANCHISE_OST | EXPLICIT_THEME | MOOD_ACTIVITY | ARTIST_SEED | OPEN_FLOW",
   "tasteBlend": 0.0..1.0,
   "popularityTier": "MAINSTREAM_HITS | BALANCED | DEEP_CUTS",
   "energyArc": {
@@ -152,7 +154,7 @@ object DirectorPrompt {
     "vocalPolicy": "INSTRUMENTAL_PREFERRED | SOFT_VOCALS | ANY",
     "dynamicsCurve": "STEADY_FOCUS | RAMP_UP | WAVE_PEAKS"
   },
-  "retrievalQueries": ["3-5 поисковых запросов для плейлистов и чартов Spotify и YouTube Music"],
+  "retrievalQueries": ["3-5 точных поисковых запросов для альбомов, плейлистов и треков Spotify и YouTube Music"],
   "anchorPicks": [
     { "artist": "Имя артиста", "title": "Точное название известного трека" }
   ],
@@ -161,16 +163,22 @@ object DirectorPrompt {
 }
 
 Правила дирижирования:
-1. EXPLICIT_THEME (например, "ОСТ популярный из аниме", "саундтреки к играм", "синтвейв 80-х"):
-   - tasteBlend ДОЛЖЕН быть низким (0.0..0.20): НЕ подмешивай сторонние личные лайки поп/рэп артистов в anime/game/тематический запрос.
+1. FRANCHISE_OST (конкретное произведение — аниме, игра, фильм, сериал, конкретный OST/саундтрек или альбом, например "ОСТ Гачиакута", "саундтрек Cyberpunk 2077", "музыка из NieR:Automata"):
+   - tasteBlend ДОЛЖЕН быть строго 0.0: НЕ подмешивай личные лайки и треки из других произведений.
+   - popularityTier по умолчанию "BALANCED" (чтобы не отсеивать официальные альбомные треки), если пользователь не просит только главные хиты.
+   - retrievalQueries: 3-5 точных запросов строго с названием этого произведения (на английском/ромадзи/оригинале + русском + имени композитора, если известно) и словами "Original Soundtrack" / "OST" (например, "<Title> Original Soundtrack", "<Title> OST", "<Title> <Composer>"). НИКОГДА не подставляй названия других аниме/игр или общие подборки "Top Anime Openings".
+   - anchorPicks: только реально существующие треки ИМЕННО этого произведения/альбома (1-4 трека). Если не уверен в точных названиях треков этого тайтла, оставь anchorPicks пустым [] и дай точные retrievalQueries — не выдумывай и не подменяй другими тайтлами.
+2. EXPLICIT_THEME (широкий жанр, эпоха или общая тема без привязки к одному произведению, например "ОСТ популярный из аниме", "саундтреки к играм", "синтвейв 80-х"):
+   - tasteBlend ДОЛЖЕН быть низким (0.0..0.15): НЕ подмешивай сторонние личные лайки поп/рэп артистов в тематический запрос.
    - Если в запросе есть "популярный", "хиты", "топ", "известные" -> popularityTier = "MAINSTREAM_HITS".
-2. MOOD_ACTIVITY (например, "Вайбовая лёгкая музыка под работу", "Драйв музыка", "Ночной чилл"):
-   - Для лёгкой/рабочей/фокусной музыки: dynamicsCurve = "STEADY_FOCUS", vocalPolicy = "SOFT_VOCALS" или "INSTRUMENTAL_PREFERRED", bpmMin = 70..85, bpmMax = 108..120, tasteBlend = 0.50..0.75.
+3. MOOD_ACTIVITY (например, "спокойный вайб", "Вайбовая лёгкая музыка под работу", "Драйв музыка", "Ночной чилл"):
+   - Если пользователь НЕ просил смешивать со своим вкусом, держи tasteBlend низким/умеренным (0.15..0.35), чтобы не уводить настроение в случайные треки.
+   - Для лёгкой/спокойной/рабочей/фокусной музыки: dynamicsCurve = "STEADY_FOCUS", vocalPolicy = "SOFT_VOCALS" или "INSTRUMENTAL_PREFERRED", bpmMin = 68..85, bpmMax = 106..118.
    - Для драйва/тренировки/энергии: dynamicsCurve = "RAMP_UP" или "WAVE_PEAKS", vocalPolicy = "ANY", bpmMin = 125..138, bpmMax = 165..180.
-3. ARTIST_SEED: если пользователь назвал конкретного артиста или трек -> tasteBlend = 0.25..0.45, развивай сцену вокруг него.
-4. OPEN_FLOW (пустой запрос или "в моём духе", "новая волна"): tasteBlend = 0.80..0.95, опирайся на активный Остров вкуса и время суток.
-5. retrievalQueries: 3-5 сильных англоязычных и/или локальных фраз для поиска реальных плейлистов и чартов (например, "Top Anime Openings Spotify", "Demon Slayer Jujutsu Kaisen Attack on Titan OST").
-6. anchorPicks: 4-6 реально существующих, узнаваемых оригинальных треков (никаких караоке, каверов, 8D, nightcore, slowed+reverb).
+4. ARTIST_SEED: если пользователь назвал конкретного артиста, композитора или трек -> tasteBlend = 0.15..0.35, развивай сцену вокруг него.
+5. OPEN_FLOW (пустой запрос или "в моём духе", "новая волна", "под мой вкус"): tasteBlend = 0.80..0.95, опирайся на активный Остров вкуса и время суток.
+6. retrievalQueries: 3-5 сильных запросов на языке каталога (английском/японском/русском), без посторонних шаблонных тайтлов.
+7. anchorPicks: для общих тем/настроений 4-6 реально существующих оригинальных треков (никаких караоке, каверов, 8D, nightcore, slowed+reverb).
 """.trimIndent()
 
     fun userPrompt(
@@ -210,12 +218,12 @@ object DirectorPrompt {
 Предыдущий ответ не прошёл строгую валидацию схемы DjDirective.
 Верни ТОЛЬКО чистый JSON-объект без markdown-блоков и пояснений.
 ОБЯЗАТЕЛЬНО заполни:
-- "intentMode": одно из EXPLICIT_THEME, MOOD_ACTIVITY, ARTIST_SEED, OPEN_FLOW
+- "intentMode": одно из FRANCHISE_OST, EXPLICIT_THEME, MOOD_ACTIVITY, ARTIST_SEED, OPEN_FLOW
 - "tasteBlend": число от 0.0 до 1.0
 - "popularityTier": одно из MAINSTREAM_HITS, BALANCED, DEEP_CUTS
 - "energyArc": { "bpmMin": int, "bpmMax": int, "vocalPolicy": "INSTRUMENTAL_PREFERRED|SOFT_VOCALS|ANY", "dynamicsCurve": "STEADY_FOCUS|RAMP_UP|WAVE_PEAKS" }
-- "retrievalQueries": непустой массив из 3-5 строк для поиска плейлистов
-- "anchorPicks": непустой массив из 4-6 объектов { "artist": "...", "title": "..." }
+- "retrievalQueries": непустой массив из 3-5 строк для поиска альбомов и плейлистов
+- "anchorPicks": массив из 4-6 объектов { "artist": "...", "title": "..." } (для FRANCHISE_OST допускается [], если нет уверенности в точных треках)
 - "djLine": 1-2 предложения на русском
 """.trimIndent()
 
@@ -258,7 +266,8 @@ object DjDirectiveParser {
         val retrievalQueries = parseStringList(obj["retrievalQueries"]).distinct().take(6)
         val anchorPicks = parseAnchors(obj["anchorPicks"])
 
-        if (requireAnchors && anchorPicks.isEmpty()) return null
+        val allowZeroAnchorsForFranchise = intentMode == DjIntentMode.FRANCHISE_OST && retrievalQueries.isNotEmpty()
+        if (requireAnchors && anchorPicks.isEmpty() && !allowZeroAnchorsForFranchise) return null
         if (anchorPicks.isEmpty() && retrievalQueries.isEmpty()) return null
 
         val djLine = obj.str("djLine")?.trim()?.takeIf { it.isNotBlank() }
@@ -322,13 +331,15 @@ object DjDirectiveParser {
     }
 
     private fun defaultTasteBlend(mode: DjIntentMode): Float = when (mode) {
+        DjIntentMode.FRANCHISE_OST -> 0.0f
         DjIntentMode.EXPLICIT_THEME -> 0.15f
-        DjIntentMode.ARTIST_SEED -> 0.35f
-        DjIntentMode.MOOD_ACTIVITY -> 0.60f
+        DjIntentMode.ARTIST_SEED -> 0.30f
+        DjIntentMode.MOOD_ACTIVITY -> 0.35f
         DjIntentMode.OPEN_FLOW -> 0.85f
     }
 
     private fun defaultDjLine(mode: DjIntentMode): String = when (mode) {
+        DjIntentMode.FRANCHISE_OST -> "Собрал официальные треки и саундтреки строго по запрошенному произведению."
         DjIntentMode.EXPLICIT_THEME -> "Собрал свежую волну точно по вашему запросу."
         DjIntentMode.MOOD_ACTIVITY -> "Настроил ровный поток под выбранное настроение."
         DjIntentMode.ARTIST_SEED -> "Стартуем от вашего ориентира и двигаемся по смежной сцене."
@@ -350,10 +361,29 @@ object DjDirectiveParser {
  * Preserves any partial `retrievalQueries` or synthesizes clean queries from prompt / TasteIsland.
  */
 object DirectorFallback {
+    private val OST_HINT_RE = Regex("""(?<!\p{L})(ost|ост|осты|саундтрек\w*|soundtrack\w*|альбом\w*|album\w*|музыка\s+из|треки\s+из|песни\s+из)(?!\p{L})""", RegexOption.IGNORE_CASE)
     private val ANIME_RE = Regex("""(?<!\p{L})(аниме|anime|ost|ост|опенинг\w*|opening|эндинг\w*|j-?pop|j-?rock)(?!\p{L})""", RegexOption.IGNORE_CASE)
     private val POPULAR_RE = Regex("""(?<!\p{L})(популярн\w*|хит\w*|топ\w*|лучш\w*|известн\w*|mainstream|top|hits)(?!\p{L})""", RegexOption.IGNORE_CASE)
     private val FOCUS_RE = Regex("""(?<!\p{L})(работ\w*|фокус\w*|учёб\w*|учеб\w*|лёгк\w*|легк\w*|вайб\w*|спокойн\w*|чилл\w*|chill|lofi|lo-fi|focus|work|study|ambient)(?!\p{L})""", RegexOption.IGNORE_CASE)
     private val DRIVE_RE = Regex("""(?<!\p{L})(драйв\w*|энерги\w*|трениров\w*|спорт\w*|бег\w*|кач\w*|мощн\w*|drive|workout|phonk|gym|hype)(?!\p{L})""", RegexOption.IGNORE_CASE)
+    private val GENERIC_OST_WORDS = setOf(
+        "ost", "ост", "осты", "саундтрек", "саундтреки", "саундтреков", "soundtrack", "soundtracks",
+        "альбом", "альбомы", "album", "музыка", "музыку", "треки", "трек", "песни", "песня",
+        "из", "к", "для", "по", "от", "from", "the", "of", "for",
+        "аниме", "anime", "игры", "игр", "игра", "game", "games", "фильма", "фильм", "movie", "сериала", "сериал", "series",
+        "популярный", "популярные", "популярных", "лучшие", "лучший", "топ", "top", "best", "hits", "хиты",
+        "опенинг", "опенинги", "opening", "openings", "эндинг", "эндинги", "ending", "endings",
+    )
+
+    internal fun extractFranchiseSubject(cleanPrompt: String): String? {
+        if (!OST_HINT_RE.containsMatchIn(cleanPrompt)) return null
+        val remaining = cleanPrompt
+            .split(Regex("""[^\p{L}\p{N}:-]+"""))
+            .map { it.trim() }
+            .filter { it.isNotBlank() && it.lowercase(Locale.ROOT) !in GENERIC_OST_WORDS }
+        val subject = remaining.joinToString(" ").trim()
+        return subject.takeIf { it.length >= 2 }
+    }
 
     fun build(
         userPrompt: String,
@@ -397,26 +427,31 @@ object DirectorFallback {
             )
         }
 
-        val isAnime = ANIME_RE.containsMatchIn(clean)
+        val franchiseSubject = extractFranchiseSubject(clean)
+        val isFranchiseOst = franchiseSubject != null
+        val isAnime = !isFranchiseOst && ANIME_RE.containsMatchIn(clean)
         val isPopular = POPULAR_RE.containsMatchIn(clean)
         val isFocus = FOCUS_RE.containsMatchIn(clean)
         val isDrive = DRIVE_RE.containsMatchIn(clean)
 
         val intentMode = when {
+            isFranchiseOst -> DjIntentMode.FRANCHISE_OST
             isAnime -> DjIntentMode.EXPLICIT_THEME
             isFocus || isDrive -> DjIntentMode.MOOD_ACTIVITY
             else -> partialDirective?.intentMode ?: DjIntentMode.EXPLICIT_THEME
         }
 
         val popularityTier = when {
+            isFranchiseOst -> if (isPopular) PopularityTier.MAINSTREAM_HITS else PopularityTier.BALANCED
             isPopular || isAnime -> PopularityTier.MAINSTREAM_HITS
             else -> partialDirective?.popularityTier ?: PopularityTier.BALANCED
         }
 
         val tasteBlend = when (intentMode) {
+            DjIntentMode.FRANCHISE_OST -> 0.0f
             DjIntentMode.EXPLICIT_THEME -> 0.10f
-            DjIntentMode.ARTIST_SEED -> 0.35f
-            DjIntentMode.MOOD_ACTIVITY -> if (isFocus) 0.60f else 0.50f
+            DjIntentMode.ARTIST_SEED -> 0.30f
+            DjIntentMode.MOOD_ACTIVITY -> 0.35f
             DjIntentMode.OPEN_FLOW -> 0.85f
         }
 
@@ -433,8 +468,8 @@ object DirectorFallback {
                 vocalPolicy = VocalPolicy.SOFT_VOCALS,
                 dynamicsCurve = DynamicsCurve.STEADY_FOCUS,
             )
-            isAnime -> EnergyArc(
-                bpmMin = 95,
+            isFranchiseOst || isAnime -> EnergyArc(
+                bpmMin = 75,
                 bpmMax = 170,
                 vocalPolicy = VocalPolicy.ANY,
                 dynamicsCurve = DynamicsCurve.WAVE_PEAKS,
@@ -444,6 +479,12 @@ object DirectorFallback {
 
         val queries = partialDirective?.retrievalQueries?.ifEmpty { null }
             ?: when {
+                franchiseSubject != null -> listOf(
+                    "$franchiseSubject Original Soundtrack",
+                    "$franchiseSubject OST",
+                    "$franchiseSubject soundtrack",
+                    clean,
+                )
                 isAnime -> listOf(
                     "Top Anime Openings Hits",
                     "Popular Anime OST Spotify",
@@ -472,6 +513,7 @@ object DirectorFallback {
         val anchors = partialDirective?.anchorPicks.orEmpty()
         val djLine = partialDirective?.djLine?.takeIf { it.isNotBlank() }
             ?: when {
+                franchiseSubject != null -> "Собрал официальные треки и саундтреки по запросу «$franchiseSubject»."
                 isAnime -> "Собрал узнаваемые хиты и главные темы из популярных аниме без случайного шума."
                 isFocus -> "Ровный и мягкий поток для работы — без резких перепадов и агрессивного вокала."
                 isDrive -> "Заряжаю динамичную волну с нарастающим темпом и плотным драйвом."

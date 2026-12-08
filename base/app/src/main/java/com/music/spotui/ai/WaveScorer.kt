@@ -47,6 +47,23 @@ object WaveScorer {
         Regex("""(?<!\p{L})караоке(?!\p{L})"""),
     )
 
+    private val SINGLE_ARTIST_OR_ALBUM_RE = Regex(
+        """(?<!\p{L})(альбом\w*|album\w*|композитор\w*|composer\w*|дискографи\w*|discography)(?!\p{L})""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun shouldEnforceArtistWindow(directive: DjDirective, prompt: String = ""): Boolean {
+        if (directive.intentMode == DjIntentMode.FRANCHISE_OST) return false
+        if (directive.intentMode == DjIntentMode.ARTIST_SEED) return false
+        if (SINGLE_ARTIST_OR_ALBUM_RE.containsMatchIn(prompt)) return false
+        return true
+    }
+
+    data class PreparedWavePool(
+        val scored: List<Pair<CandidateTrack, Double>>,
+        val enforceArtistWindow: Boolean,
+        val targetCount: Int,
+    )
     private val AMATEUR_REMIX_RE = Regex("""\b(remix|bootleg|flip|mashup|edit)\b""")
     private val AGGRESSIVE_VOCAL_HINTS = listOf(
         "screamo", "deathcore", "metalcore", "hardcore", "phonk", "drill", "trap metal",
@@ -146,6 +163,7 @@ object WaveScorer {
         // 1. Source provenance & anchor alignment
         score += when (candidate.sourceKind) {
             CandidateSource.ANCHOR_RESOLVED -> 28.0
+            CandidateSource.ALBUM_MINED -> 26.0 - ((candidate.playlistPosition ?: 0).coerceAtMost(30) * 0.15)
             CandidateSource.CHART_MINED -> 20.0
             CandidateSource.PLAYLIST_MINED -> 18.0 - ((candidate.playlistPosition ?: 0).coerceAtMost(20) * 0.4)
             CandidateSource.RECOMMENDED -> 14.0
@@ -165,7 +183,7 @@ object WaveScorer {
         }
 
         // 3. Query / theme token relevance
-        val queryTokens = directive.retrievalQueries
+        val queryTokens = (directive.retrievalQueries + listOf(prompt))
             .flatMap { TrackMatcher.normalizeTitle(it).split(' ') }
             .filter { it.length >= 3 }
             .distinct()
@@ -216,12 +234,15 @@ object WaveScorer {
         }
 
         // 5. Passive TasteMemory & TasteIsland blend scaled strictly by tasteBlend
-        val blend = directive.tasteBlend.coerceIn(0f, 1f).toDouble()
+        val blend = if (directive.intentMode == DjIntentMode.FRANCHISE_OST) 0.0
+        else directive.tasteBlend.coerceIn(0f, 1f).toDouble()
+        val allowIslandBoost = directive.intentMode == DjIntentMode.OPEN_FLOW ||
+            CandidateRetriever.hasExplicitPersonalBlendCue(prompt)
         if (blend > 0.0) {
             val artistAff = tasteMemory.artistAffinity(candidate.artist, timeBucket, nowMs)
             val trackAff = tasteMemory.trackAffinity(candidate.id, candidate.artist, candidate.title, nowMs)
             val tagAff = tasteMemory.tagAffinity(candidate.tags)
-            val islandBoost = if (activeIsland != null && activeIsland.topArtists.any { ia ->
+            val islandBoost = if (allowIslandBoost && activeIsland != null && activeIsland.topArtists.any { ia ->
                     val normIa = TrackMatcher.normalizeArtists(ia).firstOrNull().orEmpty()
                     val candArtists = TrackMatcher.normalizeArtists(candidate.artist)
                     normIa.isNotEmpty() && candArtists.any { it == normIa }
@@ -238,7 +259,7 @@ object WaveScorer {
      * respecting all hard constraints (anti-slop, 7-day anti-repeat, popularity floor,
      * vocal policy, and max 1 artist per 6-track window).
      */
-    fun selectWave(
+    fun prepareCandidates(
         candidates: List<CandidateTrack>,
         directive: DjDirective,
         tasteMemory: TasteMemory,
@@ -248,8 +269,9 @@ object WaveScorer {
         excludeTrackKeys: Set<String> = emptySet(),
         waveSize: Int = DEFAULT_WAVE_SIZE,
         nowMs: Long = System.currentTimeMillis(),
-    ): List<DualTrackItem> {
+    ): PreparedWavePool {
         val targetCount = waveSize.coerceIn(MIN_WAVE_SIZE, MAX_WAVE_SIZE)
+        val enforceArtistWindow = shouldEnforceArtistWindow(directive, prompt)
 
         // Stage 3A: Hard filters
         val eligible = candidates.filter { cand ->
@@ -277,7 +299,13 @@ object WaveScorer {
             true
         }
 
-        if (eligible.isEmpty()) return emptyList()
+        if (eligible.isEmpty()) {
+            return PreparedWavePool(
+                scored = emptyList(),
+                enforceArtistWindow = enforceArtistWindow,
+                targetCount = targetCount,
+            )
+        }
 
         // Vocal policy filter when softer/instrumental alternatives exist
         val softPool = when (directive.energyArc.vocalPolicy) {
@@ -316,11 +344,60 @@ object WaveScorer {
             )
         }.sortedByDescending { it.second }
 
-        // Select top candidates respecting max 1 artist per 6-track window (preferring diverse pool).
-        val chosen = pickTopDiverse(scored, targetCount)
-        // Order chosen tracks along dynamicsCurve while strictly preserving the 6-track artist window.
-        val sequenced = sequenceAlongDynamics(chosen, directive.energyArc.dynamicsCurve)
+        return PreparedWavePool(
+            scored = scored,
+            enforceArtistWindow = enforceArtistWindow,
+            targetCount = targetCount,
+        )
+    }
+
+    fun finalizeDeterministicWave(
+        prepared: PreparedWavePool,
+        directive: DjDirective,
+    ): List<DualTrackItem> {
+        if (prepared.scored.isEmpty()) return emptyList()
+        val chosen = pickTopDiverse(prepared.scored, prepared.targetCount, prepared.enforceArtistWindow)
+        val sequenced = sequenceAlongDynamics(chosen, directive.energyArc.dynamicsCurve, prepared.enforceArtistWindow)
         return sequenced.map { it.toDualTrackItem() }
+    }
+
+    fun finalizeVerifiedWave(
+        verified: List<CandidateTrack>,
+        directive: DjDirective,
+        prompt: String = "",
+        waveSize: Int = DEFAULT_WAVE_SIZE,
+    ): List<DualTrackItem> {
+        if (verified.isEmpty()) return emptyList()
+        val targetCount = waveSize.coerceIn(MIN_WAVE_SIZE, MAX_WAVE_SIZE)
+        val enforceArtistWindow = shouldEnforceArtistWindow(directive, prompt)
+        val ranked = verified.mapIndexed { idx, cand -> cand to (verified.size - idx).toDouble() }
+        val chosen = pickTopDiverse(ranked, targetCount, enforceArtistWindow)
+        return chosen.map { it.toDualTrackItem() }
+    }
+
+    fun selectWave(
+        candidates: List<CandidateTrack>,
+        directive: DjDirective,
+        tasteMemory: TasteMemory,
+        activeIsland: TasteIsland? = null,
+        timeBucket: TimeBucket = TimeBucket.current(),
+        prompt: String = "",
+        excludeTrackKeys: Set<String> = emptySet(),
+        waveSize: Int = DEFAULT_WAVE_SIZE,
+        nowMs: Long = System.currentTimeMillis(),
+    ): List<DualTrackItem> {
+        val prepared = prepareCandidates(
+            candidates = candidates,
+            directive = directive,
+            tasteMemory = tasteMemory,
+            activeIsland = activeIsland,
+            timeBucket = timeBucket,
+            prompt = prompt,
+            excludeTrackKeys = excludeTrackKeys,
+            waveSize = waveSize,
+            nowMs = nowMs,
+        )
+        return finalizeDeterministicWave(prepared, directive)
     }
 
     private fun primaryArtistKey(candidate: CandidateTrack): String =
@@ -330,7 +407,11 @@ object WaveScorer {
     private fun pickTopDiverse(
         scored: List<Pair<CandidateTrack, Double>>,
         targetCount: Int,
+        enforceArtistWindow: Boolean = true,
     ): List<CandidateTrack> {
+        if (!enforceArtistWindow) {
+            return scored.take(targetCount).map { it.first }
+        }
         val pool = scored.toMutableList()
         val selected = ArrayList<CandidateTrack>(targetCount)
         while (selected.size < targetCount && pool.isNotEmpty()) {
@@ -351,12 +432,14 @@ object WaveScorer {
     private fun sequenceAlongDynamics(
         chosen: List<CandidateTrack>,
         curve: DynamicsCurve,
+        enforceArtistWindow: Boolean = true,
     ): List<CandidateTrack> {
         if (chosen.size <= 2) return chosen
         val remaining = chosen.toMutableList()
         val ordered = ArrayList<CandidateTrack>(chosen.size)
 
         fun allowedAtNextPosition(cand: CandidateTrack): Boolean {
+            if (!enforceArtistWindow) return true
             val windowStart = max(0, ordered.size - (ARTIST_WINDOW_SIZE - 1))
             val aKey = primaryArtistKey(cand)
             if (aKey.isEmpty()) return true
