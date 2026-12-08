@@ -107,6 +107,8 @@ fun PlaylistModePill(
     onlineAvailable: Boolean,
     modifier: Modifier = Modifier,
     useSoftMatte: Boolean = com.music.spotui.data.preferences.AppModePref.mode == com.music.spotui.data.preferences.AppMode.HUB,
+    compact: Boolean = false,
+    tabHorizontalPadding: Dp = if (compact) 8.dp else 12.dp,
     onSelect: (preferOffline: Boolean) -> Unit,
 ) {
     val isHub = useSoftMatte
@@ -116,6 +118,7 @@ fun PlaylistModePill(
     val offlineBg = if (isHub) Color(0xFFECEFF5) else Color.White
     val offlineText = if (isHub) Color(0xFF0A0C12) else Color(0xFF121212)
     val inactiveText = if (isHub) Color(0xFF8C95AA) else Color(0xB3FFFFFF)
+    val textSize = if (compact) 11.sp else 12.sp
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -134,13 +137,15 @@ fun PlaylistModePill(
                 .clip(RoundedCornerShape(12.dp))
                 .background(if (onlineActive) onlineBg else Color.Transparent)
                 .clickable { if (!onlineActive) onSelect(false) }
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = tabHorizontalPadding),
         ) {
             Text(
                 text = stringResource(R.string.playlist_mode_online),
                 color = if (onlineActive) onlineText else inactiveText,
-                fontSize = 12.sp,
+                fontSize = textSize,
                 fontWeight = if (onlineActive) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
             )
         }
         Box(
@@ -150,13 +155,15 @@ fun PlaylistModePill(
                 .clip(RoundedCornerShape(12.dp))
                 .background(if (preferOffline) offlineBg else Color.Transparent)
                 .clickable { if (!preferOffline) onSelect(true) }
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = tabHorizontalPadding),
         ) {
             Text(
                 text = stringResource(R.string.playlist_mode_offline),
                 color = if (preferOffline) offlineText else inactiveText,
-                fontSize = 12.sp,
+                fontSize = textSize,
                 fontWeight = if (preferOffline) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }

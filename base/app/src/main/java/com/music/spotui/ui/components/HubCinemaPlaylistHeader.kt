@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,8 +23,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,25 +48,34 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.myspoti.engine.R
 import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
+import com.bumptech.glide.integration.compose.placeholder
+import com.music.spotui.data.entity.ContextPageModel
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.CollageStyle
 import com.music.spotui.data.preferences.CollageStylePref
+import com.music.spotui.data.preferences.SingleCoverStyle
+import com.music.spotui.data.preferences.SingleCoverStylePref
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.ui.theme.OrpheusColors
+import com.music.spotui.ui.theme.headerTint
 
 /**
- * Option A ("Full-Bleed Cinema") header rendered ONLY when viewing playlists, albums,
- * or «Любимые треки» inside Orpheus Hub mode (`AppMode.HUB`).
+ * Header rendered ONLY when viewing playlists, albums, or «Любимые треки» inside Orpheus Hub (`AppMode.HUB`).
  *
- * Replaces the Spotify-cloned centered square cover with a lightly blurred, deeply scrimmed
- * edge-to-edge collage of track covers plus a unified frosted control dock (`Слушать`,
- * `↓`, `🗑`, `🔍`) with Shuffle / Sort / Liked `⋮` removed.
+ * - Playlists/albums with an original single cover (`shouldUseSingleCoverHero`) render sharp unblurred
+ *   artwork in either [SingleCoverStyle.FULL_BLEED] (Variant B default) or [SingleCoverStyle.CENTERED] (Variant A).
+ * - «Любимые треки» and auto-mosaic lists render the 3 seamless blurred collage layouts (`MOSAIC_5` / `GALLERY_6` / `CLASSIC_3`).
+ * - Top bar holds Back on the left and `SERVICE · KIND` pill on the right.
+ * - Single-row compact action bar holds circular Play (`▶` only), download/check (`↓` / `✓`),
+ *   Variant 1 delete-downloads trash (`#2B141A` + `#FF5C77`), adaptive optional tools (`+`, `♥`, `🔍`, `⋮`),
+ *   and `Онлайн | Офлайн` on the right.
  */
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
@@ -72,14 +86,216 @@ fun HubCinemaPlaylistHeader(
     val page = state.page
     val isYtm = state.isYtm
     val service = if (isYtm) ServiceSource.YTM else ServiceSource.SPOTIFY
-    val isLiked = state.isLiked
     val kindLabel = when {
-        isLiked -> "ИЗБРАННОЕ"
+        state.isLiked -> "ИЗБРАННОЕ"
         page.type == "album" -> "АЛЬБОМ"
         else -> "ПЛЕЙЛИСТ"
     }
     val svcLabel = if (isYtm) "YT MUSIC" else "SPOTIFY"
+    val useSingleHero = remember(page.uri, page.type, page.coverUri) {
+        shouldUseSingleCoverHero(page)
+    }
 
+    if (useSingleHero) {
+        val heroCoverUrl = remember(page.coverUri) { resolveHeroSingleCoverUrl(page.coverUri) }
+        when (SingleCoverStylePref.style) {
+            SingleCoverStyle.FULL_BLEED -> HubSingleFullBleedHeader(
+                state = state,
+                actions = actions,
+                service = service,
+                svcLabel = svcLabel,
+                kindLabel = kindLabel,
+                heroCoverUrl = heroCoverUrl,
+            )
+            SingleCoverStyle.CENTERED -> HubSingleCenteredHeader(
+                state = state,
+                actions = actions,
+                service = service,
+                svcLabel = svcLabel,
+                kindLabel = kindLabel,
+                heroCoverUrl = heroCoverUrl,
+            )
+        }
+    } else {
+        HubCollageCinemaHeader(
+            state = state,
+            actions = actions,
+            service = service,
+            svcLabel = svcLabel,
+            kindLabel = kindLabel,
+        )
+    }
+}
+
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+private fun HubSingleFullBleedHeader(
+    state: ContextHeaderState,
+    actions: ContextHeaderActions,
+    service: ServiceSource,
+    svcLabel: String,
+    kindLabel: String,
+    heroCoverUrl: String,
+) {
+    val page = state.page
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(OrpheusColors.Background),
+    ) {
+        // Sharp, unblurred edge-to-edge hero cover with smooth top protection and multi-stop dark bottom scrim
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(396.dp),
+        ) {
+            GlideImage(
+                transition = CrossFade,
+                model = heroCoverUrl,
+                contentDescription = page.name,
+                contentScale = ContentScale.Crop,
+                failure = placeholder(R.drawable.placeholder),
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color(0x8A0A090E),
+                            0.22f to Color(0x140A090E),
+                            0.48f to Color(0x470A090E),
+                            0.74f to Color(0xD10A090E),
+                            0.92f to Color(0xF50A090E),
+                            1.0f to OrpheusColors.Background,
+                        ),
+                    ),
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp),
+        ) {
+            HubHeaderTopBar(
+                service = service,
+                svcLabel = svcLabel,
+                kindLabel = kindLabel,
+                onBack = actions.onBack,
+            )
+
+            Spacer(Modifier.height(148.dp))
+
+            HubTitleAndMeta(
+                page = page,
+                trackCount = state.trackCount,
+                downloadedCount = state.downloadedCount,
+                titleSizeSp = 28,
+            )
+
+            Spacer(Modifier.height(14.dp))
+
+            HubCompactActionBar(state = state, actions = actions)
+
+            Spacer(Modifier.height(10.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+private fun HubSingleCenteredHeader(
+    state: ContextHeaderState,
+    actions: ContextHeaderActions,
+    service: ServiceSource,
+    svcLabel: String,
+    kindLabel: String,
+    heroCoverUrl: String,
+) {
+    val page = state.page
+    val tintedTop = headerTint(state.tint, 0.36f)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(OrpheusColors.Background)
+            .drawBehind {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0.0f to tintedTop,
+                        0.58f to tintedTop.copy(alpha = 0.28f),
+                        1.0f to OrpheusColors.Background,
+                    ),
+                )
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(state.tint.copy(alpha = 0.22f), Color.Transparent),
+                        center = Offset(size.width * 0.5f, size.height * 0.36f),
+                        radius = size.maxDimension * 0.55f,
+                    ),
+                )
+            },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp),
+        ) {
+            HubHeaderTopBar(
+                service = service,
+                svcLabel = svcLabel,
+                kindLabel = kindLabel,
+                onBack = actions.onBack,
+            )
+
+            Spacer(Modifier.height(16.dp))
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                GlideImage(
+                    transition = CrossFade,
+                    model = heroCoverUrl,
+                    contentDescription = page.name,
+                    contentScale = ContentScale.Crop,
+                    failure = placeholder(R.drawable.placeholder),
+                    modifier = Modifier
+                        .size(196.dp)
+                        .shadow(20.dp, RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(14.dp)),
+                )
+            }
+
+            Spacer(Modifier.height(18.dp))
+
+            HubTitleAndMeta(
+                page = page,
+                trackCount = state.trackCount,
+                downloadedCount = state.downloadedCount,
+                titleSizeSp = 26,
+            )
+
+            Spacer(Modifier.height(14.dp))
+
+            HubCompactActionBar(state = state, actions = actions)
+
+            Spacer(Modifier.height(10.dp))
+        }
+    }
+}
+
+@Composable
+private fun HubCollageCinemaHeader(
+    state: ContextHeaderState,
+    actions: ContextHeaderActions,
+    service: ServiceSource,
+    svcLabel: String,
+    kindLabel: String,
+) {
+    val page = state.page
     val collageStyle = CollageStylePref.style
     val targetCovers = when (collageStyle) {
         CollageStyle.MOSAIC_5 -> 5
@@ -95,7 +311,6 @@ fun HubCinemaPlaylistHeader(
             .fillMaxWidth()
             .background(OrpheusColors.Background),
     ) {
-        // 1. Edge-to-edge lightly blurred cinema backdrop with deep dark scrim so text stays sharp
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -118,15 +333,15 @@ fun HubCinemaPlaylistHeader(
                 }
             }
 
-            // Softened vertical cinema scrim fading seamlessly into #080A0F + full-bleed radial coral wash (zero seam)
+            // Softened vertical scrim fading seamlessly into OrpheusColors.Background + full-bleed radial coral wash (zero seam)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            0.0f to Color(0x52080A0F),
-                            0.46f to Color(0xBF080A0F),
-                            0.84f to Color(0xF2080A0F),
+                            0.0f to Color(0x520A090E),
+                            0.46f to Color(0xBF0A090E),
+                            0.84f to Color(0xF20A090E),
                             1.0f to OrpheusColors.Background,
                         ),
                     )
@@ -142,267 +357,31 @@ fun HubCinemaPlaylistHeader(
             )
         }
 
-        // 2. Foreground Chrome: Status-safe Top Bar + Editorial Title + Frosted Action Dock
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 18.dp),
+                .padding(horizontal = 16.dp),
         ) {
-            // Top bar: Back circle + Онлайн|Офлайн pill
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp),
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xA80B0E17))
-                        .border(1.dp, Color(0x28FFFFFF), CircleShape)
-                        .wideClickable { actions.onBack() },
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = stringResource(R.string.accessibility_navigate_back),
-                        tint = OrpheusColors.TextPrimary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-
-                PlaylistModePill(
-                    preferOffline = state.preferOffline,
-                    onlineAvailable = state.onlineAvailable,
-                    useSoftMatte = true,
-                    onSelect = actions.onToggleOffline,
-                )
-            }
-
-            Spacer(Modifier.height(62.dp))
-
-            // Source eyebrow & Heart/Count badge
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xA80B0E17))
-                        .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                ) {
-                    ServiceInlineIcon(service = service, size = 15.dp)
-                    Text(
-                        text = "$svcLabel · $kindLabel",
-                        color = Color(0xFFD8DEEC),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.5.sp,
-                    )
-                }
-
-                if (state.trackCount > 0) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(OrpheusColors.AccentCoral.copy(alpha = 0.14f))
-                            .border(1.dp, OrpheusColors.AccentCoral.copy(alpha = 0.44f), RoundedCornerShape(12.dp))
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                    ) {
-                        if (isLiked) {
-                            HeartGlyph(color = OrpheusColors.AccentCoral, modifier = Modifier.size(12.dp))
-                        }
-                        Text(
-                            text = if (isLiked) formatCountWithSpaces(state.trackCount) else formatRuTrackCount(state.trackCount),
-                            color = OrpheusColors.TextPrimary,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            Text(
-                text = page.name,
-                color = OrpheusColors.TextPrimary,
-                fontSize = 30.sp,
-                lineHeight = 34.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+            HubHeaderTopBar(
+                service = service,
+                svcLabel = svcLabel,
+                kindLabel = kindLabel,
+                onBack = actions.onBack,
             )
 
-            val metaParts = buildList {
-                if (page.ownerName.isNotBlank()) add(page.ownerName)
-                if (state.downloadedCount > 0) add("${state.downloadedCount} офлайн")
-                else if (page.metaLine.isNotBlank() && page.metaLine != page.ownerName) add(page.metaLine)
-            }
-            if (metaParts.isNotEmpty()) {
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    text = metaParts.joinToString(" · "),
-                    color = Color(0xFFB0B8CC),
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Spacer(Modifier.height(92.dp))
 
-            if (page.description.isNotBlank()) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = page.description,
-                    color = OrpheusColors.TextSecondary,
-                    fontSize = 12.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            HubTitleAndMeta(
+                page = page,
+                trackCount = state.trackCount,
+                downloadedCount = state.downloadedCount,
+                titleSizeSp = 30,
+            )
 
             Spacer(Modifier.height(16.dp))
 
-            // 3. Unified Floating Frosted Control Dock (NO Shuffle, NO Sort, NO ⋮ on Liked Songs!)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp)
-                    .shadow(12.dp, RoundedCornerShape(20.dp))
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0xEB111622))
-                    .border(1.dp, Color(0x20FFFFFF), RoundedCornerShape(20.dp))
-                    .padding(horizontal = 7.dp),
-            ) {
-                // Play CTA pill
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                    modifier = Modifier
-                        .height(40.dp)
-                        .weight(1f)
-                        .clip(RoundedCornerShape(15.dp))
-                        .background(OrpheusColors.AccentCoral)
-                        .pressable(0.94f) { actions.onPlayPause() }
-                        .padding(horizontal = 16.dp),
-                ) {
-                    PlayPauseIcon(
-                        playing = state.playingThisContext,
-                        contentDescription = if (state.playingThisContext) {
-                            stringResource(R.string.content_description_pause_button)
-                        } else {
-                            stringResource(R.string.content_description_play_button)
-                        },
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(7.dp))
-                    Text(
-                        text = if (state.playingThisContext) "Пауза" else "Слушать",
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                    )
-                }
-
-                Spacer(Modifier.width(6.dp))
-
-                // Tool buttons inside dock with 1dp hairline dividers
-                DownloadToggleButton(
-                    busy = state.downloadBusy,
-                    downloaded = state.downloadedCount,
-                    total = state.totalDownloadable,
-                    modifier = Modifier.padding(horizontal = 8.dp),
-                    onClick = actions.onDownloadClick,
-                )
-
-                if (state.showDeleteDownloads) {
-                    DockDivider()
-                    DeleteDownloadsButton(
-                        modifier = Modifier.padding(horizontal = 8.dp),
-                        onClick = actions.onDeleteDownloadsClick,
-                    )
-                }
-
-                if (state.canAddSongs) {
-                    DockDivider()
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .pressable(0.9f) { actions.onAddSongsClick() },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = stringResource(R.string.add_songs_title),
-                            tint = OrpheusColors.TextPrimary,
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
-                }
-
-                if (state.showSaveHeart) {
-                    DockDivider()
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clickable { actions.onSaveClick() },
-                    ) {
-                        HeartGlyph(
-                            color = if (state.isSaved) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-
-                if (state.canSearch) {
-                    DockDivider()
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .pressable(0.9f) { actions.onSearchClick() },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = stringResource(R.string.find_in_context_edit_text_playlist_hint),
-                            tint = if (state.searchActive) OrpheusColors.AccentCoral else OrpheusColors.TextPrimary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-
-                if (state.showMoreMenu) {
-                    DockDivider()
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(36.dp)
-                            .pressable(0.9f) { actions.onMoreClick() },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.MoreVert,
-                            contentDescription = stringResource(R.string.content_description_context_menu),
-                            tint = OrpheusColors.TextSecondary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-            }
+            HubCompactActionBar(state = state, actions = actions)
 
             Spacer(Modifier.height(10.dp))
         }
@@ -410,19 +389,496 @@ fun HubCinemaPlaylistHeader(
 }
 
 @Composable
-private fun DockDivider() {
-    Box(
+private fun HubHeaderTopBar(
+    service: ServiceSource,
+    svcLabel: String,
+    kindLabel: String,
+    onBack: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
         modifier = Modifier
-            .width(1.dp)
-            .height(22.dp)
-            .background(Color(0x18FFFFFF)),
-    )
+            .fillMaxWidth()
+            .padding(top = 10.dp),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(Color(0xA80B0E17))
+                .border(1.dp, Color(0x28FFFFFF), CircleShape)
+                .wideClickable { onBack() },
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = stringResource(R.string.accessibility_navigate_back),
+                tint = OrpheusColors.TextPrimary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            modifier = Modifier
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xB30B0E17))
+                .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(14.dp))
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+        ) {
+            ServiceInlineIcon(service = service, size = 15.dp)
+            Text(
+                text = "$svcLabel · $kindLabel",
+                color = OrpheusColors.TextPrimary,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.5.sp,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
 }
+
+@Composable
+private fun HubTitleAndMeta(
+    page: ContextPageModel,
+    trackCount: Int,
+    downloadedCount: Int,
+    titleSizeSp: Int,
+) {
+    Text(
+        text = page.name,
+        color = OrpheusColors.TextPrimary,
+        fontSize = titleSizeSp.sp,
+        lineHeight = (titleSizeSp + 4).sp,
+        fontWeight = FontWeight.Bold,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+    )
+
+    val metaLine = remember(page.ownerName, page.type, page.metaLine, trackCount, downloadedCount) {
+        buildHubMetaLine(page, trackCount, downloadedCount)
+    }
+    if (metaLine.isNotBlank()) {
+        Spacer(Modifier.height(5.dp))
+        Text(
+            text = metaLine,
+            color = OrpheusColors.TextSecondary,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+
+    if (page.description.isNotBlank()) {
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = page.description,
+            color = OrpheusColors.TextSecondary.copy(alpha = 0.85f),
+            fontSize = 12.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Compact single-row Hub action bar (Frame 11):
+ * Circular Play (`▶` icon only) + Download (`↓` / `#11261C`+`#4ADE80` `✓`)
+ * + Variant 1 Delete (`#2B141A` + `#FF5C77` `🗑`) + optional `+`, `♥`, `🔍`, `⋮`
+ * + right-aligned `Онлайн | Офлайн` pill. Adaptively sizes buttons so 360–390 dp never overflows.
+ */
+@Composable
+private fun HubCompactActionBar(
+    state: ContextHeaderState,
+    actions: ContextHeaderActions,
+) {
+    val toolCount = 1 +
+        (if (state.showDeleteDownloads) 1 else 0) +
+        (if (state.canAddSongs) 1 else 0) +
+        (if (state.showSaveHeart) 1 else 0) +
+        (if (state.canSearch) 1 else 0) +
+        (if (state.showMoreMenu) 1 else 0)
+
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val sizing = remember(maxWidth.value, toolCount) {
+            computeHubActionBarSizing(availableWidthDp = maxWidth.value, toolCount = toolCount)
+        }
+        val playSize = sizing.playSizeDp.dp
+        val toolSize = sizing.toolSizeDp.dp
+        val gap = sizing.gapDp.dp
+        val iconSize = (sizing.toolSizeDp * 0.54f).dp
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            // Circular Play CTA (icon ONLY, 42–44 dp)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(playSize)
+                    .shadow(8.dp, CircleShape)
+                    .clip(CircleShape)
+                    .background(OrpheusColors.AccentCoral)
+                    .pressable(0.92f) { actions.onPlayPause() },
+            ) {
+                PlayPauseIcon(
+                    playing = state.playingThisContext,
+                    contentDescription = if (state.playingThisContext) {
+                        stringResource(R.string.content_description_pause_button)
+                    } else {
+                        stringResource(R.string.content_description_play_button)
+                    },
+                    tint = Color.White,
+                    modifier = Modifier.size(if (sizing.playSizeDp >= 44) 18.dp else 17.dp),
+                )
+            }
+
+            Spacer(Modifier.width(gap + 2.dp))
+
+            // Download / Downloaded Checkmark (↓ or green ✓ in #11261C with #4ADE80)
+            HubDownloadCircleButton(
+                busy = state.downloadBusy,
+                downloadedCount = state.downloadedCount,
+                totalDownloadable = state.totalDownloadable,
+                listKeptOffline = state.listKeptOffline,
+                size = toolSize,
+                iconSize = iconSize,
+                onClick = actions.onDownloadClick,
+            )
+
+            // Variant 1 Delete-Downloads button immediately after ✓ (#2B141A fill, #FF5C77 0.42 border & icon)
+            if (state.showDeleteDownloads) {
+                Spacer(Modifier.width(gap))
+                HubDeleteCircleButton(
+                    size = toolSize,
+                    iconSize = iconSize,
+                    onClick = actions.onDeleteDownloadsClick,
+                )
+            }
+
+            if (state.canAddSongs) {
+                Spacer(Modifier.width(gap))
+                HubToolCircleButton(
+                    size = toolSize,
+                    onClick = actions.onAddSongsClick,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = stringResource(R.string.add_songs_title),
+                        tint = OrpheusColors.TextPrimary,
+                        modifier = Modifier.size(iconSize),
+                    )
+                }
+            }
+
+            if (state.showSaveHeart) {
+                Spacer(Modifier.width(gap))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(toolSize)
+                        .clip(CircleShape)
+                        .background(
+                            if (state.isSaved) OrpheusColors.AccentCoral.copy(alpha = 0.16f)
+                            else OrpheusColors.SurfaceElevated,
+                        )
+                        .border(
+                            1.dp,
+                            if (state.isSaved) OrpheusColors.AccentCoral.copy(alpha = 0.45f)
+                            else OrpheusColors.HairlineBorder,
+                            CircleShape,
+                        )
+                        .clickable { actions.onSaveClick() },
+                ) {
+                    HeartGlyph(
+                        color = if (state.isSaved) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
+                        modifier = Modifier.size(iconSize * 0.9f),
+                    )
+                }
+            }
+
+            if (state.canSearch) {
+                Spacer(Modifier.width(gap))
+                HubToolCircleButton(
+                    size = toolSize,
+                    active = state.searchActive,
+                    onClick = actions.onSearchClick,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = stringResource(R.string.find_in_context_edit_text_playlist_hint),
+                        tint = if (state.searchActive) OrpheusColors.AccentCoral else OrpheusColors.TextPrimary,
+                        modifier = Modifier.size(iconSize),
+                    )
+                }
+            }
+
+            if (state.showMoreMenu) {
+                Spacer(Modifier.width(gap))
+                HubToolCircleButton(
+                    size = toolSize,
+                    onClick = actions.onMoreClick,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = stringResource(R.string.content_description_context_menu),
+                        tint = OrpheusColors.TextSecondary,
+                        modifier = Modifier.size(iconSize),
+                    )
+                }
+            }
+
+            if (state.showModePill) {
+                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.width(4.dp))
+                PlaylistModePill(
+                    preferOffline = state.preferOffline,
+                    onlineAvailable = state.onlineAvailable,
+                    useSoftMatte = true,
+                    compact = true,
+                    tabHorizontalPadding = sizing.pillHorizontalPadDp.dp,
+                    onSelect = actions.onToggleOffline,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HubDownloadCircleButton(
+    busy: Boolean,
+    downloadedCount: Int,
+    totalDownloadable: Int,
+    listKeptOffline: Boolean,
+    size: Dp,
+    iconSize: Dp,
+    onClick: () -> Unit,
+) {
+    val visual = hubDownloadVisualState(busy, downloadedCount, totalDownloadable, listKeptOffline)
+    val bgColor = when (visual) {
+        HubDownloadVisualState.DOWNLOADED -> HUB_DOWNLOADED_BG
+        HubDownloadVisualState.BUSY, HubDownloadVisualState.IDLE -> OrpheusColors.SurfaceElevated
+    }
+    val borderColor = when (visual) {
+        HubDownloadVisualState.DOWNLOADED -> HUB_DOWNLOADED_GREEN.copy(alpha = 0.42f)
+        HubDownloadVisualState.BUSY -> HUB_DOWNLOADED_GREEN.copy(alpha = 0.35f)
+        HubDownloadVisualState.IDLE -> OrpheusColors.HairlineBorder
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(bgColor)
+            .border(1.dp, borderColor, CircleShape)
+            .pressable(0.9f, onClick = onClick),
+    ) {
+        when (visual) {
+            HubDownloadVisualState.BUSY -> {
+                if (totalDownloadable > 0) {
+                    CircularProgressIndicator(
+                        progress = { (downloadedCount.toFloat() / totalDownloadable).coerceIn(0f, 1f) },
+                        color = HUB_DOWNLOADED_GREEN,
+                        trackColor = Color(0x33FFFFFF),
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(iconSize),
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        color = HUB_DOWNLOADED_GREEN,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(iconSize),
+                    )
+                }
+            }
+            HubDownloadVisualState.DOWNLOADED -> {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = stringResource(R.string.download_badge_downloaded_content_description),
+                    tint = HUB_DOWNLOADED_GREEN,
+                    modifier = Modifier.size(iconSize),
+                )
+            }
+            HubDownloadVisualState.IDLE -> {
+                Icon(
+                    imageVector = Icons.Default.ArrowDownward,
+                    contentDescription = stringResource(R.string.context_menu_download),
+                    tint = OrpheusColors.TextPrimary,
+                    modifier = Modifier.size(iconSize),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HubDeleteCircleButton(
+    size: Dp,
+    iconSize: Dp,
+    onClick: () -> Unit,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(HUB_DELETE_BG)
+            .border(1.dp, HUB_DELETE_ACCENT.copy(alpha = 0.42f), CircleShape)
+            .pressable(0.9f, onClick = onClick),
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.DeleteOutline,
+            contentDescription = stringResource(R.string.context_menu_undownload),
+            tint = HUB_DELETE_ACCENT,
+            modifier = Modifier.size(iconSize),
+        )
+    }
+}
+
+@Composable
+private fun HubToolCircleButton(
+    size: Dp,
+    active: Boolean = false,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(if (active) OrpheusColors.AccentCoral.copy(alpha = 0.16f) else OrpheusColors.SurfaceElevated)
+            .border(
+                1.dp,
+                if (active) OrpheusColors.AccentCoral.copy(alpha = 0.45f) else OrpheusColors.HairlineBorder,
+                CircleShape,
+            )
+            .pressable(0.9f, onClick = onClick),
+    ) {
+        content()
+    }
+}
+
+private val HUB_DOWNLOADED_BG = Color(0xFF11261C)
+private val HUB_DOWNLOADED_GREEN = Color(0xFF4ADE80)
+private val HUB_DELETE_BG = Color(0xFF2B141A)
+private val HUB_DELETE_ACCENT = Color(0xFFFF5C77)
 
 internal const val CINEMA_BACKDROP_BLUR_DP = 4
 internal const val CINEMA_COVER_MIN_PX = 600
 private val LOW_RES_WH_PATTERN = Regex("""=w(\d+)-h(\d+)""")
 private val LOW_RES_S_PATTERN = Regex("""=s(\d+)""")
+
+internal enum class HubDownloadVisualState { BUSY, DOWNLOADED, IDLE }
+
+internal data class HubActionBarSizing(
+    val playSizeDp: Int,
+    val toolSizeDp: Int,
+    val gapDp: Int,
+    val pillHorizontalPadDp: Int,
+)
+
+/**
+ * Pure predicate deciding whether a Hub context header should show an unblurred single original cover
+ * instead of a multi-cover blurred collage.
+ *
+ * Returns `true` only when:
+ * - the page is NOT «Любимые треки» / liked (`liked`, `liked-artist`, `liked-ytm`, `:collection*`), and
+ * - the page itself carries an original `coverUri` that is NOT an auto-generated Spotify mosaic (`mosaic.scdn.co` / `spotify:mosaic:`).
+ */
+internal fun shouldUseSingleCoverHero(page: ContextPageModel): Boolean {
+    if (page.type == "liked" || page.type == "liked-artist" || page.type == "liked-ytm") return false
+    if (page.uri.contains(":collection", ignoreCase = true)) return false
+    val raw = page.coverUri.trim()
+    if (raw.isBlank()) return false
+    if (raw.startsWith("spotify:mosaic:", ignoreCase = true)) return false
+    val resolved = spotifyImageUrl(raw).orEmpty()
+    if (resolved.isBlank()) return false
+    if (resolved.contains("mosaic.scdn.co", ignoreCase = true)) return false
+    return true
+}
+
+internal fun resolveHeroSingleCoverUrl(pageCoverUri: String): String {
+    val spotifyResolved = spotifyImageUrl(pageCoverUri).orEmpty()
+    val ytmResolved = app.myspoti.api.resolveYtmCoverUri(spotifyResolved, null, minPx = CINEMA_COVER_MIN_PX)
+    return app.myspoti.host.android.Covers.large(ytmResolved)
+}
+
+internal fun hubDownloadVisualState(
+    busy: Boolean,
+    downloadedCount: Int,
+    totalDownloadable: Int,
+    listKeptOffline: Boolean,
+): HubDownloadVisualState = when {
+    busy -> HubDownloadVisualState.BUSY
+    (totalDownloadable > 0 && downloadedCount >= totalDownloadable) || (listKeptOffline && downloadedCount > 0) ->
+        HubDownloadVisualState.DOWNLOADED
+    else -> HubDownloadVisualState.IDLE
+}
+
+/**
+ * Formats the single metadata line under the title (`@МаркГромов-ъ7к · 32 трека`),
+ * keeping the track count once alongside the author without repeating a separate counter pill.
+ */
+internal fun buildHubMetaLine(
+    page: ContextPageModel,
+    trackCount: Int,
+    downloadedCount: Int,
+): String {
+    val parts = ArrayList<String>(4)
+    if (page.ownerName.isNotBlank()) {
+        parts += page.ownerName
+    }
+    if (trackCount > 0) {
+        parts += formatRuTrackCount(trackCount)
+        if (page.type == "album" &&
+            page.metaLine.isNotBlank() &&
+            page.metaLine != page.ownerName &&
+            !page.metaLine.contains("трек", ignoreCase = true)
+        ) {
+            parts += page.metaLine
+        }
+    } else if (page.metaLine.isNotBlank() && page.metaLine != page.ownerName) {
+        parts += page.metaLine
+    }
+    if (downloadedCount > 0) {
+        parts += "$downloadedCount офлайн"
+    }
+    return parts.joinToString(" · ")
+}
+
+/**
+ * Computes compact single-row action bar dimensions so Play (`42–44 dp`), tool circles (`24–32 dp`),
+ * gaps (`3–5 dp`), and `Онлайн | Офлайн` never wrap or overflow on `360–390 dp` phones.
+ */
+internal fun computeHubActionBarSizing(
+    availableWidthDp: Float,
+    toolCount: Int,
+): HubActionBarSizing {
+    val count = toolCount.coerceAtLeast(1)
+    val candidates = listOf(
+        HubActionBarSizing(playSizeDp = 44, toolSizeDp = 32, gapDp = 5, pillHorizontalPadDp = 9),
+        HubActionBarSizing(playSizeDp = 44, toolSizeDp = 32, gapDp = 4, pillHorizontalPadDp = 8),
+        HubActionBarSizing(playSizeDp = 42, toolSizeDp = 30, gapDp = 4, pillHorizontalPadDp = 8),
+        HubActionBarSizing(playSizeDp = 42, toolSizeDp = 28, gapDp = 4, pillHorizontalPadDp = 7),
+        HubActionBarSizing(playSizeDp = 42, toolSizeDp = 26, gapDp = 3, pillHorizontalPadDp = 7),
+        HubActionBarSizing(playSizeDp = 42, toolSizeDp = 24, gapDp = 3, pillHorizontalPadDp = 6),
+    )
+    for (c in candidates) {
+        val estimatedPillWidth = 90f + c.pillHorizontalPadDp * 4f
+        val toolsWidth = count * c.toolSizeDp + (count - 1).coerceAtLeast(0) * c.gapDp
+        val total = c.playSizeDp + (c.gapDp + 2) + toolsWidth + 6f + estimatedPillWidth
+        if (total <= availableWidthDp) return c
+    }
+    return candidates.last()
+}
 
 internal fun cinemaBackdropAlpha(sdkInt: Int): Float =
     if (sdkInt >= 31) 0.68f else 0.45f

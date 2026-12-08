@@ -1,5 +1,6 @@
 package com.music.spotui.ui.components
 
+import com.music.spotui.data.entity.ContextPageModel
 import com.music.spotui.data.entity.SongsModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -115,5 +116,144 @@ class HubCinemaPlaylistHeaderTest {
         assertEquals(6, gallery6.size)
         assertEquals(6, gallery6.distinct().size)
         assertTrue(gallery6.none(::isLowResCoverUrl))
+    }
+
+    @Test
+    fun shouldUseSingleCoverHeroAcceptsOriginalPlaylistAndAlbumCoversOnly() {
+        val originalPlaylist = ContextPageModel(
+            uri = "ytmusic:playlist:PL123",
+            type = "playlist",
+            name = "Night Drive",
+            coverUri = "https://lh3.googleusercontent.com/custom-cover=w600-h600-l90-rj",
+        )
+        assertTrue(shouldUseSingleCoverHero(originalPlaylist))
+
+        val spotifyImageUriPlaylist = ContextPageModel(
+            uri = "spotify:playlist:sp123",
+            type = "playlist",
+            name = "Custom Cover",
+            coverUri = "spotify:image:ab67706f00000002deadbeef",
+        )
+        assertTrue(shouldUseSingleCoverHero(spotifyImageUriPlaylist))
+
+        val album = ContextPageModel(
+            uri = "spotify:album:alb1",
+            type = "album",
+            name = "Phantom Liberty",
+            coverUri = "https://i.scdn.co/image/ab67616d0000b27312345678",
+        )
+        assertTrue(shouldUseSingleCoverHero(album))
+
+        // Auto-generated Spotify mosaic URLs and spotify:mosaic URIs must stay on collage mode
+        assertFalse(
+            shouldUseSingleCoverHero(
+                originalPlaylist.copy(coverUri = "https://mosaic.scdn.co/640/abcd1234"),
+            ),
+        )
+        assertFalse(
+            shouldUseSingleCoverHero(
+                originalPlaylist.copy(coverUri = "spotify:mosaic:a:b:c:d"),
+            ),
+        )
+        // Blank cover stays on collage mode
+        assertFalse(shouldUseSingleCoverHero(originalPlaylist.copy(coverUri = "   ")))
+        // Liked Songs / Liked Artist / Liked YTM must NEVER use single-cover hero even if coverUri is present
+        for (likedType in listOf("liked", "liked-artist", "liked-ytm")) {
+            assertFalse(
+                "Expected false for likedType=$likedType",
+                shouldUseSingleCoverHero(originalPlaylist.copy(type = likedType)),
+            )
+        }
+        assertFalse(
+            shouldUseSingleCoverHero(
+                originalPlaylist.copy(uri = "spotify:collection:tracks", type = "playlist"),
+            ),
+        )
+    }
+
+    @Test
+    fun buildHubMetaLineRendersSingleAuthorAndTrackCountWithoutDuplication() {
+        val playlist = ContextPageModel(
+            uri = "ytmusic:playlist:PL1",
+            type = "playlist",
+            name = "Mix",
+            coverUri = "",
+            ownerName = "@МаркГромов-ъ7к",
+            metaLine = "32 треков",
+        )
+        assertEquals(
+            "@МаркГромов-ъ7к · 32 трека",
+            buildHubMetaLine(playlist, trackCount = 32, downloadedCount = 0),
+        )
+        assertEquals(
+            "@МаркГромов-ъ7к · 32 трека · 5 офлайн",
+            buildHubMetaLine(playlist, trackCount = 32, downloadedCount = 5),
+        )
+
+        val liked = ContextPageModel(
+            uri = "ytmusic:collection:liked",
+            type = "liked-ytm",
+            name = "Любимые треки",
+            coverUri = "",
+            metaLine = "100 треков",
+        )
+        assertEquals("100 треков", buildHubMetaLine(liked, trackCount = 100, downloadedCount = 0))
+
+        val album = ContextPageModel(
+            uri = "spotify:album:a1",
+            type = "album",
+            name = "OST",
+            coverUri = "https://i.scdn.co/image/abc",
+            ownerName = "Dawid Podsiadło",
+            metaLine = "Альбом • 2023",
+        )
+        assertEquals(
+            "Dawid Podsiadło · 12 треков · Альбом • 2023",
+            buildHubMetaLine(album, trackCount = 12, downloadedCount = 0),
+        )
+    }
+
+    @Test
+    fun hubDownloadVisualStateDistinguishesBusyDownloadedAndIdle() {
+        assertEquals(
+            HubDownloadVisualState.BUSY,
+            hubDownloadVisualState(busy = true, downloadedCount = 10, totalDownloadable = 10, listKeptOffline = true),
+        )
+        assertEquals(
+            HubDownloadVisualState.DOWNLOADED,
+            hubDownloadVisualState(busy = false, downloadedCount = 10, totalDownloadable = 10, listKeptOffline = false),
+        )
+        assertEquals(
+            HubDownloadVisualState.DOWNLOADED,
+            hubDownloadVisualState(busy = false, downloadedCount = 4, totalDownloadable = 10, listKeptOffline = true),
+        )
+        assertEquals(
+            HubDownloadVisualState.IDLE,
+            hubDownloadVisualState(busy = false, downloadedCount = 4, totalDownloadable = 10, listKeptOffline = false),
+        )
+        assertEquals(
+            HubDownloadVisualState.IDLE,
+            hubDownloadVisualState(busy = false, downloadedCount = 0, totalDownloadable = 0, listKeptOffline = true),
+        )
+    }
+
+    @Test
+    fun computeHubActionBarSizingNeverOverflowsNarrow360To390Screens() {
+        for (screenWidth in listOf(360f, 390f)) {
+            val availableWidth = screenWidth - 32f // 16 dp horizontal padding each side
+            for (toolCount in 1..6) {
+                val sizing = computeHubActionBarSizing(availableWidthDp = availableWidth, toolCount = toolCount)
+                assertTrue(sizing.playSizeDp in 42..44)
+                assertTrue(sizing.toolSizeDp in 24..32)
+                assertTrue(sizing.gapDp in 3..5)
+                val pillWidth = 90f + sizing.pillHorizontalPadDp * 4f
+                val toolsWidth = toolCount * sizing.toolSizeDp + (toolCount - 1) * sizing.gapDp
+                val totalUsed = sizing.playSizeDp + (sizing.gapDp + 2) + toolsWidth + 6f + pillWidth
+                assertTrue(
+                    "Overflow for screen=$screenWidth toolCount=$toolCount: $totalUsed > $availableWidth",
+                    totalUsed <= availableWidth,
+                )
+            }
+        }
     }
 }

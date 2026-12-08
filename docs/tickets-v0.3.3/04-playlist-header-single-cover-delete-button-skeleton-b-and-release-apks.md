@@ -12,11 +12,11 @@
 
 **Blocked by:** 01, 03
 
-**Status:** ready-for-agent
+**Status:** done
 
 ## Acceptance criteria
-- [ ] `HubCinemaPlaylistHeader.kt`: бейдж сервиса в правом верхнем углу, нет дубля `♥ count`, Play только иконкой `▶`, `Онлайн | Офлайн` в строке действий, кнопка удаления скачанных треков по Варианту 1 (`#2B141A` + `#FF5C77`) чётко видна и не переполняет панель даже при полном наборе кнопок.
-- [ ] Одиночные оригинальные обложки плейлистов (кроме «Любимых треков») отображаются чётко без размытия в обоих режимах (`FULL_BLEED` по умолчанию и `CENTERED`).
-- [ ] При открытии плейлиста в Хабе (`SkeletonKind.Header` в `AppMode.HUB`) отображается скелетон Вариант B с центрированной шиммер-обложкой и новой панелью действий вместо спотифаевского.
-- [ ] `Plan.md`, `DESIGN.md`, `PRODUCT.md`, `docs/ARCHITECTURE.md` актуальны для `v0.3.3-alpha`, все тикеты `01–04` отмечены `[x]`.
-- [ ] Полный прогон `:api:test :api-ytmusic:test :api-spotify:test :automix:test :app:testDebugUnitTest` — 0 failures, 0 errors; свежий `Orpheus-0.3.0-alpha-ARMv8.apk` собран в `base/app/build/release-apks/`.
+- [x] `HubCinemaPlaylistHeader.kt`: бейдж сервиса в правом верхнем углу, нет дубля `♥ count`, Play только иконкой `▶`, `Онлайн | Офлайн` в строке действий, кнопка удаления скачанных треков по Варианту 1 (`#2B141A` + `#FF5C77`) чётко видна и не переполняет панель даже при полном наборе кнопок.
+- [x] Одиночные оригинальные обложки плейлистов (кроме «Любимых треков») отображаются чётко без размытия в обоих режимах (`FULL_BLEED` по умолчанию и `CENTERED`).
+- [x] При открытии плейлиста в Хабе (`SkeletonKind.Header` в `AppMode.HUB`) отображается скелетон Вариант B с центрированной шиммер-обложкой и новой панелью действий вместо спотифаевского.
+- [x] `Plan.md`, `DESIGN.md`, `PRODUCT.md`, `docs/ARCHITECTURE.md` актуальны для `v0.3.3-alpha`, все тикеты `01–04` отмечены `[x]`.
+- [x] Полный прогон `:api:test :api-ytmusic:test :api-spotify:test :automix:test :app:testDebugUnitTest` — 0 failures, 0 errors; свежий `Orpheus-0.3.0-alpha-ARMv8.apk` собран в `base/app/build/release-apks/`.

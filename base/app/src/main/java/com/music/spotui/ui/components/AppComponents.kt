@@ -6,6 +6,11 @@ import com.music.spotui.ui.theme.AppText
 import androidx.compose.ui.res.stringResource
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
@@ -20,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
@@ -81,6 +87,10 @@ import kotlinx.coroutines.delay
  */
 @Composable
 fun Loader(kind: SkeletonKind = SkeletonKind.List) {
+    if (kind == SkeletonKind.Header && AppModePref.mode == AppMode.HUB) {
+        HubHeaderSkeletonB()
+        return
+    }
     val shown = placeholderAlpha()
     Column(
         Modifier
@@ -114,6 +124,191 @@ fun Loader(kind: SkeletonKind = SkeletonKind.List) {
                     SkeletonRows(tile, line, 6)
                 }
                 SkeletonKind.List -> SkeletonRows(tile, line, 9)
+            }
+        }
+    }
+}
+
+/**
+ * Hub Playlist / Context loading Skeleton Variant B ("Centered Cover Shimmer", Frame 10):
+ * soft tonal backdrop, top Back circle + Service pill, centered 196 dp rounded square shimmer,
+ * title/meta bars, compact action bar (`[▶] [↓] [🔍] ... [Онлайн | Офлайн]`), and rounded track rows.
+ */
+@Composable
+private fun HubHeaderSkeletonB() {
+    val shown = placeholderAlpha()
+    val reduceMotion = com.music.spotui.ui.look.rememberReduceMotion()
+    val shimmerShift = if (reduceMotion) {
+        0.5f
+    } else {
+        val transition = rememberInfiniteTransition(label = "hubSkeletonShimmer")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1250, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "hubSkeletonShift",
+        ).value
+    }
+
+    val baseSurface = OrpheusColors.Surface
+    val raisedSurface = OrpheusColors.SurfaceRaised
+    val shimmerBrush = if (reduceMotion) {
+        Brush.linearGradient(listOf(raisedSurface, raisedSurface))
+    } else {
+        val xStart = -220f + shimmerShift * 880f
+        Brush.linearGradient(
+            colors = listOf(baseSurface, raisedSurface, OrpheusColors.SurfaceMuted, raisedSurface, baseSurface),
+            start = Offset(xStart, 0f),
+            end = Offset(xStart + 260f, 260f),
+        )
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(OrpheusColors.Background)
+            .drawBehind {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0.0f to OrpheusColors.SurfaceElevated,
+                        0.42f to OrpheusColors.Background,
+                        1.0f to OrpheusColors.Background,
+                    ),
+                )
+            },
+    ) {
+        if (shown.value == 0f) return@Box
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = shown.value }
+                .statusBarsPadding()
+                .padding(horizontal = 18.dp)
+                .padding(top = 10.dp),
+        ) {
+            // Top bar: Back circle + Service pill placeholder
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(raisedSurface),
+                )
+                Box(
+                    modifier = Modifier
+                        .width(114.dp)
+                        .height(26.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(raisedSurface),
+                )
+            }
+
+            Spacer(Modifier.height(18.dp))
+
+            // Centered 196 x 196 dp square shimmer cover
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .size(196.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(shimmerBrush),
+            )
+
+            Spacer(Modifier.height(20.dp))
+
+            // Title & single-line metadata bars
+            Box(
+                modifier = Modifier
+                    .width(214.dp)
+                    .height(24.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(shimmerBrush),
+            )
+            Spacer(Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .width(148.dp)
+                    .height(13.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(raisedSurface),
+            )
+
+            Spacer(Modifier.height(16.dp))
+
+            // Compact action bar skeleton: [ ▶ ] [ ↓ ] [ 🔍 ] ... [ Онлайн | Офлайн ]
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(OrpheusColors.AccentCoral.copy(alpha = 0.28f)),
+                )
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(raisedSurface),
+                )
+                Spacer(Modifier.width(5.dp))
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(raisedSurface),
+                )
+                Spacer(Modifier.weight(1f))
+                Box(
+                    modifier = Modifier
+                        .width(118.dp)
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(raisedSurface),
+                )
+            }
+
+            Spacer(Modifier.height(18.dp))
+
+            // Track rows with rounded covers
+            repeat(6) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(shimmerBrush),
+                    )
+                    Column(modifier = Modifier.padding(start = 12.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .width(172.dp)
+                                .height(14.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(raisedSurface),
+                        )
+                        Spacer(Modifier.height(7.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(114.dp)
+                                .height(11.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(baseSurface),
+                        )
+                    }
+                }
             }
         }
     }
