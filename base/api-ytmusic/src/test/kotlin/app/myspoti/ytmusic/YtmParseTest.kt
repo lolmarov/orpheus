@@ -1322,4 +1322,37 @@ class YtmParseTest {
         assertEquals(listOf("ytmusic:album:MPREb_fresh1"), page.newReleases.map { it.uri })
         assertEquals(listOf("Тренды", "Новые альбомы и синглы"), page.sections.map { it.title })
     }
+
+    @Test fun `explorePage charts extracts tracks from video cards when direct song rows are absent`() {
+        val exploreRaw = """{"contents":{"singleColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[]}}}}]}}}"""
+        val chartsWithVideos = """
+            {
+              "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                  "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": {
+                    "contents": [{
+                      "musicCarouselShelfRenderer": {
+                        "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [{ "text": "Клипы в тренде" }] } } },
+                        "contents": [{
+                          "musicTwoRowItemRenderer": {
+                            "title": { "runs": [{ "text": "Phantom Liberty" }] },
+                            "subtitle": { "runs": [{ "text": "Dawid Podsiadło" }, { "text": "•" }, { "text": "3:55" }] },
+                            "navigationEndpoint": { "watchEndpoint": { "videoId": "u15tEo0wsQI", "watchEndpointMusicSupportedConfigs": { "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_OMV" } } } },
+                            "thumbnailRenderer": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://i.ytimg.com/vi/u15tEo0wsQI/hqdefault.jpg", "width": 480, "height": 360 }] } } }
+                          }
+                        }]
+                      }
+                    }]
+                  } } } }]
+                }
+              }
+            }
+        """.trimIndent()
+        val page = YtmParse.explorePage(
+            exploreAnswer = Json.parseToJsonElement(exploreRaw),
+            chartsAnswer = Json.parseToJsonElement(chartsWithVideos),
+        )
+        assertEquals(listOf("ytmusic:track:u15tEo0wsQI"), page.charts.map { it.uri })
+        assertEquals("Dawid Podsiadło", page.charts.single().artists.single().name)
+    }
 }

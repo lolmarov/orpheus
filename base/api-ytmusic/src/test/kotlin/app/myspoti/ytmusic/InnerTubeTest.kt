@@ -26,7 +26,7 @@ class InnerTubeTest {
 
     /** Answers each request from [answer] (by endpoint and body) and keeps it. */
     private class Recorded(private val answer: (Request, String) -> String) : Interceptor {
-        val requests = ArrayList<Pair<Request, String>>()
+        val requests = java.util.Collections.synchronizedList(ArrayList<Pair<Request, String>>())
         override fun intercept(chain: Interceptor.Chain): Response {
             val r = chain.request()
             val body = Buffer().also { r.body!!.writeTo(it) }.readUtf8()
@@ -98,14 +98,12 @@ class InnerTubeTest {
         assertEquals(1, searchRes.videos.size)
         assertEquals(listOf("daft punk"), anonMetadata.suggestions("daft"))
 
-        assertEquals(2, rec.requests.size)
-        assertNull(rec.requests[0].first.header("Authorization"))
-        assertNull(rec.requests[0].first.header("Cookie"))
-        assertNull(rec.requests[1].first.header("Authorization"))
+        assertEquals(3, rec.requests.size)
+        assertTrue(rec.requests.all { it.first.header("Authorization") == null && it.first.header("Cookie") == null })
     }
 
     @Test fun `public search retries anonymously if stale cookies yield 401`() = runTest {
-        val calls = ArrayList<Request>()
+        val calls = java.util.Collections.synchronizedList(ArrayList<Request>())
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val r = chain.request()
             calls += r
@@ -116,10 +114,9 @@ class InnerTubeTest {
         }.build()
         val innerTube = InnerTube(client, cookies = { cookie }, clientVersion = { "1.2.3" }, nowSeconds = { 1_700_000_000 })
         val res = YtmMetadata(innerTube).searchAll("song")
-        assertEquals(2, calls.size)
-        assertTrue(calls[0].header("Authorization") != null)
-        assertNull(calls[1].header("Authorization"))
-        assertNull(calls[1].header("Cookie"))
+        assertEquals(3, calls.size)
+        assertTrue(calls.any { it.header("Authorization") != null })
+        assertEquals(2, calls.count { it.header("Authorization") == null && it.header("Cookie") == null })
         assertEquals(2, res.results.tracks.items.size)
     }
 
@@ -465,20 +462,25 @@ class InnerTubeTest {
         meta.playlists("Phantom Liberty")
         meta.artists("Phantom Liberty")
 
-        val sentParams = rec.requests.map { (_, body) ->
-            Json.parseToJsonElement(body).jsonObject["params"]?.jsonPrimitive?.content
+        val sentParamsByClient = rec.requests.map { (_, body) ->
+            val obj = Json.parseToJsonElement(body).jsonObject
+            val clientName = obj["context"]!!.jsonObject["client"]!!.jsonObject["clientName"]!!.jsonPrimitive.content
+            val params = obj["params"]?.jsonPrimitive?.content
+            clientName to params
         }
-        assertEquals(
-            listOf(
-                null,
-                YtmSearchFilter.SONGS.params,
-                YtmSearchFilter.VIDEOS.params,
-                YtmSearchFilter.ALBUMS.params,
-                YtmSearchFilter.PLAYLISTS.params,
-                YtmSearchFilter.ARTISTS.params,
-            ),
-            sentParams,
+        val expectedFilters = listOf(
+            null,
+            YtmSearchFilter.SONGS.params,
+            YtmSearchFilter.VIDEOS.params,
+            YtmSearchFilter.ALBUMS.params,
+            YtmSearchFilter.PLAYLISTS.params,
+            YtmSearchFilter.ARTISTS.params,
         )
+        assertEquals(
+            expectedFilters.flatMap { p -> listOf("WEB_REMIX" to p, "ANDROID_MUSIC" to p) }.toSet(),
+            sentParamsByClient.toSet(),
+        )
+        assertEquals(12, rec.requests.size)
     }
 
     @Test fun `YtmMetadata tracks falls back to ALL when SONGS filter yields no songs`() = runTest {
@@ -488,6 +490,145 @@ class InnerTubeTest {
         }
         val tracks = YtmMetadata(api(rec, cookies = null)).tracks("Phantom Liberty", 0, 10).items
         assertEquals(2, tracks.size)
-        assertEquals(2, rec.requests.size)
+        assertEquals(4, rec.requests.size)
+    }
+
+    @Test fun `ANDROID_MUSIC search sends mobile context with RU to US neutralization and hl ru`() = runTest {
+        val rec = Recorded { _, _ -> fixtureText("search") }
+        val ruTube = InnerTube(
+            OkHttpClient.Builder().addInterceptor(rec).build(),
+            cookies = { cookie },
+            clientVersion = { "1.2.3" },
+            language = { "ru" },
+            country = { "RU" },
+        )
+        ruTube.search("Phantom Liberty", client = InnerTubeClient.ANDROID_MUSIC)
+        val (req, body) = rec.requests.single()
+        assertEquals("21", req.header("X-YouTube-Client-Name"))
+        assertEquals("7.21.50", req.header("X-YouTube-Client-Version"))
+        assertTrue(req.header("User-Agent")?.contains("com.google.android.apps.youtube.music/7.21.50") == true)
+        assertNull(req.header("Authorization"))
+        assertNull(req.header("Cookie"))
+        val client = Json.parseToJsonElement(body).jsonObject["context"]!!.jsonObject["client"]!!.jsonObject
+        assertEquals("ANDROID_MUSIC", client["clientName"]!!.jsonPrimitive.content)
+        assertEquals("7.21.50", client["clientVersion"]!!.jsonPrimitive.content)
+        assertEquals(34, client["androidSdkVersion"]!!.jsonPrimitive.content.toInt())
+        assertEquals("Android", client["osName"]!!.jsonPrimitive.content)
+        assertEquals("14", client["osVersion"]!!.jsonPrimitive.content)
+        assertEquals("ru", client["hl"]!!.jsonPrimitive.content)
+        assertEquals("US", client["gl"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun `YtmMetadata searchAll merges WEB_REMIX and ANDROID_MUSIC with deduplication and exact match priority`() = runTest {
+        val webOnlyCovers = """
+            {
+              "contents": {
+                "tabbedSearchResultsRenderer": {
+                  "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": {
+                    "contents": [{
+                      "musicShelfRenderer": {
+                        "title": { "runs": [{ "text": "Треки" }] },
+                        "contents": [
+                          {
+                            "musicResponsiveListItemRenderer": {
+                              "flexColumns": [
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Phantom Liberty (Acoustic Cover)", "navigationEndpoint": { "watchEndpoint": { "videoId": "vidCover1" } } }] } } },
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Cover Band" }] } } }
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    }]
+                  } } } }]
+                }
+              }
+            }
+        """.trimIndent()
+        val androidMobileAnswer = """
+            {
+              "contents": {
+                "sectionListRenderer": {
+                  "contents": [
+                    {
+                      "musicCardShelfRenderer": {
+                        "title": { "runs": [{ "text": "Phantom Liberty" }] },
+                        "subtitle": { "runs": [{ "text": "Песня" }, { "text": " • " }, { "text": "Dawid Podsiadło" }, { "text": " • " }, { "text": "3:55" }] },
+                        "buttons": [{ "buttonRenderer": { "command": { "watchEndpoint": { "videoId": "u15tEo0wsQI", "watchEndpointMusicSupportedConfigs": { "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_OMV" } } } } } }]
+                      }
+                    },
+                    {
+                      "musicShelfRenderer": {
+                        "title": { "runs": [{ "text": "Songs" }] },
+                        "contents": [
+                          {
+                            "musicResponsiveListItemRenderer": {
+                              "flexColumns": [
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Phantom Liberty (Acoustic Cover)", "navigationEndpoint": { "watchEndpoint": { "videoId": "vidCover1" } } }] } } },
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Cover Band" }] } } }
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val rec = Recorded { _, body ->
+            val clientName = Json.parseToJsonElement(body).jsonObject["context"]!!.jsonObject["client"]!!.jsonObject["clientName"]!!.jsonPrimitive.content
+            if (clientName == "ANDROID_MUSIC") androidMobileAnswer else webOnlyCovers
+        }
+        val bundle = YtmMetadata(api(rec, cookies = null)).searchAll("Phantom Liberty")
+        assertEquals(listOf("ytmusic:track:u15tEo0wsQI", "ytmusic:track:vidCover1"), bundle.results.tracks.items.map { it.uri })
+        assertEquals("Dawid Podsiadło", bundle.results.tracks.items.first().artists.single().name)
+        assertEquals(listOf("u15tEo0wsQI"), bundle.videos.map { it.videoId })
+    }
+
+    @Test fun `YtmLibrary explore loads chart tracks from chart playlist when direct song rows are absent`() = runTest {
+        val exploreRaw = """
+            {
+              "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                  "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": { "contents": [] } } } }]
+                }
+              }
+            }
+        """.trimIndent()
+        val chartsPlaylistsOnly = """
+            {
+              "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                  "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": {
+                    "contents": [{
+                      "musicCarouselShelfRenderer": {
+                        "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [{ "text": "Чарты" }] } } },
+                        "contents": [{
+                          "musicTwoRowItemRenderer": {
+                            "title": { "runs": [{ "text": "Топ-100 треков" }] },
+                            "subtitle": { "runs": [{ "text": "YouTube Music" }] },
+                            "navigationEndpoint": { "browseEndpoint": { "browseId": "VLPLtop100", "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_PLAYLIST" } } } }
+                          }
+                        }]
+                      }
+                    }]
+                  } } } }]
+                }
+              }
+            }
+        """.trimIndent()
+        val rec = Recorded { _, body ->
+            when {
+                "FEmusic_explore" in body -> exploreRaw
+                "FEmusic_charts" in body -> chartsPlaylistsOnly
+                "VLPLtop100" in body -> fixtureText("liked")
+                else -> "{}"
+            }
+        }
+        val page = YtmLibrary(api(rec)).explore()
+        assertEquals(listOf("ytmusic:track:vidAAAAAAA1", "ytmusic:track:vidAAAAAAA2"), page.charts.map { it.uri })
     }
 }

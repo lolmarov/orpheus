@@ -35,6 +35,14 @@ enum class YtmSearchFilter(val params: String?) {
     ARTISTS("EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D"),
 }
 
+enum class InnerTubeClient(
+    val clientName: String,
+    val clientIdHeader: String,
+) {
+    WEB_REMIX("WEB_REMIX", "67"),
+    ANDROID_MUSIC("ANDROID_MUSIC", "21"),
+}
+
 /**
  * The web app's own API (`music.youtube.com/youtubei/v1/…`) on the user's session: the cookies of
  * their sign-in ([cookies], read from the host's browser when asked) and the auth header made from
@@ -50,11 +58,19 @@ class InnerTube(
     private val userAgent: String = DESKTOP_USER_AGENT,
     private val nowSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
 ) {
-    private fun context() = buildJsonObject {
+    private fun context(client: InnerTubeClient = InnerTubeClient.WEB_REMIX) = buildJsonObject {
         putJsonObject("context") {
             putJsonObject("client") {
-                put("clientName", "WEB_REMIX")
-                put("clientVersion", clientVersion())
+                put("clientName", client.clientName)
+                when (client) {
+                    InnerTubeClient.WEB_REMIX -> put("clientVersion", clientVersion())
+                    InnerTubeClient.ANDROID_MUSIC -> {
+                        put("clientVersion", ANDROID_MUSIC_CLIENT_VERSION)
+                        put("androidSdkVersion", ANDROID_SDK_VERSION)
+                        put("osName", "Android")
+                        put("osVersion", "14")
+                    }
+                }
                 put("hl", language().trim().ifBlank { "en" })
                 put("gl", sanitizeCountry(country()))
             }
@@ -69,16 +85,25 @@ class InnerTube(
     /** The next page of a list, by the token its previous page gave. */
     suspend fun browseMore(token: String): JsonObject = post("browse", body { put("continuation", token) }, mapOf("ctoken" to token, "continuation" to token, "type" to "next"))
 
-    suspend fun search(query: String, params: String? = null): JsonObject = post(
+    suspend fun search(
+        query: String,
+        params: String? = null,
+        client: InnerTubeClient = InnerTubeClient.WEB_REMIX,
+    ): JsonObject = post(
         "search",
-        body {
+        body(client) {
             put("query", query)
             if (!params.isNullOrBlank()) put("params", params)
         },
         requireAuth = false,
+        client = client,
     )
 
-    suspend fun search(query: String, filter: YtmSearchFilter): JsonObject = search(query, filter.params)
+    suspend fun search(
+        query: String,
+        filter: YtmSearchFilter,
+        client: InnerTubeClient = InnerTubeClient.WEB_REMIX,
+    ): JsonObject = search(query, filter.params, client)
 
     /** Live autocomplete suggestions for [query] via YouTube Music's `music/get_search_suggestions`. */
     suspend fun searchSuggestions(query: String): JsonObject =
@@ -137,8 +162,11 @@ class InnerTube(
             ?: YtmParse.text(header["accountName"] as? JsonObject)
     }
 
-    private inline fun body(fill: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit): JsonObject {
-        val base = context()
+    private inline fun body(
+        client: InnerTubeClient = InnerTubeClient.WEB_REMIX,
+        fill: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit,
+    ): JsonObject {
+        val base = context(client)
         return buildJsonObject { base.forEach { (k, v) -> put(k, v) }; fill() }
     }
 
@@ -147,9 +175,11 @@ class InnerTube(
         body: JsonObject,
         query: Map<String, String> = emptyMap(),
         requireAuth: Boolean = true,
+        client: InnerTubeClient = InnerTubeClient.WEB_REMIX,
     ): JsonObject {
-        val cookie = cookies()?.takeIf { it.isNotBlank() }
-        val sapisid = Ytm.sapisid(cookie)
+        val isAndroid = client == InnerTubeClient.ANDROID_MUSIC
+        val cookie = if (isAndroid && !requireAuth) null else cookies()?.takeIf { it.isNotBlank() }
+        val sapisid = if (isAndroid && !requireAuth) null else Ytm.sapisid(cookie)
         if (requireAuth && sapisid == null) throw SignedOut(Ytm.PROVIDER)
 
         fun buildRequest(sendCookie: String?, sendSapisid: String?): Request {
@@ -157,12 +187,14 @@ class InnerTube(
                 .url("${Ytm.ORIGIN}/youtubei/v1/$endpoint".toHttpUrl().newBuilder().addQueryParameter("prettyPrint", "false")
                     .apply { query.forEach { (k, v) -> addQueryParameter(k, v) } }.build())
                 .post(body.toString().toRequestBody(JSON))
-                .header("User-Agent", userAgent)
-                .header("Origin", Ytm.ORIGIN)
-                .header("X-Origin", Ytm.ORIGIN)
-                .header("Referer", Ytm.HOME_URL)
-                .header("X-YouTube-Client-Name", CLIENT_NAME_NUMBER)
-                .header("X-YouTube-Client-Version", clientVersion())
+                .header("User-Agent", if (isAndroid) ANDROID_MUSIC_USER_AGENT else userAgent)
+                .header("X-YouTube-Client-Name", client.clientIdHeader)
+                .header("X-YouTube-Client-Version", if (isAndroid) ANDROID_MUSIC_CLIENT_VERSION else clientVersion())
+            if (!isAndroid) {
+                builder.header("Origin", Ytm.ORIGIN)
+                    .header("X-Origin", Ytm.ORIGIN)
+                    .header("Referer", Ytm.HOME_URL)
+            }
             if (sendCookie != null) builder.header("Cookie", sendCookie)
             if (sendSapisid != null) {
                 builder.header("X-Goog-AuthUser", "0")
@@ -194,8 +226,9 @@ class InnerTube(
     companion object {
         /** The web app's version when the page has not said its own yet (it answers older ones too). */
         const val DEFAULT_CLIENT_VERSION = "1.20251103.01.00"
-        /** WEB_REMIX's number in the client-name header. */
-        private const val CLIENT_NAME_NUMBER = "67"
+        const val ANDROID_MUSIC_CLIENT_VERSION = "7.21.50"
+        const val ANDROID_SDK_VERSION = 34
+        const val ANDROID_MUSIC_USER_AGENT = "com.google.android.apps.youtube.music/7.21.50 (Linux; U; Android 14) gzip"
         const val DESKTOP_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
         private val JSON = "application/json".toMediaType()
         private val json = Json { ignoreUnknownKeys = true }

@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -136,17 +137,20 @@ fun HubExploreScreen(navController: NavController) {
     var menuSong by remember { mutableStateOf<SongsModel?>(null) }
 
     val spotifyReady by MyspotiRuntime.api.ready.collectAsState()
+    var spotifyReadyRetried by remember(account.spotifyConnected, account.ytmConnected) { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         ProfileCache.ensure(context)
     }
     LaunchedEffect(account.spotifyConnected, account.ytmConnected) {
         DualHomeRepository.loadExplore(force = false)
     }
-    LaunchedEffect(spotifyReady, account.spotifyConnected, state.loading) {
-        if (spotifyReady && account.spotifyConnected && !state.loading &&
-            state.spotifyCategories.isEmpty() && state.spotifyCharts.isEmpty()
-        ) {
-            DualHomeRepository.loadExplore(force = false)
+    LaunchedEffect(spotifyReady, account.spotifyConnected, account.ytmConnected) {
+        if (spotifyReady && account.spotifyConnected && !spotifyReadyRetried) {
+            spotifyReadyRetried = true
+            val cur = DualHomeRepository.exploreState.value
+            if (!cur.loading && cur.spotifyCategories.isEmpty() && cur.spotifyCharts.isEmpty()) {
+                DualHomeRepository.loadExplore(force = false)
+            }
         }
     }
 
@@ -225,7 +229,7 @@ fun HubExploreScreen(navController: NavController) {
                         contentPadding = PaddingValues(horizontal = 20.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        items(state.newReleases.take(14), key = { "${it.service}:${it.uri.ifBlank { it.id }}" }) { card ->
+                        items(state.newReleases.take(20), key = { "${it.service}:${it.uri.ifBlank { it.id }}" }) { card ->
                             Column(
                                 modifier = Modifier
                                     .width(132.dp)
@@ -263,7 +267,7 @@ fun HubExploreScreen(navController: NavController) {
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp),
                 ) {
-                    state.moods.take(16).forEach { mood ->
+                    state.moods.take(20).forEach { mood ->
                         MoodPillChip(mood = mood) {
                             navController.navigate(categoryRoute(mood))
                         }
@@ -341,9 +345,13 @@ fun HubExploreScreen(navController: NavController) {
                     charts = activeCharts,
                     service = chartSource,
                     connected = isConnected,
+                    loading = state.loading,
                     onConnect = {
                         if (chartSource == ServiceSource.YTM) showYtmLogin = true
                         else navController.navigate(Routes.Settings.route)
+                    },
+                    onRetry = {
+                        scope.launch { DualHomeRepository.loadExplore(force = true) }
                     },
                     onPlay = { track ->
                         YtmPlayback.playDualTrack(
@@ -372,7 +380,7 @@ fun HubExploreScreen(navController: NavController) {
                 if (exploreVideos.isNotEmpty()) {
                     item(key = "videos-row") {
                         VideosShelf16x9(
-                            videos = exploreVideos.take(10),
+                            videos = exploreVideos.take(14),
                             showCornerBadge = true,
                             cornerRadius = 14.dp,
                             onClick = { YtmPlayback.playVideo(it) },
@@ -381,7 +389,11 @@ fun HubExploreScreen(navController: NavController) {
                 } else {
                     item(key = "videos-empty") {
                         Text(
-                            text = "Подбираем клипы и выступления из YouTube Music…",
+                            text = if (state.loading) {
+                                "Подбираем клипы и выступления из YouTube Music…"
+                            } else {
+                                "Клипы и лайвы пока недоступны"
+                            },
                             color = OrpheusColors.TextSecondary,
                             fontSize = 12.5.sp,
                             modifier = Modifier.padding(horizontal = 20.dp),
@@ -508,7 +520,9 @@ private fun ChartsCardBox(
     charts: List<ChartTrack>,
     service: ServiceSource,
     connected: Boolean,
+    loading: Boolean,
     onConnect: () -> Unit,
+    onRetry: () -> Unit,
     onPlay: (ChartTrack) -> Unit,
     onTrackMenu: (ChartTrack) -> Unit,
 ) {
@@ -543,16 +557,51 @@ private fun ChartsCardBox(
                     )
                 }
             }
-            charts.isEmpty() -> {
-                Text(
-                    text = "Чарты загружаются…",
-                    color = OrpheusColors.TextSecondary,
-                    fontSize = 12.5.sp,
+            charts.isEmpty() && loading -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.padding(vertical = 12.dp),
-                )
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = OrpheusColors.AccentCoral,
+                    )
+                    Text(
+                        text = "Чарты загружаются…",
+                        color = OrpheusColors.TextSecondary,
+                        fontSize = 12.5.sp,
+                    )
+                }
+            }
+            charts.isEmpty() -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp),
+                ) {
+                    Text(
+                        text = "Чарты сейчас недоступны",
+                        color = OrpheusColors.TextSecondary,
+                        fontSize = 12.5.sp,
+                    )
+                    Text(
+                        text = "Обновить",
+                        color = OrpheusColors.AccentCoral,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onRetry)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
             }
             else -> {
-                val shown = charts.take(8)
+                val shown = charts.take(10)
                 shown.forEachIndexed { idx, row ->
                     Row(
                         verticalAlignment = Alignment.CenterVertically,

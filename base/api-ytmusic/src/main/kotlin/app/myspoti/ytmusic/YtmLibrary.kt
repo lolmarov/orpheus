@@ -25,6 +25,7 @@ import app.myspoti.ytmusic.YtmParse.YtmExplorePage
 import app.myspoti.ytmusic.YtmParse.YtmHomePage
 import app.myspoti.ytmusic.YtmParse.YtmSampleItem
 import app.myspoti.ytmusic.YtmParse.YtmSamplesPage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonObject
@@ -203,8 +204,37 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
         val chartsDef = async { runCatching { api.browse(CHARTS) }.getOrNull() }
         val moodsDef = async { runCatching { api.browse(MOODS) }.getOrNull() }
         val newReleasesDef = async { runCatching { api.browse(NEW_RELEASES) }.getOrNull() }
-        val exp = exploreDef.await() ?: return@coroutineScope YtmExplorePage()
-        YtmParse.explorePage(exp, chartsDef.await(), moodsDef.await(), newReleasesDef.await())
+        val exp = exploreDef.await()
+        val chartsJson = chartsDef.await()
+        val moodsJson = moodsDef.await()
+        val newReleasesJson = newReleasesDef.await()
+        if (exp == null && chartsJson == null && moodsJson == null && newReleasesJson == null) {
+            return@coroutineScope YtmExplorePage()
+        }
+        val page = YtmParse.explorePage(
+            exploreAnswer = exp ?: JsonObject(emptyMap()),
+            chartsAnswer = chartsJson,
+            moodsAnswer = moodsJson,
+            newReleasesAnswer = newReleasesJson,
+        )
+        if (page.charts.size >= 5 || chartsJson == null) {
+            return@coroutineScope page
+        }
+        val candidates = YtmParse.chartPlaylists(chartsJson).take(2)
+        for (pl in candidates) {
+            val browseId = idOf(pl.uri, "playlist").let { if (it.startsWith("VL")) it else "VL$it" }
+            val extra = try {
+                songs(browseId, 20).first
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            if (extra.isNotEmpty()) {
+                return@coroutineScope page.copy(charts = (page.charts + extra).distinctBy { it.uri })
+            }
+        }
+        page
     }
 
     suspend fun like(videoId: String) {
@@ -224,7 +254,7 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
     }
 
     suspend fun searchVideos(query: String): List<YtmParse.YtmVideoCard> =
-        YtmParse.searchAll(api.search(query, YtmSearchFilter.VIDEOS), assumeVideo = true).videos
+        dualSearchPages(api, query, YtmSearchFilter.VIDEOS, assumeVideo = true).videos
 
     companion object {
         const val HOME = "FEmusic_home"
@@ -247,6 +277,42 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
             require(!uri.contains(':') || uri.startsWith(prefix)) { "not a YouTube Music $kind: $uri" }
             return uri.removePrefix(prefix)
         }
+
+        internal suspend fun dualSearchPages(
+            api: InnerTube,
+            query: String,
+            filter: YtmSearchFilter,
+            assumeVideo: Boolean = filter == YtmSearchFilter.VIDEOS,
+        ): YtmParse.YtmSearchPage = coroutineScope {
+            val webDef = async {
+                try {
+                    Result.success(YtmParse.searchAll(api.search(query, filter, InnerTubeClient.WEB_REMIX), assumeVideo = assumeVideo))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Result.failure(t)
+                }
+            }
+            val androidDef = async {
+                try {
+                    Result.success(YtmParse.searchAll(api.search(query, filter, InnerTubeClient.ANDROID_MUSIC), assumeVideo = assumeVideo))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Result.failure(t)
+                }
+            }
+            val webRes = webDef.await()
+            val androidRes = androidDef.await()
+            if (webRes.isFailure && androidRes.isFailure) {
+                throw webRes.exceptionOrNull()!!
+            }
+            YtmParse.mergeSearchPages(
+                query = query,
+                primary = webRes.getOrDefault(YtmParse.YtmSearchPage()),
+                secondary = androidRes.getOrDefault(YtmParse.YtmSearchPage()),
+            )
+        }
     }
 }
 
@@ -266,16 +332,18 @@ class YtmMetadata(private val api: InnerTube) : Search, Catalog {
         if (offset > 0) Page(emptyList<T>(), offset, items.size, null) else Page(items.take(limit), 0, items.size, null)
 
     private suspend fun found(query: String, filter: YtmSearchFilter) =
-        YtmParse.searchAll(api.search(query, filter), assumeVideo = filter == YtmSearchFilter.VIDEOS).items
+        YtmLibrary.dualSearchPages(api, query, filter, assumeVideo = filter == YtmSearchFilter.VIDEOS).items
 
-    /** Single-request search returning both catalog [SearchResults] and parsed [YtmParse.YtmVideoCard]s. */
+    /** Dual-client (`WEB_REMIX` + `ANDROID_MUSIC`) search returning catalog [SearchResults] and [YtmParse.YtmVideoCard]s. */
     suspend fun searchAll(
         query: String,
         limit: Int = 15,
         filter: YtmSearchFilter = YtmSearchFilter.ALL,
     ): YtmSearchBundle {
-        val page = YtmParse.searchAll(
-            answer = api.search(query, filter),
+        val page = YtmLibrary.dualSearchPages(
+            api = api,
+            query = query,
+            filter = filter,
             assumeVideo = filter == YtmSearchFilter.VIDEOS,
         )
         val items = page.items

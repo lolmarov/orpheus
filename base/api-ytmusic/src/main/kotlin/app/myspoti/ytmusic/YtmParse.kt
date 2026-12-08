@@ -214,6 +214,7 @@ object YtmParse {
             if (!checkOverlay) return null
             return o?.o("overlay")?.let { deep(it, "playNavigationEndpoint").firstOrNull()?.o("watchEndpoint") }
                 ?: o?.o("thumbnailOverlay")?.let { deep(it, "watchEndpoint").firstOrNull() }
+                ?: o?.o("thumbnail")?.o("thumbnailOverlay")?.let { deep(it, "watchEndpoint").firstOrNull() }
         }
 
         fun reelEndpoint(o: JsonObject?): JsonObject? =
@@ -396,7 +397,7 @@ object YtmParse {
         ): Item? {
             val titleRuns = runs(c.o("title"))
             val title = text(c.o("title")) ?: return null
-            val sub = runs(c.o("subtitle"))
+            val sub = runs(c.o("subtitle")).ifEmpty { runs(c.o("strapline")) }
             val imgs = images(c.o("thumbnail") ?: c.o("thumbnailRenderer"))
             val directWatch = titleRuns.firstNotNullOfOrNull(::watchEndpoint) ?: watchEndpoint(c, checkOverlay = false)
             val directBrowse = browseOf(c) ?: titleRuns.firstNotNullOfOrNull(::browseOf)
@@ -586,6 +587,117 @@ object YtmParse {
 
     /** A search answer: its top result, nested card items, `itemSectionRenderer` / shelf rows and cards, each item once. */
     fun search(answer: JsonElement): List<Item> = searchAll(answer).items
+
+    private fun normalizeSearchText(raw: String): String =
+        raw.trim().lowercase().replace(Regex("""\s+"""), " ")
+
+    private fun itemTitle(item: Item): String = when (item) {
+        is Item.Song -> item.track.name
+        is Item.Video -> item.video.title
+        is Item.AlbumItem -> item.album.name
+        is Item.ArtistItem -> item.artist.name
+        is Item.PlaylistItem -> item.playlist.name
+    }
+
+    private fun itemSubtitle(item: Item): String = when (item) {
+        is Item.Song -> item.track.artists.joinToString(" ") { it.name }
+        is Item.Video -> item.video.subtitle
+        is Item.AlbumItem -> item.album.artists.joinToString(" ") { it.name }
+        is Item.ArtistItem -> item.artist.name
+        is Item.PlaylistItem -> item.playlist.owner.orEmpty()
+    }
+
+    private fun matchTier(normQuery: String, title: String, subtitle: String): Int {
+        if (normQuery.isBlank()) return 2
+        val normTitle = normalizeSearchText(title)
+        if (normTitle.isBlank()) return 2
+        if (normTitle == normQuery) return 0
+        val normSub = normalizeSearchText(subtitle)
+        if (normTitle.length >= 3 && normQuery.contains(normTitle) && normSub.isNotBlank() &&
+            normSub.split(' ', ',', '·', '•').any { tok -> tok.length >= 3 && normQuery.contains(tok) }
+        ) {
+            return 0
+        }
+        if (normTitle.startsWith(normQuery) || normTitle.contains(normQuery) ||
+            (normTitle.length >= 4 && normQuery.contains(normTitle))
+        ) {
+            return 1
+        }
+        return 2
+    }
+
+    private fun mergeTrackMetadata(first: Track, second: Track): Track {
+        val mergedArtists = first.artists.ifEmpty { second.artists }
+        val mergedAlbum = first.album ?: second.album
+        val mergedDuration = if (first.durationMs > 0L) first.durationMs else second.durationMs
+        val mergedImages = first.images.ifEmpty { second.images }
+        return first.copy(
+            durationMs = mergedDuration,
+            artists = mergedArtists,
+            album = mergedAlbum,
+            images = mergedImages,
+            explicit = first.explicit || second.explicit,
+        )
+    }
+
+    /**
+     * Merges and deduplicates [primary] (`WEB_REMIX`) and [secondary] (`ANDROID_MUSIC`) search pages
+     * by `videoId`/URI while preserving order and promoting exact query matches to the front.
+     */
+    fun mergeSearchPages(
+        query: String,
+        primary: YtmSearchPage,
+        secondary: YtmSearchPage,
+    ): YtmSearchPage {
+        val normQuery = normalizeSearchText(query)
+
+        val mergedItems = LinkedHashMap<String, Item>()
+        for (item in primary.items + secondary.items) {
+            val k = key(item)
+            val prev = mergedItems[k]
+            mergedItems[k] = if (prev is Item.Song && item is Item.Song) {
+                Item.Song(mergeTrackMetadata(prev.track, item.track))
+            } else {
+                prev ?: item
+            }
+        }
+        val orderedItems = if (normQuery.isBlank()) {
+            mergedItems.values.toList()
+        } else {
+            mergedItems.values
+                .withIndex()
+                .sortedBy { (idx, item) ->
+                    matchTier(normQuery, itemTitle(item), itemSubtitle(item)) * 100_000 + idx
+                }
+                .map { it.value }
+        }
+
+        val mergedVideos = LinkedHashMap<String, YtmVideoCard>()
+        for (v in primary.videos + secondary.videos) {
+            val prev = mergedVideos[v.videoId]
+            mergedVideos[v.videoId] = if (prev == null) {
+                v
+            } else {
+                prev.copy(
+                    subtitle = prev.subtitle.ifBlank { v.subtitle },
+                    thumbnailUrl = prev.thumbnailUrl.ifBlank { v.thumbnailUrl },
+                    durationText = prev.durationText ?: v.durationText,
+                )
+            }
+        }
+        val orderedVideos = if (normQuery.isBlank()) {
+            mergedVideos.values.toList()
+        } else {
+            mergedVideos.values
+                .withIndex()
+                .sortedBy { (idx, v) ->
+                    matchTier(normQuery, v.title, v.subtitle) * 100_000 + idx
+                }
+                .map { it.value }
+        }
+
+        return YtmSearchPage(items = orderedItems, videos = orderedVideos)
+    }
 
     /** Parses query autocomplete strings from `music/get_search_suggestions` in response order. */
     fun searchSuggestions(answer: JsonElement): List<String> {
@@ -955,12 +1067,28 @@ object YtmParse {
                 exploreButtons.filterNot { moodButtonsFromMoods.isNotEmpty() && it.browseId in EXPLORE_TOP_BROWSE_IDS }
             ).distinctBy { it.title.lowercase() }
 
-        val chartTracks = chartsAnswer?.let { c ->
-            rows(c).filterIsInstance<Item.Song>().map { it.track }
-                .ifEmpty { cards(c).filterIsInstance<Item.Song>().map { it.track } }
-        }.orEmpty().ifEmpty {
-            rows(exploreAnswer).filterIsInstance<Item.Song>().map { it.track }
-        }.distinctBy { it.uri }
+        val directChartSongs = chartsAnswer?.let { c ->
+            (rows(c).filterIsInstance<Item.Song>() + cards(c).filterIsInstance<Item.Song>()).map { it.track }
+        }.orEmpty().distinctBy { it.uri }
+
+        val chartVideoFallbackTracks = if (chartsAnswer != null && directChartSongs.size < 5) {
+            val fromShelves = chartShelves.flatMap { it.items }.filterIsInstance<Item.Video>().map { it.video }
+            val fromCards = deep(chartsAnswer, "musicTwoRowItemRenderer")
+                .mapNotNull { (RendererReader.readTwoRow(it, allowVideoTypeAsVideo = true) as? Item.Video)?.video }
+            val fromRows = deep(chartsAnswer, "musicResponsiveListItemRenderer")
+                .mapNotNull { (RendererReader.readRow(it, allowVideoTypeAsVideo = true) as? Item.Video)?.video }
+            (fromShelves + fromCards + fromRows)
+                .distinctBy { it.videoId }
+                .map(::videoCardToTrack)
+        } else {
+            emptyList()
+        }
+
+        val chartTracks = (directChartSongs + chartVideoFallbackTracks)
+            .distinctBy { it.uri }
+            .ifEmpty {
+                rows(exploreAnswer).filterIsInstance<Item.Song>().map { it.track }.distinctBy { it.uri }
+            }
 
         val videos = (
             sections.flatMap { it.items }.filterIsInstance<Item.Video>().map { it.video } +
@@ -984,6 +1112,43 @@ object YtmParse {
             sections = sections,
             navButtons = navButtons,
         )
+    }
+
+    private fun videoCardToTrack(v: YtmVideoCard): Track {
+        val artist = v.subtitle.split("·", "•")
+            .map { it.trim() }
+            .firstOrNull { part ->
+                part.isNotBlank() &&
+                    !RendererReader.isVideoKindLabel(part) &&
+                    lengthMs(part) == null &&
+                    !YEAR.matches(part)
+            }
+        val imgs = if (v.thumbnailUrl.isNotBlank()) listOf(Image(v.thumbnailUrl, 480, 360)) else emptyList()
+        return Track(
+            uri = uri("track", v.videoId),
+            name = v.title,
+            durationMs = lengthMs(v.durationText) ?: 0L,
+            artists = artist?.let { listOf(ArtistRef("", it)) }.orEmpty(),
+            album = if (imgs.isNotEmpty()) AlbumRef("", "", imgs) else null,
+            images = imgs,
+        )
+    }
+
+    private fun isPriorityChartPlaylistTitle(title: String): Boolean {
+        val t = title.trim().lowercase()
+        return "топ" in t || "top" in t || "трек" in t || "song" in t ||
+            "trending" in t || "тренд" in t || "чарт" in t || "chart" in t
+    }
+
+    /** Extracts chart playlists from `FEmusic_charts`, prioritizing Top Songs / Trending playlists. */
+    fun chartPlaylists(chartsAnswer: JsonElement): List<Playlist> {
+        val all = (cards(chartsAnswer) + rows(chartsAnswer))
+            .filterIsInstance<Item.PlaylistItem>()
+            .map { it.playlist }
+            .distinctBy { it.uri }
+        val preferred = all.filter { isPriorityChartPlaylistTitle(it.name) }
+        val rest = all.filterNot { isPriorityChartPlaylistTitle(it.name) }
+        return preferred + rest
     }
 
     /** Parses `FEmusic_immersive` (Samples) and its `continuation` / `watch-next` fallback responses. */

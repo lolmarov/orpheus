@@ -17,6 +17,7 @@ import app.myspoti.ytmusic.YtmParse
 import com.music.spotui.data.entity.AlbumsModel
 import com.music.spotui.data.preferences.PinnedShelfRef
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -869,6 +870,75 @@ class HomeFeedTest {
     }
 
     @Test
+    fun loadExplorePublishesYtmAndSpotifyBaseProgressivelyBeforeSlowCategoryPagesAndAllowsRichRows() = runBlocking {
+        val sp = FakeSpotifyFeedAdapter()
+        val yt = FakeYtmFeedAdapter()
+        val slowGate = CompletableDeferred<Unit>()
+
+        val categories = (1..10).map { i -> Category("spotify:page:cat$i", "Жанр $i", emptyList(), "#E6536D") }
+        sp.onCategories = { categories }
+        sp.onCharts = { listOf(spTrack("sp_c1", "SP Hit", "SP Artist")) }
+        sp.onCategoryPage = { uri ->
+            slowGate.await()
+            val num = uri.substringAfter("cat")
+            BrowsePage(
+                uri = uri,
+                title = "Жанр $num",
+                shelves = listOf(
+                    Shelf(
+                        uri = "s_$num",
+                        title = "Подборка $num",
+                        items = (1..3).map { k ->
+                            MediaCard("spotify:playlist:${num}_$k", MediaKind.PLAYLIST, "PL $num-$k", "Spotify", emptyList())
+                        },
+                        total = 3,
+                    ),
+                ),
+            )
+        }
+        yt.onExplore = {
+            YtmParse.YtmExplorePage(
+                charts = listOf(ytTrack("yt_c1", "YT Hit", "YT Artist")),
+                videos = listOf(YtmParse.YtmVideoCard("vid_1", "Live 1", "Artist", "https://img/v.jpg", "3:00")),
+                sections = (1..10).map { i ->
+                    YtmParse.YtmShelf(
+                        title = "YTM Полка $i",
+                        items = (1..3).map { k ->
+                            YtmParse.Item.PlaylistItem(Playlist("ytmusic:playlist:y${i}_$k", "YTM $i-$k", null, "YTM", emptyList(), 10))
+                        },
+                    )
+                },
+            )
+        }
+
+        val feed = HomeFeed(
+            spotify = sp,
+            ytm = yt,
+            accounts = { AccountStatus(spotifyConnected = true, ytmConnected = true) },
+            epochDay = { 20_000L },
+            clockMs = { 100_000L },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        val job = launch(start = CoroutineStart.UNDISPATCHED) { feed.loadExplore() }
+        // Before slow categoryPage calls finish, YTM + Spotify base data are already published while loading == true
+        val mid = feed.exploreState.value
+        assertTrue(mid.loading)
+        assertEquals("YT Hit", mid.ytmCharts.single().track.title)
+        assertEquals("SP Hit", mid.spotifyCharts.single().track.title)
+        assertEquals(10, mid.spotifyCategories.size)
+        assertEquals(10, mid.exploreShelves.size)
+
+        slowGate.complete(Unit)
+        job.join()
+
+        val done = feed.exploreState.value
+        assertFalse(done.loading)
+        assertEquals(20, done.exploreShelves.size)
+        assertTrue(done.exploreShelves.size >= 18)
+    }
+
+    @Test
     fun dualCategoryLoaderLoadsBothServicesWithFallbackSearchAndYtmOnlyMode() = runBlocking {
         val port = object : CategoryCatalogPort {
             override var spotifyConnected: Boolean = true
@@ -1018,7 +1088,8 @@ class HomeFeedTest {
         assertEquals(1, ytExploreCalls)
 
         val exp1 = feed.exploreState.value
-        assertEquals(10, exp1.exploreShelves.size)
+        assertEquals(19, exp1.exploreShelves.size)
+        assertTrue(exp1.exploreShelves.size >= 18)
         assertTrue(exp1.exploreShelves.none { it.title == "Миксы дня" || it.title == "Находки дня" })
         assertTrue(exp1.spotifyExploreShelves.size >= 10)
 
