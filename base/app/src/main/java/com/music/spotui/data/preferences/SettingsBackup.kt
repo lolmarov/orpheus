@@ -8,7 +8,10 @@ import com.music.spotui.ai.AiConfig
 import com.music.spotui.ai.AiConfigStore
 import com.music.spotui.data.AppLanguage
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.File
 
@@ -32,6 +35,8 @@ data class SettingsBackupSnapshot(
     val aiProvider: String,
     val aiBaseUrl: String,
     val aiModelId: String,
+    val miniPlayerStyle: String = MiniPlayerStyle.FROSTED_PILL.name,
+    val singleCoverStyle: String = SingleCoverStyle.FULL_BLEED.name,
 )
 
 object SettingsBackup {
@@ -41,7 +46,7 @@ object SettingsBackup {
         val energy = EnergySettings.state.value
         val ai: AiConfig = AiConfigStore.current(context)
         return SettingsBackupSnapshot(
-            version = "0.3.2-alpha",
+            version = "0.3.3-alpha",
             doubleLike = DoubleLikePref.on,
             canvasAndClips = energy.canvasEnabled && MusicVideoPref.on,
             downloadQuality = getDownloadQuality(context).name,
@@ -56,6 +61,8 @@ object SettingsBackup {
             aiProvider = ai.provider.id,
             aiBaseUrl = ai.baseUrl,
             aiModelId = ai.modelId,
+            miniPlayerStyle = MiniPlayerStylePref.style.name,
+            singleCoverStyle = SingleCoverStylePref.style.name,
         )
     }
 
@@ -74,6 +81,8 @@ object SettingsBackup {
             put("lyricsExtraSources", snapshot.lyricsExtraSources)
             put("scrubberStyle", snapshot.scrubberStyle)
             put("collageStyle", snapshot.collageStyle)
+            put("miniPlayerStyle", snapshot.miniPlayerStyle)
+            put("singleCoverStyle", snapshot.singleCoverStyle)
             put("appLanguage", snapshot.appLanguage)
             put(
                 "ai",
@@ -85,6 +94,34 @@ object SettingsBackup {
             )
         },
     )
+
+    /**
+     * Parses a JSON backup exported by Orpheus, falling back to safe defaults for any
+     * fields added in newer versions (such as `miniPlayerStyle` and `singleCoverStyle`).
+     */
+    fun fromJson(raw: String): SettingsBackupSnapshot? = runCatching {
+        val root = prettyJson.parseToJsonElement(raw).jsonObject
+        val ai = root["ai"]?.jsonObject
+        SettingsBackupSnapshot(
+            version = root["version"]?.jsonPrimitive?.content ?: "0.3.2-alpha",
+            doubleLike = root["doubleLike"]?.jsonPrimitive?.booleanOrNull ?: true,
+            canvasAndClips = root["canvasAndClips"]?.jsonPrimitive?.booleanOrNull ?: true,
+            downloadQuality = root["downloadQuality"]?.jsonPrimitive?.content ?: DownloadQuality.FLAC.name,
+            downloadSource = root["downloadSource"]?.jsonPrimitive?.content ?: DownloadSource.AUTO.name,
+            lyricTranslateLang = root["lyricTranslateLang"]?.jsonPrimitive?.content ?: AppLanguage.SYSTEM,
+            lyricsLargeFont = root["lyricsLargeFont"]?.jsonPrimitive?.booleanOrNull ?: false,
+            lyricsWordSync = root["lyricsWordSync"]?.jsonPrimitive?.booleanOrNull ?: true,
+            lyricsExtraSources = root["lyricsExtraSources"]?.jsonPrimitive?.booleanOrNull ?: true,
+            scrubberStyle = ScrubberStyle.parse(root["scrubberStyle"]?.jsonPrimitive?.content).name,
+            collageStyle = CollageStyle.parse(root["collageStyle"]?.jsonPrimitive?.content).name,
+            appLanguage = root["appLanguage"]?.jsonPrimitive?.content ?: AppLanguage.SYSTEM,
+            aiProvider = ai?.get("provider")?.jsonPrimitive?.content ?: "",
+            aiBaseUrl = ai?.get("baseUrl")?.jsonPrimitive?.content ?: "",
+            aiModelId = ai?.get("modelId")?.jsonPrimitive?.content ?: "",
+            miniPlayerStyle = MiniPlayerStyle.parse(root["miniPlayerStyle"]?.jsonPrimitive?.content).name,
+            singleCoverStyle = SingleCoverStyle.parse(root["singleCoverStyle"]?.jsonPrimitive?.content).name,
+        )
+    }.getOrNull()
 
     fun exportAndShare(context: Context): Boolean = runCatching {
         val outDir = File(context.cacheDir, "backups").apply { mkdirs() }

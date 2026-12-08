@@ -40,7 +40,9 @@ class SettingsSearchTest {
         )
         val appearanceIds = setOf(
             R.string.settings_scrubber_style_title,
+            R.string.settings_mini_player_style_title,
             R.string.settings_collage_style_title,
+            R.string.settings_single_cover_style_title,
         )
         val lyricsIds = setOf(
             R.string.settings_lyrics_row_title,
@@ -66,8 +68,10 @@ class SettingsSearchTest {
             assertEquals(SettingsSearch.PLACE_LYRICS, entry.place)
             assertEquals(SettingsSearch.SUB_LYRICS, SettingsSearch.subScreenForPlace(entry.place))
         }
+        assertEquals(SettingsSearch.SUB_ACCOUNTS, SettingsSearch.subScreenForPlace(SettingsSearch.GROUP_ACCOUNTS))
         assertEquals(SettingsSearch.SUB_DOWNLOAD_QUALITY, SettingsSearch.subScreenForPlace(SettingsSearch.GROUP_DOWNLOADS))
         assertEquals(SettingsSearch.SUB_SYSTEM, SettingsSearch.subScreenForPlace(SettingsSearch.GROUP_SYSTEM))
+        assertEquals(SettingsSearch.SUB_ABOUT, SettingsSearch.subScreenForPlace(SettingsSearch.GROUP_ABOUT))
     }
 
     @Test fun removedLegacyAndCutOptionsAreAbsentFromIndex() {
@@ -91,7 +95,9 @@ class SettingsSearchTest {
         assertTrue(R.string.settings_double_like_title in titles)
         assertTrue(R.string.settings_ai_api_title in titles)
         assertTrue(R.string.settings_canvas_clips_title in titles)
+        assertTrue(R.string.settings_mini_player_style_title in titles)
         assertTrue(R.string.settings_collage_style_title in titles)
+        assertTrue(R.string.settings_single_cover_style_title in titles)
         assertTrue(R.string.lyrics_extra_title in titles)
     }
 }

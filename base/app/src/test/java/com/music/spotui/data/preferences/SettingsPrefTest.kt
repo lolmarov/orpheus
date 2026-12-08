@@ -73,4 +73,19 @@ class SettingsPrefTest {
         assertEquals(CollageStyle.MOSAIC_5, CollageStyle.parse(null))
         assertEquals(ScrubberStyle.WAVE_96, ScrubberStyle.parse(null))
     }
+
+    @Test
+    fun miniPlayerAndSingleCoverDefaultsAndParsingMatchTicket03Spec() {
+        assertEquals(MiniPlayerStyle.FROSTED_PILL, MiniPlayerStyle.parse(null))
+        assertEquals(MiniPlayerStyle.FROSTED_PILL, MiniPlayerStyle.parse("unknown"))
+        assertEquals(MiniPlayerStyle.FROSTED_PILL, MiniPlayerStyle.parse("FROSTED_PILL"))
+        assertEquals(MiniPlayerStyle.GLASS_STAGE, MiniPlayerStyle.parse("glass_stage"))
+        assertEquals(MiniPlayerStyle.GLASS_STAGE, MiniPlayerStyle.parse("GLASS_STAGE"))
+
+        assertEquals(SingleCoverStyle.FULL_BLEED, SingleCoverStyle.parse(null))
+        assertEquals(SingleCoverStyle.FULL_BLEED, SingleCoverStyle.parse("unknown"))
+        assertEquals(SingleCoverStyle.FULL_BLEED, SingleCoverStyle.parse("FULL_BLEED"))
+        assertEquals(SingleCoverStyle.CENTERED, SingleCoverStyle.parse("centered"))
+        assertEquals(SingleCoverStyle.CENTERED, SingleCoverStyle.parse("CENTERED"))
+    }
 }

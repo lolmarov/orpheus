@@ -15,10 +15,10 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** done
 
 ## Acceptance criteria
-- [ ] `SettingsScreen.kt` соответствует `03_Settings_B_Root` / `04_Settings_B_Appearance`: чистая 2-уровневая структура без рамок `white/10`, без `AUDIO ENGINE`, без `1 / ...`, с отдельными подэкранами (включая `Оформление`, `ИИ DJ`, `Воспроизведение и аудио` с Единым Эквалайзером и Переходами).
-- [ ] В `Настройки → Оформление` присутствуют все 4 визуальных переключателя; дефолты: `MiniPlayerStyle.FROSTED_PILL` (A), `SingleCoverStyle.FULL_BLEED` (B), `CollageStyle.MOSAIC_5` (A), `ScrubberStyle.WAVE_96`.
-- [ ] В `AppMode.HUB` мини-плеер переключается между Вариантом A (`FROSTED_PILL`) и Вариантом B (`GLASS_STAGE`), не показывает бейдж `SP`/`YT` и «Слушать на», ровно выравнивает обложку и строит тёмный размытый многоцветный градиент по цветам обложки; нативные мини-плееры `SPOTIFY`/`YTM` не сломаны.
-- [ ] Юнит-тесты настроек, бэкапа, поиска и мини-плеера в `:app:testDebugUnitTest` проходят (0 failures, 0 errors).
+- [x] `SettingsScreen.kt` соответствует `03_Settings_B_Root` / `04_Settings_B_Appearance`: чистая 2-уровневая структура без рамок `white/10`, без `AUDIO ENGINE`, без `1 / ...`, с отдельными подэкранами (включая `Оформление`, `ИИ DJ`, `Воспроизведение и аудио` с Единым Эквалайзером и Переходами).
+- [x] В `Настройки → Оформление` присутствуют все 4 визуальных переключателя; дефолты: `MiniPlayerStyle.FROSTED_PILL` (A), `SingleCoverStyle.FULL_BLEED` (B), `CollageStyle.MOSAIC_5` (A), `ScrubberStyle.WAVE_96`.
+- [x] В `AppMode.HUB` мини-плеер переключается между Вариантом A (`FROSTED_PILL`) и Вариантом B (`GLASS_STAGE`), не показывает бейдж `SP`/`YT` и «Слушать на», ровно выравнивает обложку и строит тёмный размытый многоцветный градиент по цветам обложки; нативные мини-плееры `SPOTIFY`/`YTM` не сломаны.
+- [x] Юнит-тесты настроек, бэкапа, поиска и мини-плеера в `:app:testDebugUnitTest` проходят (0 failures, 0 errors).

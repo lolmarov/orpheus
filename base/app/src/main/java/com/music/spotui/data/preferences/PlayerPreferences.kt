@@ -75,6 +75,36 @@ enum class CollageStyle {
 }
 
 /**
+ * Hub MiniPlayer visual style in `AppMode.HUB` (`Настройки → Оформление`):
+ * - [FROSTED_PILL]: Variant A (default) — 62 dp floating capsule with 18 dp radius, top highlight & inset progress bar
+ * - [GLASS_STAGE]: Variant B — 64 dp wide glass panel (radii 18/18/12/12) with top progress edge & minimalist controls
+ */
+enum class MiniPlayerStyle {
+    FROSTED_PILL,
+    GLASS_STAGE;
+
+    companion object {
+        fun parse(name: String?): MiniPlayerStyle =
+            entries.firstOrNull { it.name.equals(name?.trim(), ignoreCase = true) } ?: FROSTED_PILL
+    }
+}
+
+/**
+ * Sharp unblurred single-cover playlist/album header layout in `AppMode.HUB` (`Настройки → Оформление`):
+ * - [FULL_BLEED]: Variant B (default) — edge-to-edge sharp cover with soft bottom scrim
+ * - [CENTERED]: Variant A — large sharp centered square cover on soft tinted backdrop
+ */
+enum class SingleCoverStyle {
+    FULL_BLEED,
+    CENTERED;
+
+    companion object {
+        fun parse(name: String?): SingleCoverStyle =
+            entries.firstOrNull { it.name.equals(name?.trim(), ignoreCase = true) } ?: FULL_BLEED
+    }
+}
+
+/**
  * Pure continuous geometry and subpixel interpolation math for [WAVE_96] and [CLEAN_RAIL].
  * Keeps scrubber rendering free of discrete bar-index snapping during 60fps playback and dragging.
  */
@@ -253,5 +283,51 @@ object CollageStylePref {
     fun set(context: Context, value: CollageStyle) {
         style = value
         prefs(context).edit().putString(KEY_COLLAGE_STYLE, value.name).apply()
+    }
+}
+
+/**
+ * Persistent user choice for the Hub MiniPlayer style
+ * ([MiniPlayerStyle.FROSTED_PILL] default Variant A, [MiniPlayerStyle.GLASS_STAGE] Variant B).
+ */
+object MiniPlayerStylePref {
+    private const val PREF = "settings_prefs"
+    private const val KEY_MINI_PLAYER_STYLE = "hub_mini_player_style"
+
+    private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+
+    var style by mutableStateOf(
+        MiniPlayerStyle.parse(
+            prefs(com.music.spotui.di.Graph.app).getString(KEY_MINI_PLAYER_STYLE, MiniPlayerStyle.FROSTED_PILL.name)
+        )
+    )
+        private set
+
+    fun set(context: Context, value: MiniPlayerStyle) {
+        style = value
+        prefs(context).edit().putString(KEY_MINI_PLAYER_STYLE, value.name).apply()
+    }
+}
+
+/**
+ * Persistent user choice for the Hub single-cover playlist header style
+ * ([SingleCoverStyle.FULL_BLEED] default Variant B, [SingleCoverStyle.CENTERED] Variant A).
+ */
+object SingleCoverStylePref {
+    private const val PREF = "settings_prefs"
+    private const val KEY_SINGLE_COVER_STYLE = "hub_single_cover_style"
+
+    private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+
+    var style by mutableStateOf(
+        SingleCoverStyle.parse(
+            prefs(com.music.spotui.di.Graph.app).getString(KEY_SINGLE_COVER_STYLE, SingleCoverStyle.FULL_BLEED.name)
+        )
+    )
+        private set
+
+    fun set(context: Context, value: SingleCoverStyle) {
+        style = value
+        prefs(context).edit().putString(KEY_SINGLE_COVER_STYLE, value.name).apply()
     }
 }

@@ -5,10 +5,11 @@ import com.music.spotui.ui.theme.AppText
 
 import androidx.compose.ui.res.stringResource
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BluetoothAudio
@@ -38,7 +40,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
@@ -59,8 +64,11 @@ import com.bumptech.glide.integration.compose.placeholder
 import app.myspoti.engine.R
 import com.music.spotui.data.preferences.AppMode
 import com.music.spotui.data.preferences.AppModePref
+import com.music.spotui.data.preferences.MiniPlayerStyle
+import com.music.spotui.data.preferences.MiniPlayerStylePref
 import com.music.spotui.di.Palette
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.ui.look.rememberArtworkColors
 import com.music.spotui.ui.theme.AppBackground
 import com.music.spotui.ui.theme.OrpheusColors
 import com.music.spotui.ui.viewmodel.PlayerViewModel
@@ -270,7 +278,7 @@ fun MiniPlayer() {
     }
 
     if (AppModePref.mode == AppMode.HUB) {
-        HubMiniPlayerVinylSplitPill(
+        HubMiniPlayer(
             vm = vm,
             songTitle = songTitle,
             songSinger = songSinger,
@@ -279,14 +287,11 @@ fun MiniPlayer() {
             songId = songId,
             liked = liked,
             np = np,
-            route = route,
-            routeLabel = routeLabel,
-            animatedTint = animatedTint,
-            outgoingTint = outgoingTint,
             blend = blend,
             outgoing = outgoing,
             frame = frame,
             pager = pager,
+            style = MiniPlayerStylePref.style,
         )
         return
     }
@@ -423,16 +428,39 @@ fun MiniPlayer() {
     }
 }
 
+internal val HUB_MINI_PLAYER_BASE = Color(0xFF0F1016)
+
 /**
- * Orpheus Hub MiniPlayer Variant C (`VinylSplitPill`):
- * - 52 dp rounded cover art overhanging the top pill edge by 6 dp
- * - Source micro-badge (`SP`, `YM`, `EXT`, `LOC`) + swipeable track pager
- * - Double-Like heart button + tactile coral Play/Pause pill
- * - Full-width coral progress bar along the bottom edge
+ * Derives 3 dark-harmonized glow colors from the cover's extracted palette, blended toward
+ * [HUB_MINI_PLAYER_BASE] so white typography stays crisp across bright and dark covers alike.
+ */
+internal fun miniPlayerGlowColors(
+    extracted: List<Color>,
+    hasCover: Boolean,
+    base: Color = HUB_MINI_PLAYER_BASE,
+): Triple<Color, Color, Color> {
+    if (!hasCover || extracted.isEmpty()) {
+        return Triple(Color(0xFF1D1928), Color(0xFF241E30), Color(0xFF16141F))
+    }
+    val c0 = lerp(base, extracted[0], 0.56f)
+    val c1 = lerp(base, extracted.getOrElse(1) { extracted[0] }, 0.50f)
+    val c2 = lerp(base, extracted.getOrElse(2) { extracted.getOrElse(1) { extracted[0] } }, 0.46f)
+    return Triple(c0, c1, c2)
+}
+
+/**
+ * Orpheus Hub MiniPlayer (`AppMode.HUB` only) supporting both visual styles from `Настройки → Оформление`:
+ * - [MiniPlayerStyle.FROSTED_PILL] (Variant A, default): 62 dp floating capsule with 18 dp radius,
+ *   subtle top specular highlight, and an inset bottom progress bar.
+ * - [MiniPlayerStyle.GLASS_STAGE] (Variant B): 64 dp wide glass panel (radii 18/18/12/12) with
+ *   a top-edge progress bar and minimalist controls.
+ *
+ * Both variants align the 44 dp (10 dp radius) cover strictly inside the bar, omit `SP`/`YT` badges
+ * and "Listen on" labels, and paint an animated multi-color blurred glow extracted from the cover.
  */
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
-private fun HubMiniPlayerVinylSplitPill(
+private fun HubMiniPlayer(
     vm: PlayerViewModel,
     songTitle: String,
     songSinger: String,
@@ -441,14 +469,11 @@ private fun HubMiniPlayerVinylSplitPill(
     songId: Int,
     liked: Boolean,
     np: SongPlayer.NowPlaying,
-    route: AudioRoute,
-    routeLabel: String?,
-    animatedTint: Color,
-    outgoingTint: Color,
     blend: SongBlend?,
     outgoing: SongPlayer.FadingSong?,
     frame: androidx.compose.runtime.State<Long>,
     pager: androidx.compose.foundation.pager.PagerState,
+    style: MiniPlayerStyle,
 ) {
     val activePage = pager.currentPage
     val pageSong = when (activePage) { 0 -> np.prev; 2 -> np.next; else -> null }
@@ -456,155 +481,142 @@ private fun HubMiniPlayerVinylSplitPill(
         pageSong?.coverUri ?: songCoverUri,
         pageSong?.let { it.url.ifBlank { it.spotifyTrackId } } ?: np.uri,
     )
-    val extName = playingExtensionName()
-    val (sourceBadge, sourceBadgeColor) = when {
-        extName != null -> "EXT" to OrpheusColors.AccentCoral
-        np.uri.startsWith("ytmusic:") || np.uri.contains("youtube", ignoreCase = true) -> "YM" to OrpheusColors.YouTubeMusicBrand
-        np.uri.startsWith("file:") || np.uri.startsWith("content:") -> "LOC" to OrpheusColors.TextSecondary
-        else -> "SP" to OrpheusColors.SpotifyBrand
+
+    val artworkPalette = rememberArtworkColors(activeCover.ifBlank { null })
+    val (targetGlow0, targetGlow1, targetGlow2) = remember(artworkPalette, activeCover) {
+        miniPlayerGlowColors(artworkPalette.colors, hasCover = activeCover.isNotBlank())
     }
+    val glow0 by animateColorAsState(targetGlow0, tween(520), label = "hubMiniGlow0")
+    val glow1 by animateColorAsState(targetGlow1, tween(520), label = "hubMiniGlow1")
+    val glow2 by animateColorAsState(targetGlow2, tween(520), label = "hubMiniGlow2")
+
+    val isFrostedPill = style == MiniPlayerStyle.FROSTED_PILL
+    val shape = if (isFrostedPill) {
+        RoundedCornerShape(18.dp)
+    } else {
+        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 12.dp, bottomEnd = 12.dp)
+    }
+    val barHeight = if (isFrostedPill) 62.dp else 64.dp
+    val horizontalMargin = if (isFrostedPill) 10.dp else 8.dp
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp)
+            .padding(horizontal = horizontalMargin)
+            .height(barHeight)
             .onGloballyPositioned { com.music.spotui.ui.navigation.PlayerSheet.miniTop = it.boundsInWindow().top }
+            .shadow(if (isFrostedPill) 12.dp else 10.dp, shape)
+            .clip(shape)
             .pressable(0.97f) { com.music.spotui.ui.navigation.PlayerSheet.show() },
     ) {
-        // Floating pill surface pushed down by 6 dp so the 52 dp cover breaks its top edge cleanly
-        Column(
+        // Multi-color blurred radial + diagonal cover glow over #0F1016
+        Canvas(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 6.dp)
-                .shadow(10.dp, RoundedCornerShape(14.dp))
-                .clip(RoundedCornerShape(14.dp))
-                .drawBehind {
-                    val tinted = lerp(outgoingTint, animatedTint, blend?.progress() ?: 1f)
-                    drawRect(lerp(OrpheusColors.Surface, tinted, 0.24f))
+                .matchParentSize()
+                .graphicsLayer {
+                    scaleX = 1.18f
+                    scaleY = 1.18f
                 }
-                .border(1.dp, OrpheusColors.HairlineBorder, RoundedCornerShape(14.dp)),
+                .blur(18.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            drawRect(HUB_MINI_PLAYER_BASE)
+            drawRect(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        glow0.copy(alpha = 0.56f),
+                        HUB_MINI_PLAYER_BASE,
+                        glow1.copy(alpha = 0.46f),
+                    ),
+                    start = Offset.Zero,
+                    end = Offset(size.width, size.height),
+                ),
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(glow0.copy(alpha = 0.65f), Color.Transparent),
+                    center = Offset(size.width * 0.14f, size.height * 0.35f),
+                    radius = size.width * 0.52f,
+                ),
+                radius = size.width * 0.52f,
+                center = Offset(size.width * 0.14f, size.height * 0.35f),
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(glow1.copy(alpha = 0.50f), Color.Transparent),
+                    center = Offset(size.width * 0.62f, size.height * 0.25f),
+                    radius = size.width * 0.50f,
+                ),
+                radius = size.width * 0.50f,
+                center = Offset(size.width * 0.62f, size.height * 0.25f),
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(glow2.copy(alpha = 0.44f), Color.Transparent),
+                    center = Offset(size.width * 0.88f, size.height * 0.85f),
+                    radius = size.width * 0.48f,
+                ),
+                radius = size.width * 0.48f,
+                center = Offset(size.width * 0.88f, size.height * 0.85f),
+            )
+        }
+
+        // Subtle dark readability veil + top specular highlight for Frosted Pill
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = if (isFrostedPill) {
+                            listOf(
+                                Color.White.copy(alpha = 0.08f),
+                                HUB_MINI_PLAYER_BASE.copy(alpha = 0.22f),
+                                HUB_MINI_PLAYER_BASE.copy(alpha = 0.36f),
+                            )
+                        } else {
+                            listOf(
+                                Color.White.copy(alpha = 0.04f),
+                                HUB_MINI_PLAYER_BASE.copy(alpha = 0.24f),
+                                HUB_MINI_PLAYER_BASE.copy(alpha = 0.38f),
+                            )
+                        },
+                    ),
+                )
+                .border(
+                    width = 0.75.dp,
+                    brush = Brush.verticalGradient(
+                        colors = if (isFrostedPill) {
+                            listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.04f))
+                        } else {
+                            listOf(Color.White.copy(alpha = 0.12f), Color.White.copy(alpha = 0.03f))
+                        },
+                    ),
+                    shape = shape,
+                ),
+        )
+
+        if (isFrostedPill) {
+            // Thin top specular highlight line for Frosted Pill
+            Box(
                 modifier = Modifier
+                    .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .height(54.dp)
-                    .padding(start = 74.dp, end = 10.dp),
-            ) {
-                androidx.compose.foundation.pager.HorizontalPager(
-                    state = pager,
-                    modifier = Modifier.weight(1f),
-                ) { page ->
-                    val s = when (page) { 0 -> np.prev; 2 -> np.next; else -> null }
-                    val adPlaying = SongPlayer.adPlaying
-                    val shown = MiniSong(
-                        s?.title ?: outgoing?.title ?: songTitle,
-                        s?.singer ?: outgoing?.artist ?: songSinger,
-                        activeCover,
-                    )
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(end = 6.dp)
-                            .graphicsLayer { alpha = if (page == 1) blend?.wordsAlpha() ?: 1f else 1f },
-                    ) {
-                        Text(
-                            text = if (adPlaying) stringResource(R.string.ad_playing) else shown.title,
-                            color = OrpheusColors.TextPrimary,
-                            fontSize = 13.5.sp,
-                            lineHeight = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            modifier = Modifier.titleMarquee(iterations = 1),
-                        )
-                        if (!adPlaying) {
-                            Spacer(Modifier.height(2.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(sourceBadgeColor.copy(alpha = 0.16f))
-                                        .border(0.75.dp, sourceBadgeColor.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
-                                        .padding(horizontal = 4.dp, vertical = 1.dp),
-                                ) {
-                                    Text(
-                                        text = sourceBadge,
-                                        color = sourceBadgeColor,
-                                        fontSize = 8.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = 0.4.sp,
-                                    )
-                                }
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = shown.singer,
-                                    color = OrpheusColors.TextSecondary,
-                                    fontSize = 12.sp,
-                                    lineHeight = 14.sp,
-                                    maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false).titleMarquee(iterations = 1),
-                                )
-                                if (routeLabel != null) {
-                                    Icon(
-                                        imageVector = if (route.kind == AudioRoute.Kind.BLUETOOTH) Icons.Filled.BluetoothAudio else Icons.Filled.Headphones,
-                                        contentDescription = null,
-                                        tint = OrpheusColors.TextMuted,
-                                        modifier = Modifier.padding(start = 5.dp).size(11.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (SongPlayer.canLike) {
-                    val npSong = com.music.spotui.ui.screens.nowPlayingSong(vm)
-                    DoubleLikeHeartButton(
-                        liked = liked,
-                        requestProvider = {
-                            com.music.spotui.data.repository.DualCatalogService.resolveNowPlayingRequest(npSong, liked)
-                        },
-                        onSingleTap = { vm.updateLikeState(!liked) },
-                        hitSize = 36.dp,
-                        heartSize = 18.dp,
-                        likedTint = OrpheusColors.AccentCoral,
-                        unlikedTint = OrpheusColors.TextSecondary,
-                    )
-                    Spacer(Modifier.width(4.dp))
-                }
-
-                // Tactile coral Play/Pause pill
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .width(42.dp)
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(OrpheusColors.AccentCoral)
-                        .pressable(0.92f) {
-                            if (songPlayingState) {
-                                SongPlayer.pause()
-                                vm.updateSongState(songCoverUri, songTitle, songSinger, false, songId, vm.currentSongIndex.value, vm.currentSongAlbum.value)
-                            } else {
-                                SongPlayer.play()
-                                vm.updateSongState(songCoverUri, songTitle, songSinger, true, songId, vm.currentSongIndex.value, vm.currentSongAlbum.value)
-                            }
-                        },
-                ) {
-                    PlayPauseIcon(
-                        playing = songPlayingState,
-                        contentDescription = if (songPlayingState) stringResource(R.string.content_description_pause_button) else stringResource(R.string.content_description_play_button),
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-
-            // Coral progress bar along the bottom edge
-            androidx.compose.foundation.Canvas(
+                    .padding(horizontal = 20.dp)
+                    .height(1.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.White.copy(alpha = 0.24f),
+                                Color.Transparent,
+                            ),
+                        ),
+                    ),
+            )
+        } else {
+            // Variant B (GLASS_STAGE): progress bar along the top edge
+            Canvas(
                 modifier = Modifier
+                    .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .height(2.5.dp)
                     .graphicsLayer(),
@@ -613,38 +625,166 @@ private fun HubMiniPlayerVinylSplitPill(
                 val o = blend?.takeIf { it.outgoingWords }
                 val dur = (o?.song?.durationMs ?: SongPlayer.getDuration()).toFloat()
                 val p = if (dur > 0f) ((o?.positionMs() ?: SongPlayer.getCurrentPosition()) / dur).coerceIn(0f, 1f) else 0f
-                drawRect(Color(0xFF232A3E))
-                drawRect(OrpheusColors.AccentCoral, size = size.copy(width = size.width * p))
+                drawRect(Color.White.copy(alpha = 0.14f))
+                drawRect(Color.White.copy(alpha = 0.92f), size = size.copy(width = size.width * p))
             }
         }
 
-        // Overhanging 52 dp vinyl-split cover art breaking the top edge by 6 dp
-        Box(
+        // Main aligned content row: 44 dp cover (10 dp radius) + pager + controls
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
-                .align(Alignment.TopStart)
-                .offset(x = 12.dp, y = 0.dp)
-                .size(52.dp)
-                .shadow(8.dp, RoundedCornerShape(10.dp))
-                .clip(RoundedCornerShape(10.dp))
-                .background(OrpheusColors.SurfaceRaised)
-                .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(10.dp)),
+                .fillMaxSize()
+                .padding(
+                    start = 10.dp,
+                    end = 12.dp,
+                    top = if (isFrostedPill) 0.dp else 2.dp,
+                    bottom = if (isFrostedPill) 3.dp else 0.dp,
+                ),
         ) {
-            androidx.compose.animation.Crossfade(
-                targetState = activeCover,
-                animationSpec = androidx.compose.animation.core.tween(if (activePage == 1 && blend == null) 220 else 0),
-                label = "hubMiniCover",
-            ) { url ->
-                GlideImage(
-                    transition = CrossFade,
-                    modifier = Modifier.fillMaxSize(),
-                    model = url,
-                    contentScale = ContentScale.Crop,
-                    failure = placeholder(R.drawable.placeholder),
-                    loading = placeholder(R.drawable.placeholder),
-                    contentDescription = songTitle,
-                )
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(OrpheusColors.SurfaceRaised),
+            ) {
+                androidx.compose.animation.Crossfade(
+                    targetState = activeCover,
+                    animationSpec = tween(if (activePage == 1 && blend == null) 220 else 0),
+                    label = "hubMiniCover",
+                ) { url ->
+                    GlideImage(
+                        transition = CrossFade,
+                        modifier = Modifier.fillMaxSize(),
+                        model = url,
+                        contentScale = ContentScale.Crop,
+                        failure = placeholder(R.drawable.placeholder),
+                        loading = placeholder(R.drawable.placeholder),
+                        contentDescription = songTitle,
+                    )
+                }
+                if (activePage == 1) SongBlendCover(blend, Modifier.fillMaxSize())
             }
-            if (activePage == 1) SongBlendCover(blend, Modifier.fillMaxSize())
+
+            Spacer(Modifier.width(11.dp))
+
+            androidx.compose.foundation.pager.HorizontalPager(
+                state = pager,
+                modifier = Modifier.weight(1f),
+            ) { page ->
+                val s = when (page) { 0 -> np.prev; 2 -> np.next; else -> null }
+                val adPlaying = SongPlayer.adPlaying
+                val shownTitle = s?.title ?: outgoing?.title ?: songTitle
+                val shownArtist = s?.singer ?: outgoing?.artist ?: songSinger
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 6.dp)
+                        .graphicsLayer { alpha = if (page == 1) blend?.wordsAlpha() ?: 1f else 1f },
+                ) {
+                    Text(
+                        text = if (adPlaying) stringResource(R.string.ad_playing) else shownTitle,
+                        color = OrpheusColors.TextPrimary,
+                        fontSize = 13.5.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.titleMarquee(iterations = 1),
+                    )
+                    if (!adPlaying) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = shownArtist,
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = 12.sp,
+                            lineHeight = 14.sp,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().titleMarquee(iterations = 1),
+                        )
+                    }
+                }
+            }
+
+            if (SongPlayer.canLike) {
+                val npSong = com.music.spotui.ui.screens.nowPlayingSong(vm)
+                DoubleLikeHeartButton(
+                    liked = liked,
+                    requestProvider = {
+                        com.music.spotui.data.repository.DualCatalogService.resolveNowPlayingRequest(npSong, liked)
+                    },
+                    onSingleTap = { vm.updateLikeState(!liked) },
+                    hitSize = 36.dp,
+                    heartSize = 18.dp,
+                    likedTint = OrpheusColors.AccentCoral,
+                    unlikedTint = Color.White.copy(alpha = 0.76f),
+                )
+                Spacer(Modifier.width(4.dp))
+            }
+
+            val togglePlayback = {
+                if (songPlayingState) {
+                    SongPlayer.pause()
+                    vm.updateSongState(songCoverUri, songTitle, songSinger, false, songId, vm.currentSongIndex.value, vm.currentSongAlbum.value)
+                } else {
+                    SongPlayer.play()
+                    vm.updateSongState(songCoverUri, songTitle, songSinger, true, songId, vm.currentSongIndex.value, vm.currentSongAlbum.value)
+                }
+            }
+
+            if (isFrostedPill) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.14f))
+                        .pressable(0.92f, onClick = togglePlayback),
+                ) {
+                    PlayPauseIcon(
+                        playing = songPlayingState,
+                        contentDescription = if (songPlayingState) stringResource(R.string.content_description_pause_button) else stringResource(R.string.content_description_play_button),
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            } else {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .pressable(0.92f, onClick = togglePlayback),
+                ) {
+                    PlayPauseIcon(
+                        playing = songPlayingState,
+                        contentDescription = if (songPlayingState) stringResource(R.string.content_description_pause_button) else stringResource(R.string.content_description_play_button),
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+        }
+
+        if (isFrostedPill) {
+            // Variant A (FROSTED_PILL): inset progress bar at the bottom
+            Canvas(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 14.dp, bottom = 3.dp)
+                    .height(2.5.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .graphicsLayer(),
+            ) {
+                frame.value
+                val o = blend?.takeIf { it.outgoingWords }
+                val dur = (o?.song?.durationMs ?: SongPlayer.getDuration()).toFloat()
+                val p = if (dur > 0f) ((o?.positionMs() ?: SongPlayer.getCurrentPosition()) / dur).coerceIn(0f, 1f) else 0f
+                drawRect(Color.White.copy(alpha = 0.16f))
+                drawRect(Color.White.copy(alpha = 0.92f), size = size.copy(width = size.width * p))
+            }
         }
     }
 }

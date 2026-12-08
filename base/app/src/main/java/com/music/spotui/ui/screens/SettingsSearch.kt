@@ -23,16 +23,20 @@ internal object SettingsSearch {
     const val PLACE_STORAGE = "storage"
     const val PLACE_LYRICS = "lyrics"
 
+    const val SUB_ACCOUNTS = "accounts"
     const val SUB_AI_API = "ai_api"
     const val SUB_AUDIO = "audio"
     const val SUB_TRANSITIONS = "transitions"
     const val SUB_APPEARANCE = "appearance"
+    const val SUB_DOWNLOADS = "downloads"
     const val SUB_DOWNLOAD_QUALITY = "download_quality"
     const val SUB_STORAGE = "storage"
     const val SUB_LYRICS = "lyrics"
     const val SUB_SYSTEM = "system"
+    const val SUB_ABOUT = "about"
 
     fun subScreenForPlace(place: String): String? = when (place) {
+        GROUP_ACCOUNTS -> SUB_ACCOUNTS
         GROUP_AI -> SUB_AI_API
         GROUP_PLAYBACK -> SUB_AUDIO
         PLACE_TRANSITIONS -> SUB_TRANSITIONS
@@ -41,6 +45,7 @@ internal object SettingsSearch {
         PLACE_STORAGE -> SUB_STORAGE
         GROUP_LYRICS, PLACE_LYRICS -> SUB_LYRICS
         GROUP_SYSTEM -> SUB_SYSTEM
+        GROUP_ABOUT -> SUB_ABOUT
         else -> null
     }
 
@@ -75,10 +80,12 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_automix_mobile_data, R.string.settings_automix_mobile_data_detail, PLACE_TRANSITIONS),
         SettingsEntry(R.string.settings_automix_cache, 0, PLACE_TRANSITIONS),
 
-        // 4: Appearance (Adaptive Wave 96 & Collage 5/6/3)
+        // 4: Appearance (Adaptive Wave 96, Hub MiniPlayer A/B, Collage 5/6/3, Single Cover B/A)
         SettingsEntry(R.string.settings_group_appearance, 0, GROUP_APPEARANCE),
         SettingsEntry(R.string.settings_scrubber_style_title, R.string.settings_scrubber_style_detail, PLACE_APPEARANCE),
+        SettingsEntry(R.string.settings_mini_player_style_title, R.string.settings_mini_player_style_detail, PLACE_APPEARANCE),
         SettingsEntry(R.string.settings_collage_style_title, R.string.settings_collage_style_detail, PLACE_APPEARANCE),
+        SettingsEntry(R.string.settings_single_cover_style_title, R.string.settings_single_cover_style_detail, PLACE_APPEARANCE),
 
         // 5: Downloads & Sources
         SettingsEntry(R.string.settings_group_downloads_sources, 0, GROUP_DOWNLOADS),

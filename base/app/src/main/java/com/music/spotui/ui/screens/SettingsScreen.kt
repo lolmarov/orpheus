@@ -10,7 +10,6 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +19,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -39,15 +40,22 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lyrics
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -67,7 +75,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -110,10 +122,14 @@ import com.music.spotui.data.preferences.DownloadSyncPref
 import com.music.spotui.data.preferences.EqualizerPref
 import com.music.spotui.data.preferences.LyricsKeepAwakePref
 import com.music.spotui.data.preferences.LyricsOfflinePref
+import com.music.spotui.data.preferences.MiniPlayerStyle
+import com.music.spotui.data.preferences.MiniPlayerStylePref
 import com.music.spotui.data.preferences.MusicVideoPref
 import com.music.spotui.data.preferences.ScrubberStyle
 import com.music.spotui.data.preferences.ScrubberStylePref
 import com.music.spotui.data.preferences.SettingsBackup
+import com.music.spotui.data.preferences.SingleCoverStyle
+import com.music.spotui.data.preferences.SingleCoverStylePref
 import com.music.spotui.data.preferences.StreamingQuality
 import com.music.spotui.data.preferences.TransitionPref
 import com.music.spotui.data.preferences.TransitionPref.Mode as TransitionMode
@@ -127,7 +143,6 @@ import com.music.spotui.data.preferences.setLyricsExtraSources
 import com.music.spotui.data.preferences.setLyricsWordSync
 import com.music.spotui.data.repository.AccountRepository
 import com.music.spotui.di.Graph
-import com.music.spotui.di.LocalPlayer
 import com.music.spotui.di.SessionActions
 import com.music.spotui.di.YtmSessionManager
 import com.music.spotui.extensions.Extensions
@@ -144,47 +159,82 @@ import com.music.spotui.ui.components.bottomBarsSpace
 import com.music.spotui.ui.components.drawCleanRailScrubber
 import com.music.spotui.ui.components.drawWave64Scrubber
 import com.music.spotui.ui.navigation.Routes
-import com.music.spotui.ui.theme.AppAccent
 import com.music.spotui.ui.theme.AppMuted
 import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.OrpheusColors
-import com.music.spotui.ui.theme.tone
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+private val SUB_ACCOUNTS get() = SettingsSearch.SUB_ACCOUNTS
 private val SUB_AI_API get() = SettingsSearch.SUB_AI_API
 private val SUB_AUDIO get() = SettingsSearch.SUB_AUDIO
 private val SUB_TRANSITIONS get() = SettingsSearch.SUB_TRANSITIONS
 private val SUB_APPEARANCE get() = SettingsSearch.SUB_APPEARANCE
+private val SUB_DOWNLOADS get() = SettingsSearch.SUB_DOWNLOADS
 private val SUB_DOWNLOAD_QUALITY get() = SettingsSearch.SUB_DOWNLOAD_QUALITY
 private val SUB_STORAGE get() = SettingsSearch.SUB_STORAGE
 private val SUB_LYRICS get() = SettingsSearch.SUB_LYRICS
 private val SUB_SYSTEM get() = SettingsSearch.SUB_SYSTEM
+private val SUB_ABOUT get() = SettingsSearch.SUB_ABOUT
 
-private val CONSOLE_RADIUS = 8.dp
-private val CONSOLE_SHAPE = RoundedCornerShape(CONSOLE_RADIUS)
-private val CONSOLE_ACTIVE_BG = Color(0xFF191E2D)
+private val TONAL_SURFACE = Color(0xFF16141D)
+private val TONAL_SURFACE_ELEVATED = OrpheusColors.SurfaceElevated
+private val TONAL_SURFACE_SELECTED = Color(0xFF251E33)
+private val TONAL_OUTER_RADIUS = 20.dp
+private val TONAL_INNER_RADIUS = 6.dp
+private val TONAL_GAP = 3.dp
+
+private fun segmentedShape(index: Int, count: Int): RoundedCornerShape = when {
+    count <= 1 -> RoundedCornerShape(TONAL_OUTER_RADIUS)
+    index == 0 -> RoundedCornerShape(
+        topStart = TONAL_OUTER_RADIUS,
+        topEnd = TONAL_OUTER_RADIUS,
+        bottomStart = TONAL_INNER_RADIUS,
+        bottomEnd = TONAL_INNER_RADIUS,
+    )
+    index == count - 1 -> RoundedCornerShape(
+        topStart = TONAL_INNER_RADIUS,
+        topEnd = TONAL_INNER_RADIUS,
+        bottomStart = TONAL_OUTER_RADIUS,
+        bottomEnd = TONAL_OUTER_RADIUS,
+    )
+    else -> RoundedCornerShape(TONAL_INNER_RADIUS)
+}
 
 /**
- * Screen 08: Orpheus Settings — Variant B ("Studio Audio Console"):
- * 2×2 live telemetry grid (`AUDIO ENGINE`, `EQ CURVE`, `TRANSITION`, `SCRUBBER`), crisp 8 dp
- * geometry, tabular numerals, and 8 logical sections without dead/cut features.
+ * Orpheus Settings — Variant B ("Warm Tonal Surfaces", FigCraft `3_Settings_B_Root` & `4_Settings_B_Appearance`):
+ * Clean two-level category architecture with soft borderless tonal blocks (`20 dp` outer / `6 dp` inner / `3 dp` gap),
+ * top `Accounts & services` warm ribbon, borderless search, and dedicated category sub-screens.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(navController: NavController) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val energy by EnergySettings.state.collectAsStateWithLifecycle()
     val accountStatus by AccountRepository.status.collectAsStateWithLifecycle()
     val aiConfig by AiConfigStore.config.collectAsStateWithLifecycle()
 
     var sub by rememberSaveable { mutableStateOf<String?>(null) }
-    BackHandler(enabled = sub != null) {
-        sub = if (sub == SUB_TRANSITIONS) SUB_AUDIO else null
+    var subFromDownloads by rememberSaveable { mutableStateOf(false) }
+
+    val handleBack: () -> Unit = {
+        when {
+            sub == SUB_TRANSITIONS -> sub = SUB_AUDIO
+            (sub == SUB_DOWNLOAD_QUALITY || sub == SUB_STORAGE) && subFromDownloads -> {
+                sub = SUB_DOWNLOADS
+                subFromDownloads = false
+            }
+            sub != null -> {
+                sub = null
+                subFromDownloads = false
+            }
+            else -> navController.popBackStack()
+        }
     }
+
+    BackHandler(enabled = sub != null) { handleBack() }
 
     if (sub == SUB_AI_API) {
         SettingsAiApiScreen(onBack = { sub = null })
@@ -197,7 +247,6 @@ fun SettingsScreen(navController: NavController) {
     var spotifyAccountsSheetOpen by remember { mutableStateOf(false) }
     var ytmSignInOpen by remember { mutableStateOf(false) }
     var ytmAccountDialogOpen by remember { mutableStateOf(false) }
-    var backupLogsSheetOpen by remember { mutableStateOf(false) }
 
     val storageUsage by produceState<AppStorage.Usage?>(null) {
         value = withContext(Dispatchers.IO) { AppStorage.usage(ctx) }
@@ -273,7 +322,7 @@ fun SettingsScreen(navController: NavController) {
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
                 )
                 AccountsList(onLeave = { spotifyAccountsSheetOpen = false })
-                SettingsCardDivider()
+                TonalDivider()
                 Text(
                     text = stringResource(R.string.connect_device_menu_logout),
                     color = OrpheusColors.YouTubeMusicBrand,
@@ -291,81 +340,23 @@ fun SettingsScreen(navController: NavController) {
         }
     }
 
-    if (backupLogsSheetOpen) {
-        ModalBottomSheet(
-            onDismissRequest = { backupLogsSheetOpen = false },
-            containerColor = OrpheusColors.Surface,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(bottom = 18.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.settings_backup_logs_title),
-                    color = OrpheusColors.TextPrimary,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
-                )
-                SettingsCardRow(
-                    title = stringResource(R.string.settings_backup_export_title),
-                    subtitle = stringResource(R.string.settings_backup_export_detail),
-                    onClick = {
-                        backupLogsSheetOpen = false
-                        if (!SettingsBackup.exportAndShare(ctx)) {
-                            Toast.makeText(ctx, ctx.getString(R.string.settings_backup_export_failed), Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                )
-                SettingsCardDivider()
-                SettingsCardRow(
-                    title = stringResource(R.string.diagnostic_export_title),
-                    subtitle = stringResource(R.string.diagnostic_export_detail),
-                    onClick = {
-                        backupLogsSheetOpen = false
-                        val file = runCatching { Logbook.export(ctx) }.getOrNull()
-                        if (file != null) shareDiagnosticReport(ctx, file)
-                        else Toast.makeText(ctx, ctx.getString(R.string.diagnostic_export_failed), Toast.LENGTH_SHORT).show()
-                    },
-                )
-                SettingsCardDivider()
-                SettingsCardRow(
-                    title = stringResource(R.string.restart_player_title),
-                    subtitle = stringResource(R.string.restart_player_detail),
-                    onClick = {
-                        backupLogsSheetOpen = false
-                        MyspotiRuntime.host.reload()
-                        Toast.makeText(ctx, ctx.getString(R.string.restart_player_done), Toast.LENGTH_SHORT).show()
-                    },
-                )
-                SettingsCardDivider()
-                SettingsSwitchRow(
-                    title = stringResource(R.string.settings_auto_update_title),
-                    subtitle = stringResource(R.string.settings_auto_update_detail),
-                    checked = AutoUpdateCheckPref.on,
-                    onChecked = { AutoUpdateCheckPref.set(ctx, it) },
-                )
-            }
-        }
-    }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(OrpheusColors.Background)
             .statusBarsPadding(),
     ) {
-        // Header
         val headerTitle = when (sub) {
-            SUB_AUDIO -> stringResource(R.string.settings_audio_automix_eq_title)
+            SUB_ACCOUNTS -> stringResource(R.string.settings_group_accounts)
+            SUB_AUDIO -> stringResource(R.string.settings_group_playback_video)
             SUB_TRANSITIONS -> stringResource(R.string.settings_transitions_title)
             SUB_APPEARANCE -> stringResource(R.string.settings_group_appearance)
+            SUB_DOWNLOADS -> stringResource(R.string.settings_group_downloads_sources)
             SUB_DOWNLOAD_QUALITY -> stringResource(R.string.settings_download_quality_row_title)
             SUB_STORAGE -> stringResource(R.string.settings_offline_cache_title)
             SUB_LYRICS -> stringResource(R.string.settings_lyrics_row_title)
             SUB_SYSTEM -> stringResource(R.string.settings_language_refresh_title)
+            SUB_ABOUT -> stringResource(R.string.settings_group_about)
             else -> stringResource(R.string.settings_title)
         }
         Row(
@@ -374,15 +365,7 @@ fun SettingsScreen(navController: NavController) {
                 .fillMaxWidth()
                 .padding(start = 8.dp, end = 20.dp, top = 8.dp, bottom = 6.dp),
         ) {
-            IconButton(
-                onClick = {
-                    when {
-                        sub == SUB_TRANSITIONS -> sub = SUB_AUDIO
-                        sub != null -> sub = null
-                        else -> navController.popBackStack()
-                    }
-                },
-            ) {
+            IconButton(onClick = handleBack) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = stringResource(R.string.accessibility_navigate_back),
@@ -392,7 +375,7 @@ fun SettingsScreen(navController: NavController) {
             Text(
                 text = headerTitle,
                 color = OrpheusColors.TextPrimary,
-                fontSize = 22.sp,
+                fontSize = if (sub == null) 24.sp else 20.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f),
             )
@@ -402,12 +385,24 @@ fun SettingsScreen(navController: NavController) {
             SettingsSubPage(
                 sub = sub!!,
                 navController = navController,
-                onOpenSub = { sub = it },
+                storageUsage = storageUsage,
+                onOpenSub = { target ->
+                    subFromDownloads = sub == SUB_DOWNLOADS
+                    sub = target
+                },
+                onOpenSpotifyAccount = {
+                    if (accountStatus.spotifyConnected) spotifyAccountsSheetOpen = true
+                    else SessionActions.requestSpotifyLogin()
+                },
+                onOpenYtmAccount = {
+                    if (accountStatus.ytmConnected) ytmAccountDialogOpen = true
+                    else ytmSignInOpen = true
+                },
             )
             return@Column
         }
 
-        // Inline search bar (Screen 08)
+        // Borderless Warm Tonal Search Bar
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
@@ -439,12 +434,12 @@ fun SettingsScreen(navController: NavController) {
                     }
                 }
             },
-            shape = CONSOLE_SHAPE,
+            shape = RoundedCornerShape(18.dp),
             colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = OrpheusColors.Surface,
-                unfocusedContainerColor = OrpheusColors.Surface,
-                focusedBorderColor = OrpheusColors.AccentCoral,
-                unfocusedBorderColor = OrpheusColors.HairlineBorder,
+                focusedContainerColor = TONAL_SURFACE,
+                unfocusedContainerColor = TONAL_SURFACE,
+                focusedBorderColor = Color.Transparent,
+                unfocusedBorderColor = Color.Transparent,
                 focusedTextColor = OrpheusColors.TextPrimary,
                 unfocusedTextColor = OrpheusColors.TextPrimary,
                 cursorColor = OrpheusColors.AccentCoral,
@@ -455,9 +450,6 @@ fun SettingsScreen(navController: NavController) {
         )
 
         val trimmedQuery = query.trim()
-        val matchFn: (String, String) -> Boolean = { title, detail ->
-            trimmedQuery.isEmpty() || SettingsSearch.matches(trimmedQuery, title, detail)
-        }
 
         Column(
             modifier = Modifier
@@ -468,377 +460,153 @@ fun SettingsScreen(navController: NavController) {
                 .navigationBarsPadding(),
         ) {
             if (trimmedQuery.isEmpty()) {
-                StudioTelemetryGrid(
-                    onAudioEngine = { sub = SUB_AUDIO },
-                    onEqCurve = { navController.navigate(Routes.Equalizer.route) },
-                    onTransition = { sub = SUB_TRANSITIONS },
-                    onScrubber = { sub = SUB_APPEARANCE },
+                Spacer(Modifier.height(6.dp))
+
+                // Top warm tonal ribbon: Accounts & Services
+                AccountsWarmRibbon(
+                    accountStatus = accountStatus,
+                    doubleLikeOn = DoubleLikePref.on,
+                    onClick = { sub = SUB_ACCOUNTS },
                 )
-            }
 
-            // 1 / АККАУНТЫ И СЕРВИСЫ
-            val spotifySubtitle = if (accountStatus.spotifyConnected) {
-                val user = accountStatus.spotifyUser?.takeIf { it.isNotBlank() }
-                if (user != null) "$user · ${stringResource(R.string.settings_account_connected_suffix)}"
-                else stringResource(R.string.settings_account_connected_suffix)
-            } else {
-                stringResource(R.string.settings_account_tap_to_sign_in)
-            }
-            val ytmSubtitle = if (accountStatus.ytmConnected) {
-                val user = accountStatus.ytmUser?.takeIf { it.isNotBlank() }
-                if (user != null) "$user · ${stringResource(R.string.settings_account_connected_suffix)}"
-                else stringResource(R.string.settings_account_connected_suffix)
-            } else {
-                stringResource(R.string.settings_account_tap_to_sign_in)
-            }
-            val doubleLikeTitle = stringResource(R.string.settings_double_like_title)
-            val doubleLikeDetail = stringResource(R.string.settings_double_like_detail)
-            val showAccountsGroup = matchFn("Spotify", spotifySubtitle) ||
-                matchFn("YouTube Music", ytmSubtitle) ||
-                matchFn(doubleLikeTitle, doubleLikeDetail) ||
-                matchFn(stringResource(R.string.settings_group_accounts), "")
+                // Segmented Tonal Group 1: Sound, appearance & AI
+                TonalGroupHeader(stringResource(R.string.settings_section_sound_look_ai))
 
-            if (showAccountsGroup) {
-                SettingsGroupHeader("1 / ${stringResource(R.string.settings_group_accounts)}")
-                SettingsCard {
-                    if (trimmedQuery.isEmpty() || matchFn("Spotify", spotifySubtitle)) {
-                        SettingsAccountRow(
-                            dotColor = OrpheusColors.SpotifyBrand,
-                            title = "Spotify",
-                            subtitle = spotifySubtitle,
-                            subtitleColor = if (accountStatus.spotifyConnected) Color(0xFF4ADE80) else OrpheusColors.TextSecondary,
-                            onClick = {
-                                if (accountStatus.spotifyConnected) spotifyAccountsSheetOpen = true
-                                else SessionActions.requestSpotifyLogin()
-                            },
-                        )
-                        SettingsCardDivider()
-                    }
-                    if (trimmedQuery.isEmpty() || matchFn("YouTube Music", ytmSubtitle)) {
-                        SettingsAccountRow(
-                            dotColor = OrpheusColors.YouTubeMusicBrand,
-                            title = "YouTube Music",
-                            subtitle = ytmSubtitle,
-                            subtitleColor = if (accountStatus.ytmConnected) Color(0xFFF06277) else OrpheusColors.TextSecondary,
-                            onClick = {
-                                if (accountStatus.ytmConnected) ytmAccountDialogOpen = true
-                                else ytmSignInOpen = true
-                            },
-                        )
-                        SettingsCardDivider()
-                    }
-                    if (trimmedQuery.isEmpty() || matchFn(doubleLikeTitle, doubleLikeDetail)) {
-                        SettingsSwitchRow(
-                            title = doubleLikeTitle,
-                            subtitle = doubleLikeDetail,
-                            checked = DoubleLikePref.on,
-                            onChecked = { DoubleLikePref.set(ctx, it) },
-                        )
-                    }
+                val streamSummary = when (getStreamingQuality(ctx, DataSaver.metered)) {
+                    StreamingQuality.VERY_HIGH -> "320k"
+                    StreamingQuality.HIGH -> "160k"
+                    StreamingQuality.NORMAL -> "96k"
+                    StreamingQuality.LOW -> "24k"
+                    StreamingQuality.AUTO -> "Auto"
                 }
-            }
+                val transSummary = when (TransitionPref.mode) {
+                    TransitionMode.AUTOMIX -> stringResource(R.string.settings_automix_title)
+                    TransitionMode.CROSSFADE -> stringResource(R.string.settings_transition_crossfade_value, CrossfadePref.seconds)
+                    TransitionMode.OFF -> stringResource(R.string.settings_crossfade_off)
+                }
+                val eqSummary = if (EqualizerPref.enabled) {
+                    stringResource(eqPresetLabel(EqualizerPref.preset))
+                } else {
+                    stringResource(R.string.equalizer_title)
+                }
+                val aiSubtitle = if (aiConfig.isConfigured) {
+                    "${aiConfig.provider.displayName} · ${aiConfig.modelId}"
+                } else {
+                    stringResource(R.string.settings_ai_api_not_configured)
+                }
 
-            // 2 / ИИ-ПОДБОР
-            val aiTitle = stringResource(R.string.settings_ai_api_title)
-            val aiSubtitle = if (aiConfig.isConfigured) {
-                "${aiConfig.provider.displayName.uppercase()} · ${aiConfig.modelId}"
-            } else {
-                stringResource(R.string.settings_ai_api_not_configured)
-            }
-            val aiKeywords = "DeepSeek Gemini OpenAI Custom API URL LLM"
-            if (matchFn(aiTitle, "$aiSubtitle $aiKeywords") || matchFn(stringResource(R.string.settings_group_ai), "")) {
-                SettingsGroupHeader("2 / ${stringResource(R.string.settings_group_ai)}")
-                SettingsCard {
-                    SettingsCardRow(
-                        title = aiTitle,
+                Column(verticalArrangement = Arrangement.spacedBy(TONAL_GAP)) {
+                    TonalCategoryRow(
+                        icon = Icons.Outlined.GraphicEq,
+                        iconTint = OrpheusColors.AccentCoral,
+                        title = stringResource(R.string.settings_group_playback_video),
+                        subtitle = "$streamSummary · $transSummary · $eqSummary",
+                        shape = segmentedShape(0, 3),
+                        onClick = { sub = SUB_AUDIO },
+                    )
+                    TonalCategoryRow(
+                        icon = Icons.Outlined.Palette,
+                        iconTint = Color(0xFFB794F4),
+                        title = stringResource(R.string.settings_group_appearance),
+                        subtitle = stringResource(R.string.settings_appearance_row_detail),
+                        shape = segmentedShape(1, 3),
+                        onClick = { sub = SUB_APPEARANCE },
+                    )
+                    TonalCategoryRow(
+                        icon = Icons.Outlined.AutoAwesome,
+                        iconTint = if (aiConfig.isConfigured) OrpheusColors.SpotifyBrand else OrpheusColors.TextSecondary,
+                        title = stringResource(R.string.settings_ai_api_title),
                         subtitle = aiSubtitle,
                         subtitleColor = if (aiConfig.isConfigured) Color(0xFF4ADE80) else OrpheusColors.TextSecondary,
+                        shape = segmentedShape(2, 3),
                         onClick = { sub = SUB_AI_API },
                     )
                 }
-            }
 
-            // 3 / ВОСПРОИЗВЕДЕНИЕ И АУДИО
-            val audioTitle = stringResource(R.string.settings_audio_automix_eq_title)
-            val audioDetail = stringResource(R.string.settings_audio_automix_eq_detail)
-            val eqTitle = stringResource(R.string.equalizer_title)
-            val eqDetail = if (EqualizerPref.enabled) {
-                "${stringResource(eqPresetLabel(EqualizerPref.preset))} · ${dbText(EqualizerPref.preamp)} dB"
-            } else {
-                stringResource(R.string.equalizer_settings_detail)
-            }
-            val transTitle = stringResource(R.string.settings_transitions_title)
-            val transDetail = when (TransitionPref.mode) {
-                TransitionMode.AUTOMIX -> stringResource(R.string.settings_automix_title)
-                TransitionMode.CROSSFADE -> stringResource(R.string.settings_transition_crossfade_value, CrossfadePref.seconds)
-                TransitionMode.OFF -> stringResource(R.string.settings_crossfade_off)
-            }
-            val canvasTitle = stringResource(R.string.settings_canvas_clips_title)
-            val canvasDetail = stringResource(R.string.settings_canvas_clips_detail)
+                // Segmented Tonal Group 2: Library & system
+                TonalGroupHeader(stringResource(R.string.settings_section_library_system))
 
-            val showPlaybackGroup = matchFn(audioTitle, audioDetail) ||
-                matchFn(eqTitle, eqDetail) ||
-                matchFn(transTitle, transDetail) ||
-                matchFn(canvasTitle, canvasDetail) ||
-                matchFn(stringResource(R.string.settings_group_playback_video), "")
-
-            if (showPlaybackGroup) {
-                SettingsGroupHeader("3 / ${stringResource(R.string.settings_group_playback_video)}")
-                SettingsCard {
-                    if (trimmedQuery.isEmpty() || matchFn(audioTitle, audioDetail)) {
-                        SettingsCardRow(
-                            title = audioTitle,
-                            subtitle = audioDetail,
-                            onClick = { sub = SUB_AUDIO },
-                        )
-                        SettingsCardDivider()
-                    }
-                    if (trimmedQuery.isEmpty() || matchFn(eqTitle, eqDetail)) {
-                        SettingsCardRow(
-                            title = eqTitle,
-                            subtitle = eqDetail,
-                            subtitleColor = if (EqualizerPref.enabled) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
-                            onClick = { navController.navigate(Routes.Equalizer.route) },
-                        )
-                        SettingsCardDivider()
-                    }
-                    if (trimmedQuery.isEmpty() || matchFn(transTitle, transDetail)) {
-                        SettingsCardRow(
-                            title = transTitle,
-                            subtitle = transDetail,
-                            subtitleColor = if (TransitionPref.mode != TransitionMode.OFF) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
-                            onClick = { sub = SUB_TRANSITIONS },
-                        )
-                        SettingsCardDivider()
-                    }
-                    if (trimmedQuery.isEmpty() || matchFn(canvasTitle, canvasDetail)) {
-                        SettingsSwitchRow(
-                            title = canvasTitle,
-                            subtitle = canvasDetail,
-                            checked = energy.canvasEnabled && MusicVideoPref.on,
-                            onChecked = { enabled ->
-                                EnergySettings.setCanvasEnabled(enabled)
-                                MusicVideoPref.set(ctx, enabled)
-                            },
-                        )
-                    }
+                val dlQualityLabel = when (getDownloadQuality(ctx)) {
+                    DownloadQuality.FLAC -> "FLAC"
+                    DownloadQuality.LOSSY -> "AAC 96–320"
+                    DownloadQuality.OFF -> stringResource(R.string.quality_download_off)
                 }
-            }
-
-            // 4 / ОФОРМЛЕНИЕ (Волна 96 + Коллаж 5/6/3)
-            val scrubberTitle = stringResource(R.string.settings_scrubber_style_title)
-            val scrubberDetail = stringResource(R.string.settings_scrubber_style_detail)
-            val collageTitle = stringResource(R.string.settings_collage_style_title)
-            val collageDetail = stringResource(R.string.settings_collage_style_detail)
-            val matchScrubber = trimmedQuery.isEmpty() ||
-                matchFn(scrubberTitle, "$scrubberDetail Волна 96 Wave 96 Чистая лента Clean rail Studio Rail")
-            val matchCollage = trimmedQuery.isEmpty() ||
-                matchFn(collageTitle, "$collageDetail Мозаика 5 Галерея 6 Классика 3 Mosaic Gallery Classic")
-            val showAppearanceGroup = matchScrubber || matchCollage ||
-                matchFn(stringResource(R.string.settings_group_appearance), "")
-
-            if (showAppearanceGroup) {
-                SettingsGroupHeader("4 / ${stringResource(R.string.settings_group_appearance)}")
-                if (matchScrubber) {
-                    ScrubberStyleCard()
-                    if (matchCollage) Spacer(Modifier.height(10.dp))
+                val registry by Extensions.registry.collectAsStateWithLifecycle()
+                val enabledExtensions = registry.extensions.filter { it.enabled }
+                val dlSubtitle = if (enabledExtensions.isNotEmpty()) {
+                    "$dlQualityLabel · ${enabledExtensions.joinToString(", ") { it.name }}"
+                } else {
+                    "$dlQualityLabel · ${stringResource(R.string.settings_downloads_sources_detail)}"
                 }
-                if (matchCollage) {
-                    CollageStyleCard()
+
+                val langTag = remember { AppLanguage.current(ctx) }
+                val langLabel = if (langTag == AppLanguage.SYSTEM) stringResource(R.string.language_auto) else AppLanguage.nativeName(langTag)
+                val sysSubtitle = "$langLabel · ${stringResource(R.string.settings_system_detail)}"
+
+                val liveRelease = com.music.spotui.updateRelease.value
+                val knownRelease = liveRelease ?: remember { com.music.spotui.data.api.UpdateChecker.known(ctx) }
+                val aboutSubtitle = if (knownRelease != null) {
+                    stringResource(R.string.settings_update_available, knownRelease.version)
+                } else {
+                    stringResource(R.string.settings_about_orpheus_version)
                 }
-            }
 
-            // 5 / ЗАГРУЗКИ И ИСТОЧНИКИ
-            val dlQualityTitle = stringResource(R.string.settings_download_quality_row_title)
-            val dlQualityLabel = when (getDownloadQuality(ctx)) {
-                DownloadQuality.FLAC -> "FLAC"
-                DownloadQuality.LOSSY -> "AAC 96–320"
-                DownloadQuality.OFF -> stringResource(R.string.quality_download_off)
-            }
-            val registry by Extensions.registry.collectAsStateWithLifecycle()
-            val extTitle = stringResource(R.string.settings_extensions_sources_title)
-            val enabledExtensions = registry.extensions.filter { it.enabled }
-            val extSubtitle = if (enabledExtensions.isNotEmpty()) {
-                enabledExtensions.joinToString(" · ") { it.name }
-            } else {
-                stringResource(R.string.extensions_row_detail)
-            }
-            val cacheTitle = stringResource(R.string.settings_offline_cache_title)
-            val cacheText = storageUsage?.let {
-                val cacheFmt = Formatter.formatShortFileSize(ctx, it.caches)
-                val dlFmt = Formatter.formatShortFileSize(ctx, OfflineStore.totalBytes())
-                "$cacheFmt · $dlFmt"
-            } ?: stringResource(R.string.settings_storage_clear_cache)
-
-            val showDownloadsGroup = matchFn(dlQualityTitle, "$dlQualityLabel FLAC AAC") ||
-                matchFn(extTitle, "$extSubtitle Qobuz Tidal Deezer") ||
-                matchFn(cacheTitle, cacheText) ||
-                matchFn(stringResource(R.string.settings_group_downloads_sources), "")
-
-            if (showDownloadsGroup) {
-                SettingsGroupHeader("5 / ${stringResource(R.string.settings_group_downloads_sources)}")
-                SettingsCard {
-                    if (trimmedQuery.isEmpty() || matchFn(dlQualityTitle, "$dlQualityLabel FLAC AAC")) {
-                        SettingsCardRow(
-                            title = dlQualityTitle,
-                            subtitle = dlQualityLabel,
-                            onClick = { sub = SUB_DOWNLOAD_QUALITY },
-                        )
-                        SettingsCardDivider()
-                    }
-                    if (trimmedQuery.isEmpty() || matchFn(extTitle, "$extSubtitle Qobuz Tidal Deezer")) {
-                        SettingsCardRow(
-                            title = extTitle,
-                            subtitle = extSubtitle,
-                            onClick = { navController.navigate(Routes.Extensions.route) },
-                        )
-                        SettingsCardDivider()
-                    }
-                    if (trimmedQuery.isEmpty() || matchFn(cacheTitle, cacheText)) {
-                        SettingsCardRow(
-                            title = cacheTitle,
-                            subtitle = cacheText,
-                            onClick = { sub = SUB_STORAGE },
-                        )
-                    }
-                }
-            }
-
-            // 6 / ТЕКСТЫ ПЕСЕН
-            val lyricsTitle = stringResource(R.string.settings_lyrics_row_title)
-            val lyricsDetail = stringResource(R.string.settings_lyrics_row_detail)
-            val matchLyrics = trimmedQuery.isEmpty() || matchFn(lyricsTitle, "$lyricsDetail LRCLIB Genius NetEase") ||
-                matchFn(stringResource(R.string.settings_group_lyrics), "")
-
-            if (matchLyrics) {
-                SettingsGroupHeader("6 / ${stringResource(R.string.settings_group_lyrics)}")
-                SettingsCard {
-                    SettingsCardRow(
-                        title = lyricsTitle,
-                        subtitle = lyricsDetail,
+                Column(verticalArrangement = Arrangement.spacedBy(TONAL_GAP)) {
+                    TonalCategoryRow(
+                        icon = Icons.Outlined.Download,
+                        iconTint = Color(0xFF60A5FA),
+                        title = stringResource(R.string.settings_group_downloads_sources),
+                        subtitle = dlSubtitle,
+                        shape = segmentedShape(0, 4),
+                        onClick = { sub = SUB_DOWNLOADS },
+                    )
+                    TonalCategoryRow(
+                        icon = Icons.Outlined.Lyrics,
+                        iconTint = Color(0xFFFBBF24),
+                        title = stringResource(R.string.settings_lyrics_row_title),
+                        subtitle = stringResource(R.string.settings_lyrics_row_detail),
+                        shape = segmentedShape(1, 4),
                         onClick = { sub = SUB_LYRICS },
                     )
-                }
-            }
-
-            // 7 / СИСТЕМА
-            val sysTitle = stringResource(R.string.settings_language_refresh_title)
-            val langTag = remember { AppLanguage.current(ctx) }
-            val langLabel = if (langTag == AppLanguage.SYSTEM) stringResource(R.string.language_auto) else AppLanguage.nativeName(langTag)
-            val sysDetail = "$langLabel · ${stringResource(R.string.settings_system_detail)}"
-            val matchSys = trimmedQuery.isEmpty() || matchFn(sysTitle, sysDetail) ||
-                matchFn(stringResource(R.string.settings_group_appearance_system), "")
-
-            if (matchSys) {
-                SettingsGroupHeader("7 / ${stringResource(R.string.settings_group_appearance_system)}")
-                SettingsCard {
-                    SettingsCardRow(
-                        title = sysTitle,
-                        subtitle = sysDetail,
+                    TonalCategoryRow(
+                        icon = Icons.Outlined.Settings,
+                        iconTint = OrpheusColors.TextSecondary,
+                        title = stringResource(R.string.settings_language_refresh_title),
+                        subtitle = sysSubtitle,
+                        shape = segmentedShape(2, 4),
                         onClick = { sub = SUB_SYSTEM },
                     )
+                    TonalCategoryRow(
+                        icon = Icons.Outlined.Info,
+                        iconTint = if (knownRelease != null) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
+                        title = stringResource(R.string.settings_group_about),
+                        subtitle = aboutSubtitle,
+                        subtitleColor = if (knownRelease != null) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
+                        shape = segmentedShape(3, 4),
+                        onClick = { sub = SUB_ABOUT },
+                    )
                 }
-            }
-
-            // 8 / О ПРИЛОЖЕНИИ
-            val aboutVersionTitle = stringResource(R.string.settings_about_orpheus_version)
-            val backupTitle = stringResource(R.string.settings_backup_logs_title)
-            val backupDetail = stringResource(R.string.settings_backup_logs_detail)
-            val updateCheck = rememberUpdateCheckState(ctx)
-            val liveRelease = com.music.spotui.updateRelease.value
-            val knownRelease = liveRelease ?: remember { com.music.spotui.data.api.UpdateChecker.known(ctx) }
-            val aboutSubtitle = when {
-                knownRelease != null -> stringResource(R.string.settings_update_available, knownRelease.version)
-                updateCheck.checking -> stringResource(R.string.settings_update_checking)
-                updateCheck.message != null -> updateCheck.message!!
-                else -> stringResource(R.string.settings_check_update_title)
-            }
-
-            val showAboutGroup = matchFn(aboutVersionTitle, "$aboutSubtitle 0.3.2-alpha") ||
-                matchFn(backupTitle, backupDetail) ||
-                matchFn(stringResource(R.string.settings_group_about), "")
-
-            if (showAboutGroup) {
-                SettingsGroupHeader("8 / ${stringResource(R.string.settings_group_about)}")
-                SettingsCard {
-                    if (trimmedQuery.isEmpty() || matchFn(aboutVersionTitle, "$aboutSubtitle 0.3.2-alpha")) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    if (knownRelease != null) {
-                                        com.music.spotui.updateRelease.value = knownRelease
-                                    } else if (!updateCheck.checking) {
-                                        scope.launch { updateCheck.run() }
-                                    }
-                                }
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = aboutVersionTitle,
-                                    color = OrpheusColors.TextPrimary,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    style = TextStyle(fontFeatureSettings = "tnum"),
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = aboutSubtitle,
-                                    color = if (knownRelease != null) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
-                                    fontSize = 12.sp,
-                                )
-                            }
-                            if (updateCheck.checking) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = OrpheusColors.AccentCoral,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    contentDescription = null,
-                                    tint = OrpheusColors.TextMuted,
-                                )
-                            }
-                        }
-                        SettingsCardDivider()
-                    }
-                    if (trimmedQuery.isEmpty() || matchFn(backupTitle, backupDetail)) {
-                        SettingsCardRow(
-                            title = backupTitle,
-                            subtitle = backupDetail,
-                            onClick = { backupLogsSheetOpen = true },
-                        )
-                    }
+            } else {
+                // Live search across all settings & sub-screens
+                val hits = remember(trimmedQuery) {
+                    SettingsSearch.search(SettingsSearch.classic, trimmedQuery) { ctx.getString(it) }
                 }
-            }
-
-            // Deep search hits inside sub-screens via SettingsSearch
-            if (trimmedQuery.isNotEmpty()) {
-                val deepHits = SettingsSearch.search(SettingsSearch.classic, trimmedQuery) { ctx.getString(it) }
-                if (deepHits.isNotEmpty()) {
-                    SettingsGroupHeader(stringResource(R.string.settings_search))
-                    SettingsCard {
-                        deepHits.forEachIndexed { idx, hit ->
-                            if (idx > 0) SettingsCardDivider()
-                            SettingsCardRow(
+                if (hits.isNotEmpty()) {
+                    TonalGroupHeader(stringResource(R.string.settings_search))
+                    Column(verticalArrangement = Arrangement.spacedBy(TONAL_GAP)) {
+                        hits.forEachIndexed { idx, hit ->
+                            TonalListRow(
                                 title = stringResource(hit.title),
                                 subtitle = if (hit.detail != 0) stringResource(hit.detail) else "",
+                                shape = segmentedShape(idx, hits.size),
                                 onClick = {
-                                    val targetSub = SettingsSearch.subScreenForPlace(hit.place)
-                                    when {
-                                        targetSub != null -> sub = targetSub
-                                        hit.place == SettingsSearch.GROUP_ABOUT -> backupLogsSheetOpen = true
-                                        else -> query = ""
-                                    }
+                                    subFromDownloads = false
+                                    sub = SettingsSearch.subScreenForPlace(hit.place)
                                 },
                             )
                         }
                     }
-                } else if (!showAccountsGroup && !showPlaybackGroup && !showAppearanceGroup && !showDownloadsGroup && !matchLyrics && !matchSys && !showAboutGroup) {
+                } else {
                     Text(
                         text = stringResource(R.string.settings_search_empty),
                         color = OrpheusColors.TextMuted,
@@ -854,108 +622,88 @@ fun SettingsScreen(navController: NavController) {
 }
 
 @Composable
-private fun StudioTelemetryGrid(
-    onAudioEngine: () -> Unit,
-    onEqCurve: () -> Unit,
-    onTransition: () -> Unit,
-    onScrubber: () -> Unit,
+private fun AccountsWarmRibbon(
+    accountStatus: com.music.spotui.data.repository.AccountStatus,
+    doubleLikeOn: Boolean,
+    onClick: () -> Unit,
 ) {
-    val ctx = LocalContext.current
-    val localActive = LocalPlayer.active.value
-    val metered = DataSaver.metered
-    val streamQ = getStreamingQuality(ctx, metered)
-    val qualityTag = when (streamQ) {
-        StreamingQuality.VERY_HIGH -> "320K"
-        StreamingQuality.HIGH -> "160K"
-        StreamingQuality.NORMAL -> "96K"
-        StreamingQuality.LOW -> "24K"
-        StreamingQuality.AUTO -> "AUTO"
+    val spLabel = if (accountStatus.spotifyConnected) {
+        accountStatus.spotifyUser?.takeIf { it.isNotBlank() }
+            ?: stringResource(R.string.settings_account_connected_suffix)
+    } else {
+        stringResource(R.string.settings_account_tap_to_sign_in)
     }
-    val engineHeadline = if (localActive) "24/32 PCM" else "WEBVIEW"
-    val engineDetail = if (localActive) "DSP · $qualityTag" else "DYNAMICS · $qualityTag"
-
-    val eqOn = EqualizerPref.enabled
-    val eqHeadline = if (eqOn) stringResource(eqPresetLabel(EqualizerPref.preset)).uppercase() else "BYPASS"
-    val eqDetail = if (eqOn) "PRE ${dbText(EqualizerPref.preamp)} dB" else "FLAT · 0 dB"
-
-    val transHeadline = when (TransitionPref.mode) {
-        TransitionMode.AUTOMIX -> "AUTOMIX"
-        TransitionMode.CROSSFADE -> "${CrossfadePref.seconds}S FADE"
-        TransitionMode.OFF -> "OFF"
-    }
-    val transDetail = when (TransitionPref.mode) {
-        TransitionMode.AUTOMIX -> if (AutoMix.harmonic) "HARMONIC" else "BEAT SYNC"
-        TransitionMode.CROSSFADE -> "LINEAR"
-        TransitionMode.OFF -> "0S GAP"
-    }
-
-    val scrubHeadline = when (ScrubberStylePref.style) {
-        ScrubberStyle.WAVE_96 -> "WAVE 96"
-        ScrubberStyle.CLEAN_RAIL -> "CLEAN RAIL"
-    }
-    val collageTag = when (CollageStylePref.style) {
-        CollageStyle.MOSAIC_5 -> "MOSAIC 5"
-        CollageStyle.GALLERY_6 -> "GALLERY 6"
-        CollageStyle.CLASSIC_3 -> "CLASSIC 3"
+    val ytmLabel = if (accountStatus.ytmConnected) {
+        accountStatus.ytmUser?.takeIf { it.isNotBlank() }
+            ?: stringResource(R.string.settings_account_connected_suffix)
+    } else {
+        stringResource(R.string.settings_account_tap_to_sign_in)
     }
 
     Column(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 8.dp, bottom = 6.dp),
+            .clip(RoundedCornerShape(TONAL_OUTER_RADIUS))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(Color(0xFF211B2E), TONAL_SURFACE),
+                ),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
     ) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            TelemetryTile(
-                label = "AUDIO ENGINE",
-                value = engineHeadline,
-                detail = engineDetail,
-                active = true,
-                accentColor = if (localActive) Color(0xFF4ADE80) else OrpheusColors.SpotifyBrand,
-                onClick = onAudioEngine,
+            Text(
+                text = stringResource(R.string.settings_group_accounts),
+                color = OrpheusColors.TextPrimary,
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
             )
-            TelemetryTile(
-                label = "EQ CURVE",
-                value = eqHeadline,
-                detail = eqDetail,
-                active = eqOn,
-                accentColor = if (eqOn) OrpheusColors.AccentCoral else OrpheusColors.TextMuted,
-                onClick = onEqCurve,
-                trailing = {
-                    EqCurvePreviewCanvas(
-                        gains = EqualizerPref.gains,
-                        enabled = eqOn,
-                        modifier = Modifier
-                            .size(width = 44.dp, height = 20.dp),
+            Text(
+                text = stringResource(
+                    if (doubleLikeOn) R.string.settings_double_like_on_short
+                    else R.string.settings_double_like_off_short,
+                ),
+                color = if (doubleLikeOn) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        if (doubleLikeOn) OrpheusColors.AccentCoral.copy(alpha = 0.16f)
+                        else OrpheusColors.SurfaceRaised,
                     )
-                },
-                modifier = Modifier.weight(1f),
+                    .padding(horizontal = 9.dp, vertical = 3.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = OrpheusColors.TextMuted,
             )
         }
+        Spacer(Modifier.height(10.dp))
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            TelemetryTile(
-                label = "TRANSITION",
-                value = transHeadline,
-                detail = transDetail,
-                active = TransitionPref.mode != TransitionMode.OFF,
-                accentColor = if (TransitionPref.mode != TransitionMode.OFF) OrpheusColors.AccentCoral else OrpheusColors.TextMuted,
-                onClick = onTransition,
+            ServiceStatusPill(
+                dotColor = if (accountStatus.spotifyConnected) OrpheusColors.SpotifyBrand else OrpheusColors.TextMuted,
+                name = "Spotify",
+                status = spLabel,
+                connected = accountStatus.spotifyConnected,
                 modifier = Modifier.weight(1f),
             )
-            TelemetryTile(
-                label = "SCRUBBER",
-                value = scrubHeadline,
-                detail = collageTag,
-                active = true,
-                accentColor = OrpheusColors.AccentCoral,
-                onClick = onScrubber,
+            ServiceStatusPill(
+                dotColor = if (accountStatus.ytmConnected) OrpheusColors.YouTubeMusicBrand else OrpheusColors.TextMuted,
+                name = "YT Music",
+                status = ytmLabel,
+                connected = accountStatus.ytmConnected,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -963,78 +711,303 @@ private fun StudioTelemetryGrid(
 }
 
 @Composable
-private fun TelemetryTile(
-    label: String,
-    value: String,
-    detail: String,
-    active: Boolean,
-    accentColor: Color,
-    onClick: () -> Unit,
+private fun ServiceStatusPill(
+    dotColor: Color,
+    name: String,
+    status: String,
+    connected: Boolean,
     modifier: Modifier = Modifier,
-    trailing: (@Composable () -> Unit)? = null,
 ) {
-    Column(
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
-            .clip(CONSOLE_SHAPE)
-            .background(OrpheusColors.Surface)
-            .border(1.dp, OrpheusColors.HairlineBorder, CONSOLE_SHAPE)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF1C1826))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth(),
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+        Spacer(Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = name,
+                color = OrpheusColors.TextPrimary,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = status,
+                color = if (connected) OrpheusColors.TextSecondary else OrpheusColors.TextMuted,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TonalGroupHeader(title: String) {
+    Text(
+        text = title,
+        color = OrpheusColors.TextSecondary,
+        fontSize = 12.5.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.2.sp,
+        modifier = Modifier.padding(top = 18.dp, bottom = 8.dp, start = 4.dp),
+    )
+}
+
+@Composable
+private fun TonalCategoryRow(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    shape: Shape,
+    subtitleColor: Color = OrpheusColors.TextSecondary,
+    onClick: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(TONAL_SURFACE)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(iconTint.copy(alpha = 0.14f)),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                Box(
-                    Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(if (active) accentColor else OrpheusColors.TextMuted),
-                )
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(19.dp),
+            )
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp),
+        ) {
+            Text(
+                text = title,
+                color = OrpheusColors.TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
                 Text(
-                    text = label,
-                    color = OrpheusColors.TextSecondary,
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.8.sp,
-                    maxLines = 1,
+                    text = subtitle,
+                    color = subtitleColor,
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (trailing != null) trailing()
         }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = value,
-            color = OrpheusColors.TextPrimary,
-            fontSize = 13.5.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            style = TextStyle(fontFeatureSettings = "tnum"),
-        )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = detail,
-            color = OrpheusColors.TextMuted,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            style = TextStyle(fontFeatureSettings = "tnum"),
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = OrpheusColors.TextMuted,
         )
     }
+}
+
+@Composable
+private fun TonalListRow(
+    title: String,
+    subtitle: String,
+    shape: Shape,
+    subtitleColor: Color = OrpheusColors.TextSecondary,
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(TONAL_SURFACE)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 10.dp),
+        ) {
+            Text(
+                text = title,
+                color = OrpheusColors.TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (subtitle.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    color = subtitleColor,
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (trailing != null) {
+            trailing()
+        } else {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = OrpheusColors.TextMuted,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TonalSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    shape: Shape,
+    onChecked: (Boolean) -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(TONAL_SURFACE)
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onChecked)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+        ) {
+            Text(
+                text = title,
+                color = OrpheusColors.TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (subtitle.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    color = OrpheusColors.TextSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = OrpheusColors.AccentCoral,
+                uncheckedThumbColor = OrpheusColors.TextSecondary,
+                uncheckedTrackColor = OrpheusColors.SurfaceRaised,
+                uncheckedBorderColor = Color.Transparent,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun TonalAccountRow(
+    dotColor: Color,
+    title: String,
+    subtitle: String,
+    subtitleColor: Color,
+    shape: Shape,
+    onClick: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(TONAL_SURFACE)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(10.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 12.dp),
+        ) {
+            Text(
+                text = title,
+                color = OrpheusColors.TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                color = subtitleColor,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = OrpheusColors.TextMuted,
+        )
+    }
+}
+
+@Composable
+private fun TonalDivider() {
+    HorizontalDivider(
+        color = OrpheusColors.Divider,
+        thickness = 1.dp,
+    )
 }
 
 @Composable
 private fun SettingsSubPage(
     sub: String,
     navController: NavController,
+    storageUsage: AppStorage.Usage?,
     onOpenSub: (String) -> Unit,
+    onOpenSpotifyAccount: () -> Unit,
+    onOpenYtmAccount: () -> Unit,
 ) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val energy by EnergySettings.state.collectAsStateWithLifecycle()
+    val accountStatus by AccountRepository.status.collectAsStateWithLifecycle()
     val registry by Extensions.registry.collectAsStateWithLifecycle()
     val session by Extensions.sessionSource.collectAsStateWithLifecycle()
 
@@ -1045,6 +1018,51 @@ private fun SettingsSubPage(
             .navigationBarsPadding(),
     ) {
         when (sub) {
+            SUB_ACCOUNTS -> {
+                val spotifySubtitle = if (accountStatus.spotifyConnected) {
+                    val user = accountStatus.spotifyUser?.takeIf { it.isNotBlank() }
+                    if (user != null) "$user · ${stringResource(R.string.settings_account_connected_suffix)}"
+                    else stringResource(R.string.settings_account_connected_suffix)
+                } else {
+                    stringResource(R.string.settings_account_tap_to_sign_in)
+                }
+                val ytmSubtitle = if (accountStatus.ytmConnected) {
+                    val user = accountStatus.ytmUser?.takeIf { it.isNotBlank() }
+                    if (user != null) "$user · ${stringResource(R.string.settings_account_connected_suffix)}"
+                    else stringResource(R.string.settings_account_connected_suffix)
+                } else {
+                    stringResource(R.string.settings_account_tap_to_sign_in)
+                }
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(TONAL_GAP),
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                ) {
+                    TonalAccountRow(
+                        dotColor = OrpheusColors.SpotifyBrand,
+                        title = "Spotify",
+                        subtitle = spotifySubtitle,
+                        subtitleColor = if (accountStatus.spotifyConnected) Color(0xFF4ADE80) else OrpheusColors.TextSecondary,
+                        shape = segmentedShape(0, 3),
+                        onClick = onOpenSpotifyAccount,
+                    )
+                    TonalAccountRow(
+                        dotColor = OrpheusColors.YouTubeMusicBrand,
+                        title = "YouTube Music",
+                        subtitle = ytmSubtitle,
+                        subtitleColor = if (accountStatus.ytmConnected) Color(0xFFF06277) else OrpheusColors.TextSecondary,
+                        shape = segmentedShape(1, 3),
+                        onClick = onOpenYtmAccount,
+                    )
+                    TonalSwitchRow(
+                        title = stringResource(R.string.settings_double_like_title),
+                        subtitle = stringResource(R.string.settings_double_like_detail),
+                        checked = DoubleLikePref.on,
+                        shape = segmentedShape(2, 3),
+                        onChecked = { DoubleLikePref.set(ctx, it) },
+                    )
+                }
+            }
+
             SUB_TRANSITIONS -> {
                 TransitionsRow()
             }
@@ -1057,51 +1075,131 @@ private fun SettingsSubPage(
                     StreamingQualityPicker(title = R.string.quality_streaming_wifi_title)
                     StreamingQualityPicker(cellular = true, title = R.string.quality_streaming_cell_title)
                 }
-                TransitionsLink(onOpen = { onOpenSub(SUB_TRANSITIONS) })
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable { navController.navigate(Routes.Equalizer.route) }
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
-                ) {
-                    Text(stringResource(R.string.equalizer_title), color = AppText, fontSize = 16.sp)
-                    Text(stringResource(R.string.equalizer_settings_detail), color = AppMuted, fontSize = 12.sp)
+
+                val eqSubtitle = if (EqualizerPref.enabled) {
+                    "${stringResource(eqPresetLabel(EqualizerPref.preset))} · ${dbText(EqualizerPref.preamp)} dB"
+                } else {
+                    stringResource(R.string.equalizer_settings_detail)
                 }
-                OptionRow(
-                    label = stringResource(R.string.settings_autoplay_title),
-                    detail = stringResource(R.string.settings_autoplay_detail),
-                    checked = AutoplayPref.on,
-                    onChecked = { AutoplayPref.set(ctx, it) },
-                )
-                OptionRow(
-                    label = stringResource(R.string.settings_release_notify),
-                    detail = stringResource(R.string.settings_release_notify_detail),
-                    checked = NewReleaseNotifier.on,
-                    onChecked = { NewReleaseNotifier.setOn(ctx, it) },
-                )
-                Section(R.string.settings_section_controls)
+                val transSubtitle = when (TransitionPref.mode) {
+                    TransitionMode.AUTOMIX -> stringResource(R.string.settings_automix_title)
+                    TransitionMode.CROSSFADE -> stringResource(R.string.settings_transition_crossfade_value, CrossfadePref.seconds)
+                    TransitionMode.OFF -> stringResource(R.string.settings_crossfade_off)
+                }
                 var keepPlaying by remember { mutableStateOf(PlaybackService.keepsPlayingOnClose(ctx)) }
-                OptionRow(
-                    label = stringResource(R.string.settings_keep_playing_title),
-                    detail = stringResource(R.string.settings_keep_playing_detail),
-                    checked = keepPlaying,
-                    onChecked = { keepPlaying = it; PlaybackService.setKeepsPlayingOnClose(ctx, it) },
-                )
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(TONAL_GAP),
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                ) {
+                    TonalListRow(
+                        title = stringResource(R.string.equalizer_title),
+                        subtitle = eqSubtitle,
+                        subtitleColor = if (EqualizerPref.enabled) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
+                        shape = segmentedShape(0, 6),
+                        onClick = { navController.navigate(Routes.Equalizer.route) },
+                    )
+                    TonalListRow(
+                        title = stringResource(R.string.settings_transitions_title),
+                        subtitle = transSubtitle,
+                        subtitleColor = if (TransitionPref.mode != TransitionMode.OFF) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
+                        shape = segmentedShape(1, 6),
+                        onClick = { onOpenSub(SUB_TRANSITIONS) },
+                    )
+                    TonalSwitchRow(
+                        title = stringResource(R.string.settings_canvas_clips_title),
+                        subtitle = stringResource(R.string.settings_canvas_clips_detail),
+                        checked = energy.canvasEnabled && MusicVideoPref.on,
+                        shape = segmentedShape(2, 6),
+                        onChecked = { enabled ->
+                            EnergySettings.setCanvasEnabled(enabled)
+                            MusicVideoPref.set(ctx, enabled)
+                        },
+                    )
+                    TonalSwitchRow(
+                        title = stringResource(R.string.settings_autoplay_title),
+                        subtitle = stringResource(R.string.settings_autoplay_detail),
+                        checked = AutoplayPref.on,
+                        shape = segmentedShape(3, 6),
+                        onChecked = { AutoplayPref.set(ctx, it) },
+                    )
+                    TonalSwitchRow(
+                        title = stringResource(R.string.settings_release_notify),
+                        subtitle = stringResource(R.string.settings_release_notify_detail),
+                        checked = NewReleaseNotifier.on,
+                        shape = segmentedShape(4, 6),
+                        onChecked = { NewReleaseNotifier.setOn(ctx, it) },
+                    )
+                    TonalSwitchRow(
+                        title = stringResource(R.string.settings_keep_playing_title),
+                        subtitle = stringResource(R.string.settings_keep_playing_detail),
+                        checked = keepPlaying,
+                        shape = segmentedShape(5, 6),
+                        onChecked = {
+                            keepPlaying = it
+                            PlaybackService.setKeepsPlayingOnClose(ctx, it)
+                        },
+                    )
+                }
                 if (com.music.spotui.data.api.Features.PODCASTS) {
                     SponsorBlockSettings()
                 }
             }
 
             SUB_APPEARANCE -> {
-                Section(R.string.settings_group_appearance)
                 Column(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 6.dp),
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
                 ) {
                     ScrubberStyleCard()
+                    MiniPlayerStyleCard()
                     CollageStyleCard()
+                    SingleCoverStyleCard()
+                }
+            }
+
+            SUB_DOWNLOADS -> {
+                val dlQualityLabel = when (getDownloadQuality(ctx)) {
+                    DownloadQuality.FLAC -> "FLAC"
+                    DownloadQuality.LOSSY -> "AAC 96–320"
+                    DownloadQuality.OFF -> stringResource(R.string.quality_download_off)
+                }
+                val enabledExtensions = registry.extensions.filter { it.enabled }
+                val extSubtitle = if (enabledExtensions.isNotEmpty()) {
+                    enabledExtensions.joinToString(" · ") { it.name }
+                } else {
+                    stringResource(R.string.extensions_row_detail)
+                }
+                val cacheText = storageUsage?.let {
+                    val cacheFmt = Formatter.formatShortFileSize(ctx, it.caches)
+                    val dlFmt = Formatter.formatShortFileSize(ctx, OfflineStore.totalBytes())
+                    "$cacheFmt · $dlFmt"
+                } ?: stringResource(R.string.settings_storage_clear_cache)
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(TONAL_GAP),
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                ) {
+                    TonalListRow(
+                        title = stringResource(R.string.settings_download_quality_row_title),
+                        subtitle = dlQualityLabel,
+                        shape = segmentedShape(0, 3),
+                        onClick = { onOpenSub(SUB_DOWNLOAD_QUALITY) },
+                    )
+                    TonalListRow(
+                        title = stringResource(R.string.settings_extensions_sources_title),
+                        subtitle = extSubtitle,
+                        shape = segmentedShape(1, 3),
+                        onClick = { navController.navigate(Routes.Extensions.route) },
+                    )
+                    TonalListRow(
+                        title = stringResource(R.string.settings_offline_cache_title),
+                        subtitle = cacheText,
+                        shape = segmentedShape(2, 3),
+                        onClick = { onOpenSub(SUB_STORAGE) },
+                    )
                 }
             }
 
@@ -1123,96 +1221,195 @@ private fun SettingsSubPage(
             SUB_STORAGE -> {
                 Section(R.string.settings_section_storage)
                 StorageRows()
-                OptionRow(
-                    label = stringResource(R.string.settings_download_lyrics_title),
-                    detail = stringResource(R.string.settings_download_lyrics_detail),
-                    checked = LyricsOfflinePref.on,
-                    onChecked = { LyricsOfflinePref.set(ctx, it) },
-                )
-                OptionRow(
-                    label = stringResource(R.string.settings_download_sync_title),
-                    detail = stringResource(R.string.settings_download_sync_detail),
-                    checked = DownloadSyncPref.on,
-                    onChecked = { DownloadSyncPref.set(ctx, it) },
-                )
-                if (OfflineStore.tracks.isNotEmpty()) RemoveDownloadsRow()
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(TONAL_GAP),
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                ) {
+                    val hasDownloads = OfflineStore.tracks.isNotEmpty()
+                    val count = if (hasDownloads) 3 else 2
+                    TonalSwitchRow(
+                        title = stringResource(R.string.settings_download_lyrics_title),
+                        subtitle = stringResource(R.string.settings_download_lyrics_detail),
+                        checked = LyricsOfflinePref.on,
+                        shape = segmentedShape(0, count),
+                        onChecked = { LyricsOfflinePref.set(ctx, it) },
+                    )
+                    TonalSwitchRow(
+                        title = stringResource(R.string.settings_download_sync_title),
+                        subtitle = stringResource(R.string.settings_download_sync_detail),
+                        checked = DownloadSyncPref.on,
+                        shape = segmentedShape(1, count),
+                        onChecked = { DownloadSyncPref.set(ctx, it) },
+                    )
+                    if (hasDownloads) {
+                        RemoveDownloadsRow(shape = segmentedShape(2, 3))
+                    }
+                }
             }
 
             SUB_LYRICS -> {
-                Section(R.string.settings_section_lyrics)
-                LyricsTranslationRow()
                 var wordSync by remember { mutableStateOf(isLyricsWordSync(ctx)) }
-                OptionRow(
-                    label = stringResource(R.string.lyrics_word_sync_title),
-                    detail = stringResource(if (wordSync) R.string.lyrics_word_sync_on else R.string.lyrics_word_sync_off),
-                    checked = wordSync,
-                    onChecked = {
-                        wordSync = it
-                        setLyricsWordSync(ctx, it)
-                        LyricsApi.wordSync = it
-                        LyricsApi.forgetAll()
-                    },
-                )
                 var lyricsExtra by remember { mutableStateOf(isLyricsExtraSources(ctx)) }
-                OptionRow(
-                    label = stringResource(R.string.lyrics_extra_title),
-                    detail = stringResource(R.string.lyrics_extra_summary),
-                    checked = lyricsExtra,
-                    onChecked = {
-                        lyricsExtra = it
-                        setLyricsExtraSources(ctx, it)
-                        LyricsApi.extraSources = it
-                        LyricsApi.extraSourcesOff = !it
-                        LyricsApi.forgetAll()
-                    },
-                )
-                OptionRow(
-                    label = stringResource(R.string.settings_lyrics_keep_awake_title),
-                    detail = stringResource(R.string.settings_lyrics_keep_awake_detail),
-                    checked = LyricsKeepAwakePref.on,
-                    onChecked = { LyricsKeepAwakePref.set(ctx, it) },
-                )
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(TONAL_GAP),
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                ) {
+                    LyricsTranslationRow(shape = segmentedShape(0, 4))
+                    TonalSwitchRow(
+                        title = stringResource(R.string.lyrics_word_sync_title),
+                        subtitle = stringResource(if (wordSync) R.string.lyrics_word_sync_on else R.string.lyrics_word_sync_off),
+                        checked = wordSync,
+                        shape = segmentedShape(1, 4),
+                        onChecked = {
+                            wordSync = it
+                            setLyricsWordSync(ctx, it)
+                            LyricsApi.wordSync = it
+                            LyricsApi.forgetAll()
+                        },
+                    )
+                    TonalSwitchRow(
+                        title = stringResource(R.string.lyrics_extra_title),
+                        subtitle = stringResource(R.string.lyrics_extra_summary),
+                        checked = lyricsExtra,
+                        shape = segmentedShape(2, 4),
+                        onChecked = {
+                            lyricsExtra = it
+                            setLyricsExtraSources(ctx, it)
+                            LyricsApi.extraSources = it
+                            LyricsApi.extraSourcesOff = !it
+                            LyricsApi.forgetAll()
+                        },
+                    )
+                    TonalSwitchRow(
+                        title = stringResource(R.string.settings_lyrics_keep_awake_title),
+                        subtitle = stringResource(R.string.settings_lyrics_keep_awake_detail),
+                        checked = LyricsKeepAwakePref.on,
+                        shape = segmentedShape(3, 4),
+                        onChecked = { LyricsKeepAwakePref.set(ctx, it) },
+                    )
+                }
             }
 
             SUB_SYSTEM -> {
-                Section(R.string.settings_group_appearance_system)
-                LanguageRow()
-                Section(R.string.settings_section_data)
-                OptionRow(
-                    label = stringResource(R.string.energy_saver_title),
-                    detail = stringResource(R.string.energy_saver_summary),
-                    checked = energy.manualSaver,
-                    onChecked = EnergySettings::setSaver,
-                )
-                OptionRow(
-                    label = stringResource(R.string.data_saver_title),
-                    detail = stringResource(R.string.data_saver_summary),
-                    checked = DataSaver.enabled,
-                    onChecked = DataSaver::set,
-                )
                 var exempt by remember { mutableStateOf(BatteryExemption.isExempt(ctx)) }
                 LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
                     exempt = BatteryExemption.isExempt(ctx)
                 }
-                OptionRow(
-                    label = stringResource(R.string.background_playback_title),
-                    detail = stringResource(if (exempt) R.string.background_playback_on else R.string.background_playback_off),
-                    checked = exempt,
-                    onChecked = {
-                        if (exempt) ctx.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                        else BatteryExemption.request(ctx)
-                    },
-                )
-                if (BatteryExemption.isSamsung()) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { BatteryExemption.openAppSettings(ctx) }
-                            .padding(horizontal = 20.dp, vertical = 10.dp),
-                    ) {
-                        Text(stringResource(R.string.background_playback_open), color = AppText, fontSize = 16.sp)
-                        Text(stringResource(R.string.background_playback_samsung), color = AppMuted, fontSize = 12.sp)
+                val isSamsung = BatteryExemption.isSamsung()
+                val itemCount = if (isSamsung) 5 else 4
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(TONAL_GAP),
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                ) {
+                    LanguageRow(shape = segmentedShape(0, itemCount))
+                    TonalSwitchRow(
+                        title = stringResource(R.string.energy_saver_title),
+                        subtitle = stringResource(R.string.energy_saver_summary),
+                        checked = energy.manualSaver,
+                        shape = segmentedShape(1, itemCount),
+                        onChecked = EnergySettings::setSaver,
+                    )
+                    TonalSwitchRow(
+                        title = stringResource(R.string.data_saver_title),
+                        subtitle = stringResource(R.string.data_saver_summary),
+                        checked = DataSaver.enabled,
+                        shape = segmentedShape(2, itemCount),
+                        onChecked = DataSaver::set,
+                    )
+                    TonalSwitchRow(
+                        title = stringResource(R.string.background_playback_title),
+                        subtitle = stringResource(if (exempt) R.string.background_playback_on else R.string.background_playback_off),
+                        checked = exempt,
+                        shape = segmentedShape(3, itemCount),
+                        onChecked = {
+                            if (exempt) ctx.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            else BatteryExemption.request(ctx)
+                        },
+                    )
+                    if (isSamsung) {
+                        TonalListRow(
+                            title = stringResource(R.string.background_playback_open),
+                            subtitle = stringResource(R.string.background_playback_samsung),
+                            shape = segmentedShape(4, itemCount),
+                            onClick = { BatteryExemption.openAppSettings(ctx) },
+                        )
                     }
+                }
+            }
+
+            SUB_ABOUT -> {
+                val updateCheck = rememberUpdateCheckState(ctx)
+                val liveRelease = com.music.spotui.updateRelease.value
+                val knownRelease = liveRelease ?: remember { com.music.spotui.data.api.UpdateChecker.known(ctx) }
+                val aboutSubtitle = when {
+                    knownRelease != null -> stringResource(R.string.settings_update_available, knownRelease.version)
+                    updateCheck.checking -> stringResource(R.string.settings_update_checking)
+                    updateCheck.message != null -> updateCheck.message!!
+                    else -> stringResource(R.string.settings_check_update_title)
+                }
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(TONAL_GAP),
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                ) {
+                    TonalListRow(
+                        title = stringResource(R.string.settings_about_orpheus_version),
+                        subtitle = aboutSubtitle,
+                        subtitleColor = if (knownRelease != null) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
+                        shape = segmentedShape(0, 5),
+                        trailing = if (updateCheck.checking) {
+                            {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = OrpheusColors.AccentCoral,
+                                )
+                            }
+                        } else null,
+                        onClick = {
+                            if (knownRelease != null) {
+                                com.music.spotui.updateRelease.value = knownRelease
+                            } else if (!updateCheck.checking) {
+                                scope.launch { updateCheck.run() }
+                            }
+                        },
+                    )
+                    TonalSwitchRow(
+                        title = stringResource(R.string.settings_auto_update_title),
+                        subtitle = stringResource(R.string.settings_auto_update_detail),
+                        checked = AutoUpdateCheckPref.on,
+                        shape = segmentedShape(1, 5),
+                        onChecked = { AutoUpdateCheckPref.set(ctx, it) },
+                    )
+                    TonalListRow(
+                        title = stringResource(R.string.settings_backup_export_title),
+                        subtitle = stringResource(R.string.settings_backup_export_detail),
+                        shape = segmentedShape(2, 5),
+                        onClick = {
+                            if (!SettingsBackup.exportAndShare(ctx)) {
+                                Toast.makeText(ctx, ctx.getString(R.string.settings_backup_export_failed), Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    )
+                    TonalListRow(
+                        title = stringResource(R.string.diagnostic_export_title),
+                        subtitle = stringResource(R.string.diagnostic_export_detail),
+                        shape = segmentedShape(3, 5),
+                        onClick = {
+                            val file = runCatching { Logbook.export(ctx) }.getOrNull()
+                            if (file != null) shareDiagnosticReport(ctx, file)
+                            else Toast.makeText(ctx, ctx.getString(R.string.diagnostic_export_failed), Toast.LENGTH_SHORT).show()
+                        },
+                    )
+                    TonalListRow(
+                        title = stringResource(R.string.restart_player_title),
+                        subtitle = stringResource(R.string.restart_player_detail),
+                        shape = segmentedShape(4, 5),
+                        onClick = {
+                            MyspotiRuntime.host.reload()
+                            Toast.makeText(ctx, ctx.getString(R.string.restart_player_done), Toast.LENGTH_SHORT).show()
+                        },
+                    )
                 }
             }
         }
@@ -1221,32 +1418,27 @@ private fun SettingsSubPage(
 }
 
 @Composable
-private fun SettingsGroupHeader(title: String) {
-    Text(
-        text = title.uppercase(),
-        color = OrpheusColors.TextSecondary,
-        fontSize = 11.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = 0.9.sp,
-        style = TextStyle(fontFeatureSettings = "tnum"),
-        modifier = Modifier.padding(top = 14.dp, bottom = 7.dp),
-    )
-}
-
-@Composable
-private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
-    Column(
+private fun TonalRadioDot(selected: Boolean) {
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
-            .fillMaxWidth()
-            .clip(CONSOLE_SHAPE)
-            .background(OrpheusColors.Surface)
-            .border(1.dp, OrpheusColors.HairlineBorder, CONSOLE_SHAPE),
-        content = content,
-    )
+            .size(18.dp)
+            .clip(CircleShape)
+            .background(if (selected) OrpheusColors.AccentCoral.copy(alpha = 0.22f) else OrpheusColors.SurfaceRaised),
+    ) {
+        if (selected) {
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(OrpheusColors.AccentCoral),
+            )
+        }
+    }
 }
 
 /**
- * Visual radio selector for Hub player scrubber style (`Адаптивная волна 96` vs `Чистая лента`) in `4 / ОФОРМЛЕНИЕ`.
+ * 1) Hub sound-bar scrubber style (`WAVE_96` / `CLEAN_RAIL`) in Warm Tonal Surfaces style.
  */
 @Composable
 private fun ScrubberStyleCard(modifier: Modifier = Modifier) {
@@ -1255,24 +1447,23 @@ private fun ScrubberStyleCard(modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(CONSOLE_SHAPE)
-            .background(OrpheusColors.Surface)
-            .border(1.dp, OrpheusColors.HairlineBorder, CONSOLE_SHAPE)
-            .padding(14.dp),
+            .clip(RoundedCornerShape(TONAL_OUTER_RADIUS))
+            .background(TONAL_SURFACE)
+            .padding(16.dp),
     ) {
         Text(
             text = stringResource(R.string.settings_scrubber_style_title),
             color = OrpheusColors.TextPrimary,
-            fontSize = 14.5.sp,
+            fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
         )
         Spacer(Modifier.height(3.dp))
         Text(
             text = stringResource(R.string.settings_scrubber_style_detail),
             color = OrpheusColors.TextSecondary,
-            fontSize = 11.5.sp,
+            fontSize = 12.sp,
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
         ScrubberStyleOptionRow(
             title = stringResource(R.string.settings_scrubber_wave64),
             style = ScrubberStyle.WAVE_96,
@@ -1296,16 +1487,11 @@ private fun ScrubberStyleOptionRow(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    val bg = if (selected) CONSOLE_ACTIVE_BG else OrpheusColors.SurfaceElevated
-    val border = if (selected) OrpheusColors.AccentCoral else OrpheusColors.HairlineBorder
-    val borderWidth = if (selected) 1.5.dp else 1.dp
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(CONSOLE_SHAPE)
-            .background(bg)
-            .border(borderWidth, border, CONSOLE_SHAPE)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) TONAL_SURFACE_SELECTED else TONAL_SURFACE_ELEVATED)
             .clickable(onClick = onClick)
             .padding(12.dp),
     ) {
@@ -1313,29 +1499,10 @@ private fun ScrubberStyleOptionRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(18.dp)
-                    .clip(CircleShape)
-                    .border(
-                        width = if (selected) 2.dp else 1.5.dp,
-                        color = if (selected) OrpheusColors.AccentCoral else OrpheusColors.TextMuted,
-                        shape = CircleShape,
-                    ),
-            ) {
-                if (selected) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(OrpheusColors.AccentCoral),
-                    )
-                }
-            }
+            TonalRadioDot(selected)
             Text(
                 text = title,
-                color = if (selected) OrpheusColors.TextPrimary else Color(0xFFD0D6E4),
+                color = if (selected) OrpheusColors.TextPrimary else OrpheusColors.TextSecondary,
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 style = TextStyle(fontFeatureSettings = "tnum"),
@@ -1351,11 +1518,11 @@ private fun ScrubberStyleOptionRow(
                 ScrubberStyle.WAVE_96 -> drawWave64Scrubber(
                     fraction = 0.44f,
                     barCount = com.music.spotui.data.preferences.ScrubberGeometry.WAVE_96_BAR_COUNT,
-                    unplayedColor = Color(0xFF2B344D),
+                    unplayedColor = Color(0xFF2B2638),
                 )
                 ScrubberStyle.CLEAN_RAIL -> drawCleanRailScrubber(
                     fraction = 0.44f,
-                    unplayedColor = Color(0xFF2B344D),
+                    unplayedColor = Color(0xFF2B2638),
                 )
             }
         }
@@ -1363,7 +1530,198 @@ private fun ScrubberStyleOptionRow(
 }
 
 /**
- * Visual radio selector for Hub playlist/liked collage header layout (`Мозаика 5`, `Галерея 6`, `Классика 3`).
+ * 2) Hub MiniPlayer style (`FROSTED_PILL` Variant A default / `GLASS_STAGE` Variant B) with previews.
+ */
+@Composable
+private fun MiniPlayerStyleCard(modifier: Modifier = Modifier) {
+    val ctx = LocalContext.current
+    val current = MiniPlayerStylePref.style
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(TONAL_OUTER_RADIUS))
+            .background(TONAL_SURFACE)
+            .padding(16.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.settings_mini_player_style_title),
+            color = OrpheusColors.TextPrimary,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = stringResource(R.string.settings_mini_player_style_detail),
+            color = OrpheusColors.TextSecondary,
+            fontSize = 12.sp,
+        )
+        Spacer(Modifier.height(12.dp))
+        MiniPlayerStyleOptionRow(
+            title = stringResource(R.string.settings_mini_player_frosted_pill),
+            style = MiniPlayerStyle.FROSTED_PILL,
+            selected = current == MiniPlayerStyle.FROSTED_PILL,
+            onClick = { MiniPlayerStylePref.set(ctx, MiniPlayerStyle.FROSTED_PILL) },
+        )
+        Spacer(Modifier.height(8.dp))
+        MiniPlayerStyleOptionRow(
+            title = stringResource(R.string.settings_mini_player_glass_stage),
+            style = MiniPlayerStyle.GLASS_STAGE,
+            selected = current == MiniPlayerStyle.GLASS_STAGE,
+            onClick = { MiniPlayerStylePref.set(ctx, MiniPlayerStyle.GLASS_STAGE) },
+        )
+    }
+}
+
+@Composable
+private fun MiniPlayerStyleOptionRow(
+    title: String,
+    style: MiniPlayerStyle,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val isPill = style == MiniPlayerStyle.FROSTED_PILL
+    val previewShape = if (isPill) {
+        RoundedCornerShape(14.dp)
+    } else {
+        RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 9.dp, bottomEnd = 9.dp)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) TONAL_SURFACE_SELECTED else TONAL_SURFACE_ELEVATED)
+            .clickable(onClick = onClick)
+            .padding(12.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            TonalRadioDot(selected)
+            Text(
+                text = title,
+                color = if (selected) OrpheusColors.TextPrimary else OrpheusColors.TextSecondary,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+
+        // Miniature Hub MiniPlayer preview
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = if (isPill) 6.dp else 0.dp)
+                .height(46.dp)
+                .clip(previewShape)
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(Color(0xFF281A33), Color(0xFF0F1016), Color(0xFF1A2438)),
+                        start = Offset.Zero,
+                        end = Offset(500f, 120f),
+                    ),
+                ),
+        ) {
+            if (isPill) {
+                // Subtle top specular highlight
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp)
+                        .height(1.dp)
+                        .background(Color.White.copy(alpha = 0.22f)),
+                )
+            } else {
+                // Top-edge progress bar
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(2.5.dp),
+                ) {
+                    Box(Modifier.weight(0.55f).fillMaxHeight().background(Color.White.copy(alpha = 0.9f)))
+                    Box(Modifier.weight(0.45f).fillMaxHeight().background(Color.White.copy(alpha = 0.16f)))
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 9.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(OrpheusColors.AccentCoral, Color(0xFF7C3AED)),
+                            ),
+                        ),
+                )
+                Spacer(Modifier.width(9.dp))
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.58f)
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color.White.copy(alpha = 0.85f)),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.36f)
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(2.5.dp))
+                            .background(Color.White.copy(alpha = 0.45f)),
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Outlined.FavoriteBorder,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.72f),
+                    modifier = Modifier.size(14.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(if (isPill) Color.White.copy(alpha = 0.16f) else Color.Transparent),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Pause,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+
+            if (isPill) {
+                // Inset bottom progress bar
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.5.dp)
+                        .height(2.dp)
+                        .clip(RoundedCornerShape(999.dp)),
+                ) {
+                    Box(Modifier.weight(0.55f).fillMaxHeight().background(Color.White.copy(alpha = 0.9f)))
+                    Box(Modifier.weight(0.45f).fillMaxHeight().background(Color.White.copy(alpha = 0.18f)))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 3) Hub playlist/liked collage header layout (`MOSAIC_5`, `GALLERY_6`, `CLASSIC_3`).
  */
 @Composable
 private fun CollageStyleCard(modifier: Modifier = Modifier) {
@@ -1372,24 +1730,23 @@ private fun CollageStyleCard(modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(CONSOLE_SHAPE)
-            .background(OrpheusColors.Surface)
-            .border(1.dp, OrpheusColors.HairlineBorder, CONSOLE_SHAPE)
-            .padding(14.dp),
+            .clip(RoundedCornerShape(TONAL_OUTER_RADIUS))
+            .background(TONAL_SURFACE)
+            .padding(16.dp),
     ) {
         Text(
             text = stringResource(R.string.settings_collage_style_title),
             color = OrpheusColors.TextPrimary,
-            fontSize = 14.5.sp,
+            fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
         )
         Spacer(Modifier.height(3.dp))
         Text(
             text = stringResource(R.string.settings_collage_style_detail),
             color = OrpheusColors.TextSecondary,
-            fontSize = 11.5.sp,
+            fontSize = 12.sp,
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
         listOf(
             CollageStyle.MOSAIC_5 to R.string.settings_collage_mosaic_5,
             CollageStyle.GALLERY_6 to R.string.settings_collage_gallery_6,
@@ -1402,35 +1759,16 @@ private fun CollageStyleCard(modifier: Modifier = Modifier) {
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(CONSOLE_SHAPE)
-                    .background(if (selected) CONSOLE_ACTIVE_BG else OrpheusColors.SurfaceElevated)
-                    .border(if (selected) 1.5.dp else 1.dp, if (selected) OrpheusColors.AccentCoral else OrpheusColors.HairlineBorder, CONSOLE_SHAPE)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (selected) TONAL_SURFACE_SELECTED else TONAL_SURFACE_ELEVATED)
                     .clickable { CollageStylePref.set(ctx, style) }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(18.dp)
-                        .clip(CircleShape)
-                        .border(
-                            width = if (selected) 2.dp else 1.5.dp,
-                            color = if (selected) OrpheusColors.AccentCoral else OrpheusColors.TextMuted,
-                            shape = CircleShape,
-                        ),
-                ) {
-                    if (selected) {
-                        Box(
-                            modifier = Modifier
-                                .size(9.dp)
-                                .clip(CircleShape)
-                                .background(OrpheusColors.AccentCoral),
-                        )
-                    }
-                }
+                TonalRadioDot(selected)
+                CollageMiniPreview(style)
                 Text(
                     text = stringResource(labelRes),
-                    color = if (selected) OrpheusColors.TextPrimary else Color(0xFFD0D6E4),
+                    color = if (selected) OrpheusColors.TextPrimary else OrpheusColors.TextSecondary,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     style = TextStyle(fontFeatureSettings = "tnum"),
@@ -1447,10 +1785,9 @@ private fun CollageStyleCard(modifier: Modifier = Modifier) {
                     fontWeight = FontWeight.Bold,
                     style = TextStyle(fontFeatureSettings = "tnum"),
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (selected) OrpheusColors.AccentCoral.copy(alpha = 0.14f) else OrpheusColors.Surface)
-                        .border(1.dp, if (selected) OrpheusColors.AccentCoral.copy(alpha = 0.4f) else OrpheusColors.HairlineBorder, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) OrpheusColors.AccentCoral.copy(alpha = 0.16f) else TONAL_SURFACE)
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
                 )
             }
         }
@@ -1458,151 +1795,210 @@ private fun CollageStyleCard(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun SettingsCardDivider() {
-    HorizontalDivider(
-        color = OrpheusColors.Divider,
-        thickness = 1.dp,
-    )
+private fun CollageMiniPreview(style: CollageStyle) {
+    val tileA = Color(0xFF4C3A6E)
+    val tileB = Color(0xFF833A5A)
+    val tileC = Color(0xFF2D4B6E)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(width = 40.dp, height = 28.dp)
+            .clip(RoundedCornerShape(7.dp))
+            .background(Color(0xFF100E16))
+            .padding(3.dp),
+    ) {
+        when (style) {
+            CollageStyle.MOSAIC_5 -> Row(horizontalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.fillMaxSize()) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                    Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(2.dp)).background(tileA))
+                    Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(2.dp)).background(tileC))
+                }
+                Box(Modifier.weight(1.2f).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(tileB))
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                    Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(2.dp)).background(tileC))
+                    Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(2.dp)).background(tileA))
+                }
+            }
+            CollageStyle.GALLERY_6 -> Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.fillMaxSize()) {
+                repeat(2) { r ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                        Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(if (r == 0) tileA else tileC))
+                        Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(if (r == 0) tileB else tileA))
+                        Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(if (r == 0) tileC else tileB))
+                    }
+                }
+            }
+            CollageStyle.CLASSIC_3 -> Row(horizontalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(tileA))
+                Box(Modifier.weight(1.2f).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(tileB))
+                Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(tileC))
+            }
+        }
+    }
+}
+
+/**
+ * 4) Sharp unblurred single-cover playlist header style (`FULL_BLEED` Variant B default / `CENTERED` Variant A).
+ */
+@Composable
+private fun SingleCoverStyleCard(modifier: Modifier = Modifier) {
+    val ctx = LocalContext.current
+    val current = SingleCoverStylePref.style
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(TONAL_OUTER_RADIUS))
+            .background(TONAL_SURFACE)
+            .padding(16.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.settings_single_cover_style_title),
+            color = OrpheusColors.TextPrimary,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = stringResource(R.string.settings_single_cover_style_detail),
+            color = OrpheusColors.TextSecondary,
+            fontSize = 12.sp,
+        )
+        Spacer(Modifier.height(12.dp))
+        SingleCoverOptionRow(
+            title = stringResource(R.string.settings_single_cover_full_bleed),
+            style = SingleCoverStyle.FULL_BLEED,
+            selected = current == SingleCoverStyle.FULL_BLEED,
+            onClick = { SingleCoverStylePref.set(ctx, SingleCoverStyle.FULL_BLEED) },
+        )
+        Spacer(Modifier.height(8.dp))
+        SingleCoverOptionRow(
+            title = stringResource(R.string.settings_single_cover_centered),
+            style = SingleCoverStyle.CENTERED,
+            selected = current == SingleCoverStyle.CENTERED,
+            onClick = { SingleCoverStylePref.set(ctx, SingleCoverStyle.CENTERED) },
+        )
+    }
 }
 
 @Composable
-private fun SettingsAccountRow(
-    dotColor: Color,
+private fun SingleCoverOptionRow(
     title: String,
-    subtitle: String,
-    subtitleColor: Color,
+    style: SingleCoverStyle,
+    selected: Boolean,
     onClick: () -> Unit,
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
+    val isFullBleed = style == SingleCoverStyle.FULL_BLEED
+    Column(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) TONAL_SURFACE_SELECTED else TONAL_SURFACE_ELEVATED)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(12.dp),
     ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            TonalRadioDot(selected)
+            Text(
+                text = title,
+                color = if (selected) OrpheusColors.TextPrimary else OrpheusColors.TextSecondary,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+
+        // Miniature single-cover header preview
         Box(
             modifier = Modifier
-                .size(10.dp)
-                .clip(CircleShape)
-                .background(dotColor),
-        )
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 12.dp),
+                .fillMaxWidth()
+                .height(62.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color(0xFF281D38), Color(0xFF100E16)),
+                    ),
+                ),
         ) {
-            Text(
-                text = title,
-                color = OrpheusColors.TextPrimary,
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = subtitle,
-                color = subtitleColor,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = OrpheusColors.TextMuted,
-        )
-    }
-}
-
-@Composable
-private fun SettingsCardRow(
-    title: String,
-    subtitle: String,
-    subtitleColor: Color = OrpheusColors.TextSecondary,
-    onClick: () -> Unit,
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-    ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 10.dp),
-        ) {
-            Text(
-                text = title,
-                color = OrpheusColors.TextPrimary,
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            if (subtitle.isNotBlank()) {
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    color = subtitleColor,
-                    fontSize = 12.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+            if (isFullBleed) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(Color(0xFFE05372), Color(0xFF6A389E), Color(0xFF212F4D)),
+                            ),
+                        ),
                 )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, Color(0xCC0D0C12)),
+                            ),
+                        ),
+                )
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(86.dp)
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color.White.copy(alpha = 0.9f)),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(52.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color.White.copy(alpha = 0.55f)),
+                    )
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(Color(0xFFE05372), Color(0xFF6A389E)),
+                                ),
+                            ),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .width(84.dp)
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Color.White.copy(alpha = 0.88f)),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(48.dp)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(Color.White.copy(alpha = 0.50f)),
+                        )
+                    }
+                }
             }
         }
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = OrpheusColors.TextMuted,
-        )
-    }
-}
-
-@Composable
-private fun SettingsSwitchRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onChecked: (Boolean) -> Unit,
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onChecked)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-    ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 12.dp),
-        ) {
-            Text(
-                text = title,
-                color = OrpheusColors.TextPrimary,
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = subtitle,
-                color = OrpheusColors.TextSecondary,
-                fontSize = 12.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = null,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = OrpheusColors.AccentCoral,
-                uncheckedThumbColor = OrpheusColors.TextSecondary,
-                uncheckedTrackColor = OrpheusColors.SurfaceRaised,
-                uncheckedBorderColor = OrpheusColors.HairlineBorder,
-            ),
-        )
     }
 }
 
@@ -1635,34 +2031,6 @@ internal fun Section(title: Int) {
 }
 
 @Composable
-private fun TransitionsLink(onOpen: () -> Unit) {
-    val seconds = CrossfadePref.seconds
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onOpen)
-            .padding(start = 20.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.settings_transitions_title), color = AppText, fontSize = 16.sp)
-            Text(stringResource(R.string.settings_transitions_detail), color = AppMuted, fontSize = 12.sp)
-        }
-        Text(
-            when (TransitionPref.mode) {
-                TransitionMode.AUTOMIX -> stringResource(R.string.settings_automix_title)
-                TransitionMode.CROSSFADE -> stringResource(R.string.settings_transition_crossfade_value, seconds)
-                TransitionMode.OFF -> stringResource(R.string.settings_crossfade_off)
-            },
-            color = OrpheusColors.AccentCoral,
-            fontSize = 14.sp,
-            modifier = Modifier.padding(start = 12.dp),
-        )
-        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = AppMuted)
-    }
-}
-
-@Composable
 private fun TransitionModeCard(
     title: String,
     badge: String,
@@ -1671,17 +2039,14 @@ private fun TransitionModeCard(
     onClick: () -> Unit,
     extraContent: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
-    val shape = RoundedCornerShape(8.dp)
-    val bg = if (selected) Color(0xFF191E2D) else OrpheusColors.Surface
-    val border = if (selected) OrpheusColors.AccentCoral else OrpheusColors.HairlineBorder
-    val borderWidth = if (selected) 1.5.dp else 1.dp
+    val shape = RoundedCornerShape(16.dp)
+    val bg = if (selected) TONAL_SURFACE_SELECTED else TONAL_SURFACE
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
             .background(bg)
-            .border(borderWidth, border, shape)
             .clickable(onClick = onClick)
             .padding(14.dp),
     ) {
@@ -1690,29 +2055,10 @@ private fun TransitionModeCard(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(18.dp)
-                    .clip(CircleShape)
-                    .border(
-                        width = if (selected) 2.dp else 1.5.dp,
-                        color = if (selected) OrpheusColors.AccentCoral else OrpheusColors.TextMuted,
-                        shape = CircleShape,
-                    ),
-            ) {
-                if (selected) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(OrpheusColors.AccentCoral),
-                    )
-                }
-            }
+            TonalRadioDot(selected)
             Text(
                 text = title,
-                color = if (selected) OrpheusColors.TextPrimary else Color(0xFFD0D6E4),
+                color = if (selected) OrpheusColors.TextPrimary else OrpheusColors.TextSecondary,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
@@ -1724,13 +2070,8 @@ private fun TransitionModeCard(
                 fontWeight = FontWeight.SemiBold,
                 style = TextStyle(fontFeatureSettings = "tnum"),
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(if (selected) OrpheusColors.AccentCoral.copy(alpha = 0.14f) else OrpheusColors.SurfaceRaised)
-                    .border(
-                        width = 1.dp,
-                        color = if (selected) OrpheusColors.AccentCoral.copy(alpha = 0.4f) else OrpheusColors.HairlineBorder,
-                        shape = RoundedCornerShape(6.dp),
-                    )
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (selected) OrpheusColors.AccentCoral.copy(alpha = 0.16f) else OrpheusColors.SurfaceRaised)
                     .padding(horizontal = 8.dp, vertical = 3.dp),
             )
         }
@@ -1742,11 +2083,8 @@ private fun TransitionModeCard(
             modifier = Modifier.padding(start = 28.dp, top = 6.dp),
         )
         if (selected && extraContent != null) {
-            HorizontalDivider(
-                color = OrpheusColors.Divider,
-                thickness = 1.dp,
-                modifier = Modifier.padding(top = 12.dp, bottom = 10.dp),
-            )
+            TonalDivider()
+            Spacer(Modifier.height(10.dp))
             extraContent()
         }
     }
@@ -1760,22 +2098,17 @@ private fun TransitionsRow() {
     val mode = transition.mode
     var intro by remember { mutableStateOf(false) }
 
-    val studioShape = RoundedCornerShape(8.dp)
+    val chipShape = RoundedCornerShape(10.dp)
 
     @Composable
-    fun ConsoleChip(label: String, selected: Boolean, onClick: () -> Unit) = Text(
+    fun TonalChip(label: String, selected: Boolean, onClick: () -> Unit) = Text(
         label,
         color = if (selected) Color.White else OrpheusColors.TextPrimary,
         fontSize = 13.sp,
         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
         modifier = Modifier
-            .clip(studioShape)
+            .clip(chipShape)
             .background(if (selected) OrpheusColors.AccentCoral else OrpheusColors.SurfaceRaised)
-            .border(
-                width = 1.dp,
-                color = if (selected) OrpheusColors.AccentCoral else OrpheusColors.HairlineBorder,
-                shape = studioShape,
-            )
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
     )
@@ -1784,7 +2117,7 @@ private fun TransitionsRow() {
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 20.dp, vertical = 10.dp),
     ) {
         Text(
             text = stringResource(R.string.settings_transitions_detail),
@@ -1852,63 +2185,62 @@ private fun TransitionsRow() {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp)
-                .clip(studioShape)
-                .background(OrpheusColors.Surface)
-                .border(1.dp, OrpheusColors.HairlineBorder, studioShape),
+                .padding(horizontal = 20.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(TONAL_OUTER_RADIUS))
+                .background(TONAL_SURFACE),
         ) {
-            SettingsSwitchRow(
+            TonalSwitchContentRow(
                 title = stringResource(R.string.settings_automix_session),
                 subtitle = stringResource(R.string.settings_automix_session_detail),
                 checked = automix.sessionDj,
                 onChecked = automix::changeSessionDj,
             )
-            SettingsCardDivider()
-            SettingsSwitchRow(
+            TonalDivider()
+            TonalSwitchContentRow(
                 title = stringResource(R.string.settings_automix_segue),
                 subtitle = stringResource(R.string.settings_automix_segue_detail),
                 checked = automix.segue,
                 onChecked = automix::changeSegue,
             )
-            SettingsCardDivider()
-            SettingsSwitchRow(
+            TonalDivider()
+            TonalSwitchContentRow(
                 title = stringResource(R.string.settings_automix_album_order),
                 subtitle = stringResource(R.string.settings_automix_album_order_detail),
                 checked = automix.albumOrder,
                 onChecked = automix::changeAlbumOrder,
             )
             if (com.music.spotui.data.api.Features.PODCASTS) {
-                SettingsCardDivider()
-                SettingsSwitchRow(
+                TonalDivider()
+                TonalSwitchContentRow(
                     title = stringResource(R.string.settings_automix_podcasts),
                     subtitle = stringResource(R.string.settings_automix_podcasts_detail),
                     checked = automix.mixPodcasts,
                     onChecked = automix::changeMixPodcasts,
                 )
             }
-            SettingsCardDivider()
-            SettingsSwitchRow(
+            TonalDivider()
+            TonalSwitchContentRow(
                 title = stringResource(R.string.settings_automix_harmonic),
                 subtitle = stringResource(R.string.settings_automix_harmonic_detail),
                 checked = automix.harmonic,
                 onChecked = automix::changeHarmonic,
             )
-            SettingsCardDivider()
-            SettingsSwitchRow(
+            TonalDivider()
+            TonalSwitchContentRow(
                 title = stringResource(R.string.settings_automix_eq),
                 subtitle = stringResource(R.string.settings_automix_eq_detail),
                 checked = automix.djEq,
                 onChecked = automix::changeDjEq,
             )
-            SettingsCardDivider()
-            SettingsSwitchRow(
+            TonalDivider()
+            TonalSwitchContentRow(
                 title = stringResource(R.string.settings_automix_show),
                 subtitle = stringResource(R.string.settings_automix_show_detail),
                 checked = automix.showInPlayer,
                 onChecked = automix::changeShowInPlayer,
             )
-            SettingsCardDivider()
-            SettingsSwitchRow(
+            TonalDivider()
+            TonalSwitchContentRow(
                 title = stringResource(R.string.settings_automix_mobile_data),
                 subtitle = stringResource(R.string.settings_automix_mobile_data_detail),
                 checked = automix.analyzeOnMobileData,
@@ -1929,17 +2261,16 @@ private fun TransitionsRow() {
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(top = 10.dp),
                 ) {
-                    labels.forEachIndexed { i, l -> ConsoleChip(stringResource(l), selected == i) { pick(i) } }
+                    labels.forEachIndexed { i, l -> TonalChip(stringResource(l), selected == i) { pick(i) } }
                 }
             }
 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-                .clip(studioShape)
-                .background(OrpheusColors.Surface)
-                .border(1.dp, OrpheusColors.HairlineBorder, studioShape),
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(TONAL_OUTER_RADIUS))
+                .background(TONAL_SURFACE),
         ) {
             Choices(
                 R.string.settings_automix_on_next,
@@ -1948,7 +2279,7 @@ private fun TransitionsRow() {
                 automix.nextStyle,
                 automix::changeNextStyle,
             )
-            SettingsCardDivider()
+            TonalDivider()
             Choices(
                 R.string.settings_automix_style,
                 R.string.settings_automix_style_detail,
@@ -1956,7 +2287,7 @@ private fun TransitionsRow() {
                 automix.style,
                 automix::changeStyle,
             )
-            SettingsCardDivider()
+            TonalDivider()
             Choices(
                 R.string.settings_automix_length,
                 R.string.settings_automix_length_detail,
@@ -1964,7 +2295,7 @@ private fun TransitionsRow() {
                 automix.mixLength,
                 automix::changeMixLength,
             )
-            SettingsCardDivider()
+            TonalDivider()
             Choices(
                 R.string.settings_automix_tempo,
                 R.string.settings_automix_tempo_detail,
@@ -1973,7 +2304,7 @@ private fun TransitionsRow() {
                 automix::changeTempoRange,
             )
             if (automix.showInPlayer) {
-                SettingsCardDivider()
+                TonalDivider()
                 Choices(
                     R.string.settings_automix_pulse,
                     null,
@@ -1982,7 +2313,7 @@ private fun TransitionsRow() {
                     automix::changePulseLevel,
                 )
             }
-            SettingsCardDivider()
+            TonalDivider()
             AutoMixCacheRow()
         }
     }
@@ -2002,6 +2333,54 @@ private fun TransitionsRow() {
 }
 
 @Composable
+private fun TonalSwitchContentRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onChecked: (Boolean) -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onChecked)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+        ) {
+            Text(
+                text = title,
+                color = OrpheusColors.TextPrimary,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                color = OrpheusColors.TextSecondary,
+                fontSize = 12.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = OrpheusColors.AccentCoral,
+                uncheckedThumbColor = OrpheusColors.TextSecondary,
+                uncheckedTrackColor = OrpheusColors.SurfaceRaised,
+                uncheckedBorderColor = Color.Transparent,
+            ),
+        )
+    }
+}
+
+@Composable
 private fun AutoMixCacheRow() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -2009,9 +2388,9 @@ private fun AutoMixCacheRow() {
     val bytes by produceState<Long?>(null, refresh) {
         value = withContext(Dispatchers.IO) { AutoMix.cacheBytes() }
     }
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 10.dp, bottom = 10.dp)) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 10.dp)) {
         Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.settings_automix_cache), color = AppText, fontSize = 16.sp)
+            Text(stringResource(R.string.settings_automix_cache), color = AppText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Text(
                 bytes?.let { stringResource(R.string.settings_automix_cache_detail, Formatter.formatShortFileSize(ctx, it)) }.orEmpty(),
                 color = AppMuted,
@@ -2032,21 +2411,18 @@ private fun AutoMixCacheRow() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LanguageRow() {
+private fun LanguageRow(shape: Shape = RoundedCornerShape(TONAL_OUTER_RADIUS)) {
     val ctx = LocalContext.current
     val current = remember { AppLanguage.current(ctx) }
     var picking by remember { mutableStateOf(false) }
     val auto = stringResource(R.string.language_auto)
     fun label(tag: String) = if (tag == AppLanguage.SYSTEM) auto else AppLanguage.nativeName(tag)
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clickable { picking = true }
-            .padding(horizontal = 20.dp, vertical = 10.dp),
-    ) {
-        Text(stringResource(R.string.settings_item_app_language_title), color = AppText, fontSize = 16.sp)
-        Text(label(current), color = AppMuted, fontSize = 12.sp)
-    }
+    TonalListRow(
+        title = stringResource(R.string.settings_item_app_language_title),
+        subtitle = label(current),
+        shape = shape,
+        onClick = { picking = true },
+    )
     if (picking) {
         ModalBottomSheet(
             onDismissRequest = { picking = false },
@@ -2102,21 +2478,18 @@ private fun LanguageRow() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LyricsTranslationRow() {
+private fun LyricsTranslationRow(shape: Shape = RoundedCornerShape(TONAL_OUTER_RADIUS)) {
     val ctx = LocalContext.current
     var current by remember { mutableStateOf(getLyricTranslateLang(ctx)) }
     var picking by remember { mutableStateOf(false) }
     val auto = stringResource(R.string.language_auto)
     fun label(tag: String) = if (tag == AppLanguage.SYSTEM) auto else AppLanguage.nativeName(tag)
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clickable { picking = true }
-            .padding(horizontal = 20.dp, vertical = 10.dp),
-    ) {
-        Text(stringResource(R.string.lyrics_translation_title), color = AppText, fontSize = 16.sp)
-        Text(label(current), color = AppMuted, fontSize = 12.sp)
-    }
+    TonalListRow(
+        title = stringResource(R.string.lyrics_translation_title),
+        subtitle = label(current),
+        shape = shape,
+        onClick = { picking = true },
+    )
     if (picking) {
         ModalBottomSheet(
             onDismissRequest = { picking = false },
@@ -2176,70 +2549,81 @@ private fun StorageRows() {
     var refresh by remember { mutableIntStateOf(0) }
     var clearing by remember { mutableStateOf(false) }
     val usage by produceState<AppStorage.Usage?>(null, refresh) { value = storage.usage(ctx) }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
-        Text(stringResource(R.string.settings_storage_media_cache), color = AppText, fontSize = 16.sp)
-        val open = storage.mediaCacheMbOpen
-        Text(
-            stringResource(if (open != null && open != storage.mediaCacheMb) R.string.settings_storage_media_cache_restart else R.string.settings_storage_media_cache_detail),
-            color = AppMuted,
-            fontSize = 12.sp,
-            modifier = Modifier.padding(top = 2.dp),
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
-            for (mb in storage.MEDIA_CACHE_CHOICES) {
-                val selected = storage.mediaCacheMb == mb
-                Text(
-                    cacheSizeLabel(mb),
-                    color = if (selected) Color.White else AppText,
-                    fontSize = 13.5.sp,
-                    style = TextStyle(fontFeatureSettings = "tnum"),
-                    modifier = Modifier
-                        .clip(CONSOLE_SHAPE)
-                        .background(if (selected) OrpheusColors.AccentCoral else OrpheusColors.SurfaceRaised)
-                        .border(1.dp, if (selected) OrpheusColors.AccentCoral else OrpheusColors.HairlineBorder, CONSOLE_SHAPE)
-                        .clickable { storage.chooseMediaCacheMb(mb) }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                )
-            }
-        }
-    }
     Column(
-        Modifier
+        verticalArrangement = Arrangement.spacedBy(TONAL_GAP),
+        modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = !clearing) {
-                clearing = true
-                scope.launch {
-                    storage.clearCaches(ctx)
-                    clearing = false
-                    refresh++
-                    Toast.makeText(ctx, ctx.getString(R.string.settings_storage_cleared), Toast.LENGTH_SHORT).show()
+            .padding(horizontal = 20.dp, vertical = 6.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(segmentedShape(0, 2))
+                .background(TONAL_SURFACE)
+                .padding(16.dp),
+        ) {
+            Text(stringResource(R.string.settings_storage_media_cache), color = AppText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            val open = storage.mediaCacheMbOpen
+            Text(
+                stringResource(if (open != null && open != storage.mediaCacheMb) R.string.settings_storage_media_cache_restart else R.string.settings_storage_media_cache_detail),
+                color = AppMuted,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
+                for (mb in storage.MEDIA_CACHE_CHOICES) {
+                    val selected = storage.mediaCacheMb == mb
+                    Text(
+                        cacheSizeLabel(mb),
+                        color = if (selected) Color.White else AppText,
+                        fontSize = 13.5.sp,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) OrpheusColors.AccentCoral else OrpheusColors.SurfaceRaised)
+                            .clickable { storage.chooseMediaCacheMb(mb) }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                    )
                 }
             }
-            .padding(horizontal = 20.dp, vertical = 10.dp),
-    ) {
-        Text(stringResource(R.string.settings_storage_clear_cache), color = AppText, fontSize = 16.sp)
-        Text(
-            usage?.let { stringResource(R.string.settings_storage_clear_cache_detail, Formatter.formatShortFileSize(ctx, it.caches)) }.orEmpty(),
-            color = AppMuted,
-            fontSize = 12.sp,
-        )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(segmentedShape(1, 2))
+                .background(TONAL_SURFACE)
+                .clickable(enabled = !clearing) {
+                    clearing = true
+                    scope.launch {
+                        storage.clearCaches(ctx)
+                        clearing = false
+                        refresh++
+                        Toast.makeText(ctx, ctx.getString(R.string.settings_storage_cleared), Toast.LENGTH_SHORT).show()
+                    }
+                }
+                .padding(16.dp),
+        ) {
+            Text(stringResource(R.string.settings_storage_clear_cache), color = AppText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                usage?.let { stringResource(R.string.settings_storage_clear_cache_detail, Formatter.formatShortFileSize(ctx, it.caches)) }.orEmpty(),
+                color = AppMuted,
+                fontSize = 12.sp,
+            )
+        }
     }
 }
 
 @Composable
-private fun RemoveDownloadsRow() {
+private fun RemoveDownloadsRow(shape: Shape = RoundedCornerShape(TONAL_OUTER_RADIUS)) {
     val ctx = LocalContext.current
     var ask by remember { mutableStateOf(false) }
     val size = Formatter.formatShortFileSize(ctx, OfflineStore.totalBytes())
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clickable { ask = true }
-            .padding(horizontal = 20.dp, vertical = 10.dp),
-    ) {
-        Text(stringResource(R.string.settings_item_remove_downloads_title), color = AppText, fontSize = 16.sp)
-        Text(stringResource(R.string.downloads_size, size), color = AppMuted, fontSize = 12.sp)
-    }
+    TonalListRow(
+        title = stringResource(R.string.settings_item_remove_downloads_title),
+        subtitle = stringResource(R.string.downloads_size, size),
+        shape = shape,
+        onClick = { ask = true },
+    )
     if (ask) {
         AlertDialog(
             onDismissRequest = { ask = false },
@@ -2292,7 +2676,7 @@ internal fun OptionRow(
                 checkedTrackColor = OrpheusColors.AccentCoral,
                 uncheckedThumbColor = OrpheusColors.TextSecondary,
                 uncheckedTrackColor = OrpheusColors.SurfaceRaised,
-                uncheckedBorderColor = OrpheusColors.HairlineBorder,
+                uncheckedBorderColor = Color.Transparent,
             ),
         )
     }

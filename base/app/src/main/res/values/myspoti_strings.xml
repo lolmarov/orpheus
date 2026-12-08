@@ -874,6 +874,12 @@
     <string name="settings_group_lyrics">Lyrics</string>
     <string name="settings_group_appearance_system">System</string>
     <string name="settings_group_about">About</string>
+    <string name="settings_section_sound_look_ai">Sound, appearance &amp; AI</string>
+    <string name="settings_section_library_system">Library &amp; system</string>
+    <string name="settings_appearance_row_detail">Sound bar, mini player, playlist covers</string>
+    <string name="settings_downloads_sources_detail">Download quality, extensions &amp; cache</string>
+    <string name="settings_double_like_on_short">Double Like: On</string>
+    <string name="settings_double_like_off_short">Double Like: Off</string>
 
     <string name="settings_account_tap_to_sign_in">Tap to sign in</string>
     <string name="settings_account_connected_suffix">Connected</string>
@@ -899,6 +905,14 @@
     <string name="settings_collage_mosaic_5">Mosaic 5 (default)</string>
     <string name="settings_collage_gallery_6">Gallery 6</string>
     <string name="settings_collage_classic_3">Classic 3</string>
+    <string name="settings_mini_player_style_title">Hub mini player</string>
+    <string name="settings_mini_player_style_detail">Floating frosted pill or wide glass stage in Hub</string>
+    <string name="settings_mini_player_frosted_pill">Frosted Pill (Variant A · default)</string>
+    <string name="settings_mini_player_glass_stage">Glass Stage (Variant B)</string>
+    <string name="settings_single_cover_style_title">Single playlist cover</string>
+    <string name="settings_single_cover_style_detail">Sharp unblurred artwork for single-cover playlists and albums</string>
+    <string name="settings_single_cover_full_bleed">Full-bleed header (Variant B · default)</string>
+    <string name="settings_single_cover_centered">Centered cover (Variant A)</string>
     <string name="lyrics_font_large">Large lyrics font</string>
     <string name="lyrics_font_large_detail">Increases lyrics size in the player (Aa)</string>
     <string name="settings_language_refresh_title">System</string>
@@ -907,7 +921,7 @@
     <string name="settings_refresh_rate_detail">Smooth UI and Canvas frame rate cap</string>
     <string name="settings_refresh_60">60 Hz</string>
     <string name="settings_refresh_120">120 Hz</string>
-    <string name="settings_about_orpheus_version">Orpheus 0.3.2-alpha</string>
+    <string name="settings_about_orpheus_version">Orpheus 0.3.3-alpha</string>
     <string name="settings_backup_logs_title">Backup &amp; logs</string>
     <string name="settings_backup_logs_detail">Settings export and diagnostics</string>
     <string name="settings_backup_export_title">Export settings (JSON)</string>
