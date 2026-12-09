@@ -65,6 +65,8 @@ import com.bumptech.glide.Glide
 import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
+import com.music.spotui.data.preferences.AppMode
+import com.music.spotui.data.preferences.AppModePref
 import com.music.spotui.di.Palette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -72,21 +74,55 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** What a share sheet is about: a Spotify uri (track, album, playlist, artist, show, episode). */
+/** What a share sheet is about: a Spotify or YT Music URI (track, album, playlist, artist, show, episode). */
 data class ShareTarget(val uri: String, val title: String, val subtitle: String = "", val coverUri: String = "") {
-    /** The open.spotify.com link of [uri]. */
-    val link: String get() = uri.split(':').let { p -> if (p.size >= 3 && p[0] == "spotify") "https://open.spotify.com/${p[1]}/${p[2]}" else uri }
+    /** The shareable web link (`open.spotify.com` or `music.youtube.com`) for [uri]. */
+    val link: String get() {
+        val raw = uri.trim()
+        if (raw.startsWith("http://") || raw.startsWith("https://")) return raw
+        val p = raw.split(':')
+        if (p.size >= 3 && p[0] == "spotify") {
+            return "https://open.spotify.com/${p[1]}/${p[2]}"
+        }
+        if (p.size >= 3 && p[0] == "ytmusic") {
+            val id = p.drop(2).joinToString(":").substringBefore('|').trim()
+            return when (p[1]) {
+                "track" -> "https://music.youtube.com/watch?v=$id"
+                "playlist" -> "https://music.youtube.com/playlist?list=${id.removePrefix("VL")}"
+                "album" -> "https://music.youtube.com/browse/$id"
+                "artist" -> "https://music.youtube.com/channel/$id"
+                else -> raw
+            }
+        }
+        return raw
+    }
 }
 
 /**
  * Sharing, as in the official app: the Spotify Code first (the bars under the cover that
  * Spotify's camera scans), the link under it, then copy / share the link / share the code as
- * an image. Shown by the app's root (App.kt) so a menu can close itself right after asking.
+ * an image. Shown ONLY in native [AppMode.SPOTIFY] for `spotify:` URIs; in Hub and YT Music
+ * sharing opens the system share sheet directly with the web link.
  */
 object SpotifyCode {
     val request = MutableStateFlow<ShareTarget?>(null)
 
-    fun show(target: ShareTarget) { request.value = target }
+    fun shouldShowCodeSheet(mode: AppMode, uri: String): Boolean =
+        mode == AppMode.SPOTIFY && uri.trim().startsWith("spotify:")
+
+    fun show(target: ShareTarget) {
+        if (shouldShowCodeSheet(AppModePref.mode, target.uri)) {
+            request.value = target
+        }
+    }
+
+    fun shareOrShowCode(context: Context, target: ShareTarget, mode: AppMode = AppModePref.mode) {
+        if (shouldShowCodeSheet(mode, target.uri)) {
+            request.value = target
+        } else {
+            shareLink(context, target)
+        }
+    }
 
     /**
      * Spotify's own image of the code of [uri]: its logo and bars, [bars] ("white" or "black") on

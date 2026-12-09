@@ -1,5 +1,7 @@
 package com.music.spotui.ui.components
 
+import android.os.Build
+import androidx.compose.ui.draw.alpha
 import com.music.spotui.ui.theme.tone
 import com.music.spotui.ui.theme.AppText
 
@@ -540,13 +542,13 @@ fun MiniPlayer() {
                         .graphicsLayer { alpha = if (page == 1) blend?.wordsAlpha() ?: 1f else 1f }) {
                         Text(
                             text = if (adPlaying) stringResource(R.string.ad_playing) else (m.title), color = Color.White, fontSize = 13.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            modifier = Modifier.titleMarquee(iterations = 1),
+                            modifier = Modifier.fillMaxWidth().titleMarquee(iterations = Int.MAX_VALUE),
                         )
                         if (!adPlaying) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                             Text(
                                 text = m.singer, color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, lineHeight = 15.sp,
                                 maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false).titleMarquee(iterations = 1),
+                                modifier = Modifier.weight(1f, fill = false).titleMarquee(iterations = Int.MAX_VALUE),
                             )
                             playingExtensionName()?.let { name ->
                                 Text(
@@ -644,6 +646,22 @@ internal fun miniPlayerGlowColors(
 }
 
 /**
+ * Vivid stage palette for [MiniPlayerStyle.GLASS_STAGE] (FigCraft `06_MiniPlayer_B_GlassStage`),
+ * preserving saturated primary/secondary artwork tones beneath the `0.38` dark glass veil.
+ */
+internal fun glassStageGlowColors(
+    extracted: List<Color>,
+    hasCover: Boolean,
+): Pair<Color, Color> {
+    if (!hasCover || extracted.isEmpty()) {
+        return Pair(Color(0xFF3E2448), Color(0xFF1F2642))
+    }
+    val c0 = extracted[0]
+    val c1 = extracted.getOrElse(1) { extracted[0] }
+    return Pair(c0, c1)
+}
+
+/**
  * Orpheus Hub MiniPlayer (`AppMode.HUB` only) supporting both visual styles from `Настройки → Оформление`:
  * - [MiniPlayerStyle.FROSTED_PILL] (Variant A, default): 62 dp floating capsule with 18 dp radius,
  *   subtle top specular highlight, and an inset bottom progress bar.
@@ -684,6 +702,11 @@ private fun HubMiniPlayer(
     val glow0 by animateColorAsState(targetGlow0, tween(520), label = "hubMiniGlow0")
     val glow1 by animateColorAsState(targetGlow1, tween(520), label = "hubMiniGlow1")
     val glow2 by animateColorAsState(targetGlow2, tween(520), label = "hubMiniGlow2")
+    val (targetStage0, targetStage1) = remember(artworkPalette, activeCover) {
+        glassStageGlowColors(artworkPalette.colors, hasCover = activeCover.isNotBlank())
+    }
+    val stage0 by animateColorAsState(targetStage0, tween(520), label = "hubStageGlow0")
+    val stage1 by animateColorAsState(targetStage1, tween(520), label = "hubStageGlow1")
 
     val isFrostedPill = style == MiniPlayerStyle.FROSTED_PILL
     val shape = if (isFrostedPill) {
@@ -704,90 +727,155 @@ private fun HubMiniPlayer(
             .clip(shape)
             .pressable(0.97f) { com.music.spotui.ui.navigation.PlayerSheet.show() },
     ) {
-        // Multi-color blurred radial + diagonal cover glow over #0F1016
-        Canvas(
-            modifier = Modifier
-                .matchParentSize()
-                .graphicsLayer {
-                    scaleX = 1.18f
-                    scaleY = 1.18f
-                }
-                .blur(18.dp),
-        ) {
-            drawRect(HUB_MINI_PLAYER_BASE)
-            drawRect(
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        glow0.copy(alpha = 0.56f),
-                        HUB_MINI_PLAYER_BASE,
-                        glow1.copy(alpha = 0.46f),
+        if (isFrostedPill) {
+            // Variant A (FROSTED_PILL): multi-color blurred radial + diagonal cover glow over #0F1016
+            Canvas(
+                modifier = Modifier
+                    .matchParentSize()
+                    .graphicsLayer {
+                        scaleX = 1.18f
+                        scaleY = 1.18f
+                    }
+                    .blur(18.dp),
+            ) {
+                drawRect(HUB_MINI_PLAYER_BASE)
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            glow0.copy(alpha = 0.56f),
+                            HUB_MINI_PLAYER_BASE,
+                            glow1.copy(alpha = 0.46f),
+                        ),
+                        start = Offset.Zero,
+                        end = Offset(size.width, size.height),
                     ),
-                    start = Offset.Zero,
-                    end = Offset(size.width, size.height),
-                ),
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(glow0.copy(alpha = 0.65f), Color.Transparent),
-                    center = Offset(size.width * 0.14f, size.height * 0.35f),
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(glow0.copy(alpha = 0.65f), Color.Transparent),
+                        center = Offset(size.width * 0.14f, size.height * 0.35f),
+                        radius = size.width * 0.52f,
+                    ),
                     radius = size.width * 0.52f,
-                ),
-                radius = size.width * 0.52f,
-                center = Offset(size.width * 0.14f, size.height * 0.35f),
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(glow1.copy(alpha = 0.50f), Color.Transparent),
-                    center = Offset(size.width * 0.62f, size.height * 0.25f),
+                    center = Offset(size.width * 0.14f, size.height * 0.35f),
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(glow1.copy(alpha = 0.50f), Color.Transparent),
+                        center = Offset(size.width * 0.62f, size.height * 0.25f),
+                        radius = size.width * 0.50f,
+                    ),
                     radius = size.width * 0.50f,
-                ),
-                radius = size.width * 0.50f,
-                center = Offset(size.width * 0.62f, size.height * 0.25f),
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(glow2.copy(alpha = 0.44f), Color.Transparent),
-                    center = Offset(size.width * 0.88f, size.height * 0.85f),
+                    center = Offset(size.width * 0.62f, size.height * 0.25f),
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(glow2.copy(alpha = 0.44f), Color.Transparent),
+                        center = Offset(size.width * 0.88f, size.height * 0.85f),
+                        radius = size.width * 0.48f,
+                    ),
                     radius = size.width * 0.48f,
-                ),
-                radius = size.width * 0.48f,
-                center = Offset(size.width * 0.88f, size.height * 0.85f),
-            )
-        }
+                    center = Offset(size.width * 0.88f, size.height * 0.85f),
+                )
+            }
 
-        // Subtle dark readability veil + top specular highlight for Frosted Pill
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = if (isFrostedPill) {
-                            listOf(
+            // Subtle dark readability veil + top specular highlight border for Frosted Pill
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
                                 Color.White.copy(alpha = 0.08f),
                                 HUB_MINI_PLAYER_BASE.copy(alpha = 0.22f),
                                 HUB_MINI_PLAYER_BASE.copy(alpha = 0.36f),
-                            )
-                        } else {
-                            listOf(
-                                Color.White.copy(alpha = 0.04f),
-                                HUB_MINI_PLAYER_BASE.copy(alpha = 0.24f),
-                                HUB_MINI_PLAYER_BASE.copy(alpha = 0.38f),
-                            )
-                        },
+                            ),
+                        ),
+                    )
+                    .border(
+                        width = 0.75.dp,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.04f)),
+                        ),
+                        shape = shape,
+                    ),
+            )
+        } else {
+            // Variant B (GLASS_STAGE, FigCraft 06_MiniPlayer_B_GlassStage):
+            // 1) Base obsidian stage + full-bleed blurred cover artwork
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(Color(0xFF101219)),
+            ) {
+                if (activeCover.isNotBlank()) {
+                    val blurMod = if (Build.VERSION.SDK_INT >= 31) Modifier.blur(26.dp) else Modifier
+                    GlideImage(
+                        transition = CrossFade,
+                        model = activeCover,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .matchParentSize()
+                            .graphicsLayer {
+                                scaleX = 1.24f
+                                scaleY = 1.24f
+                            }
+                            .alpha(if (Build.VERSION.SDK_INT >= 31) 0.52f else 0.28f)
+                            .then(blurMod),
+                    )
+                }
+            }
+            // 2) Diagonal color gradient + two soft radial bokeh spots + 0.38 dark translucent veil
+            Canvas(modifier = Modifier.matchParentSize()) {
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colorStops = arrayOf(
+                            0.0f to stage0.copy(alpha = 0.52f),
+                            0.42f to stage1.copy(alpha = 0.36f),
+                            1.0f to Color(0xF5101219),
+                        ),
+                        start = Offset(0f, size.height * 0.15f),
+                        end = Offset(size.width, size.height * 0.85f),
                     ),
                 )
-                .border(
-                    width = 0.75.dp,
-                    brush = Brush.verticalGradient(
-                        colors = if (isFrostedPill) {
-                            listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.04f))
-                        } else {
-                            listOf(Color.White.copy(alpha = 0.12f), Color.White.copy(alpha = 0.03f))
-                        },
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.0f to stage0.copy(alpha = 0.58f),
+                            0.60f to stage1.copy(alpha = 0.25f),
+                            1.0f to Color.Transparent,
+                        ),
+                        center = Offset(size.width * 0.22f, size.height * 0.54f),
+                        radius = size.width * 0.34f,
                     ),
-                    shape = shape,
-                ),
-        )
+                    radius = size.width * 0.34f,
+                    center = Offset(size.width * 0.22f, size.height * 0.54f),
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.0f to stage1.copy(alpha = 0.22f),
+                            1.0f to Color.Transparent,
+                        ),
+                        center = Offset(size.width * 0.70f, size.height * 0.86f),
+                        radius = size.width * 0.34f,
+                    ),
+                    radius = size.width * 0.34f,
+                    center = Offset(size.width * 0.70f, size.height * 0.86f),
+                )
+                drawRect(Color(0xFF0A0B10).copy(alpha = 0.38f))
+            }
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .border(
+                        width = 0.75.dp,
+                        color = Color.White.copy(alpha = 0.06f),
+                        shape = shape,
+                    ),
+            )
+        }
 
         if (isFrostedPill) {
             // Thin top specular highlight line for Frosted Pill
@@ -808,12 +896,12 @@ private fun HubMiniPlayer(
                     ),
             )
         } else {
-            // Variant B (GLASS_STAGE): progress bar along the top edge
+            // Variant B (GLASS_STAGE): top-edge progress bar (White -> Coral #FF4F6D)
             Canvas(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .height(2.5.dp)
+                    .height(2.2.dp)
                     .graphicsLayer(),
             ) {
                 frame.value
@@ -821,11 +909,21 @@ private fun HubMiniPlayer(
                 val dur = (o?.song?.durationMs ?: SongPlayer.getDuration()).toFloat()
                 val p = if (dur > 0f) ((o?.positionMs() ?: SongPlayer.getCurrentPosition()) / dur).coerceIn(0f, 1f) else 0f
                 drawRect(Color.White.copy(alpha = 0.14f))
-                drawRect(Color.White.copy(alpha = 0.92f), size = size.copy(width = size.width * p))
+                val fillW = size.width * p
+                if (fillW > 0f) {
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(Color.White.copy(alpha = 0.90f), OrpheusColors.AccentCoral),
+                            startX = 0f,
+                            endX = fillW.coerceAtLeast(1f),
+                        ),
+                        size = size.copy(width = fillW),
+                    )
+                }
             }
         }
 
-        // Main aligned content row: 44 dp cover (10 dp radius) + pager + controls
+        // Main aligned content row: 44 dp cover (9-10 dp radius) + pager + controls
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -840,7 +938,7 @@ private fun HubMiniPlayer(
             Box(
                 modifier = Modifier
                     .size(44.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(if (isFrostedPill) 10.dp else 9.dp))
                     .background(OrpheusColors.SurfaceRaised),
             ) {
                 androidx.compose.animation.Crossfade(
@@ -880,23 +978,24 @@ private fun HubMiniPlayer(
                     Text(
                         text = if (adPlaying) stringResource(R.string.ad_playing) else shownTitle,
                         color = OrpheusColors.TextPrimary,
-                        fontSize = 13.5.sp,
-                        lineHeight = 16.sp,
+                        fontSize = if (isFrostedPill) 13.5.sp else 14.sp,
+                        lineHeight = 17.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier.titleMarquee(iterations = 1),
+                        modifier = Modifier.fillMaxWidth().titleMarquee(iterations = Int.MAX_VALUE),
                     )
                     if (!adPlaying) {
                         Spacer(Modifier.height(2.dp))
                         Text(
                             text = shownArtist,
-                            color = Color.White.copy(alpha = 0.72f),
-                            fontSize = 12.sp,
+                            color = if (isFrostedPill) Color.White.copy(alpha = 0.72f) else Color(0xFFD0D4E2).copy(alpha = 0.82f),
+                            fontSize = if (isFrostedPill) 12.sp else 11.5.sp,
                             lineHeight = 14.sp,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth().titleMarquee(iterations = 1),
+                            modifier = Modifier.fillMaxWidth().titleMarquee(iterations = Int.MAX_VALUE),
                         )
                     }
                 }

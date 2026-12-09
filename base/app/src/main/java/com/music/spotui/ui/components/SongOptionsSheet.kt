@@ -351,7 +351,10 @@ fun SongOptionsSheet(
             MenuRow(Icons.Outlined.Share, stringResource(R.string.context_menu_share), enabled = hasId || isRadio) {
                 // A station has no Spotify uri: shared as plain text, never through a Spotify Code.
                 if (isRadio) com.music.spotui.radio.RadioPlayer.share(context)
-                else SpotifyCode.show(ShareTarget("spotify:track:${song.spotifyTrackId}", song.title, song.singer, song.coverUri))
+                else {
+                    val shareUri = if (isYtm) "ytmusic:track:$ytmVideoId" else "spotify:track:${song.spotifyTrackId}"
+                    SpotifyCode.shareOrShowCode(context, ShareTarget(shareUri, song.title, song.singer, song.coverUri))
+                }
                 onDismiss()
             }
             if (nowPlaying) {

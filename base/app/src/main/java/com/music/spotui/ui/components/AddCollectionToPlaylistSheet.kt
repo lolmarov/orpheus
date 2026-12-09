@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -146,8 +147,14 @@ fun AddCollectionToPlaylistSheet(sourceUri: String, title: String, onDismiss: ()
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AlbumOptionsSheet(albumUri: String, name: String, known: com.music.spotui.data.entity.ContextPageModel? = null, onDismiss: () -> Unit) {
+    val context = LocalContext.current
     var adding by remember { mutableStateOf(false) }
     if (adding) { AddCollectionToPlaylistSheet(albumUri, name, onDismiss); return }
+    val shareIcon = if (SpotifyCode.shouldShowCodeSheet(com.music.spotui.data.preferences.AppModePref.mode, albumUri)) {
+        Icons.Outlined.QrCode2
+    } else {
+        Icons.Outlined.Share
+    }
     com.music.spotui.ui.components.LookSheet(onDismissRequest = onDismiss, containerColor = tone(0xFF282828)) {
         Column(Modifier.navigationBarsPadding().padding(bottom = 12.dp)) {
             Text(name, color = AppText, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -155,9 +162,14 @@ fun AlbumOptionsSheet(albumUri: String, name: String, known: com.music.spotui.da
             QueueListRows(albumUri, known, onDismiss)
             // Liked Songs has no playlist to copy from: only the albums.
             if (albumUri.startsWith("spotify:album:")) OptionRow(Icons.Outlined.AddCircleOutline, stringResource(R.string.context_menu_add_to_playlist)) { adding = true }
-            // Shared as a playlist is: its Spotify Code and its link (reported: only songs could be shared).
-            if (albumUri.startsWith("spotify:album:")) OptionRow(Icons.Outlined.QrCode2, stringResource(R.string.context_menu_share)) {
-                SpotifyCode.show(ShareTarget(albumUri, name, known?.ownerName.orEmpty(), known?.coverUri.orEmpty())); onDismiss()
+            if (albumUri.startsWith("spotify:album:") || albumUri.startsWith("ytmusic:album:")) {
+                OptionRow(shareIcon, stringResource(R.string.context_menu_share)) {
+                    SpotifyCode.shareOrShowCode(
+                        context,
+                        ShareTarget(albumUri, name, known?.ownerName.orEmpty(), known?.coverUri.orEmpty()),
+                    )
+                    onDismiss()
+                }
             }
         }
     }

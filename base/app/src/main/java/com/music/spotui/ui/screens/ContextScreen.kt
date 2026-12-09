@@ -77,6 +77,7 @@ import androidx.navigation.NavController
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.GlideImage
+import com.bumptech.glide.integration.compose.placeholder
 import com.music.spotui.data.api.Api
 import com.music.spotui.data.api.EditablePlaylists
 import com.music.spotui.data.api.Response
@@ -1192,7 +1193,8 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
             val rowSaved = if (isYtmRow) SongPlayer.library[song.url] == true else com.music.spotui.di.trackSaved(song.spotifyTrackId, saved)
             com.music.spotui.ui.components.SwipeToQueue(song, if (reordering) movableRow(drag, song, tone(0xFF2A2A2A)) else animatedRow()) { TrackRow(
                 song = song,
-                showCover = p.type != "album",
+                showCover = true,
+                fallbackCoverUri = p.coverUri,
                 isCurrent = song.id == currentSongId,
                 saved = rowSaved,
                 showLikeButton = rowTrackId.isNotBlank(),
@@ -1472,11 +1474,22 @@ internal fun MembersSheet(
 /** How long a greyed track is given to start before the app says why it did not. */
 private const val UNAVAILABLE_CHECK_MS = 4_000L
 
+internal fun resolveTrackRowCoverUri(
+    songCoverUri: String,
+    songUrl: String,
+    contextCoverUri: String,
+): String {
+    val raw = songCoverUri.trim().ifBlank { contextCoverUri.trim() }
+    val spotifyResolved = com.music.spotui.ui.components.spotifyImageUrl(raw).orEmpty()
+    return app.myspoti.api.resolveYtmCoverUri(spotifyResolved, songUrl)
+}
+
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
 private fun TrackRow(
     song: SongsModel,
     showCover: Boolean,
+    fallbackCoverUri: String = "",
     isCurrent: Boolean,
     saved: Boolean,
     showLikeButton: Boolean,
@@ -1524,9 +1537,11 @@ private fun TrackRow(
         if (showCover) {
             GlideImage(
                 transition = CrossFade,
-                model = app.myspoti.api.resolveYtmCoverUri(song.coverUri, song.url),
+                model = resolveTrackRowCoverUri(song.coverUri, song.url, fallbackCoverUri),
                 contentDescription = "",
                 contentScale = ContentScale.Crop,
+                failure = placeholder(R.drawable.placeholder),
+                loading = placeholder(R.drawable.placeholder),
                 modifier = Modifier.size(48.dp),
             )
             Spacer(Modifier.width(12.dp))

@@ -722,6 +722,7 @@ fun VideoFullscreenOverlay(
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.titleMarquee(iterations = Int.MAX_VALUE),
                                 )
                                 Text(
                                     text = "$svcLabel · ${state.singer.value} · $qualityLabel",
@@ -729,6 +730,7 @@ fun VideoFullscreenOverlay(
                                     fontSize = 11.5.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.titleMarquee(iterations = Int.MAX_VALUE),
                                 )
                             }
                             OrpheusMediaSwitchPill(

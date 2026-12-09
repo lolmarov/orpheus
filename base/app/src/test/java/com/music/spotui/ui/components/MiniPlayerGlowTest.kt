@@ -40,4 +40,23 @@ class MiniPlayerGlowTest {
         assertTrue(c0.green > c1.green)
         assertTrue(c1.green > c2.green)
     }
+
+    @Test
+    fun `glassStageGlowColors preserves vivid swatches unlike dark-blended frosted pill`() {
+        val cyan = Color(0xFF0EA5E9)
+        val indigo = Color(0xFF4F46E5)
+        val (stage0, stage1) = glassStageGlowColors(listOf(cyan, indigo), hasCover = true)
+        assertEquals(cyan, stage0)
+        assertEquals(indigo, stage1)
+
+        val (pill0, _, _) = miniPlayerGlowColors(listOf(cyan, indigo), hasCover = true)
+        assertNotEquals(pill0, stage0)
+
+        val (fallback0, fallback1) = glassStageGlowColors(emptyList(), hasCover = false)
+        assertNotEquals(fallback0, fallback1)
+
+        val (single0, single1) = glassStageGlowColors(listOf(cyan), hasCover = true)
+        assertEquals(cyan, single0)
+        assertEquals(cyan, single1)
+    }
 }

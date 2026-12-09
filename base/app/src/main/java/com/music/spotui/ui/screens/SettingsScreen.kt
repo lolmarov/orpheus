@@ -10,6 +10,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -75,10 +77,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -1614,15 +1618,21 @@ private fun MiniPlayerStyleOptionRow(
                 .padding(horizontal = if (isPill) 6.dp else 0.dp)
                 .height(46.dp)
                 .clip(previewShape)
-                .background(
-                    Brush.linearGradient(
-                        colors = listOf(Color(0xFF281A33), Color(0xFF0F1016), Color(0xFF1A2438)),
-                        start = Offset.Zero,
-                        end = Offset(500f, 120f),
-                    ),
-                ),
+                .background(if (isPill) Color(0xFF0F1016) else Color(0xFF101219))
+                .border(0.75.dp, Color.White.copy(alpha = if (isPill) 0.12f else 0.06f), previewShape),
         ) {
             if (isPill) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(Color(0xFF281A33), Color(0xFF0F1016), Color(0xFF1A2438)),
+                                start = Offset.Zero,
+                                end = Offset(500f, 120f),
+                            ),
+                        ),
+                )
                 // Subtle top specular highlight
                 Box(
                     modifier = Modifier
@@ -1633,15 +1643,58 @@ private fun MiniPlayerStyleOptionRow(
                         .background(Color.White.copy(alpha = 0.22f)),
                 )
             } else {
-                // Top-edge progress bar
-                Row(
+                // FigCraft GlassStage diagonal color gradient + 2 bokeh spots + 0.38 dark glass veil
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val c0 = Color(0xFFE11D48)
+                    val c1 = Color(0xFF9F1239)
+                    drawRect(
+                        brush = Brush.linearGradient(
+                            colorStops = arrayOf(
+                                0.0f to c0.copy(alpha = 0.52f),
+                                0.42f to c1.copy(alpha = 0.36f),
+                                1.0f to Color(0xF5101219),
+                            ),
+                            start = Offset(0f, size.height * 0.15f),
+                            end = Offset(size.width, size.height * 0.85f),
+                        ),
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(c0.copy(alpha = 0.58f), c1.copy(alpha = 0.25f), Color.Transparent),
+                            center = Offset(size.width * 0.22f, size.height * 0.54f),
+                            radius = size.width * 0.34f,
+                        ),
+                        radius = size.width * 0.34f,
+                        center = Offset(size.width * 0.22f, size.height * 0.54f),
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(c1.copy(alpha = 0.22f), Color.Transparent),
+                            center = Offset(size.width * 0.70f, size.height * 0.86f),
+                            radius = size.width * 0.34f,
+                        ),
+                        radius = size.width * 0.34f,
+                        center = Offset(size.width * 0.70f, size.height * 0.86f),
+                    )
+                    drawRect(Color(0xFF0A0B10).copy(alpha = 0.38f))
+                }
+                // Top-edge progress bar (White -> Coral #FF4F6D)
+                Canvas(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .height(2.5.dp),
+                        .height(2.2.dp),
                 ) {
-                    Box(Modifier.weight(0.55f).fillMaxHeight().background(Color.White.copy(alpha = 0.9f)))
-                    Box(Modifier.weight(0.45f).fillMaxHeight().background(Color.White.copy(alpha = 0.16f)))
+                    drawRect(Color.White.copy(alpha = 0.14f))
+                    val fillW = size.width * 0.55f
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(Color.White.copy(alpha = 0.90f), OrpheusColors.AccentCoral),
+                            startX = 0f,
+                            endX = fillW,
+                        ),
+                        size = size.copy(width = fillW),
+                    )
                 }
             }
 
@@ -1795,49 +1848,141 @@ private fun CollageStyleCard(modifier: Modifier = Modifier) {
 
 @Composable
 private fun CollageMiniPreview(style: CollageStyle) {
-    val tileA = Color(0xFF4C3A6E)
-    val tileB = Color(0xFF833A5A)
-    val tileC = Color(0xFF2D4B6E)
+    val tileA = Color(0xFF5D468A)
+    val tileB = Color(0xFFA8446C)
+    val tileC = Color(0xFF345E8C)
+    val tileD = Color(0xFF7D5342)
+    val tileE = Color(0xFF3E7268)
     Box(
-        contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(width = 40.dp, height = 28.dp)
-            .clip(RoundedCornerShape(7.dp))
-            .background(Color(0xFF100E16))
-            .padding(3.dp),
+            .size(width = 58.dp, height = 40.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color(0xFF0A090E)),
     ) {
         when (style) {
-            CollageStyle.MOSAIC_5 -> Row(horizontalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.fillMaxSize()) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
-                    Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(2.dp)).background(tileA))
-                    Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(2.dp)).background(tileC))
-                }
-                Box(Modifier.weight(1.2f).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(tileB))
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
-                    Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(2.dp)).background(tileC))
-                    Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(2.dp)).background(tileA))
-                }
+            CollageStyle.MOSAIC_5 -> {
+                // Mirrors Mosaic5Backdrop: 5 asymmetric tilted editorial cards
+                Box(
+                    Modifier
+                        .size(22.dp)
+                        .offset(x = (-3).dp, y = (-3).dp)
+                        .graphicsLayer { rotationZ = -11f }
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(tileA),
+                )
+                Box(
+                    Modifier
+                        .size(20.dp)
+                        .align(Alignment.TopEnd)
+                        .offset(x = 3.dp, y = (-2).dp)
+                        .graphicsLayer { rotationZ = 10f }
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(tileC),
+                )
+                Box(
+                    Modifier
+                        .size(18.dp)
+                        .align(Alignment.BottomStart)
+                        .offset(x = 2.dp, y = 4.dp)
+                        .graphicsLayer { rotationZ = 6.5f }
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(tileD),
+                )
+                Box(
+                    Modifier
+                        .size(19.dp)
+                        .align(Alignment.BottomEnd)
+                        .offset(x = (-1).dp, y = 3.dp)
+                        .graphicsLayer { rotationZ = -7.5f }
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(tileE),
+                )
+                Box(
+                    Modifier
+                        .size(23.dp)
+                        .align(Alignment.TopCenter)
+                        .offset(y = 5.dp)
+                        .graphicsLayer { rotationZ = -2f }
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(tileB),
+                )
             }
-            CollageStyle.GALLERY_6 -> Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.fillMaxSize()) {
-                repeat(2) { r ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
-                        Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(if (r == 0) tileA else tileC))
-                        Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(if (r == 0) tileB else tileA))
-                        Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(if (r == 0) tileC else tileB))
+            CollageStyle.GALLERY_6 -> {
+                // Mirrors Gallery6Backdrop: 3x2 grid scaled & tilted -3°
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = 1.12f
+                            scaleY = 1.12f
+                            rotationZ = -3f
+                        }
+                        .padding(3.dp),
+                ) {
+                    val palette = listOf(tileA, tileB, tileC, tileD, tileE, tileA)
+                    repeat(2) { r ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                            repeat(3) { c ->
+                                Box(
+                                    Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(2.5.dp))
+                                        .background(palette[r * 3 + c]),
+                                )
+                            }
+                        }
                     }
                 }
             }
-            CollageStyle.CLASSIC_3 -> Row(horizontalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.fillMaxSize()) {
-                Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(tileA))
-                Box(Modifier.weight(1.2f).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(tileB))
-                Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(tileC))
+            CollageStyle.CLASSIC_3 -> {
+                // Mirrors Classic3Backdrop: 3 large tilted overlapping cinema tiles
+                Box(
+                    Modifier
+                        .size(25.dp)
+                        .offset(x = (-4).dp, y = (-2).dp)
+                        .graphicsLayer { rotationZ = -13f }
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(tileA),
+                )
+                Box(
+                    Modifier
+                        .size(26.dp)
+                        .align(Alignment.TopEnd)
+                        .offset(x = 4.dp, y = (-3).dp)
+                        .graphicsLayer { rotationZ = 12f }
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(tileC),
+                )
+                Box(
+                    Modifier
+                        .size(25.dp)
+                        .align(Alignment.TopCenter)
+                        .offset(y = 4.dp)
+                        .graphicsLayer { rotationZ = -2.5f }
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(tileB),
+                )
             }
         }
+        // Subtle bottom scrim + coral glow matching HubCollageCinemaHeader
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        0.55f to Color(0x660A090E),
+                        1.0f to Color(0xCC0A090E),
+                    ),
+                ),
+        )
     }
 }
 
 /**
- * 4) Sharp unblurred single-cover playlist header style (`FULL_BLEED` Variant B default / `CENTERED` Variant A).
+ * 4) Sharp unblurred single-cover playlist header style (`FULL_BLEED` / `CENTERED`).
  */
 @Composable
 private fun SingleCoverStyleCard(modifier: Modifier = Modifier) {
@@ -1909,17 +2054,14 @@ private fun SingleCoverOptionRow(
         }
         Spacer(Modifier.height(10.dp))
 
-        // Miniature single-cover header preview
+        // Realistic miniature playlist header preview (← + service pill + artwork + title + action row)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(62.dp)
+                .height(114.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(Color(0xFF281D38), Color(0xFF100E16)),
-                    ),
-                ),
+                .background(OrpheusColors.Background)
+                .border(0.75.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp)),
         ) {
             if (isFullBleed) {
                 Box(
@@ -1927,7 +2069,7 @@ private fun SingleCoverOptionRow(
                         .fillMaxSize()
                         .background(
                             Brush.linearGradient(
-                                colors = listOf(Color(0xFFE05372), Color(0xFF6A389E), Color(0xFF212F4D)),
+                                colors = listOf(Color(0xFFE05372), Color(0xFF7B3FA0), Color(0xFF212F4D)),
                             ),
                         ),
                 )
@@ -1936,65 +2078,149 @@ private fun SingleCoverOptionRow(
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color(0xCC0D0C12)),
+                                0.0f to Color(0x660A090E),
+                                0.35f to Color(0x140A090E),
+                                0.72f to Color(0xCC0A090E),
+                                1.0f to OrpheusColors.Background,
                             ),
                         ),
                 )
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(86.dp)
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(Color.White.copy(alpha = 0.9f)),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .width(52.dp)
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Color.White.copy(alpha = 0.55f)),
-                    )
-                }
             } else {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 12.dp),
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to Color(0xFF3B244B),
+                                0.60f to Color(0xFF1D1528),
+                                1.0f to OrpheusColors.Background,
+                            ),
+                        ),
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                // Top bar: ← circle on left, service pill on right
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(
-                                Brush.linearGradient(
-                                    colors = listOf(Color(0xFFE05372), Color(0xFF6A389E)),
-                                ),
-                            ),
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .width(84.dp)
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(Color.White.copy(alpha = 0.88f)),
-                        )
-                        Box(
-                            modifier = Modifier
-                                .width(48.dp)
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(Color.White.copy(alpha = 0.50f)),
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xA80B0E17))
+                            .border(0.5.dp, Color(0x28FFFFFF), CircleShape),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = null,
+                            tint = OrpheusColors.TextPrimary,
+                            modifier = Modifier.size(9.dp),
                         )
                     }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xB30B0E17))
+                            .border(0.5.dp, Color(0x24FFFFFF), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(OrpheusColors.AccentCoral),
+                        )
+                        Box(
+                            Modifier
+                                .width(28.dp)
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(1.5.dp))
+                                .background(Color.White.copy(alpha = 0.78f)),
+                        )
+                    }
+                }
+
+                if (isFullBleed) {
+                    Spacer(Modifier.weight(1f))
+                } else {
+                    Spacer(Modifier.height(4.dp))
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .shadow(6.dp, RoundedCornerShape(5.dp))
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        colors = listOf(Color(0xFFE05372), Color(0xFF7B3FA0)),
+                                    ),
+                                ),
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                }
+
+                // Title + meta bars
+                Box(
+                    modifier = Modifier
+                        .width(if (isFullBleed) 86.dp else 78.dp)
+                        .height(5.5.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Color.White.copy(alpha = 0.92f)),
+                )
+                Spacer(Modifier.height(3.dp))
+                Box(
+                    modifier = Modifier
+                        .width(52.dp)
+                        .height(3.5.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color.White.copy(alpha = 0.52f)),
+                )
+                Spacer(Modifier.height(6.dp))
+
+                // Miniature compact action row: [▶] [♥] [↓] ... [Онлайн|Офлайн]
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Box(
+                        Modifier
+                            .size(14.dp)
+                            .clip(CircleShape)
+                            .background(OrpheusColors.AccentCoral),
+                    )
+                    repeat(2) {
+                        Box(
+                            Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.14f))
+                                .border(0.5.dp, Color.White.copy(alpha = 0.16f), CircleShape),
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .width(34.dp)
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(Color(0xB315131C))
+                            .border(0.5.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(5.dp)),
+                    )
                 }
             }
         }

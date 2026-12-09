@@ -79,7 +79,7 @@ fun ArtistOptionsSheet(artistId: String, artistName: String, artistImage: String
             HorizontalDivider(color = tone(0xFF3E3E3E), thickness = 0.5.dp)
             Spacer(Modifier.height(8.dp))
             ArtistMenuRow(Icons.Default.Share, stringResource(R.string.share_link), enabled = artistId.isNotBlank()) {
-                SpotifyCode.show(ShareTarget(shareUrl, artistName, coverUri = artistImage))
+                SpotifyCode.shareOrShowCode(context, ShareTarget(shareUrl, artistName, coverUri = artistImage))
                 onDismiss()
             }
             if (!isYtm) {

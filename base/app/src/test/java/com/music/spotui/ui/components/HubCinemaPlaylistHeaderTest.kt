@@ -256,4 +256,15 @@ class HubCinemaPlaylistHeaderTest {
             }
         }
     }
+
+    @Test
+    fun computeHubTouchExpandDpGuaranteesAtLeast48DpHitTargets() {
+        for (size in listOf(24, 26, 28, 30, 32, 38, 42, 44)) {
+            val expand = computeHubTouchExpandDp(size)
+            val totalHitDp = size + expand * 2f
+            assertTrue("Hit target $totalHitDp < 48 dp for size=$size", totalHitDp >= 48f)
+        }
+        assertEquals(0f, computeHubTouchExpandDp(48), 0.001f)
+        assertEquals(0f, computeHubTouchExpandDp(56), 0.001f)
+    }
 }

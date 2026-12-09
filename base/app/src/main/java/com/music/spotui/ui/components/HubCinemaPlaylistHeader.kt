@@ -235,6 +235,12 @@ private fun HubSingleCenteredHeader(
                         radius = size.maxDimension * 0.55f,
                     ),
                 )
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0.76f to Color.Transparent,
+                        1.0f to OrpheusColors.Background,
+                    ),
+                )
             },
     ) {
         Column(
@@ -333,27 +339,28 @@ private fun HubCollageCinemaHeader(
                 }
             }
 
-            // Softened vertical scrim fading seamlessly into OrpheusColors.Background + full-bleed radial coral wash (zero seam)
+            // Coral radial wash drawn BEFORE the vertical scrim so the bottom dissolves into #0A090E with zero seam
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .drawBehind {
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(OrpheusColors.AccentCoral.copy(alpha = 0.16f), Color.Transparent),
+                                center = Offset(size.width * 0.5f, size.height * 0.62f),
+                                radius = size.maxDimension * 0.62f,
+                            ),
+                        )
+                    }
                     .background(
                         Brush.verticalGradient(
                             0.0f to Color(0x520A090E),
                             0.46f to Color(0xBF0A090E),
                             0.84f to Color(0xF20A090E),
+                            0.96f to Color(0xFC0A090E),
                             1.0f to OrpheusColors.Background,
                         ),
-                    )
-                    .drawBehind {
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(OrpheusColors.AccentCoral.copy(alpha = 0.16f), Color.Transparent),
-                                center = Offset(size.width * 0.5f, size.height * 0.78f),
-                                radius = size.maxDimension * 0.62f,
-                            ),
-                        )
-                    },
+                    ),
             )
         }
 
@@ -405,11 +412,11 @@ private fun HubHeaderTopBar(
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
+                .wideClickable { onBack() }
                 .size(38.dp)
                 .clip(CircleShape)
                 .background(Color(0xA80B0E17))
-                .border(1.dp, Color(0x28FFFFFF), CircleShape)
-                .wideClickable { onBack() },
+                .border(1.dp, Color(0x28FFFFFF), CircleShape),
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -510,6 +517,8 @@ private fun HubCompactActionBar(
         }
         val playSize = sizing.playSizeDp.dp
         val toolSize = sizing.toolSizeDp.dp
+        val playTouchExpand = computeHubTouchExpandDp(sizing.playSizeDp).dp
+        val toolTouchExpand = computeHubTouchExpandDp(sizing.toolSizeDp).dp
         val gap = sizing.gapDp.dp
         val iconSize = (sizing.toolSizeDp * 0.54f).dp
 
@@ -517,15 +526,20 @@ private fun HubCompactActionBar(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            // Circular Play CTA (icon ONLY, 42–44 dp)
+            // Circular Play CTA (icon ONLY, 42–44 dp, >= 48 dp hit target)
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
+                    .widePressable(
+                        horizontal = playTouchExpand,
+                        vertical = playTouchExpand,
+                        pressedScale = 0.92f,
+                        onClick = actions.onPlayPause,
+                    )
                     .size(playSize)
                     .shadow(8.dp, CircleShape)
                     .clip(CircleShape)
-                    .background(OrpheusColors.AccentCoral)
-                    .pressable(0.92f) { actions.onPlayPause() },
+                    .background(OrpheusColors.AccentCoral),
             ) {
                 PlayPauseIcon(
                     playing = state.playingThisContext,
@@ -539,7 +553,22 @@ private fun HubCompactActionBar(
                 )
             }
 
-            Spacer(Modifier.width(gap + 2.dp))
+            if (state.showSaveHeart) {
+                Spacer(Modifier.width(gap + 2.dp))
+                HubToolCircleButton(
+                    size = toolSize,
+                    touchExpand = toolTouchExpand,
+                    active = state.isSaved,
+                    onClick = actions.onSaveClick,
+                ) {
+                    HeartGlyph(
+                        color = if (state.isSaved) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
+                        modifier = Modifier.size(iconSize * 0.9f),
+                    )
+                }
+            }
+
+            Spacer(Modifier.width(if (state.showSaveHeart) gap else gap + 2.dp))
 
             // Download / Downloaded Checkmark (↓ or green ✓ in #11261C with #4ADE80)
             HubDownloadCircleButton(
@@ -548,6 +577,7 @@ private fun HubCompactActionBar(
                 totalDownloadable = state.totalDownloadable,
                 listKeptOffline = state.listKeptOffline,
                 size = toolSize,
+                touchExpand = toolTouchExpand,
                 iconSize = iconSize,
                 onClick = actions.onDownloadClick,
             )
@@ -557,6 +587,7 @@ private fun HubCompactActionBar(
                 Spacer(Modifier.width(gap))
                 HubDeleteCircleButton(
                     size = toolSize,
+                    touchExpand = toolTouchExpand,
                     iconSize = iconSize,
                     onClick = actions.onDeleteDownloadsClick,
                 )
@@ -566,6 +597,7 @@ private fun HubCompactActionBar(
                 Spacer(Modifier.width(gap))
                 HubToolCircleButton(
                     size = toolSize,
+                    touchExpand = toolTouchExpand,
                     onClick = actions.onAddSongsClick,
                 ) {
                     Icon(
@@ -577,36 +609,11 @@ private fun HubCompactActionBar(
                 }
             }
 
-            if (state.showSaveHeart) {
-                Spacer(Modifier.width(gap))
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(toolSize)
-                        .clip(CircleShape)
-                        .background(
-                            if (state.isSaved) OrpheusColors.AccentCoral.copy(alpha = 0.16f)
-                            else OrpheusColors.SurfaceElevated,
-                        )
-                        .border(
-                            1.dp,
-                            if (state.isSaved) OrpheusColors.AccentCoral.copy(alpha = 0.45f)
-                            else OrpheusColors.HairlineBorder,
-                            CircleShape,
-                        )
-                        .clickable { actions.onSaveClick() },
-                ) {
-                    HeartGlyph(
-                        color = if (state.isSaved) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
-                        modifier = Modifier.size(iconSize * 0.9f),
-                    )
-                }
-            }
-
             if (state.canSearch) {
                 Spacer(Modifier.width(gap))
                 HubToolCircleButton(
                     size = toolSize,
+                    touchExpand = toolTouchExpand,
                     active = state.searchActive,
                     onClick = actions.onSearchClick,
                 ) {
@@ -623,6 +630,7 @@ private fun HubCompactActionBar(
                 Spacer(Modifier.width(gap))
                 HubToolCircleButton(
                     size = toolSize,
+                    touchExpand = toolTouchExpand,
                     onClick = actions.onMoreClick,
                 ) {
                     Icon(
@@ -657,6 +665,7 @@ private fun HubDownloadCircleButton(
     totalDownloadable: Int,
     listKeptOffline: Boolean,
     size: Dp,
+    touchExpand: Dp,
     iconSize: Dp,
     onClick: () -> Unit,
 ) {
@@ -674,11 +683,11 @@ private fun HubDownloadCircleButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
+            .widePressable(horizontal = touchExpand, vertical = touchExpand, pressedScale = 0.9f, onClick = onClick)
             .size(size)
             .clip(CircleShape)
             .background(bgColor)
-            .border(1.dp, borderColor, CircleShape)
-            .pressable(0.9f, onClick = onClick),
+            .border(1.dp, borderColor, CircleShape),
     ) {
         when (visual) {
             HubDownloadVisualState.BUSY -> {
@@ -721,17 +730,18 @@ private fun HubDownloadCircleButton(
 @Composable
 private fun HubDeleteCircleButton(
     size: Dp,
+    touchExpand: Dp,
     iconSize: Dp,
     onClick: () -> Unit,
 ) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
+            .widePressable(horizontal = touchExpand, vertical = touchExpand, pressedScale = 0.9f, onClick = onClick)
             .size(size)
             .clip(CircleShape)
             .background(HUB_DELETE_BG)
-            .border(1.dp, HUB_DELETE_ACCENT.copy(alpha = 0.42f), CircleShape)
-            .pressable(0.9f, onClick = onClick),
+            .border(1.dp, HUB_DELETE_ACCENT.copy(alpha = 0.42f), CircleShape),
     ) {
         Icon(
             imageVector = Icons.Outlined.DeleteOutline,
@@ -745,6 +755,7 @@ private fun HubDeleteCircleButton(
 @Composable
 private fun HubToolCircleButton(
     size: Dp,
+    touchExpand: Dp,
     active: Boolean = false,
     onClick: () -> Unit,
     content: @Composable () -> Unit,
@@ -752,6 +763,7 @@ private fun HubToolCircleButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
+            .widePressable(horizontal = touchExpand, vertical = touchExpand, pressedScale = 0.9f, onClick = onClick)
             .size(size)
             .clip(CircleShape)
             .background(if (active) OrpheusColors.AccentCoral.copy(alpha = 0.16f) else OrpheusColors.SurfaceElevated)
@@ -759,8 +771,7 @@ private fun HubToolCircleButton(
                 1.dp,
                 if (active) OrpheusColors.AccentCoral.copy(alpha = 0.45f) else OrpheusColors.HairlineBorder,
                 CircleShape,
-            )
-            .pressable(0.9f, onClick = onClick),
+            ),
     ) {
         content()
     }
@@ -879,6 +890,10 @@ internal fun computeHubActionBarSizing(
     }
     return candidates.last()
 }
+
+/** Ensures every compact circular action button achieves at least a `48 dp` touch target. */
+internal fun computeHubTouchExpandDp(visualSizeDp: Int, minTargetDp: Int = 48): Float =
+    ((minTargetDp - visualSizeDp).coerceAtLeast(0) / 2f)
 
 internal fun cinemaBackdropAlpha(sdkInt: Int): Float =
     if (sdkInt >= 31) 0.68f else 0.45f

@@ -88,7 +88,13 @@ fun App() {
         }
     }
     val shareTarget by com.music.spotui.ui.components.SpotifyCode.request.collectAsState()
-    shareTarget?.let { t -> com.music.spotui.ui.components.SpotifyCodeSheet(t) { com.music.spotui.ui.components.SpotifyCode.request.value = null } }
+    shareTarget?.takeIf {
+        com.music.spotui.ui.components.SpotifyCode.shouldShowCodeSheet(AppModePref.mode, it.uri)
+    }?.let { t ->
+        com.music.spotui.ui.components.SpotifyCodeSheet(t) {
+            com.music.spotui.ui.components.SpotifyCode.request.value = null
+        }
+    }
 
     androidx.compose.runtime.CompositionLocalProvider(
         com.music.spotui.ui.look.LocalReduceMotion provides com.music.spotui.ui.look.rememberReduceMotion(),

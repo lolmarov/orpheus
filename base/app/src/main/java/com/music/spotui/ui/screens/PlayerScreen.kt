@@ -704,7 +704,7 @@ fun PlayerScreen(navController: NavController) {
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp).titleMarquee(iterations = Int.MAX_VALUE),
                 )
             }
             // Track Title + Artist + open ♥ button; hides cleanly with chromeAlpha in pure Canvas mode
@@ -1058,7 +1058,7 @@ private fun OrpheusPlayerHeader(
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.titleMarquee(iterations = 3),
+                    modifier = Modifier.titleMarquee(iterations = Int.MAX_VALUE),
                 )
             }
         }
@@ -1165,7 +1165,7 @@ private fun OrpheusTrackInfoRow(
                             indication = null,
                         ) { onTitleClick() } else Modifier
                     )
-                    .titleMarquee(iterations = 3),
+                    .titleMarquee(iterations = Int.MAX_VALUE),
                 text = if (adPlaying) stringResource(R.string.ad_playing) else songTitle,
                 color = OrpheusColors.TextPrimary,
                 fontSize = 22.sp,
@@ -1191,7 +1191,7 @@ private fun OrpheusTrackInfoRow(
                         modifier = (if (onArtistClick != null) Modifier.clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                        ) { onArtistClick() } else Modifier).titleMarquee(iterations = 3),
+                        ) { onArtistClick() } else Modifier).titleMarquee(iterations = Int.MAX_VALUE),
                     )
                 }
             }
@@ -2138,15 +2138,20 @@ fun PlayerConnectRow(
                         text = { Text(stringResource(R.string.share_link)) },
                         onClick = {
                             shareMenu = false
-                            val parts = SongPlayer.nowPlaying.value.uri.split(':')
-                            val link = if (parts.size == 3 && parts[0] == "spotify") "https://open.spotify.com/${parts[1]}/${parts[2]}"
-                            else SongPlayer.currentTrackId.takeIf { it.isNotBlank() }?.let { "https://open.spotify.com/track/$it" }
-                            if (link != null) SpotifyCode.show(
-                                ShareTarget(
-                                    "spotify:" + link.removePrefix("https://open.spotify.com/").replace('/', ':'),
-                                    title, artist, coverUri,
+                            val npUri = SongPlayer.nowPlaying.value.uri
+                            val targetUri = when {
+                                npUri.startsWith("spotify:") && npUri.split(':').size >= 3 -> npUri
+                                npUri.startsWith("ytmusic:") -> npUri
+                                SongPlayer.currentTrackId.isNotBlank() && !SongPlayer.currentTrackId.startsWith("ytm:") ->
+                                    "spotify:track:${SongPlayer.currentTrackId}"
+                                else -> null
+                            }
+                            if (targetUri != null) {
+                                SpotifyCode.shareOrShowCode(
+                                    context,
+                                    ShareTarget(targetUri, title, artist, coverUri),
                                 )
-                            )
+                            }
                         },
                     )
                     DropdownMenuItem(

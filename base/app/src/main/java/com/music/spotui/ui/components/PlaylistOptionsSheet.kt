@@ -162,7 +162,15 @@ fun PlaylistOptionsSheet(
             }
             androidx.compose.material3.HorizontalDivider(color = AppText.copy(alpha = 0.08f))
             Spacer(Modifier.height(6.dp))
-            val share = { SpotifyCode.show(ShareTarget(page.uri, page.name, page.ownerName, page.coverUri)); onDismiss() }
+            val shareIcon = if (SpotifyCode.shouldShowCodeSheet(com.music.spotui.data.preferences.AppModePref.mode, page.uri)) {
+                Icons.Outlined.QrCode2
+            } else {
+                Icons.Outlined.Share
+            }
+            val share = {
+                SpotifyCode.shareOrShowCode(context, ShareTarget(page.uri, page.name, page.ownerName, page.coverUri))
+                onDismiss()
+            }
             // The whole playlist into the queue, in its order (a long one is read to its end first).
             QueueListRows(page.uri, page, onDismiss)
             // Every song of this playlist into another one of yours (Web Player: "Add playlist to other playlist").
@@ -195,7 +203,7 @@ fun PlaylistOptionsSheet(
                         onDismiss()
                     }
                 }
-                OptionRow(Icons.Outlined.QrCode2, stringResource(R.string.context_menu_share), onClick = share)
+                OptionRow(shareIcon, stringResource(R.string.context_menu_share), onClick = share)
                 // Who sees it: one action naming what it does next (not three choices to read).
                 val a = access
                 fun change(target: PlaylistAccess, said: Int) {
@@ -219,7 +227,7 @@ fun PlaylistOptionsSheet(
                 }
                 OptionRow(Icons.Outlined.Delete, stringResource(R.string.local_delete_playlist)) { deleting = true }
             } else {
-                OptionRow(Icons.Outlined.QrCode2, stringResource(R.string.context_menu_share), onClick = share)
+                OptionRow(shareIcon, stringResource(R.string.context_menu_share), onClick = share)
                 // The Web Player offers it only where canCancelMembership is true (a collaborator, not the owner).
                 if (page.canLeave) OptionRow(Icons.AutoMirrored.Outlined.Logout, stringResource(R.string.playlist_leave)) { leavingPlaylist = true }
             }
