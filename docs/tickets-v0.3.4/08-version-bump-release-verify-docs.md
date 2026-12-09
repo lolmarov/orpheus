@@ -8,10 +8,10 @@
 
 **Blocked by:** Тикет 07
 
-**Status:** pending
+**Status:** done
 
 ## Acceptance criteria
-- [ ] В `base/app/build.gradle.kts` выставлены `versionName = "0.3.4-alpha"` и `versionCode = 206`.
-- [ ] Все юнит-тесты всех модулей (`:api-ytmusic`, `:api-spotify`, `:automix`, `:extensions`, `:app`) проходят с `0 failures, 0 errors`.
-- [ ] Собраны свежие APK в `base/app/build/release-apks/Orpheus-0.3.4-alpha-*.apk`.
-- [ ] `Plan.md`, `PRODUCT.md`, `DESIGN.md`, `docs/ARCHITECTURE.md` синхронизированы, `git status --short` чист.
+- [x] В `base/app/build.gradle.kts` выставлены `versionName = "0.3.4-alpha"` и `versionCode = 206`.
+- [x] Все юнит-тесты всех модулей (`:api-ytmusic`, `:api-spotify`, `:automix`, `:extensions`, `:app`) проходят с `0 failures, 0 errors`.
+- [x] Собраны свежие APK в `base/app/build/release-apks/Orpheus-0.3.4-alpha-*.apk`.
+- [x] `Plan.md`, `PRODUCT.md`, `DESIGN.md`, `docs/ARCHITECTURE.md` синхронизированы, `git status --short` чист.

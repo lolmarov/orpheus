@@ -1,6 +1,6 @@
 # План работ Orpheus (`v0.3.4-alpha` поверх ветки `orpheus-0.3.0-alpha`)
 
-> **Статус:** **В работе (`v0.3.4-alpha`)** — реализация исправлений клипов, реальной адаптивной волны, ручных и ИИ-переводов текстов, встроенного `dev.mark.lossless`, полировки Хаба, «Сегодня» раз в 3 дня, разделения Главной и Обзора и UX-улучшений по [docs/spec-0.3.4-alpha.md](file:///e:/Work/Projects/orpheus/docs/spec-0.3.4-alpha.md).
+> **Статус:** **Завершён (`v0.3.4-alpha`)** — реализованы исправления клипов и пагинации YTM, реальная адаптивная волна `WF97` + профили EQ + выравнивание громкости, ручные и ИИ-переводы текстов, встроенный `dev.mark.lossless` без онлайн-обновлений и магазина расширений, полировка Хаба, «Сегодня» раз в 3 дня, разделение Главной и Обзора, UX-улучшения и выпуск `0.3.4-alpha` (`versionCode = 206`) по [docs/spec-0.3.4-alpha.md](file:///e:/Work/Projects/orpheus/docs/spec-0.3.4-alpha.md).
 
 ---
 
@@ -25,7 +25,7 @@
 - [x] **Тикет 05:** Шов коллажа, лайк плейлиста, обложки треков, превью в Оформлении, Стеклянная панель под FigCraft и чистый Share — [05-playlist-header-seam-like-covers-previews-glass-stage.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/05-playlist-header-seam-like-covers-previews-glass-stage.md)
 - [x] **Тикет 06:** Бейджи на смешанных обложках, Радар новинок, Spotify «Для тебя», «Ещё от Spotify», 3-дневное «Сегодня» и Главная vs Обзор — [06-home-explore-badges-radar-spotify-mfy-3day-today.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/06-home-explore-badges-radar-spotify-mfy-3day-today.md)
 - [x] **Тикет 07:** Эргономика, свайпы, Undo очереди, таймер сна в плеере, 2-в-1 фишки, офлайн-баннер, фильтры и виджет Хаба — [07-ux-ergonomics-swipes-sleep-cross-service-offline-widget.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/07-ux-ergonomics-swipes-sleep-cross-service-offline-widget.md)
-- [ ] **Тикет 08:** Версия `0.3.4-alpha` (`versionCode = 206`), полный прогон тестов, Release APK и синхронизация доков — [08-version-bump-release-verify-docs.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/08-version-bump-release-verify-docs.md)
+- [x] **Тикет 08:** Версия `0.3.4-alpha` (`versionCode = 206`), полный прогон тестов, Release APK и синхронизация доков — [08-version-bump-release-verify-docs.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/08-version-bump-release-verify-docs.md)
 
 ---
 
