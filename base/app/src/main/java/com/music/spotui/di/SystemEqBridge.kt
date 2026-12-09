@@ -39,12 +39,21 @@ internal class SystemEqController(
     var isEnabled: Boolean = false
         private set
 
-    fun shouldBeActive(eqEnabled: Boolean, localPlayerActive: Boolean, tuning: EqTuning?): Boolean =
-        eqEnabled && !localPlayerActive && tuning != null && !tuning.flat
+    fun shouldBeActive(
+        eqEnabled: Boolean,
+        localPlayerActive: Boolean,
+        tuning: EqTuning?,
+        loudnessNorm: Boolean = false,
+    ): Boolean = !localPlayerActive && ((eqEnabled && tuning != null && !tuning.flat) || loudnessNorm)
 
-    fun sync(eqEnabled: Boolean, localPlayerActive: Boolean, tuning: EqTuning?) {
+    fun sync(
+        eqEnabled: Boolean,
+        localPlayerActive: Boolean,
+        tuning: EqTuning?,
+        loudnessNorm: Boolean = false,
+    ) {
         synchronized(lock) {
-            if (!eqEnabled) {
+            if (!eqEnabled && !loudnessNorm) {
                 session?.let { s ->
                     runCatching { s.setEnabled(false) }
                     runCatching { s.release() }
@@ -54,12 +63,14 @@ internal class SystemEqController(
                 isEnabled = false
                 return
             }
-            if (!shouldBeActive(eqEnabled, localPlayerActive, tuning)) {
+            if (!shouldBeActive(eqEnabled, localPlayerActive, tuning, loudnessNorm)) {
                 session?.let { s -> runCatching { s.setEnabled(false) } }
                 isEnabled = false
                 return
             }
-            val activeTuning = tuning ?: return
+            val activeGains = if (eqEnabled && tuning != null) tuning.gainsDb else FLAT_GAINS
+            val activePreamp = (if (eqEnabled && tuning != null) tuning.preampDb else 0f) +
+                if (loudnessNorm) SPOTIFY_LOUDNESS_OFFSET_DB else 0f
             if (session == null) {
                 if (unavailable) return
                 session = runCatching { factory.create() }.getOrNull()
@@ -73,7 +84,7 @@ internal class SystemEqController(
             }
             val s = session ?: return
             runCatching {
-                s.apply(EqBands.FREQUENCIES, activeTuning.gainsDb, activeTuning.preampDb)
+                s.apply(EqBands.FREQUENCIES, activeGains, activePreamp)
                 s.setEnabled(true)
                 isEnabled = true
             }.onFailure { err ->
@@ -83,6 +94,12 @@ internal class SystemEqController(
                 isEnabled = false
             }
         }
+    }
+
+    internal companion object {
+        private val FLAT_GAINS = FloatArray(EqBands.COUNT)
+        /** Gentle lift on Spotify WebView (-14 LUFS) when soft loudness matching is active. */
+        const val SPOTIFY_LOUDNESS_OFFSET_DB = 1.5f
     }
 
     fun release() {
@@ -170,7 +187,7 @@ object SystemEqBridge {
     }
 
     fun sync(localActive: Boolean = LocalPlayer.active.value) {
-        controller.sync(EqualizerPref.enabled, localActive, Equalizer.current)
+        controller.sync(EqualizerPref.enabled, localActive, Equalizer.current, LoudnessNorm.enabled)
     }
 
     fun release() {

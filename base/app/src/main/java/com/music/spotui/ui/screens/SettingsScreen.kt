@@ -120,6 +120,7 @@ import com.music.spotui.data.preferences.DoubleLikePref
 import com.music.spotui.data.preferences.DownloadQuality
 import com.music.spotui.data.preferences.DownloadSyncPref
 import com.music.spotui.data.preferences.EqualizerPref
+import com.music.spotui.data.preferences.LoudnessNormPref
 import com.music.spotui.data.preferences.LyricsKeepAwakePref
 import com.music.spotui.data.preferences.LyricsOfflinePref
 import com.music.spotui.data.preferences.MiniPlayerStyle
@@ -1096,21 +1097,28 @@ private fun SettingsSubPage(
                         title = stringResource(R.string.equalizer_title),
                         subtitle = eqSubtitle,
                         subtitleColor = if (EqualizerPref.enabled) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
-                        shape = segmentedShape(0, 6),
+                        shape = segmentedShape(0, 7),
                         onClick = { navController.navigate(Routes.Equalizer.route) },
                     )
                     TonalListRow(
                         title = stringResource(R.string.settings_transitions_title),
                         subtitle = transSubtitle,
                         subtitleColor = if (TransitionPref.mode != TransitionMode.OFF) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
-                        shape = segmentedShape(1, 6),
+                        shape = segmentedShape(1, 7),
                         onClick = { onOpenSub(SUB_TRANSITIONS) },
+                    )
+                    TonalSwitchRow(
+                        title = stringResource(R.string.settings_loudness_norm_title),
+                        subtitle = stringResource(R.string.settings_loudness_norm_detail),
+                        checked = LoudnessNormPref.on,
+                        shape = segmentedShape(2, 7),
+                        onChecked = { LoudnessNormPref.set(ctx, it) },
                     )
                     TonalSwitchRow(
                         title = stringResource(R.string.settings_canvas_clips_title),
                         subtitle = stringResource(R.string.settings_canvas_clips_detail),
                         checked = energy.canvasEnabled && MusicVideoPref.on,
-                        shape = segmentedShape(2, 6),
+                        shape = segmentedShape(3, 7),
                         onChecked = { enabled ->
                             EnergySettings.setCanvasEnabled(enabled)
                             MusicVideoPref.set(ctx, enabled)
@@ -1120,21 +1128,21 @@ private fun SettingsSubPage(
                         title = stringResource(R.string.settings_autoplay_title),
                         subtitle = stringResource(R.string.settings_autoplay_detail),
                         checked = AutoplayPref.on,
-                        shape = segmentedShape(3, 6),
+                        shape = segmentedShape(4, 7),
                         onChecked = { AutoplayPref.set(ctx, it) },
                     )
                     TonalSwitchRow(
                         title = stringResource(R.string.settings_release_notify),
                         subtitle = stringResource(R.string.settings_release_notify_detail),
                         checked = NewReleaseNotifier.on,
-                        shape = segmentedShape(4, 6),
+                        shape = segmentedShape(5, 7),
                         onChecked = { NewReleaseNotifier.setOn(ctx, it) },
                     )
                     TonalSwitchRow(
                         title = stringResource(R.string.settings_keep_playing_title),
                         subtitle = stringResource(R.string.settings_keep_playing_detail),
                         checked = keepPlaying,
-                        shape = segmentedShape(5, 6),
+                        shape = segmentedShape(6, 7),
                         onChecked = {
                             keepPlaying = it
                             PlaybackService.setKeepsPlayingOnClose(ctx, it)

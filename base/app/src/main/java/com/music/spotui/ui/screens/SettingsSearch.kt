@@ -65,6 +65,7 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_audio_automix_eq_title, R.string.settings_audio_automix_eq_detail, GROUP_PLAYBACK),
         SettingsEntry(R.string.settings_canvas_clips_title, R.string.settings_canvas_clips_detail, GROUP_PLAYBACK),
         SettingsEntry(R.string.equalizer_title, R.string.equalizer_settings_detail, GROUP_PLAYBACK),
+        SettingsEntry(R.string.settings_loudness_norm_title, R.string.settings_loudness_norm_detail, GROUP_PLAYBACK),
         SettingsEntry(R.string.settings_autoplay_title, R.string.settings_autoplay_detail, GROUP_PLAYBACK),
         SettingsEntry(R.string.settings_keep_playing_title, R.string.settings_keep_playing_detail, GROUP_PLAYBACK),
         SettingsEntry(R.string.settings_transitions_title, R.string.settings_transitions_detail, PLACE_TRANSITIONS),

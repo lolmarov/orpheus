@@ -1300,13 +1300,15 @@ fun OrpheusWaveformScrubber(
 ) {
     val isHub = com.music.spotui.data.preferences.AppModePref.mode == com.music.spotui.data.preferences.AppMode.HUB
     val np by SongPlayer.nowPlaying
+    val localPlaybackUri by com.music.spotui.di.LocalPlayer.currentPlaybackUri
     val adaptiveEnvelope = if (isHub && style == ScrubberStyle.WAVE_96) {
+        val spotifyId = SongPlayer.currentTrackId.takeIf { it.isNotBlank() }
+        val resolvedPlaybackUri = localPlaybackUri
+            ?: com.music.spotui.data.offline.OfflineStore.offlineUriForTrack(np.uri, spotifyId)
         com.music.spotui.audio.WaveformEnvelopeStore.rememberEnvelope(
             trackUri = np.uri,
-            playbackUri = np.uri.takeIf { it.isNotBlank() && !it.startsWith("spotify:") }?.let {
-                runCatching { android.net.Uri.parse(it) }.getOrNull()
-            },
-            spotifyTrackId = SongPlayer.currentTrackId.takeIf { it.isNotBlank() },
+            playbackUri = resolvedPlaybackUri,
+            spotifyTrackId = spotifyId,
         )
     } else {
         null

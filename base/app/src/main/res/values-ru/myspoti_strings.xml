@@ -678,6 +678,13 @@
     <string name="equalizer_speed_detail">Всё, что приложение воспроизводит само, музыка и скачанные выпуски. Выпуски, которые передаёт Spotify, сохраняют скорость подкаст-плеера. При любой скорости, кроме 1×, Spotify не воспроизводит песню параллельно (там она не засчитывается, а ваши другие устройства её не видят): Spotify играет музыку только на 1×.</string>
     <string name="equalizer_skip_silence">Пропускать тишину</string>
     <string name="equalizer_skip_silence_detail">Тихие участки пропускаются (долгие паузы в выпуске, тишина перед скрытым треком).</string>
+    <string name="equalizer_device_speaker">Динамик телефона</string>
+    <string name="equalizer_device_usb">USB-аудио</string>
+    <string name="equalizer_device_profile_tag">ПРОФИЛЬ</string>
+    <string name="equalizer_device_profile_hint">Настройки сохраняются отдельно для этого устройства</string>
+    <string name="settings_loudness_norm_title">Выравнивание громкости</string>
+    <string name="settings_loudness_norm_detail">Мягко выравнивает громкость между клипами YT Music, Spotify и FLAC</string>
+    <string name="nerd_loudness_norm">выравнивание громкости</string>
     <string name="download_source_not_answering">Источник %1$s пока не отвечает</string>
     <string name="friends_tab">Друзья</string>
     <string name="library_podcasts_empty">Вы пока не подписаны ни на один подкаст</string>

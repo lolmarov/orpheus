@@ -10,6 +10,8 @@ object Graph {
     lateinit var app: Application
         private set
 
+    val isInitialized: Boolean get() = ::app.isInitialized
+
     fun init(application: Application) {
         app = application
         // The data saver first: on a metered network with it on, nothing may go out, not even the page.
@@ -23,7 +25,11 @@ object Graph {
         com.music.spotui.data.preferences.applyStreamingQuality(application)
         // The crossfade length (0 = off), in the player from the first song on.
         com.music.spotui.data.preferences.applyCrossfade(com.music.spotui.data.preferences.getCrossfadeSeconds(application))
-        // Sync unified EQ (system DynamicsProcessing for Spotify WebView when LocalPlayer is inactive).
+        // Sync unified EQ (per-device profiles + system DynamicsProcessing for Spotify WebView when LocalPlayer is inactive).
+        val loudnessNormOn = com.music.spotui.data.preferences.isLoudnessNorm(application)
+        LoudnessNorm.enabled = loudnessNormOn
+        com.music.spotui.data.preferences.LoudnessNormPref.sync(loudnessNormOn)
+        com.music.spotui.data.preferences.EqualizerPref.init(application)
         SystemEqBridge.sync(localActive = LocalPlayer.active.value)
         com.music.spotui.data.local.ListenHistory.init(application)
         // Downloaded songs (private storage), and the downloads left unfinished last time.

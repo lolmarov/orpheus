@@ -24,6 +24,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.BluetoothAudio
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,6 +47,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
@@ -53,6 +57,7 @@ import com.music.spotui.data.preferences.EqualizerPref
 import com.music.spotui.di.EqBands
 import com.music.spotui.di.LocalPlayer
 import com.music.spotui.di.Spatial
+import com.music.spotui.ui.components.AudioRoute
 import com.music.spotui.ui.theme.OrpheusColors
 
 /**
@@ -129,11 +134,81 @@ fun EqualizerScreen(navController: NavController) {
                 .padding(horizontal = 16.dp)
                 .navigationBarsPadding(),
         ) {
+            val route = pref.activeDeviceRoute
+            val deviceLabel = when (route.kind) {
+                AudioRoute.Kind.BLUETOOTH -> route.name.ifBlank { stringResource(R.string.label_bluetooth) }
+                AudioRoute.Kind.WIRED -> when {
+                    route.isUsb && route.name.isNotBlank() -> "USB · ${route.name}"
+                    route.isUsb -> stringResource(R.string.equalizer_device_usb)
+                    else -> stringResource(R.string.headphones)
+                }
+                AudioRoute.Kind.SPEAKER -> stringResource(R.string.equalizer_device_speaker)
+            }
+            val deviceIcon = when (route.kind) {
+                AudioRoute.Kind.BLUETOOTH -> Icons.Filled.BluetoothAudio
+                AudioRoute.Kind.WIRED -> Icons.Filled.Headphones
+                AudioRoute.Kind.SPEAKER -> Icons.Filled.Speaker
+            }
+
+            // Active audio output device chip (per-device EQ profile)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+                    .clip(studioShape)
+                    .background(OrpheusColors.Surface)
+                    .border(1.dp, OrpheusColors.HairlineBorder, studioShape)
+                    .clickable { AudioRoute.pickOutput(ctx) }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                Icon(
+                    imageVector = deviceIcon,
+                    contentDescription = null,
+                    tint = OrpheusColors.AccentCoral,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = deviceLabel,
+                        color = OrpheusColors.TextPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = stringResource(R.string.equalizer_device_profile_hint),
+                        color = OrpheusColors.TextSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(OrpheusColors.SurfaceRaised)
+                        .border(1.dp, OrpheusColors.HairlineBorder, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.equalizer_device_profile_tag),
+                        color = OrpheusColors.TextSecondary,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.6.sp,
+                    )
+                }
+            }
+
             // Live Studio Console EQ response curve monitor
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp)
+                    .padding(top = 8.dp)
                     .clip(studioShape)
                     .background(OrpheusColors.Surface)
                     .border(1.dp, OrpheusColors.HairlineBorder, studioShape)

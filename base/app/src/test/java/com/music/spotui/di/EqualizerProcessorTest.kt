@@ -272,4 +272,30 @@ class EqualizerProcessorTest {
         val tail = 2 * 10_000
         assertArrayEquals(input.copyOfRange(tail, input.size), out.copyOfRange(tail, out.size))
     }
+
+    @Test fun loudnessNormAttenuatesLoudAndBoostsQuietWithoutClipping() {
+        var norm = false
+        val p = EqualizerProcessor(source = { null }, loudnessNormSource = { norm }).also {
+            it.configure(AudioProcessor.AudioFormat(rate, 2, C.ENCODING_PCM_16BIT))
+            it.flush()
+        }
+        val probe = sine(1000.0, 0.75, rate)
+        assertArrayEquals(probe, run(p, probe))
+
+        norm = true
+        p.flush()
+        val loudIn = sine(1000.0, 0.75, rate * 2)
+        val loudOut = run(p, loudIn)
+        val loudInRms = rms(loudIn, loudIn.size / 2)
+        val loudOutRms = rms(loudOut, loudOut.size / 2)
+        assertTrue("Loud signal ($loudInRms) must be attenuated ($loudOutRms)", loudOutRms < loudInRms * 0.7)
+        assertTrue("Loud output peak must stay below clip ceiling", loudOut.maxOf { abs(it.toInt()) } <= 32767)
+
+        p.flush()
+        val quietIn = sine(1000.0, 0.05, rate * 3)
+        val quietOut = run(p, quietIn)
+        val quietInRms = rms(quietIn, (quietIn.size * 2) / 3)
+        val quietOutRms = rms(quietOut, (quietOut.size * 2) / 3)
+        assertTrue("Quiet signal ($quietInRms) must be boosted ($quietOutRms)", quietOutRms > quietInRms * 1.25)
+    }
 }

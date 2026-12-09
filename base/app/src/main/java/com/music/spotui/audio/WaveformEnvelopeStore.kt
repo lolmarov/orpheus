@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.music.spotui.automix.AutoMix
 import com.music.spotui.automix.TrackDecoder
+import com.music.spotui.data.offline.OfflineStore
 import com.music.spotui.di.Graph
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,11 +22,11 @@ import kotlinx.coroutines.launch
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.Collections
-import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
@@ -35,21 +36,23 @@ import kotlin.math.sqrt
 
 /**
  * Computes, caches (memory + disk), and serves 96-bar loudness envelopes (`0.14f..1.0f`)
- * for the Orpheus Hub waveform scrubber across both Spotify and YouTube Music tracks.
+ * for the Orpheus Hub waveform scrubber across Spotify, YouTube Music, extensions, downloads, and local files.
  *
  * Sources in priority order:
- * 1. Disk/memory cache (`cacheDir/waveform96/<sha256>.bin`)
+ * 1. Disk/memory cache (`cacheDir/waveform96/<sha256>.bin`, magic `WF97`)
  * 2. `:automix` [app.myspoti.automix.TrackAnalysis.barDb] when already analysed
- * 3. Background PCM decode via [TrackDecoder] for local / YTM / extension streams
- * 4. Spotify track `previewUrl` decode via [MediaExtractor] + [MediaCodec]
- * 5. Track-specific deterministic fallback contour while loading or when no stream preview exists
+ * 3. Full-track decode via [TrackDecoder] (YTM, extension streams, decrypted offline files, local files)
+ *    or [decodeRemoteAudioToEnvelope] for direct HTTP/HTTPS audio URLs
+ * 4. Calm loading contour (`0.26f..0.34f`) while decoding or when no audio stream is accessible
  */
 object WaveformEnvelopeStore {
     const val BAR_COUNT = 96
     const val MIN_BAR_LEVEL = 0.14f
     const val MAX_BAR_LEVEL = 1.0f
-    private const val MAGIC = 0x57463936 // "WF96"
+    internal const val MAGIC = 0x57463937 // "WF97"
     private const val MAX_MEMORY_ENTRIES = 128
+    private val DIRECT_PLAYBACK_SCHEMES = setOf("file", "content", "http", "https", "ytmusic", "myspoti-ext")
+    private val HTTP_SCHEMES = setOf("http", "https")
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -138,11 +141,10 @@ object WaveformEnvelopeStore {
                     return@launch
                 }
 
-                // 2. Check :automix TrackAnalysis.barDb if available for playbackUri
-                val resolvedLocalUri = playbackUri ?: trackUri.takeIf {
-                    it.isNotBlank() && !it.startsWith("spotify:")
-                }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                // 2. Resolve real playback URI (from LocalPlayer, OfflineStore, or direct playable URI)
+                val resolvedLocalUri = resolveLocalPlaybackUri(trackUri, playbackUri, spotifyTrackId)
 
+                // 3. Check :automix TrackAnalysis.barDb if available for playbackUri
                 if (resolvedLocalUri != null) {
                     AutoMix.analysis(resolvedLocalUri)?.let { analysis ->
                         if (analysis.barDb.isNotEmpty()) {
@@ -158,27 +160,20 @@ object WaveformEnvelopeStore {
                     }
                 }
 
-                // 3. Spotify track: resolve 30s preview URL from public Spotify embed metadata and decode audio
-                val spId = spotifyTrackId?.takeIf { it.isNotBlank() }
-                    ?: trackUri.removePrefix("spotify:track:").takeIf { trackUri.startsWith("spotify:track:") }
-                if (spId != null) {
-                    val previewUrl = runCatching<String?> { fetchSpotifyPreviewUrl(spId) }.getOrNull()
-                    if (!previewUrl.isNullOrBlank()) {
-                        val decoded = runCatching<FloatArray?> { decodeRemoteAudioToEnvelope(previewUrl) }.getOrNull()
-                        if (decoded != null) {
-                            writeToDisk(trackKey, decoded)
-                            publish(trackKey, decoded)
-                            return@launch
-                        }
-                    }
-                }
-
-                // 4. Local / YTM / Extension URI: decode PCM in background
+                // 4. Full-track audio decode (local / offline / YTM / extension / HTTP stream)
                 if (resolvedLocalUri != null) {
-                    val decoded = runCatching {
-                        val pcm = TrackDecoder.decode(resolvedLocalUri) { false }
-                        fromPcm(pcm.mid, pcm.mid.size)
-                    }.getOrNull()
+                    val decoded = if (resolvedLocalUri.scheme in HTTP_SCHEMES) {
+                        runCatching { decodeRemoteAudioToEnvelope(resolvedLocalUri.toString()) }.getOrNull()
+                            ?: runCatching {
+                                val pcm = TrackDecoder.decode(resolvedLocalUri) { false }
+                                fromPcm(pcm.mid, pcm.mid.size)
+                            }.getOrNull()
+                    } else {
+                        runCatching {
+                            val pcm = TrackDecoder.decode(resolvedLocalUri) { false }
+                            fromPcm(pcm.mid, pcm.mid.size)
+                        }.getOrNull()
+                    }
                     if (decoded != null) {
                         writeToDisk(trackKey, decoded)
                         publish(trackKey, decoded)
@@ -191,6 +186,17 @@ object WaveformEnvelopeStore {
         }
     }
 
+    internal fun resolveLocalPlaybackUri(
+        trackUri: String,
+        playbackUri: Uri?,
+        spotifyTrackId: String?,
+    ): Uri? {
+        if (playbackUri != null) return playbackUri
+        OfflineStore.offlineUriForTrack(trackUri, spotifyTrackId)?.let { return it }
+        val parsed = trackUri.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        return parsed?.takeIf { it.scheme in DIRECT_PLAYBACK_SCHEMES }
+    }
+
     private fun publish(trackKey: String, envelope: FloatArray) {
         synchronized(memoryLock) {
             memory[trackKey] = envelope
@@ -198,26 +204,34 @@ object WaveformEnvelopeStore {
         revision++
     }
 
+    internal fun readEnvelopeFromStream(input: InputStream): FloatArray? = runCatching {
+        DataInputStream(input.buffered()).use { stream ->
+            if (stream.readInt() != MAGIC) return@runCatching null
+            val count = stream.readInt()
+            if (count != BAR_COUNT) return@runCatching null
+            FloatArray(count) { stream.readFloat().coerceIn(MIN_BAR_LEVEL, MAX_BAR_LEVEL) }
+        }
+    }.getOrNull()
+
+    internal fun writeEnvelopeToStream(output: OutputStream, envelope: FloatArray) {
+        DataOutputStream(output.buffered()).use { out ->
+            out.writeInt(MAGIC)
+            out.writeInt(envelope.size)
+            envelope.forEach { out.writeFloat(it.coerceIn(MIN_BAR_LEVEL, MAX_BAR_LEVEL)) }
+        }
+    }
+
     private fun readFromDisk(trackKey: String): FloatArray? = runCatching {
         val file = cacheFileFor(trackKey)
         if (!file.isFile || file.length() < 8L) return null
-        DataInputStream(file.inputStream().buffered()).use { input ->
-            if (input.readInt() != MAGIC) return null
-            val count = input.readInt()
-            if (count != BAR_COUNT) return null
-            FloatArray(count) { input.readFloat().coerceIn(MIN_BAR_LEVEL, MAX_BAR_LEVEL) }
-        }
+        readEnvelopeFromStream(file.inputStream())
     }.getOrNull()
 
     private fun writeToDisk(trackKey: String, envelope: FloatArray) {
         runCatching {
             val file = cacheFileFor(trackKey)
             val tmp = File(file.parentFile, "${file.name}.tmp")
-            DataOutputStream(tmp.outputStream().buffered()).use { out ->
-                out.writeInt(MAGIC)
-                out.writeInt(envelope.size)
-                envelope.forEach { out.writeFloat(it.coerceIn(MIN_BAR_LEVEL, MAX_BAR_LEVEL)) }
-            }
+            writeEnvelopeToStream(tmp.outputStream(), envelope)
             if (!tmp.renameTo(file)) {
                 tmp.copyTo(file, overwrite = true)
                 tmp.delete()
@@ -226,8 +240,7 @@ object WaveformEnvelopeStore {
     }
 
     /**
-     * Decodes a short audio URL (such as a Spotify 30s CDN preview) into a 96-bar loudness envelope
-     * without retaining full PCM in memory.
+     * Decodes a full remote audio URL into a 96-bar loudness envelope without retaining full PCM in memory.
      */
     private fun decodeRemoteAudioToEnvelope(url: String): FloatArray? {
         val extractor = MediaExtractor()
@@ -240,10 +253,13 @@ object WaveformEnvelopeStore {
             extractor.selectTrack(trackIdx)
             val format = extractor.getTrackFormat(trackIdx)
             val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
-            val sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44_100
+            var currentSampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44_100
             val channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 2
-            val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else 30_000_000L
-            val estFrames = ((durationUs.coerceAtLeast(1_000_000L) / 1_000_000.0) * sampleRate).toLong().coerceAtLeast(BAR_COUNT.toLong())
+            val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else -1L
+            val knownDuration = durationUs > 0L
+            val estFrames = if (knownDuration) {
+                ((durationUs / 1_000_000.0) * currentSampleRate).toLong().coerceAtLeast(BAR_COUNT.toLong())
+            } else 0L
 
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, null, null, 0)
@@ -251,6 +267,10 @@ object WaveformEnvelopeStore {
 
             val bucketSumSq = DoubleArray(BAR_COUNT)
             val bucketCount = LongArray(BAR_COUNT)
+            val chunkDb = if (!knownDuration) ArrayList<Float>(1024) else null
+            var chunkSumSq = 0.0
+            var chunkSamples = 0L
+            var chunkTargetSamples = (currentSampleRate / 4).coerceAtLeast(1024).toLong()
             var seenFrames = 0L
             var currentEncoding = AudioFormat.ENCODING_PCM_16BIT
             var currentChannels = channels.coerceAtLeast(1)
@@ -277,6 +297,10 @@ object WaveformEnvelopeStore {
                 when {
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         val outFmt = codec.outputFormat
+                        if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            currentSampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+                            chunkTargetSamples = (currentSampleRate / 4).coerceAtLeast(1024).toLong()
+                        }
                         if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                             currentChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
                         }
@@ -301,9 +325,20 @@ object WaveformEnvelopeStore {
                                     mono += v
                                 }
                                 mono /= currentChannels
-                                val b = (((seenFrames + f) * BAR_COUNT) / estFrames).toInt().coerceIn(0, BAR_COUNT - 1)
-                                bucketSumSq[b] += mono * mono
-                                bucketCount[b] += 1L
+                                if (knownDuration) {
+                                    val b = (((seenFrames + f) * BAR_COUNT) / estFrames).toInt().coerceIn(0, BAR_COUNT - 1)
+                                    bucketSumSq[b] += mono * mono
+                                    bucketCount[b] += 1L
+                                } else {
+                                    chunkSumSq += mono * mono
+                                    chunkSamples += 1L
+                                    if (chunkSamples >= chunkTargetSamples) {
+                                        val rms = sqrt(chunkSumSq / chunkSamples).coerceAtLeast(1e-5)
+                                        chunkDb?.add((20.0 * ln(rms) / ln(10.0)).toFloat())
+                                        chunkSumSq = 0.0
+                                        chunkSamples = 0L
+                                    }
+                                }
                             }
                             seenFrames += frames
                         }
@@ -315,6 +350,14 @@ object WaveformEnvelopeStore {
                 }
             }
             if (seenFrames == 0L) return null
+            if (!knownDuration) {
+                if (chunkSamples > 0L) {
+                    val rms = sqrt(chunkSumSq / chunkSamples).coerceAtLeast(1e-5)
+                    chunkDb?.add((20.0 * ln(rms) / ln(10.0)).toFloat())
+                }
+                val raw = chunkDb?.toFloatArray() ?: return null
+                return if (raw.isEmpty()) null else normalizeBarDb(raw, targetBars = BAR_COUNT)
+            }
             val rmsDb = FloatArray(BAR_COUNT) { i ->
                 val cnt = bucketCount[i]
                 if (cnt <= 0L) -60f
@@ -401,26 +444,15 @@ object WaveformEnvelopeStore {
     }
 
     /**
-     * Track-seeded musical contour used while background extraction runs or when preview audio is unavailable.
+     * Calm, neutral loading profile (`0.26f..0.34f`) displayed while the full track is decoding
+     * or when no audio stream is accessible (for example, Spotify WebView without local/offline audio).
      */
+    @Suppress("UNUSED_PARAMETER")
     fun deterministicFallback(trackKey: String, targetBars: Int = BAR_COUNT): FloatArray {
         val bars = targetBars.coerceAtLeast(1)
-        val seed = trackKey.hashCode().toLong() and 0x7fffffffL
-        val phaseA = (seed % 360L) * 0.01745329
-        val phaseB = ((seed / 17L) % 360L) * 0.01745329
-        val introLen = 0.10 + ((seed % 7L) * 0.012)
-        val outroStart = 0.84 - ((seed % 5L) * 0.015)
-
         return FloatArray(bars) { i ->
             val t = i.toDouble() / max(1, bars - 1)
-            val macro = when {
-                t < introLen -> 0.28 + 0.45 * (t / introLen)
-                t > outroStart -> 0.72 - 0.44 * ((t - outroStart) / (1.0 - outroStart))
-                else -> 0.62 + 0.24 * sin(t * Math.PI * 3.0 + phaseA)
-            }
-            val micro = 0.14 * cos(t * Math.PI * 19.0 + phaseB) + 0.08 * sin(t * Math.PI * 37.0 + phaseA)
-            (MIN_BAR_LEVEL + (macro + micro).toFloat().coerceIn(0.05f, 1.0f) * (MAX_BAR_LEVEL - MIN_BAR_LEVEL))
-                .coerceIn(MIN_BAR_LEVEL, MAX_BAR_LEVEL)
+            (0.30 + 0.04 * sin(t * Math.PI * 2.0)).toFloat().coerceIn(0.26f, 0.34f)
         }
     }
 
@@ -438,25 +470,6 @@ object WaveformEnvelopeStore {
             }
         }
         return barDb[idx.coerceIn(0, barDb.lastIndex)]
-    }
-
-    private fun fetchSpotifyPreviewUrl(trackId: String): String? {
-        val cleanId = trackId.trim()
-        if (cleanId.isEmpty()) return null
-        val conn = (java.net.URL("https://open.spotify.com/embed/track/$cleanId").openConnection() as java.net.HttpURLConnection).apply {
-            connectTimeout = 5_000
-            readTimeout = 5_000
-            requestMethod = "GET"
-            setRequestProperty("User-Agent", "Mozilla/5.0")
-        }
-        return try {
-            if (conn.responseCode !in 200..299) return null
-            val html = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val match = Regex("""https://p\.scdn\.co/mp3-preview/[A-Za-z0-9_?=&%-]+""").find(html)
-            match?.value?.replace("\\u0026", "&")
-        } finally {
-            conn.disconnect()
-        }
     }
 
     private fun sampleLinear(barDb: FloatArray, index: Int, targetBars: Int): Float {

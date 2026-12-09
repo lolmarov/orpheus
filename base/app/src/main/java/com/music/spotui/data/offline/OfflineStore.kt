@@ -418,6 +418,23 @@ object OfflineStore {
     fun list(): List<OfflineTrack> = tracks.values.sortedByDescending { it.addedAt }
 
     fun audioFile(t: OfflineTrack) = File(audioDir, t.file)
+
+    /**
+     * Returns the downloaded audio file [Uri] for [trackUri] or [spotifyTrackId] if present on disk.
+     */
+    fun offlineUriForTrack(trackUri: String, spotifyTrackId: String? = null): Uri? {
+        if (tracks.isEmpty()) return null
+        val key = when {
+            trackUri.startsWith("ytmusic:track:") -> YTM_PREFIX + trackUri.removePrefix("ytmusic:track:")
+            !spotifyTrackId.isNullOrBlank() -> spotifyTrackId.trim()
+            trackUri.startsWith("spotify:track:") -> trackUri.removePrefix("spotify:track:")
+            else -> ""
+        }
+        if (key.isBlank()) return null
+        val offline = tracks[key] ?: return null
+        val file = audioFile(offline)
+        return if (file.isFile) Uri.fromFile(file) else null
+    }
     fun coverFile(t: OfflineTrack): File? = t.cover.takeIf { it.isNotBlank() }?.let { File(coverDir, it) }?.takeIf { it.isFile }
 
     /** For the local player (player, mini player, notification…). */

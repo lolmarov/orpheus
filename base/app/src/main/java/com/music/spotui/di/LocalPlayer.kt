@@ -23,6 +23,9 @@ import com.music.spotui.automix.MixPreparation
 object LocalPlayer {
     /** Local playback is the current source. */
     val active = mutableStateOf(false)
+    private val _currentPlaybackUri = mutableStateOf<android.net.Uri?>(null)
+    /** Real playback [android.net.Uri] of the item currently loaded in ExoPlayer (YTM, extension, download, or local file). */
+    val currentPlaybackUri: androidx.compose.runtime.State<android.net.Uri?> get() = _currentPlaybackUri
     /** The play order, kept in step with the player's items (shuffle reorders it, see [setShuffle]). */
     private val tracks = mutableListOf<LocalTrack>()
     /** The order before shuffle, to go back to. */
@@ -198,6 +201,9 @@ object LocalPlayer {
         // starts at once instead of waiting for the extension when this one ends.
         // The last one starting asks what goes on after it (see continueIfLast).
         override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+            _currentPlaybackUri.value = if (active.value) {
+                mediaItem?.localConfiguration?.uri ?: p.currentMediaItem?.localConfiguration?.uri ?: current()?.uri
+            } else null
             // Anything but the transition the fade itself makes (a skip, a tap in the queue) ends the fade.
             if (!startingFade) endFade()
             planned = null; preparationFailures = 0; planningPair = null; segueWork = null
@@ -604,6 +610,7 @@ object LocalPlayer {
         // hotspot of a 2.3.0 ANR (an audit asked for the measure before any change to it).
         val built = android.os.SystemClock.elapsedRealtime()
         p.setMediaItems(order.map(::item), if (whole) 0 else start, startMs.coerceAtLeast(0L))
+        _currentPlaybackUri.value = p.currentMediaItem?.localConfiguration?.uri ?: current()?.uri
         val took = android.os.SystemClock.elapsedRealtime() - built
         if (took >= 50) log("setMediaItems: ${order.size} songs in $took ms")
         p.prepare()
@@ -622,6 +629,7 @@ object LocalPlayer {
         CastPlayback.stop(back = false)
         endFade()
         active.value = false
+        _currentPlaybackUri.value = null
         SystemEqBridge.sync(localActive = false)
         listUri = ""; listName = ""
         ahead?.cancel(); ahead = null
@@ -2378,7 +2386,11 @@ object LocalPlayer {
     private var arranging = false
 
     private fun publish() {
-        if (!active.value || arranging) return
+        if (!active.value || arranging) {
+            if (!active.value) _currentPlaybackUri.value = null
+            return
+        }
+        _currentPlaybackUri.value = exo?.currentMediaItem?.localConfiguration?.uri ?: current()?.uri
         val t = current() ?: return
         // A queued song that started (or was skipped past) leaves the queue: it plays from there now.
         if (t in queued) playingQueued = t

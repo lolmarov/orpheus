@@ -52,20 +52,30 @@ object Equalizer {
     @Volatile var current: EqTuning? = null
 }
 
+/** Soft loudness normalization toggle for local playback & Spotify bridge. Read on the audio thread. */
+object LoudnessNorm {
+    @Volatile var enabled: Boolean = false
+}
+
 /**
  * The equalizer of the local player (extensions' streams, downloads, the phone's files): a
  * media3 audio processor in ExoPlayer's chain, ahead of the silence skipping and the speed. Each
  * player has its own (the fading-out copy of a crossfade too), all following [source].
  *
- * Off, or on with a flat curve (every band and the preamp at 0 dB), it copies its input as it
- * came: a lossless stream stays bit for bit what the extension gave. A change glides over a few
- * milliseconds rather than stepping (no click); a curve that would push a peak past full scale is
- * caught by a peak limiter at -0.1 dBFS rather than clipped. Supports 16-bit, 24-bit (little-endian
- * and big-endian), 32-bit integer, and float PCM; anything else passes untouched (the processor is
- * then inactive).
+ * Off, or on with a flat curve (every band and the preamp at 0 dB) and loudness normalization off,
+ * it copies its input as it came: a lossless stream stays bit for bit what the extension gave. A
+ * change glides over a few milliseconds rather than stepping (no click); a curve that would push a
+ * peak past full scale is caught by a peak limiter at -0.1 dBFS rather than clipped. Supports
+ * 16-bit, 24-bit (little-endian and big-endian), 32-bit integer, and float PCM; anything else
+ * passes untouched (the processor is then inactive).
  */
 @UnstableApi
-class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.current }) : BaseAudioProcessor() {
+class EqualizerProcessor(
+    private val source: () -> EqTuning?,
+    private val loudnessNormSource: () -> Boolean,
+) : BaseAudioProcessor() {
+    constructor() : this({ Equalizer.current }, { LoudnessNorm.enabled })
+    constructor(source: () -> EqTuning?) : this(source, { LoudnessNorm.enabled })
     private val slots = EqBands.COUNT
     private var channels = 0
     private var sampleRate = 0
@@ -88,6 +98,11 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
     private var release = 0f
     private var holdFrames = 0
     private var holdLeft = 0
+    private var loudnessRms = TARGET_RMS
+    private var normGain = 1f
+    private var normAttackRate = 0f
+    private var normReleaseRate = 0f
+    private var normGainRate = 0f
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val enc = inputAudioFormat.encoding
@@ -101,11 +116,15 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
         // Held 50 ms after a peak (longer than a period of the lowest band), then back up in about 200 ms.
         holdFrames = sampleRate / 20
         release = 1f - kotlin.math.exp(-1f / (0.2f * sampleRate))
+        normAttackRate = 1f - kotlin.math.exp(-GLIDE_FRAMES.toFloat() / (0.35f * sampleRate))
+        normReleaseRate = 1f - kotlin.math.exp(-GLIDE_FRAMES.toFloat() / (1.8f * sampleRate))
+        normGainRate = 1f - kotlin.math.exp(-GLIDE_FRAMES.toFloat() / (0.12f * sampleRate))
         return inputAudioFormat
     }
 
     override fun onFlush() {
         state.fill(0f); running.fill(false); limiterGain = 1f; holdLeft = 0
+        loudnessRms = TARGET_RMS; normGain = 1f
         // A new stream (or a seek) starts on the curve, not gliding to it.
         val t = source()
         for (i in 0 until slots) currentGain[i] = t?.gainsDb?.get(i) ?: 0f
@@ -114,12 +133,14 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
 
     override fun onReset() {
         channels = 0; sampleRate = 0; encoding = C.ENCODING_INVALID; state = FloatArray(0); frame = FloatArray(0)
+        loudnessRms = TARGET_RMS; normGain = 1f
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         if (!inputBuffer.hasRemaining()) return
         val target = source()?.takeUnless { it.flat }
-        if (target == null && settledFlat()) {
+        val normActive = loudnessNormSource()
+        if (target == null && !normActive && settledFlat() && abs(normGain - 1f) < NORM_SETTLED) {
             // The exact copy: nothing heard is changed, nothing computed.
             if (running.any { it }) { state.fill(0f); running.fill(false) }
             limiterGain = 1f; holdLeft = 0
@@ -143,13 +164,15 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
             for (i in 0 until slots) currentGain[i] += ((gains?.get(i) ?: 0f) - currentGain[i]) * GLIDE_RATE
             currentPreamp += (preampTarget - currentPreamp) * GLIDE_RATE
             val n = prepare()
-            val preamp = 10f.pow(currentPreamp / 20f)
+            val totalGain = 10f.pow(currentPreamp / 20f) * normGain
+            var blockSumSq = 0.0
             repeat(block) {
                 var peak = 0f
                 for (c in 0 until channels) {
                     var s = readSample(inputBuffer)
+                    if (normActive) blockSumSq += s.toDouble() * s.toDouble()
                     for (k in 0 until n) s = section(active[k], c, s)
-                    s *= preamp
+                    s *= totalGain
                     frame[c] = s
                     if (abs(s) > peak) peak = abs(s)
                 }
@@ -164,6 +187,18 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
                 for (c in 0 until channels) {
                     writeSample(out, frame[c] * limiterGain)
                 }
+            }
+            if (normActive) {
+                val blockRms = sqrt(blockSumSq / (block * channels).coerceAtLeast(1)).toFloat()
+                if (blockRms > SILENCE_RMS) {
+                    val rate = if (blockRms > loudnessRms) normAttackRate else normReleaseRate
+                    loudnessRms += (blockRms - loudnessRms) * rate
+                    val desired = (TARGET_RMS / loudnessRms.coerceAtLeast(1e-4f)).coerceIn(MIN_NORM_GAIN, MAX_NORM_GAIN)
+                    normGain += (desired - normGain) * normGainRate
+                }
+            } else {
+                normGain += (1f - normGain) * GLIDE_RATE
+                loudnessRms = TARGET_RMS
             }
             flushDenormals(n)
             left -= block
@@ -296,5 +331,13 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
         const val CEILING = 0.9886f
         /** Peaks within 0.5 dB of the ceiling keep the limiter's gain where it is. */
         const val HOLD_NEAR = 0.944f
+        /** Target RMS (~ -14 dBFS) matching Spotify WebView loudness normalization. */
+        const val TARGET_RMS = 0.20f
+        /** Silence gate (~ -45 dBFS): pauses and quiet fade-ins are never pumped. */
+        const val SILENCE_RMS = 0.0056f
+        /** Gentle normalization bounds: -6 dB to +4 dB. */
+        const val MIN_NORM_GAIN = 0.5012f
+        const val MAX_NORM_GAIN = 1.5849f
+        const val NORM_SETTLED = 0.001f
     }
 }

@@ -88,4 +88,17 @@ class SettingsPrefTest {
         assertEquals(SingleCoverStyle.CENTERED, SingleCoverStyle.parse("centered"))
         assertEquals(SingleCoverStyle.CENTERED, SingleCoverStyle.parse("CENTERED"))
     }
+
+    @Test
+    fun loudnessNormDefaultsToFalseAndPersistsUnderKeyLoudnessNorm() {
+        val ctx = fakeContext()
+        assertFalse(isLoudnessNorm(ctx))
+
+        setLoudnessNorm(ctx, true)
+        assertTrue(isLoudnessNorm(ctx))
+        assertTrue(ctx.getSharedPreferences("settings_prefs", Context.MODE_PRIVATE).getBoolean(KEY_LOUDNESS_NORM, false))
+
+        setLoudnessNorm(ctx, false)
+        assertFalse(isLoudnessNorm(ctx))
+    }
 }

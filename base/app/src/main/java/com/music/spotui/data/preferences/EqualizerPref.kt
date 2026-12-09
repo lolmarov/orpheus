@@ -1,13 +1,21 @@
 package com.music.spotui.data.preferences
 
 import android.content.Context
+import android.content.SharedPreferences
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.music.spotui.di.EqBands
 import com.music.spotui.di.EqTuning
 import com.music.spotui.di.Equalizer
+import com.music.spotui.di.Graph
 import com.music.spotui.di.Spatial
+import com.music.spotui.ui.components.AudioRoute
 
 /** The equalizer's ready-made curves: ten band gains and the preamp that keeps them under full scale, in dB. */
 enum class EqPreset(val gains: FloatArray, val preamp: Float) {
@@ -29,56 +37,209 @@ enum class EqPreset(val gains: FloatArray, val preamp: Float) {
     CUSTOM(FloatArray(10), 0f),
 }
 
+internal data class EqDeviceProfile(
+    val enabled: Boolean = false,
+    val preset: EqPreset = EqPreset.FLAT,
+    val customGains: FloatArray = FloatArray(EqBands.COUNT),
+    val customPreamp: Float = 0f,
+) {
+    val gains: FloatArray get() = if (preset == EqPreset.CUSTOM) customGains else preset.gains
+    val preamp: Float get() = if (preset == EqPreset.CUSTOM) customPreamp else preset.preamp
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is EqDeviceProfile) return false
+        return enabled == other.enabled &&
+            preset == other.preset &&
+            customGains.contentEquals(other.customGains) &&
+            customPreamp == other.customPreamp
+    }
+
+    override fun hashCode(): Int {
+        var result = enabled.hashCode()
+        result = 31 * result + preset.hashCode()
+        result = 31 * result + customGains.contentHashCode()
+        result = 31 * result + customPreamp.hashCode()
+        return result
+    }
+}
+
+/**
+ * Pure per-device EQ profile persistence over [SharedPreferences], keeping independent curves
+ * for speaker, wired/USB, and named Bluetooth outputs.
+ */
+internal class EqDeviceProfileStore(private val prefs: SharedPreferences) {
+    fun ensureMigrated(initialDeviceKey: String) {
+        if (prefs.getBoolean(KEY_PER_DEVICE_MIGRATED, false)) return
+        val hasLegacy = prefs.contains("enabled") || prefs.contains("preset") || prefs.contains("preamp") ||
+            (0 until EqBands.COUNT).any { prefs.contains("gain$it") }
+        if (hasLegacy) {
+            val legacy = EqDeviceProfile(
+                enabled = prefs.getBoolean("enabled", false),
+                preset = runCatching { EqPreset.valueOf(prefs.getString("preset", null) ?: "FLAT") }.getOrDefault(EqPreset.FLAT),
+                customGains = FloatArray(EqBands.COUNT) { prefs.getFloat("gain$it", 0f) },
+                customPreamp = prefs.getFloat("preamp", 0f),
+            )
+            save(initialDeviceKey, legacy)
+        }
+        prefs.edit().putBoolean(KEY_PER_DEVICE_MIGRATED, true).apply()
+    }
+
+    fun hasProfile(deviceKey: String): Boolean = prefs.getBoolean(savedKey(deviceKey), false)
+
+    fun load(deviceKey: String): EqDeviceProfile {
+        if (!hasProfile(deviceKey)) return EqDeviceProfile()
+        val pfx = prefix(deviceKey)
+        return EqDeviceProfile(
+            enabled = prefs.getBoolean("${pfx}enabled", false),
+            preset = runCatching { EqPreset.valueOf(prefs.getString("${pfx}preset", null) ?: "FLAT") }.getOrDefault(EqPreset.FLAT),
+            customGains = FloatArray(EqBands.COUNT) { prefs.getFloat("${pfx}gain$it", 0f) },
+            customPreamp = prefs.getFloat("${pfx}preamp", 0f),
+        )
+    }
+
+    fun save(deviceKey: String, profile: EqDeviceProfile) {
+        val pfx = prefix(deviceKey)
+        prefs.edit().apply {
+            putBoolean(KEY_PER_DEVICE_MIGRATED, true)
+            putBoolean(savedKey(deviceKey), true)
+            putBoolean("${pfx}enabled", profile.enabled)
+            putString("${pfx}preset", profile.preset.name)
+            profile.customGains.forEachIndexed { i, v -> putFloat("${pfx}gain$i", v) }
+            putFloat("${pfx}preamp", profile.customPreamp)
+            // Keep legacy keys mirrored for backwards compatibility with the active profile.
+            putBoolean("enabled", profile.enabled)
+            putString("preset", profile.preset.name)
+            profile.customGains.forEachIndexed { i, v -> putFloat("gain$i", v) }
+            putFloat("preamp", profile.customPreamp)
+        }.apply()
+    }
+
+    private fun prefix(deviceKey: String): String = "dev_${deviceKey}_"
+    private fun savedKey(deviceKey: String): String = "${prefix(deviceKey)}saved"
+
+    private companion object {
+        const val KEY_PER_DEVICE_MIGRATED = "per_device_migrated"
+    }
+}
+
 /**
  * The unified equalizer (all modes: Spotify WebView via [com.music.spotui.di.SystemEqBridge]
  * `DynamicsProcessing`, plus [com.music.spotui.di.LocalPlayer] via `EqualizerProcessor` for
- * YouTube Music, extensions, downloads, and local files), and the local player's spatial audio,
- * speed, and silence skipping. Kept across launches.
- *
- * Speed: 0.5× to 2× for everything the local player plays, 1× by default. Off 1×, Spotify does
- * not follow the song (see ConnectMirror): its page plays at 1× only.
- *
- * Spatial audio: the stereo widened by mid/side processing (see SpatialProcessor), off by default,
- * on its own switch (the equalizer may be off).
+ * YouTube Music, extensions, downloads, and local files), per-output-device EQ profiles via
+ * [AudioDeviceCallback], and the local player's spatial audio, speed, and silence skipping.
  */
 object EqualizerPref {
     private const val PREF = "equalizer_prefs"
     private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
-    private val p get() = prefs(com.music.spotui.di.Graph.app)
+    private fun store(c: Context) = EqDeviceProfileStore(prefs(c))
 
     val SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 
-    var enabled by mutableStateOf(p.getBoolean("enabled", false))
+    var activeDeviceRoute by mutableStateOf(AudioRoute(AudioRoute.Kind.SPEAKER, ""))
         private set
-    var preset by mutableStateOf(runCatching { EqPreset.valueOf(p.getString("preset", null) ?: "FLAT") }.getOrDefault(EqPreset.FLAT))
+    private var activeDeviceKey: String = activeDeviceRoute.deviceProfileKey()
+    @Volatile private var callbackRegistered = false
+    @Volatile private var initialized = false
+
+    var enabled by mutableStateOf(false)
         private set
-    private var customGains by mutableStateOf(FloatArray(EqBands.COUNT) { p.getFloat("gain$it", 0f) })
-    private var customPreamp by mutableStateOf(p.getFloat("preamp", 0f))
-    var speed by mutableStateOf(p.getFloat("speed", 1f).coerceIn(0.5f, 2f))
+    var preset by mutableStateOf(EqPreset.FLAT)
         private set
-    var skipSilence by mutableStateOf(p.getBoolean("skip_silence", false))
+    private var customGains by mutableStateOf(FloatArray(EqBands.COUNT))
+    private var customPreamp by mutableStateOf(0f)
+    var speed by mutableStateOf(1f)
         private set
-    var spatial by mutableStateOf(p.getBoolean("spatial", false))
+    var skipSilence by mutableStateOf(false)
         private set
-    var spatialWidth by mutableStateOf(p.getFloat("spatial_width", Spatial.DEFAULT_WIDTH).coerceIn(Spatial.MIN_WIDTH, Spatial.MAX_WIDTH))
+    var spatial by mutableStateOf(false)
+        private set
+    var spatialWidth by mutableStateOf(Spatial.DEFAULT_WIDTH)
         private set
 
     /** The gains shown and heard: the preset's, or the user's own. */
     val gains: FloatArray get() = if (preset == EqPreset.CUSTOM) customGains else preset.gains
     val preamp: Float get() = if (preset == EqPreset.CUSTOM) customPreamp else preset.preamp
 
-    init { push() }
+    init {
+        if (Graph.isInitialized) init(Graph.app)
+    }
+
+    fun init(context: Context) {
+        val app = context.applicationContext ?: context
+        if (!initialized) {
+            initialized = true
+            val p = prefs(app)
+            speed = p.getFloat("speed", 1f).coerceIn(0.5f, 2f)
+            skipSilence = p.getBoolean("skip_silence", false)
+            spatial = p.getBoolean("spatial", false)
+            spatialWidth = p.getFloat("spatial_width", Spatial.DEFAULT_WIDTH).coerceIn(Spatial.MIN_WIDTH, Spatial.MAX_WIDTH)
+        }
+        val route = AudioRoute.current(app)
+        val key = route.deviceProfileKey()
+        activeDeviceRoute = route
+        activeDeviceKey = key
+        val st = store(app)
+        st.ensureMigrated(key)
+        applyProfile(st.load(key))
+        push()
+        registerDeviceCallback(app)
+    }
+
+    private fun registerDeviceCallback(appContext: Context) {
+        if (callbackRegistered) return
+        callbackRegistered = true
+        runCatching {
+            val am = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val handler = Handler(Looper.getMainLooper())
+            am.registerAudioDeviceCallback(
+                object : AudioDeviceCallback() {
+                    override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>?) {
+                        refreshOutputDevice(appContext)
+                    }
+
+                    override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>?) {
+                        refreshOutputDevice(appContext)
+                    }
+                },
+                handler,
+            )
+        }
+    }
+
+    /** Refreshes the active audio output device and applies its saved EQ profile when changed. */
+    fun refreshOutputDevice(c: Context) {
+        val app = c.applicationContext ?: c
+        val route = AudioRoute.current(app)
+        val newKey = route.deviceProfileKey()
+        activeDeviceRoute = route
+        if (newKey != activeDeviceKey) {
+            activeDeviceKey = newKey
+            applyProfile(store(app).load(newKey))
+            push()
+        }
+    }
+
+    private fun applyProfile(profile: EqDeviceProfile) {
+        enabled = profile.enabled
+        preset = profile.preset
+        customGains = profile.customGains.copyOf()
+        customPreamp = profile.customPreamp
+    }
+
+    private fun currentProfile(): EqDeviceProfile =
+        EqDeviceProfile(enabled = enabled, preset = preset, customGains = customGains.copyOf(), customPreamp = customPreamp)
 
     fun setEnabled(c: Context, on: Boolean) {
         enabled = on
-        prefs(c).edit().putBoolean("enabled", on).apply()
+        store(c).save(activeDeviceKey, currentProfile())
         push()
     }
 
     fun setPreset(c: Context, value: EqPreset) {
         // Custom picked from the list: the curve last made by hand.
         preset = value
-        prefs(c).edit().putString("preset", value.name).apply()
+        store(c).save(activeDeviceKey, currentProfile())
         push()
     }
 
@@ -101,12 +262,9 @@ object EqualizerPref {
         if (save) save(c)
     }
 
-    /** Keeps the user's own curve as it is now. */
+    /** Keeps the active device's curve as it is now. */
     fun save(c: Context) {
-        prefs(c).edit().apply {
-            customGains.forEachIndexed { i, v -> putFloat("gain$i", v) }
-            putFloat("preamp", customPreamp); putString("preset", preset.name)
-        }.apply()
+        store(c).save(activeDeviceKey, currentProfile())
     }
 
     fun setSpeed(c: Context, value: Float) {

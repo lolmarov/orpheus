@@ -132,4 +132,28 @@ class SystemEqControllerTest {
         assertFalse(controller.isEnabled)
         assertEquals(1, logs.size)
     }
+
+    @Test fun loudnessNormActivatesSystemEqEvenWhenEqIsDisabledOrFlat() {
+        val factory = FakeFactory()
+        val controller = SystemEqController(factory)
+
+        controller.sync(eqEnabled = false, localPlayerActive = false, tuning = null, loudnessNorm = true)
+        assertTrue(controller.isAttached)
+        assertTrue(controller.isEnabled)
+        val session = factory.sessions.single()
+        assertTrue(session.active)
+        assertArrayEquals(FloatArray(10), session.appliedGains!!, 0f)
+        assertEquals(SystemEqController.SPOTIFY_LOUDNESS_OFFSET_DB, session.appliedPreamp!!, 0.001f)
+
+        // Switching to LocalPlayer disables DynamicsProcessing to avoid double normalization
+        controller.sync(eqEnabled = false, localPlayerActive = true, tuning = null, loudnessNorm = true)
+        assertFalse(controller.isEnabled)
+        assertFalse(session.active)
+        assertFalse(session.released)
+
+        // Turning loudness norm off when EQ is off releases the session
+        controller.sync(eqEnabled = false, localPlayerActive = false, tuning = null, loudnessNorm = false)
+        assertTrue(session.released)
+        assertFalse(controller.isAttached)
+    }
 }

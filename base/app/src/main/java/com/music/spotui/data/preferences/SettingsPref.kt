@@ -14,7 +14,35 @@ private const val PREF = "settings_prefs"
 private const val KEY_LIBRARY_GRID = "library_grid_view"
 private const val KEY_LYRIC_TRANSLATE_LANG = "lyric_translate_lang"
 internal const val KEY_LYRICS_EXTRA = "lyrics_extra_sources"
+internal const val KEY_LOUDNESS_NORM = "loudness_norm"
 private const val KEY_CROSSFADE = "crossfade_seconds"
+
+/** Soft loudness normalization across YTM, Spotify, FLAC extensions, and downloads. Off by default. */
+fun isLoudnessNorm(c: Context): Boolean = prefs(c).getBoolean(KEY_LOUDNESS_NORM, false)
+fun setLoudnessNorm(c: Context, v: Boolean) {
+    prefs(c).edit().putBoolean(KEY_LOUDNESS_NORM, v).apply()
+    com.music.spotui.di.LoudnessNorm.enabled = v
+    if (com.music.spotui.di.Graph.isInitialized) {
+        LoudnessNormPref.sync(v)
+        com.music.spotui.di.SystemEqBridge.sync()
+    }
+}
+
+object LoudnessNormPref {
+    var on by androidx.compose.runtime.mutableStateOf(
+        if (com.music.spotui.di.Graph.isInitialized) isLoudnessNorm(com.music.spotui.di.Graph.app) else false,
+    )
+        private set
+
+    internal fun sync(value: Boolean) {
+        on = value
+    }
+
+    fun set(c: Context, value: Boolean) {
+        on = value
+        setLoudnessNorm(c, value)
+    }
+}
 
 /** Extra lyrics sources (NetEase, Genius) when Spotify and LRCLIB have none. On by default. */
 fun isLyricsExtraSources(c: Context): Boolean = prefs(c).getBoolean(KEY_LYRICS_EXTRA, true)

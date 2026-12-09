@@ -137,6 +137,7 @@ internal object NerdStats {
             com.music.spotui.data.preferences.EqualizerPref.takeIf { it.enabled }?.let {
                 c.getString(R.string.nerd_equalizer, c.getString(com.music.spotui.ui.screens.eqPresetLabel(it.preset)))
             },
+            if (com.music.spotui.di.LoudnessNorm.enabled) c.getString(R.string.nerd_loudness_norm) else null,
             com.music.spotui.data.preferences.EqualizerPref.speed.takeIf { it != 1f }?.let { c.getString(R.string.nerd_speed, speedLabel(it.toDouble())) },
             if (com.music.spotui.data.preferences.EqualizerPref.skipSilence) c.getString(R.string.nerd_skip_silence) else null,
         ).joinToString(" · ").ifBlank { c.getString(R.string.nerd_processing_none) })
