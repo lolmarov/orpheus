@@ -1,31 +1,40 @@
-# План работ Orpheus (`v0.3.3-alpha` поверх ветки `orpheus-0.3.0-alpha`)
+# План работ Orpheus (`v0.3.4-alpha` поверх ветки `orpheus-0.3.0-alpha`)
 
-> **Статус:** **Завершён (`v0.3.3-alpha`)** — макет [docs/orpheus-design.figcraft](file:///e:/Work/Projects/orpheus/docs/orpheus-design.figcraft) (страница `v0.3.3-alpha Redesign`) и спецификация [docs/spec-0.3.3-alpha.md](file:///e:/Work/Projects/orpheus/docs/spec-0.3.3-alpha.md) реализованы во всех 5 вертикальных тикетах.
-
----
-
-## Согласованные решения пользователя (`v0.3.3-alpha`)
-
-1. **Настройки:** **Вариант B (`Warm Tonal Surfaces`, `03`–`04`)** — переработка с нуля: чистый двухуровневый список категорий в мягких тональных блоках без `1px` рамок `white/10`, без верхнего блока `Audio Engine / EQ Curve`, без номеров и без дублирования опций `Оформления` в корне; тап по категории открывает её отдельный подэкран.
-2. **Мини-плеер Хаба (`AppMode.HUB` only):** в `Настройки → Оформление` доступны **оба варианта A и B** (`FROSTED_PILL` **по умолчанию**, `GLASS_STAGE` — 2-й вариант). Без бейджа `SP`, ровная обложка `44 dp`, без «Слушать на», с тёмным размытием и лёгким многоцветным градиентом из цветов обложки.
-3. **Плейлист с одной обложкой без размытия:** для плейлистов/альбомов с 1 оригинальной обложкой (кроме «Любимых треков» и авто-мозаик) в `Настройки → Оформление` доступны **оба варианта A и B** (`FULL_BLEED` **по умолчанию**, `CENTERED` — 2-й вариант) без размытия.
-4. **Верхняя часть плейлиста и удаление загрузок:** бейдж сервиса (`YT MUSIC` / `SPOTIFY`) перенесён наверх направо; дубль счётчика с сердечком убран; Play сжат до круглой иконки `▶` без текста «Слушать»; `Онлайн | Офлайн` перенесён в панель действий; кнопка удаления скачанных треков — **Вариант 1** (отдельная круглая кнопка корзины `#2B141A` + `#FF5C77` рядом с зелёной `✓`).
-5. **Прогрузка плейлиста Хаба:** **всегда Скелетон B (`Centered Cover Shimmer`)** под нашу шапку вместо спотифаевского.
-6. **Сочность цветов и шрифта:** замена variable `app_sans.ttf` (сваливающегося в `200 ExtraLight` на телефоне) на статические веса TTF (`400..800`) + обновление палитры Хаба (`OrpheusColors`) до насыщенных тонов FigCraft (при сохранении аутентичных цветов нативных режимов Spotify и YT Music).
-7. **Исправления API и UI:** мобильный поиск YT Music (`ANDROID_MUSIC`) для треков+клипов вроде «Phantom Liberty», снятие блокировки тапов в шапке `HubSearchScreen`, устранение вечного обновления «Обзора» + расширение контента и починка Чартов YT Music.
+> **Статус:** **В работе (`v0.3.4-alpha`)** — реализация исправлений клипов, реальной адаптивной волны, ручных и ИИ-переводов текстов, встроенного `dev.mark.lossless`, полировки Хаба, «Сегодня» раз в 3 дня, разделения Главной и Обзора и UX-улучшений по [docs/spec-0.3.4-alpha.md](file:///e:/Work/Projects/orpheus/docs/spec-0.3.4-alpha.md).
 
 ---
 
-## Чеклист тикетов `v0.3.3-alpha` (`docs/tickets-v0.3.3/`)
+## Согласованные решения пользователя (`v0.3.4-alpha`)
 
-- [x] **Тикет 01:** Мобильный поиск YT Music (`ANDROID_MUSIC`), отзывчивость шапки Поиска, фикс вечного обновления «Обзора», богатый «Обзор» и работающие Чарты YT Music — [01-ytm-mobile-search-search-barrier-and-explore-charts-fix.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.3/01-ytm-mobile-search-search-barrier-and-explore-charts-fix.md)
-- [x] **Тикет 02:** Статические веса типографики (400–800 TTF) и обновлённая сочная палитра `OrpheusColors` в Хабе — [02-typography-static-weights-and-vibrant-orpheus-palette.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.3/02-typography-static-weights-and-vibrant-orpheus-palette.md)
-- [x] **Тикет 03:** Переделка Настроек с нуля (Вариант B), подэкран «Оформление» и два варианта Мини-плеера Хаба (`FROSTED_PILL` / `GLASS_STAGE`) с размытым градиентом обложки — [03-settings-b-redesign-appearance-hub-and-dual-miniplayer.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.3/03-settings-b-redesign-appearance-hub-and-dual-miniplayer.md)
-- [x] **Тикет 04:** Шапка плейлистов (одиночная чёткая обложка `B`/`A`, `Онлайн/Офлайн` в доке, удаление загрузок Вариант 1), Скелетон Хаба `B`, живые доки, полный прогон тестов и Release APK — [04-playlist-header-single-cover-delete-button-skeleton-b-and-release-apks.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.3/04-playlist-header-single-cover-delete-button-skeleton-b-and-release-apks.md)
-- [x] **Тикет 05:** Поиск YTM (анонимный `WEB_REMIX` без cookies + приоритет Top Result и оригиналов + дедупликация клипов в UI) и версия `0.3.3-alpha` (`versionCode = 205`) — [05-ytm-search-anon-web-remix-ranking-dedup-and-version-bump.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.3/05-ytm-search-anon-web-remix-ranking-dedup-and-version-bump.md)
-- [x] **Тикет 06:** Ожидание готовности Spotify при поиске + защита `DualSearchCache` и стабильный #1 приоритет официальных треков/клипов YTM через `extractCoreTitle` — [06-spotify-search-readiness-cache-and-ytm-core-title-ranking.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.3/06-spotify-search-readiness-cache-and-ytm-core-title-ranking.md)
+1. **Клипы и библиотека YT Music:** устранение чёрного прямоугольника при сворачивании/разворачивании плеера, жёсткая синхронизация аудио и видео, снятие лимита `100` и поддержка русского счётчика треков в «Любимых треках · YT Music».
+2. **Адаптивная волна 96 + звук:** декодирование реального полного трека из `LocalPlayer.currentPlaybackUri` / `OfflineStore` (смена `MAGIC = "WF97"`), профили Эквалайзера по устройствам и переключатель «Выравнивание громкости».
+3. **Тексты песен:** приоритетные **ручные переводы** (при совпадении строк без рассинхрона) + **контекстный ИИ-перевод** через ключ ИИ DJ + машинный фоллбэк и дисковый кеш; кнопка возврата к текущей строке и шаринг цитаты с переводом.
+4. **Отказ от онлайн-обновлений и магазина расширений:** полное удаление `UpdateChecker`/`AppUpdater`/`OrpheonPrompt`, «Проверить обновления сейчас», сторонних репозиториев и блокировки `minAppVersion`; упаковка `dev.mark.lossless` вшитым расширением из коробки.
+5. **Полировка UI Хаба и Оформления:** устранение горизонтального шва шапки, кнопка лайка плейлиста сразу за Play, показ обложек треков и в альбомах, точное размытие мини-плеера «Стеклянная панель» под FigCraft, прокрутка длинных названий, реалистичные превью шапки плейлиста в «Оформлении» (без «Вариант A/B» и «по умолчанию»), отключение `SpotifyCodeSheet` в Хабе и YT Music.
+6. **Полки, Обзор и Главная:** значки Spotify/YT Music только на смешанных обложках (односервисные — только в заголовке категории), фикс заглушки «Радара новинок», сгруппированный «Для тебя» в нативном Spotify, персональные миксы в «Ещё от Spotify», «Сегодня» со сменой категорий раз в 3 дня при постоянном обновлении содержимого и чёткое разделение Главной (с чипами настроений) и Обзора.
+7. **UX и 2-в-1 фишки:** свайп в очередь в Хабе, «Отменить» при удалении из очереди, таймер сна прямо в плеере, «Найти клип / открыть в YT Music / Spotify», «Общий микс любимых», перенос плейлиста, умный офлайн-баннер, фильтры Медиатеки и виджет в стиле Хаба.
 
 ---
+
+## Чеклист тикетов `v0.3.4-alpha` (`docs/tickets-v0.3.4/`)
+
+- [ ] **Тикет 01:** Фикс чёрного экрана/синхронизации клипов при сворачивании + реальное число и пагинация любимых треков YTM — [01-clip-surface-sync-and-ytm-liked-count.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/01-clip-surface-sync-and-ytm-liked-count.md)
+- [ ] **Тикет 02:** Настоящая Адаптивная волна 96 + профили EQ по устройствам + Выравнивание громкости — [02-adaptive-waveform-eq-and-loudness.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/02-adaptive-waveform-eq-and-loudness.md)
+- [ ] **Тикет 03:** Ручные переводы текстов + контекстный ИИ-перевод + UX текстов и шаринг — [03-manual-and-ai-lyrics-translation-ux.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/03-manual-and-ai-lyrics-translation-ux.md)
+- [ ] **Тикет 04:** Удаление онлайн-обновлений и старых расширений + вшитый `dev.mark.lossless` — [04-remove-updates-legacy-extensions-bundle-lossless.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/04-remove-updates-legacy-extensions-bundle-lossless.md)
+- [ ] **Тикет 05:** Шов коллажа, лайк плейлиста, обложки треков, превью в Оформлении, Стеклянная панель под FigCraft и чистый Share — [05-playlist-header-seam-like-covers-previews-glass-stage.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/05-playlist-header-seam-like-covers-previews-glass-stage.md)
+- [ ] **Тикет 06:** Бейджи на смешанных обложках, Радар новинок, Spotify «Для тебя», «Ещё от Spotify», 3-дневное «Сегодня» и Главная vs Обзор — [06-home-explore-badges-radar-spotify-mfy-3day-today.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/06-home-explore-badges-radar-spotify-mfy-3day-today.md)
+- [ ] **Тикет 07:** Эргономика, свайпы, Undo очереди, таймер сна в плеере, 2-в-1 фишки, офлайн-баннер, фильтры и виджет Хаба — [07-ux-ergonomics-swipes-sleep-cross-service-offline-widget.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/07-ux-ergonomics-swipes-sleep-cross-service-offline-widget.md)
+- [ ] **Тикет 08:** Версия `0.3.4-alpha` (`versionCode = 206`), полный прогон тестов, Release APK и синхронизация доков — [08-version-bump-release-verify-docs.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/08-version-bump-release-verify-docs.md)
+
+---
+
+<details>
+<summary>Архив предыдущего этапа: v0.3.3-alpha (завершён на коммите 1749e460)</summary>
+
+- [x] Тикеты 01–06 (`docs/tickets-v0.3.3/`) — выполнены, протестированы (`1382` юнит-теста) и помечены тегом `v0.3.3-alpha`.
+
+</details>
 
 ## Ведение живой `.md`-документации
 При завершении тикетов синхронизируются: [Plan.md](file:///e:/Work/Projects/orpheus/Plan.md), [DESIGN.md](file:///e:/Work/Projects/orpheus/DESIGN.md), [PRODUCT.md](file:///e:/Work/Projects/orpheus/PRODUCT.md), [docs/ARCHITECTURE.md](file:///e:/Work/Projects/orpheus/docs/ARCHITECTURE.md).
