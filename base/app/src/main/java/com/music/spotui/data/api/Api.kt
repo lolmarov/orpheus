@@ -22,6 +22,7 @@ import com.music.spotui.data.entity.AlbumsModel
 import com.music.spotui.data.entity.ArtistOverviewModel
 import com.music.spotui.data.entity.ArtistTrackUi
 import com.music.spotui.data.entity.ArtistsModel
+import com.music.spotui.data.entity.CategoryShelf
 import com.music.spotui.data.entity.ContextPageModel
 import com.music.spotui.data.entity.HomeFeedModel
 import com.music.spotui.data.entity.HomeItem
@@ -118,6 +119,53 @@ class Api constructor(
             shows: List<*>,
             episodes: List<*>,
         ): Boolean = podcastsEnabled && (shows.isNotEmpty() || episodes.isNotEmpty())
+
+        /**
+         * Groups a Spotify [app.myspoti.api.BrowsePage] into titled shelves for native Spotify
+         * category screens (e.g. «Для тебя» -> Миксы дня, На повторе, Синтез).
+         */
+        internal fun buildSpotifyCategoryShelves(
+            page: app.myspoti.api.BrowsePage,
+            allowedKinds: Set<MediaKind> = allowedCategoryKinds(),
+            podcastsEnabled: Boolean = Features.PODCASTS,
+        ): List<CategoryShelf> {
+            val grouped = LinkedHashMap<String, MutableList<LibraryEntry>>()
+            val orderedTitles = ArrayList<String>()
+            page.shelves.forEachIndexed { idx, shelf ->
+                if (!podcastsEnabled && com.music.spotui.data.repository.DualHomeMerge.isPodcastShelfTitle(shelf.title)) {
+                    return@forEachIndexed
+                }
+                val entries = shelf.items
+                    .distinctBy { it.uri }
+                    .mapNotNull { c ->
+                        if (c.kind !in allowedKinds) return@mapNotNull null
+                        LibraryEntry(
+                            spotifyId = c.uri.substringAfterLast(':'),
+                            name = c.title,
+                            subtitle = c.subtitle.orEmpty(),
+                            coverUri = c.images.best(300)?.url.orEmpty(),
+                            isPlaylist = c.kind == MediaKind.PLAYLIST,
+                            uri = c.uri,
+                        )
+                    }
+                if (entries.isEmpty()) return@forEachIndexed
+                val title = shelf.title.orEmpty().trim()
+                val groupKey = if (title.isNotBlank()) "title:${title.lowercase()}" else "idx:$idx"
+                val bucket = grouped[groupKey]
+                if (bucket == null) {
+                    orderedTitles += title
+                    grouped[groupKey] = entries.toMutableList()
+                } else {
+                    val seenUris = bucket.mapTo(HashSet()) { it.uri }
+                    entries.forEach { entry ->
+                        if (seenUris.add(entry.uri)) bucket += entry
+                    }
+                }
+            }
+            return grouped.values.mapIndexed { idx, entries ->
+                CategoryShelf(title = orderedTitles[idx], entries = entries)
+            }
+        }
     }
 
     object LikedCache {
@@ -666,6 +714,32 @@ class Api constructor(
     /** The radio playlist id for a track or artist uri (for "Go to song radio"). */
     suspend fun radioPlaylistId(seedUri: String): String? =
         if (!ready()) null else runCatching { api.extras.radio(seedUri) }.getOrNull()?.substringAfterLast(':')
+
+    /**
+     * A browse category grouped into its native Spotify shelves ([BrowsePage.shelves]) when
+     * [genre] is a page/genre uri or id, or a single untitled shelf from playlist search.
+     */
+    suspend fun getCategoryShelves(genre: String): Flow<Response<List<CategoryShelf>>> = flow {
+        emit(Response.Loading())
+        if (genre.isBlank()) { emit(Response.Success(emptyList())); return@flow }
+        if (!ready()) { emit(Response.Error(notSignedIn())); return@flow }
+        val pageUri = when {
+            genre.startsWith("spotify:page:") || genre.startsWith("spotify:genre:") -> genre
+            else -> runCatching { api.home.categories() }.getOrNull()?.firstOrNull { it.title.equals(genre, ignoreCase = true) }?.uri
+        }
+        val shelves = runCatching {
+            if (pageUri != null) {
+                buildSpotifyCategoryShelves(api.home.category(pageUri))
+            } else {
+                val entries = api.search.playlists(genre, limit = 24).items.map(::playlistEntry)
+                if (entries.isEmpty()) emptyList() else listOf(CategoryShelf(title = "", entries = entries))
+            }
+        }
+        shelves.fold(
+            onSuccess = { emit(Response.Success(it)) },
+            onFailure = { Log.e("Api", "getCategoryShelves failed", it); emit(Response.Error(it.message ?: "error")) },
+        )
+    }
 
     /**
      * A browse category: Spotify's own category page when [genre] is a page/genre uri or id,

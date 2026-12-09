@@ -54,6 +54,7 @@ import com.music.spotui.data.repository.DualCatalogService
 import com.music.spotui.data.repository.DualRecCard
 import com.music.spotui.data.repository.DualRecSection
 import com.music.spotui.data.repository.DualTrackItem
+import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.data.repository.ShelfLayoutKind
 import com.music.spotui.data.repository.VideoClipItem
 import com.music.spotui.ui.theme.OrpheusColors
@@ -167,6 +168,27 @@ internal sealed interface ShelfBlock {
         val allTracks: List<DualTrackItem>,
     ) : ShelfBlock
     data class Videos(val items: List<VideoClipItem>) : ShelfBlock
+}
+
+internal fun hasMixedServices(services: Iterable<ServiceSource>): Boolean {
+    var first: ServiceSource? = null
+    for (service in services) {
+        if (first == null) {
+            first = service
+        } else if (first != service) {
+            return true
+        }
+    }
+    return false
+}
+
+internal fun shouldShowBlockCornerBadge(style: ShelfStyle, block: ShelfBlock): Boolean {
+    if (!style.config.showCornerBadge) return false
+    return when (block) {
+        is ShelfBlock.Cards -> hasMixedServices(block.items.map { it.service })
+        is ShelfBlock.TrackColumns -> hasMixedServices(block.allTracks.map { it.service })
+        is ShelfBlock.Videos -> hasMixedServices(block.items.map { it.service })
+    }
 }
 
 internal fun shelfSecondaryBlockTitle(block: ShelfBlock): String? = when (block) {
@@ -306,22 +328,25 @@ fun ShelfSection(
                     Spacer(Modifier.height(12.dp))
                 }
             }
+            val showBadge = shouldShowBlockCornerBadge(style, block)
             when (block) {
                 is ShelfBlock.Videos -> VideosShelf16x9(
                     videos = block.items,
-                    showCornerBadge = config.showCornerBadge,
+                    showCornerBadge = showBadge,
                     cornerRadius = config.videoCornerRadius,
                     onClick = onVideoClick,
                 )
                 is ShelfBlock.TrackColumns -> ShelfTrackColumns(
                     columns = block.columns,
                     style = style,
+                    showCornerBadge = showBadge,
                     onTrackClick = onTrackClick,
                     onTrackMenu = onTrackMenu,
                 )
                 is ShelfBlock.Cards -> ShelfCardsRow(
                     cards = block.items,
                     style = style,
+                    showCornerBadge = showBadge,
                     onCardClick = onCardClick,
                 )
             }
@@ -353,6 +378,7 @@ internal fun ShelfHeaderActionText(
 internal fun ShelfCardsRow(
     cards: List<DualRecCard>,
     style: ShelfStyle,
+    showCornerBadge: Boolean = style.config.showCornerBadge && hasMixedServices(cards.map { it.service }),
     onCardClick: (DualRecCard) -> Unit,
 ) {
     LazyRow(
@@ -366,6 +392,7 @@ internal fun ShelfCardsRow(
             ShelfCardTile(
                 card = card,
                 style = style,
+                showCornerBadge = showCornerBadge,
                 onClick = { onCardClick(card) },
             )
         }
@@ -376,6 +403,7 @@ internal fun ShelfCardsRow(
 internal fun ShelfCardTile(
     card: DualRecCard,
     style: ShelfStyle,
+    showCornerBadge: Boolean = style.config.showCornerBadge,
     onClick: () -> Unit,
 ) {
     val config = style.config
@@ -397,13 +425,13 @@ internal fun ShelfCardTile(
                 fallbackTitle = card.title,
                 cornerRadius = corner,
                 modifier = Modifier.fillMaxSize(),
-                badge = if (config.showCornerBadge && !isArtist) {
+                badge = if (showCornerBadge && !isArtist) {
                     { ServiceCornerBadge(card.service) }
                 } else {
                     null
                 },
             )
-            if (config.showCornerBadge && isArtist) {
+            if (showCornerBadge && isArtist) {
                 ServiceCornerBadge(
                     service = card.service,
                     modifier = Modifier
@@ -441,6 +469,7 @@ internal fun ShelfCardTile(
 private fun ShelfTrackColumns(
     columns: List<List<DualTrackItem>>,
     style: ShelfStyle,
+    showCornerBadge: Boolean,
     onTrackClick: (DualTrackItem) -> Unit,
     onTrackMenu: ((DualTrackItem) -> Unit)?,
 ) {
@@ -456,6 +485,7 @@ private fun ShelfTrackColumns(
                 ShelfTrackRow(
                     track = track,
                     style = style,
+                    showCornerBadge = showCornerBadge,
                     onClick = { onTrackClick(track) },
                     onMenu = onTrackMenu?.let { cb -> { cb(track) } },
                 )
@@ -492,6 +522,7 @@ private fun ShelfTrackColumns(
 internal fun ShelfTrackRow(
     track: DualTrackItem,
     style: ShelfStyle,
+    showCornerBadge: Boolean = style.config.showCornerBadge,
     onClick: () -> Unit,
     onMenu: (() -> Unit)?,
 ) {
@@ -520,10 +551,10 @@ internal fun ShelfTrackRow(
             fallbackTitle = track.title,
             cornerRadius = config.trackCoverCornerRadius,
             modifier = Modifier.size(config.trackCoverSize),
-            badge = if (config.showCornerBadge) {
+            badge = if (showCornerBadge) {
                 { ServiceCornerBadge(track.service) }
             } else {
-                {}
+                null
             },
         )
         Column(modifier = Modifier.weight(1f)) {

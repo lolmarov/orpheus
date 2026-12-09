@@ -158,4 +158,40 @@ class ShelfSectionTest {
         assertEquals(null, shelfSecondaryBlockTitle(ShelfBlock.Cards(listOf(card("c1")))))
         assertTrue(shelfSecondaryBlockTitle(ShelfBlock.Videos(listOf(clip("v1")))).orEmpty().isNotBlank())
     }
+
+    @Test
+    fun shouldShowBlockCornerBadgeShowsBadgesOnlyOnMixedServiceHubRows() {
+        val spCard = card("sp1").copy(service = ServiceSource.SPOTIFY, uri = "spotify:playlist:sp1")
+        val ytCard = card("yt1")
+        val spTrack = track(1).copy(service = ServiceSource.SPOTIFY, uri = "spotify:track:sp1")
+        val ytTrack = track(2)
+        val ytClip = clip("v1")
+        val spClip = clip("v2").copy(service = ServiceSource.SPOTIFY)
+
+        assertFalse(hasMixedServices(listOf(ServiceSource.SPOTIFY, ServiceSource.SPOTIFY)))
+        assertFalse(hasMixedServices(listOf(ServiceSource.YTM)))
+        assertTrue(hasMixedServices(listOf(ServiceSource.SPOTIFY, ServiceSource.YTM)))
+
+        assertFalse(shouldShowBlockCornerBadge(ShelfStyle.HUB, ShelfBlock.Cards(listOf(spCard))))
+        assertFalse(shouldShowBlockCornerBadge(ShelfStyle.HUB, ShelfBlock.Cards(listOf(ytCard))))
+        assertTrue(shouldShowBlockCornerBadge(ShelfStyle.HUB, ShelfBlock.Cards(listOf(spCard, ytCard))))
+
+        assertFalse(
+            shouldShowBlockCornerBadge(
+                ShelfStyle.HUB,
+                ShelfBlock.TrackColumns(columns = listOf(listOf(ytTrack)), allTracks = listOf(ytTrack)),
+            ),
+        )
+        assertTrue(
+            shouldShowBlockCornerBadge(
+                ShelfStyle.HUB,
+                ShelfBlock.TrackColumns(columns = listOf(listOf(spTrack, ytTrack)), allTracks = listOf(spTrack, ytTrack)),
+            ),
+        )
+
+        assertFalse(shouldShowBlockCornerBadge(ShelfStyle.HUB, ShelfBlock.Videos(listOf(ytClip))))
+        assertTrue(shouldShowBlockCornerBadge(ShelfStyle.HUB, ShelfBlock.Videos(listOf(ytClip, spClip))))
+
+        assertFalse(shouldShowBlockCornerBadge(ShelfStyle.YTM_NATIVE, ShelfBlock.Cards(listOf(spCard, ytCard))))
+    }
 }

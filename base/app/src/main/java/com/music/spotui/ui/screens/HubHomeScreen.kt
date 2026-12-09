@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -51,6 +52,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.navigation.NavController
 import com.music.spotui.data.api.ProfileCache
 import com.music.spotui.data.entity.SongsModel
@@ -63,6 +66,7 @@ import com.music.spotui.data.repository.DualHomeRepository
 import com.music.spotui.data.repository.DualHomeState
 import com.music.spotui.data.repository.DualRecCard
 import com.music.spotui.data.repository.DualRecSection
+import com.music.spotui.data.repository.HubHomeMood
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.data.repository.ShelfLayoutKind
 import com.music.spotui.di.Haptics
@@ -85,6 +89,7 @@ import com.music.spotui.ui.components.pressable
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.TabReselect
 import com.music.spotui.ui.navigation.allRecsRoute
+import com.music.spotui.ui.navigation.categoryRoute
 import com.music.spotui.ui.theme.OrpheusColors
 import kotlinx.coroutines.launch
 
@@ -103,6 +108,7 @@ fun HubHomeScreen(navController: NavController) {
     val account by AccountRepository.status.collectAsState()
     var refreshing by remember { mutableStateOf(false) }
     var showAiSheet by remember { mutableStateOf(false) }
+    var aiInitialPrompt by remember { mutableStateOf("") }
     var showYtmLogin by remember { mutableStateOf(false) }
     var showFeedEditor by remember { mutableStateOf(false) }
     var menuSong by remember { mutableStateOf<SongsModel?>(null) }
@@ -117,6 +123,9 @@ fun HubHomeScreen(navController: NavController) {
     }
 
     val listState = rememberLazyListState()
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        scope.launch { DualHomeRepository.loadHome() }
+    }
     LaunchedEffect(Unit) {
         ProfileCache.ensure(context)
         DualHomeRepository.loadHome()
@@ -139,7 +148,11 @@ fun HubHomeScreen(navController: NavController) {
     AiDjLaunchHost(
         open = showAiSheet,
         navController = navController,
-        onDismiss = { showAiSheet = false },
+        initialPrompt = aiInitialPrompt,
+        onDismiss = {
+            showAiSheet = false
+            aiInitialPrompt = ""
+        },
     )
     if (showYtmLogin) {
         YtmSignInDialog(onDismiss = { showYtmLogin = false })
@@ -167,7 +180,11 @@ fun HubHomeScreen(navController: NavController) {
         onRefresh = {
             scope.launch {
                 refreshing = true
-                DualHomeRepository.loadHome(force = true)
+                if (state.hubActiveMood == HubHomeMood.ALL) {
+                    DualHomeRepository.loadHome(force = true)
+                } else {
+                    DualHomeRepository.selectHubMood(state.hubActiveMood, force = true)
+                }
                 refreshing = false
             }
         },
@@ -195,6 +212,86 @@ fun HubHomeScreen(navController: NavController) {
                 )
             }
 
+            item(key = "mood-chips") {
+                HubHomeMoodChipsRow(
+                    selected = state.hubActiveMood,
+                    onSelect = { mood ->
+                        Haptics.click()
+                        scope.launch { DualHomeRepository.selectHubMood(mood) }
+                    },
+                )
+            }
+
+            if (state.hubActiveMood != HubHomeMood.ALL) {
+                val activeMood = state.hubActiveMood
+                item(key = "mood-flow-banner") {
+                    HubMoodFlowBanner(
+                        mood = activeMood,
+                        onAiDj = {
+                            aiInitialPrompt = activeMood.aiPrompt
+                            showAiSheet = true
+                        },
+                        onOpenCatalog = {
+                            navController.navigate(categoryRoute(activeMood.label, activeMood.label))
+                        },
+                    )
+                }
+                if (state.hubMoodLoading && state.hubMoodShelves.isEmpty()) {
+                    item(key = "mood-loading") {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 48.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                color = OrpheusColors.AccentCoral,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(28.dp),
+                            )
+                        }
+                    }
+                } else if (state.hubMoodShelves.isEmpty()) {
+                    item(key = "mood-empty") {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 32.dp),
+                        ) {
+                            Text(
+                                text = "Для настроения «${activeMood.label}» пока не нашлось полок",
+                                color = OrpheusColors.TextSecondary,
+                                fontSize = 13.5.sp,
+                            )
+                            Text(
+                                text = "Соберите персональный поток с ИИ DJ или вернитесь ко «Всё»",
+                                color = OrpheusColors.TextMuted,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                } else {
+                    items(state.hubMoodShelves, key = { "mood-${activeMood.id}-${it.service}-${it.id}" }) { section ->
+                        ShelfSection(
+                            section = section,
+                            style = ShelfStyle.HUB,
+                            headerAction = {
+                                ServiceInlineIcon(service = section.service, size = 15.dp)
+                            },
+                            onCardClick = { YtmPlayback.openRecCard(navController, it) },
+                            onTrackClick = { track ->
+                                YtmPlayback.playDualTrack(track, section.tracks, contextName = section.title)
+                            },
+                            onTrackMenu = { track -> menuSong = DualCatalogService.toSongsModel(track) },
+                            onVideoClick = { YtmPlayback.playVideo(it) },
+                        )
+                    }
+                }
+                return@LazyColumn
+            }
+
             item(key = "bento") {
                 HubBentoBlock(
                     state = state,
@@ -208,7 +305,10 @@ fun HubHomeScreen(navController: NavController) {
                         if (account.ytmConnected) navController.navigate(Routes.LikedYtm.route)
                         else showYtmLogin = true
                     },
-                    onAiDj = { showAiSheet = true },
+                    onAiDj = {
+                        aiInitialPrompt = ""
+                        showAiSheet = true
+                    },
                     onHistory = {
                         val last = state.lastHistoryTrack
                         if (account.spotifyConnected) navController.navigate(Routes.Recent.route)
@@ -236,6 +336,8 @@ fun HubHomeScreen(navController: NavController) {
                             HubRecCardTile(
                                 card = card,
                                 modifier = Modifier.weight(1f),
+                                showServiceBadge = false,
+                                showSubtitleServiceIcon = true,
                                 onClick = { YtmPlayback.openRecCard(navController, card) },
                             )
                         }
@@ -260,10 +362,16 @@ fun HubHomeScreen(navController: NavController) {
                             section = spShelfSection,
                             style = ShelfStyle.HUB,
                             headerAction = {
-                                ShelfHeaderActionText(
-                                    label = "Все ›",
-                                    onClick = { navController.navigate(allRecsRoute("spotify")) },
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    ServiceInlineIcon(service = ServiceSource.SPOTIFY, size = 14.dp)
+                                    ShelfHeaderActionText(
+                                        label = "Все ›",
+                                        onClick = { navController.navigate(allRecsRoute("spotify")) },
+                                    )
+                                }
                             },
                             onCardClick = { YtmPlayback.openRecCard(navController, it) },
                         )
@@ -296,10 +404,16 @@ fun HubHomeScreen(navController: NavController) {
                             section = ytmShelfSection,
                             style = ShelfStyle.HUB,
                             headerAction = {
-                                ShelfHeaderActionText(
-                                    label = "Все ›",
-                                    onClick = { navController.navigate(allRecsRoute("ytm")) },
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    ServiceInlineIcon(service = ServiceSource.YTM, size = 14.dp)
+                                    ShelfHeaderActionText(
+                                        label = "Все ›",
+                                        onClick = { navController.navigate(allRecsRoute("ytm")) },
+                                    )
+                                }
                             },
                             onCardClick = { YtmPlayback.openRecCard(navController, it) },
                         )
@@ -422,7 +536,7 @@ fun HubHomeScreen(navController: NavController) {
                                 letterSpacing = (-0.2).sp,
                             )
                             Text(
-                                text = "меняется 2 раза в день",
+                                text = "категории меняются раз в 3 дня",
                                 color = OrpheusColors.TextMuted,
                                 fontSize = 11.sp,
                                 modifier = Modifier.padding(bottom = 1.dp),
@@ -703,9 +817,131 @@ internal fun SectionHeaderRow(
 }
 
 @Composable
+private fun HubHomeMoodChipsRow(
+    selected: HubHomeMood,
+    onSelect: (HubHomeMood) -> Unit,
+) {
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 10.dp),
+    ) {
+        items(HubHomeMood.entries, key = { it.id }) { mood ->
+            val active = mood == selected
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(17.dp))
+                    .background(if (active) OrpheusColors.AccentCoral else OrpheusColors.Surface)
+                    .border(
+                        width = 1.dp,
+                        color = if (active) OrpheusColors.AccentCoral else Color(0x16FFFFFF),
+                        shape = RoundedCornerShape(17.dp),
+                    )
+                    .pressable(0.96f) { onSelect(mood) }
+                    .padding(horizontal = 14.dp),
+            ) {
+                Text(
+                    text = mood.label,
+                    color = if (active) Color.White else OrpheusColors.TextPrimary,
+                    fontSize = 12.5.sp,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HubMoodFlowBanner(
+    mood: HubHomeMood,
+    onAiDj: () -> Unit,
+    onOpenCatalog: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(OrpheusColors.SurfaceElevated)
+            .border(1.dp, OrpheusColors.AccentCoral.copy(alpha = 0.32f), RoundedCornerShape(16.dp))
+            .pressable(0.985f, onClick = onAiDj)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            AiWaveformGlyph(color = OrpheusColors.AccentCoral)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Поток «${mood.label}»",
+                    color = OrpheusColors.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "Собрать микс с ИИ DJ или выбрать подборку ниже",
+                    color = OrpheusColors.TextSecondary,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(OrpheusColors.Surface)
+                    .clickable(onClick = onOpenCatalog)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = "Каталог ›",
+                    color = OrpheusColors.TextPrimary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(OrpheusColors.AccentCoral),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = "Запустить ИИ DJ",
+                    tint = Color.White,
+                    modifier = Modifier.size(17.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 internal fun HubRecCardTile(
     card: DualRecCard,
     modifier: Modifier = Modifier,
+    showServiceBadge: Boolean = false,
+    showSubtitleServiceIcon: Boolean = false,
     onClick: () -> Unit,
 ) {
     Column(
@@ -719,7 +955,11 @@ internal fun HubRecCardTile(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f),
-            badge = { ServiceCornerBadge(card.service) },
+            badge = if (showServiceBadge) {
+                { ServiceCornerBadge(card.service) }
+            } else {
+                null
+            },
         )
         Spacer(Modifier.height(7.dp))
         Text(
@@ -730,13 +970,22 @@ internal fun HubRecCardTile(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Text(
-            text = card.subtitle,
-            color = OrpheusColors.TextSecondary,
-            fontSize = 11.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (showSubtitleServiceIcon) {
+                ServiceInlineIcon(service = card.service, size = 11.dp)
+            }
+            Text(
+                text = card.subtitle,
+                color = OrpheusColors.TextSecondary,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
     }
 }
 

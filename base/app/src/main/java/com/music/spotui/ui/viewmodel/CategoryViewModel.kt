@@ -8,6 +8,7 @@ import app.myspoti.api.Playlist
 import app.myspoti.host.android.MyspotiRuntime
 import app.myspoti.ytmusic.YtmParse
 import com.music.spotui.data.api.Response
+import com.music.spotui.data.entity.CategoryShelf
 import com.music.spotui.data.entity.LibraryEntry
 import com.music.spotui.data.repository.AccountRepository
 import com.music.spotui.data.repository.CategoryCatalogPort
@@ -59,6 +60,9 @@ class CategoryViewModel constructor(private val repository: AppRepository = Grap
     private val _playlists: MutableStateFlow<Response<List<LibraryEntry>>> = MutableStateFlow(Response.Loading())
     val playlists: StateFlow<Response<List<LibraryEntry>>> = _playlists
 
+    private val _shelves: MutableStateFlow<Response<List<CategoryShelf>>> = MutableStateFlow(Response.Loading())
+    val shelves: StateFlow<Response<List<CategoryShelf>>> = _shelves
+
     private val _hubCatalog = MutableStateFlow(DualCategoryState())
     val hubCatalog: StateFlow<DualCategoryState> = _hubCatalog
 
@@ -70,7 +74,16 @@ class CategoryViewModel constructor(private val repository: AppRepository = Grap
         if (genreKey == genre) return
         genreKey = genre
         viewModelScope.launch(Dispatchers.IO) {
-            repository.provideCategoryPlaylists(genre).collect { _playlists.value = it }
+            repository.provideCategoryShelves(genre).collect { resp ->
+                _shelves.value = resp
+                _playlists.value = when (resp) {
+                    is Response.Loading -> Response.Loading()
+                    is Response.Error -> Response.Error(resp.error)
+                    is Response.Success -> Response.Success(
+                        resp.data.flatMap { it.entries }.distinctBy { it.uri },
+                    )
+                }
+            }
         }
     }
 

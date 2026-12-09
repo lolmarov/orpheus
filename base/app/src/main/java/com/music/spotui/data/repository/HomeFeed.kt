@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -44,6 +45,68 @@ internal class LatestGenerationGate {
 enum class ServiceSource { SPOTIFY, YTM }
 
 enum class ShelfLayoutKind { CARDS, TRACKS_4ROW, VIDEOS_16_9, MIXED }
+
+/**
+ * Mood filter chips displayed at the top of Hub Home (`Всё · Энергия · Фокус · Чилл · В дорогу · Ночной драйв`)
+ * for quick moment-based filtering and AI DJ stream launching without leaving Home.
+ */
+enum class HubHomeMood(
+    val id: String,
+    val label: String,
+    val aiPrompt: String,
+    val searchQuery: String,
+    val keywords: Set<String>,
+    val ytmChipKeywords: Set<String>,
+) {
+    ALL(
+        id = "all",
+        label = "Всё",
+        aiPrompt = "",
+        searchQuery = "",
+        keywords = emptySet(),
+        ytmChipKeywords = emptySet(),
+    ),
+    ENERGY(
+        id = "energy",
+        label = "Энергия",
+        aiPrompt = "Энергия — бодрые хиты и драйв",
+        searchQuery = "Энергия тренировка хиты",
+        keywords = setOf("энерг", "бодр", "трениров", "спорт", "драйв", "танц", "хиты", "workout", "energ", "party", "power", "pump", "hype"),
+        ytmChipKeywords = setOf("энерг", "бодр", "energ", "трениров", "workout"),
+    ),
+    FOCUS(
+        id = "focus",
+        label = "Фокус",
+        aiPrompt = "Фокус — спокойная концентрация и инструментал",
+        searchQuery = "Фокус концентрация инструментал",
+        keywords = setOf("фокус", "концентр", "работ", "учеб", "инструмент", "пиано", "классик", "focus", "study", "work", "ambient", "lofi", "lo-fi"),
+        ytmChipKeywords = setOf("фокус", "focus", "концентр", "работ"),
+    ),
+    CHILL(
+        id = "chill",
+        label = "Чилл",
+        aiPrompt = "Чилл — спокойный вечерний вайб",
+        searchQuery = "Чилл спокойная музыка вечер",
+        keywords = setOf("чилл", "расслаб", "спокой", "вечер", "отдых", "релакс", "сон", "акустик", "chill", "relax", "calm", "lounge", "evening", "acoustic"),
+        ytmChipKeywords = setOf("расслаб", "чилл", "relax", "chill", "отдых"),
+    ),
+    COMMUTE(
+        id = "commute",
+        label = "В дорогу",
+        aiPrompt = "В дорогу — мелодичный поток в путь",
+        searchQuery = "В дорогу в машину плейлист",
+        keywords = setOf("дорог", "путь", "машин", "поездк", "трасс", "commute", "road", "travel", "car", "drive"),
+        ytmChipKeywords = setOf("дорог", "commute", "путь", "поездк"),
+    ),
+    NIGHT_DRIVE(
+        id = "night_drive",
+        label = "Ночной драйв",
+        aiPrompt = "Ночной драйв — тёмный синт, электроника и ночной вайб",
+        searchQuery = "Ночной драйв синтвейв электроника",
+        keywords = setOf("ноч", "драйв", "синт", "ретро", "электро", "темн", "night", "late night", "midnight", "synth", "dark", "afterhours", "phonk"),
+        ytmChipKeywords = setOf("вечер", "танц", "party", "ноч", "драйв"),
+    ),
+}
 
 data class DualRecCard(
     val id: String,
@@ -148,6 +211,9 @@ data class DualHomeState(
     val ytmChipListenAgain: List<DualRecCard> = emptyList(),
     val ytmChipVideos: List<VideoClipItem> = emptyList(),
     val ytmChipContinuation: String? = null,
+    val hubActiveMood: HubHomeMood = HubHomeMood.ALL,
+    val hubMoodLoading: Boolean = false,
+    val hubMoodShelves: List<DualRecSection> = emptyList(),
 )
 
 data class DualExploreState(
@@ -192,6 +258,7 @@ interface SpotifyFeedAdapter {
     suspend fun playlistInfo(uri: String): Playlist? = null
     suspend fun playlistFirstTrackCover(uri: String): String? = null
     suspend fun findReleaseRadarPlaylist(): Playlist? = null
+    suspend fun searchPlaylists(query: String, limit: Int = 12): List<Playlist> = emptyList()
 }
 
 /**
@@ -206,6 +273,7 @@ interface YtmFeedAdapter {
     suspend fun history(limit: Int = 20): List<Track>
     suspend fun explore(): YtmParse.YtmExplorePage
     suspend fun samples(continuation: String? = null): YtmParse.YtmSamplesPage
+    suspend fun searchPlaylists(query: String, limit: Int = 12): List<Playlist> = emptyList()
 }
 
 /**
@@ -317,6 +385,12 @@ object DualHomeMerge {
             "daily mix" in t ||
             "на повторе" in t ||
             "on repeat" in t ||
+            "повтор за повтором" in t ||
+            "repeat rewind" in t ||
+            "синтез" in t ||
+            "blend" in t ||
+            "капсула времени" in t ||
+            "time capsule" in t ||
             "daylist" in t ||
             "мой микс" in t ||
             "my mix" in t ||
@@ -324,6 +398,81 @@ object DualHomeMerge {
             "archive mix" in t ||
             "микс открытий" in t ||
             "discover mix" in t
+    }
+
+    /**
+     * Detects blank or known Spotify server-side placeholder/silhouette URLs for Release Radar
+     * so we fall back to `playlistInfo` or first-track artwork instead of showing a blank silhouette.
+     */
+    fun isPlaceholderReleaseRadarCover(coverUri: String?): Boolean {
+        val raw = coverUri?.trim().orEmpty()
+        if (raw.isBlank()) return true
+        val lower = raw.lowercase()
+        if (lower.startsWith("data:image/")) return true
+        if (lower == "spotify:image:" || lower == "spotify:mosaic:") return true
+        val placeholderTokens = listOf(
+            "placeholder",
+            "silhouette",
+            "no-image",
+            "no_image",
+            "noimage",
+            "fallback",
+            "empty",
+            "blank",
+            "missing",
+            "unpersonalized",
+            "anonymous",
+            "default-cover",
+            "default_cover",
+            "default-image",
+            "default_image",
+            "/default/",
+        )
+        if (placeholderTokens.any { it in lower }) return true
+        if ("misc.scdn.co" in lower || "open.spotifycdn.com/cdn/images/" in lower || "t.scdn.co/images/" in lower) {
+            return true
+        }
+        if ("newjams-images.scdn.co" in lower && ("/release-radar//" in lower || lower.endsWith("/release-radar") || lower.endsWith("/release-radar/"))) {
+            return true
+        }
+        if ("mosaic.scdn.co" in lower && ("/null" in lower || "/undefined" in lower || lower.substringAfter("mosaic.scdn.co/").substringAfter('/', "").isBlank())) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Orders «Ещё от Spotify» cards so personal Spotify mixes (`isOfficialMixCard` from
+     * Made for You + Home sections: Микс дня 1..6, На повторе, Daylist, Синтез, etc.)
+     * appear first, ahead of generic albums/artists/stations.
+     */
+    fun prioritizeSpotifyPersonalMixCards(
+        mfySections: List<DualRecSection>,
+        allSpCards: List<DualRecCard>,
+        excludedUris: Set<String> = emptySet(),
+    ): List<DualRecCard> {
+        val mfyCards = mfySections.flatMap { it.cards }
+        val mfyUris = mfyCards.mapNotNullTo(HashSet()) { c ->
+            c.uri.takeIf { it.isNotBlank() } ?: c.id.takeIf { it.isNotBlank() }
+        }
+        val mfyMixes = ArrayList<DualRecCard>()
+        val otherMixes = ArrayList<DualRecCard>()
+        val mfyRest = ArrayList<DualRecCard>()
+        val homeRest = ArrayList<DualRecCard>()
+
+        allSpCards.forEach { card ->
+            val key = card.uri.ifBlank { card.id }
+            val fromMfy = key in mfyUris
+            val isMix = isOfficialMixCard(card)
+            when {
+                isMix && fromMfy -> mfyMixes += card
+                isMix -> otherMixes += card
+                fromMfy -> mfyRest += card
+                else -> homeRest += card
+            }
+        }
+        val ordered = mergeDualCardsPreferringCover(mfyMixes + otherMixes + mfyRest + homeRest)
+        return ordered.filter { it.uri !in excludedUris }.ifEmpty { ordered }
     }
 
     private fun isReplayMix(c: DualRecCard): Boolean {
@@ -705,10 +854,72 @@ object DualHomeMerge {
         return out
     }
 
+    internal fun isPersonalBubbleExploreShelf(title: String?, id: String? = null): Boolean {
+        val norm = normalizeShelfTitle(title.orEmpty())
+        if (norm.isBlank()) return false
+        if (isPersonalHistoryOrUserShelf(title, id)) return true
+        return norm == "только для тебя" ||
+            norm == "сделано для тебя" ||
+            norm == "made for you" ||
+            norm == "миксы для вас" ||
+            norm == "mixed for you" ||
+            norm == "послушать еще раз" ||
+            norm == "послушайте снова" ||
+            norm == "listen again" ||
+            norm == "быстрый выбор" ||
+            norm == "quick picks" ||
+            norm == "давно не слушали" ||
+            norm == "forgotten favorites" ||
+            norm == "soundtrack your"
+    }
+
+    /**
+     * Filters already-loaded Home and Explore shelves/cards for a [HubHomeMood] chip so switching
+     * moods on Hub Home feels instant while dedicated mood feeds load in the background.
+     */
+    fun matchMoodShelves(
+        mood: HubHomeMood,
+        homeState: DualHomeState,
+        exploreState: DualExploreState,
+    ): List<DualRecSection> {
+        if (mood == HubHomeMood.ALL) return emptyList()
+        val pool = (
+            homeState.spotifySections +
+                homeState.ytmShelves +
+                exploreState.exploreShelves +
+                exploreState.spotifyExploreShelves
+            )
+            .distinctBy { it.service to it.stableKey.lowercase() }
+
+        val out = ArrayList<DualRecSection>()
+        for (sec in pool) {
+            if (isPodcastShelfTitle(sec.title)) continue
+            val secTitleMatch = mood.keywords.any { kw -> kw in sec.title.lowercase() }
+            if (secTitleMatch && (sec.cards.isNotEmpty() || sec.tracks.isNotEmpty() || sec.videos.isNotEmpty())) {
+                out += sec
+                continue
+            }
+            val matchingCards = sec.cards.filter { c ->
+                val text = "${c.title} ${c.subtitle}".lowercase()
+                mood.keywords.any { kw -> kw in text }
+            }
+            if (matchingCards.size >= 2) {
+                out += sec.copy(
+                    id = "mood-${mood.id}-${sec.id}",
+                    cards = matchingCards,
+                    tracks = emptyList(),
+                    videos = emptyList(),
+                    layoutKind = ShelfLayoutKind.CARDS,
+                )
+            }
+        }
+        return out.take(10)
+    }
+
     /**
      * Selects up to [maxRows] alternating Spotify <-> YouTube Music shelves for Hub Explore below "Клипы и лайвы",
-     * excluding shelves already shown in Hub «Сегодня» ([excludedShelves]), preferring rich shelves (`>= 3` items)
-     * and non-redundant titles while preserving sparse shelves when total available content is small.
+     * excluding shelves already shown in Hub «Сегодня» ([excludedShelves]) and personal Home bubble shelves,
+     * preferring rich shelves (`>= 3` items) and non-redundant titles while preserving sparse shelves when total available content is small.
      */
     fun selectExploreShelves(
         spotifyShelves: List<DualRecSection>,
@@ -729,7 +940,7 @@ object DualHomeMerge {
             val seen = HashSet<String>()
             return shelves.filter { sec ->
                 if (sec.itemCount() == 0) return@filter false
-                if (isPodcastShelfTitle(sec.title) || isPersonalHistoryOrUserShelf(sec.title, sec.id)) return@filter false
+                if (isPodcastShelfTitle(sec.title) || isPersonalBubbleExploreShelf(sec.title, sec.id)) return@filter false
                 if ((sec.service to sec.stableKey.trim().lowercase()) in excludedKeys) return@filter false
                 val norm = normalizeShelfTitle(sec.title)
                 if (norm.isNotBlank() && (sec.service to norm) in excludedTitles) return@filter false
@@ -917,7 +1128,9 @@ object DualHomeMerge {
             val prev = merged[key]
             if (prev == null) {
                 merged[key] = card
-            } else if (prev.coverUri.isBlank() && card.coverUri.isNotBlank()) {
+            } else if ((prev.coverUri.isBlank() || isPlaceholderReleaseRadarCover(prev.coverUri)) &&
+                !isPlaceholderReleaseRadarCover(card.coverUri)
+            ) {
                 merged[key] = prev.copy(
                     coverUri = card.coverUri,
                     subtitle = prev.subtitle.ifBlank { card.subtitle },
@@ -1191,7 +1404,8 @@ object DualHomeMerge {
      * using two-tier Variant A selection:
      * - Top tier (first [TOP_HOME_SHELF_LIMIT] shelves from native Home): up to 6 rows (`3 YTM + 3 Spotify` interleaved).
      * - Deep tier (deeper Home shelves, Spotify "Made for You", YTM continuations): up to 4 rows (`2 YTM + 2 Spotify` interleaved).
-     * Rotates deterministically by [epochDay] (12h half-day slot in [DualHomeRepository]), backfilling deficits
+     * Rotates the category set deterministically by [epochDay] (3-day slot `toEpochDay() / 3L` in [DualHomeRepository])
+     * while refreshing inner shelf contents on each [HomeFeed.loadHome] cycle (`FRESH_MS = 3 min`), backfilling deficits
      * strictly with `>= 3`-item shelves and deduplicating pins by both `(service, stableKey)` and `(service, normalizedTitle)`.
      */
     fun selectDailyTodayShelves(
@@ -1434,6 +1648,8 @@ class HomeFeed(
     private val homeLoadGate = LatestGenerationGate()
     private val exploreLoadGate = LatestGenerationGate()
     private val ytmChipLoadGate = LatestGenerationGate()
+    private val hubMoodLoadGate = LatestGenerationGate()
+    private val hubMoodCache = ConcurrentHashMap<HubHomeMood, Pair<Long, List<DualRecSection>>>()
 
     @Volatile private var homeLoadedAt = -1L
     @Volatile private var exploreLoadedAt = -1L
@@ -1612,13 +1828,17 @@ class HomeFeed(
                     if (!homeLoadGate.isLatest(requestToken)) return@coroutineScope
                     val latest = _homeState.value
 
+                    val spMfySections = if (spBundle != null) {
+                        DualHomeMerge.buildSpotifySections(spMadeForYouShelves, excludePersonalHistory = true)
+                            .map { it.copy(isDeep = true) }
+                    } else {
+                        emptyList()
+                    }
                     val freshSpSections = if (spBundle != null) {
                         val spHomeSections = DualHomeMerge.buildSpotifySections(spFeed?.shelves.orEmpty(), excludePersonalHistory = true)
                             .mapIndexed { idx, sec ->
                                 if (idx >= DualHomeMerge.TOP_HOME_SHELF_LIMIT) sec.copy(isDeep = true) else sec
                             }
-                        val spMfySections = DualHomeMerge.buildSpotifySections(spMadeForYouShelves, excludePersonalHistory = true)
-                            .map { it.copy(isDeep = true) }
                         DualHomeMerge.mergeSpotifySectionLists(spHomeSections, spMfySections)
                     } else {
                         emptyList()
@@ -1673,11 +1893,11 @@ class HomeFeed(
                         canQuerySpotify = spConnected && spBundle != null,
                     )
                     val resolvedSpReleaseCover = mainRecs.firstOrNull(::isReleaseRadarCard)
-                        ?.takeIf { it.coverUri.isNotBlank() }
+                        ?.takeIf { !DualHomeMerge.isPlaceholderReleaseRadarCover(it.coverUri) }
                     val enrichedSpSections = if (resolvedSpReleaseCover != null) {
                         spSections.map { sec ->
                             val updatedCards = sec.cards.map { c ->
-                                if (c.uri == resolvedSpReleaseCover.uri && c.coverUri.isBlank()) {
+                                if (c.uri == resolvedSpReleaseCover.uri && DualHomeMerge.isPlaceholderReleaseRadarCover(c.coverUri)) {
                                     c.copy(coverUri = resolvedSpReleaseCover.coverUri)
                                 } else {
                                     c
@@ -1696,8 +1916,14 @@ class HomeFeed(
                     val mainUris = mainRecs.mapTo(HashSet()) { it.uri }
                     val spotifyShelf = if (preserveSp && enrichedSpCards.isEmpty()) {
                         latest.spotifyShelf
+                    } else if (preserveSp) {
+                        latest.spotifyShelf
                     } else {
-                        enrichedSpCards.filter { it.uri !in mainUris }.ifEmpty { enrichedSpCards }
+                        DualHomeMerge.prioritizeSpotifyPersonalMixCards(
+                            mfySections = spMfySections,
+                            allSpCards = enrichedSpCards,
+                            excludedUris = mainUris,
+                        )
                     }
                     val ytmShelf = if (preserveYtm && ytCards.isEmpty()) {
                         latest.ytmShelf
@@ -2227,34 +2453,41 @@ class HomeFeed(
             }
         }
 
-        if (target.coverUri.isBlank()) {
+        if (DualHomeMerge.isPlaceholderReleaseRadarCover(target.coverUri)) {
             val fromCards = spCards.firstOrNull {
-                (it.uri == target.uri || isReleaseRadarCard(it)) && it.coverUri.isNotBlank()
+                (it.uri == target.uri || isReleaseRadarCard(it)) && !DualHomeMerge.isPlaceholderReleaseRadarCover(it.coverUri)
             }?.coverUri
             var resolvedCover = fromCards.orEmpty()
 
-            if (resolvedCover.isBlank() && canQuerySpotify && target.uri.startsWith("spotify:playlist:")) {
+            if (DualHomeMerge.isPlaceholderReleaseRadarCover(resolvedCover) && canQuerySpotify && target.uri.startsWith("spotify:playlist:")) {
                 val info = runCatching { spotify.playlistInfo(target.uri) }.getOrNull()
                 if (info != null) {
-                    resolvedCover = DualHomeMerge.bestCover(info.images)
-                    if (resolvedCover.isBlank() && target.title == "Радар новинок" && info.name.isNotBlank()) {
+                    val infoCover = DualHomeMerge.bestCover(info.images)
+                    if (!DualHomeMerge.isPlaceholderReleaseRadarCover(infoCover)) {
+                        resolvedCover = infoCover
+                    } else if (target.title == "Радар новинок" && info.name.isNotBlank()) {
                         target = target.copy(title = info.name)
                     }
                 }
             }
 
-            if (resolvedCover.isBlank() && canQuerySpotify && target.uri.startsWith("spotify:playlist:")) {
-                resolvedCover = runCatching { spotify.playlistFirstTrackCover(target.uri) }.getOrNull().orEmpty()
+            if (DualHomeMerge.isPlaceholderReleaseRadarCover(resolvedCover) && canQuerySpotify && target.uri.startsWith("spotify:playlist:")) {
+                val trackCover = runCatching { spotify.playlistFirstTrackCover(target.uri) }.getOrNull().orEmpty()
+                if (!DualHomeMerge.isPlaceholderReleaseRadarCover(trackCover)) {
+                    resolvedCover = trackCover
+                }
             }
 
-            if (resolvedCover.isBlank()) {
+            if (DualHomeMerge.isPlaceholderReleaseRadarCover(resolvedCover)) {
                 resolvedCover = previousMainRecs.firstOrNull {
-                    (it.uri == target.uri || isReleaseRadarCard(it)) && it.coverUri.isNotBlank()
+                    (it.uri == target.uri || isReleaseRadarCard(it)) && !DualHomeMerge.isPlaceholderReleaseRadarCover(it.coverUri)
                 }?.coverUri.orEmpty()
             }
 
-            if (resolvedCover.isNotBlank()) {
+            if (!DualHomeMerge.isPlaceholderReleaseRadarCover(resolvedCover)) {
                 target = target.copy(coverUri = resolvedCover)
+            } else if (DualHomeMerge.isPlaceholderReleaseRadarCover(target.coverUri)) {
+                target = target.copy(coverUri = "")
             }
         }
 
@@ -2262,10 +2495,148 @@ class HomeFeed(
         return mainRecs.toMutableList().apply { set(idx, target) }
     }
 
+    suspend fun selectHubMood(mood: HubHomeMood, force: Boolean = false) {
+        if (mood == HubHomeMood.ALL) {
+            hubMoodLoadGate.next()
+            _homeState.update {
+                it.copy(
+                    hubActiveMood = HubHomeMood.ALL,
+                    hubMoodLoading = false,
+                    hubMoodShelves = emptyList(),
+                )
+            }
+            return
+        }
+
+        val now = clockMs()
+        val cached = hubMoodCache[mood]
+        val instantMatched = DualHomeMerge.matchMoodShelves(mood, _homeState.value, _exploreState.value)
+        if (!force && cached != null && now - cached.first <= FRESH_MS && cached.second.isNotEmpty()) {
+            hubMoodLoadGate.next()
+            _homeState.update {
+                it.copy(
+                    hubActiveMood = mood,
+                    hubMoodLoading = false,
+                    hubMoodShelves = cached.second,
+                )
+            }
+            return
+        }
+
+        val token = hubMoodLoadGate.next()
+        _homeState.update {
+            it.copy(
+                hubActiveMood = mood,
+                hubMoodLoading = true,
+                hubMoodShelves = instantMatched,
+            )
+        }
+
+        val status = accounts()
+        val spConnected = status.spotifyConnected
+        val ytConnected = status.ytmConnected
+        try {
+            val loaded = withContext(ioDispatcher) {
+                coroutineScope {
+                    val spDef = if (spConnected) {
+                        async {
+                            val spReady = spotify.isReady || spotify.awaitReady(4_000L)
+                            if (!spReady) return@async emptyList()
+                            val catUri = _exploreState.value.spotifyCategories
+                                .firstOrNull { c -> mood.keywords.any { kw -> kw in c.title.lowercase() } }
+                                ?.spotifyCategoryUri
+                                ?: runCatching { spotify.categories() }.getOrDefault(emptyList())
+                                    .firstOrNull { c -> mood.keywords.any { kw -> kw in c.title.lowercase() } }
+                                    ?.uri
+                            val fromCat = if (!catUri.isNullOrBlank()) {
+                                val page = runCatching { spotify.categoryPage(catUri) }.getOrNull()
+                                DualHomeMerge.buildSpotifySections(page?.shelves.orEmpty(), excludePersonalHistory = true)
+                                    .filter { it.cards.isNotEmpty() }
+                            } else {
+                                emptyList()
+                            }
+                            if (fromCat.isNotEmpty()) return@async fromCat
+
+                            val playlists = runCatching { spotify.searchPlaylists(mood.searchQuery, 12) }.getOrDefault(emptyList())
+                            val cards = playlists
+                                .filterNot { DualHomeMerge.isExcludedExploreCategory(it.name, it.uri) }
+                                .mapIndexed { i, p -> DualHomeMerge.spotifyPlaylistToDual(p, if (i % 2 == 0) 0xFF1B2430L else 0xFF172621L) }
+                            if (cards.isEmpty()) emptyList()
+                            else listOf(
+                                DualRecSection(
+                                    id = "hub-mood-sp-${mood.id}",
+                                    title = "${mood.label} · Spotify",
+                                    service = ServiceSource.SPOTIFY,
+                                    cards = cards,
+                                    layoutKind = ShelfLayoutKind.CARDS,
+                                ),
+                            )
+                        }
+                    } else null
+
+                    val ytDef = if (ytConnected) {
+                        async {
+                            val matchingChip = _homeState.value.ytmChips.firstOrNull { chip ->
+                                val t = chip.title.lowercase()
+                                !chip.params.isNullOrBlank() && mood.ytmChipKeywords.any { kw -> kw in t }
+                            }
+                            val fromChip = if (matchingChip?.params != null) {
+                                val page = runCatching { ytm.home(matchingChip.params) }.getOrNull()
+                                DualHomeMerge.buildYtmSections(page?.shelves.orEmpty())
+                                    .filter { it.cards.isNotEmpty() || it.tracks.isNotEmpty() || it.videos.isNotEmpty() }
+                            } else {
+                                emptyList()
+                            }
+                            if (fromChip.isNotEmpty()) return@async fromChip
+
+                            val playlists = runCatching { ytm.searchPlaylists(mood.searchQuery, 12) }.getOrDefault(emptyList())
+                            val cards = playlists
+                                .filterNot { DualHomeMerge.isExcludedExploreCategory(it.name, it.uri) }
+                                .mapIndexed { i, p -> DualHomeMerge.ytmPlaylistToDual(p, if (i % 2 == 0) 0xFF2B1C1BL else 0xFF1F2033L) }
+                            if (cards.isEmpty()) emptyList()
+                            else listOf(
+                                DualRecSection(
+                                    id = "hub-mood-ytm-${mood.id}",
+                                    title = "${mood.label} · YouTube Music",
+                                    service = ServiceSource.YTM,
+                                    cards = cards,
+                                    layoutKind = ShelfLayoutKind.CARDS,
+                                ),
+                            )
+                        }
+                    } else null
+
+                    val spShelves = spDef?.await().orEmpty()
+                    val ytShelves = ytDef?.await().orEmpty()
+                    val interleaved = DualHomeMerge.interleaveShelves(spShelves, ytShelves, maxRows = 12)
+                    val seenTitles = interleaved.mapTo(HashSet()) { DualHomeMerge.normalizeShelfTitle(it.title) }
+                    val extras = instantMatched.filter { DualHomeMerge.normalizeShelfTitle(it.title) !in seenTitles }
+                    (interleaved + extras).take(12)
+                }
+            }
+            if (!hubMoodLoadGate.isLatest(token)) return
+            if (loaded.isNotEmpty()) {
+                hubMoodCache[mood] = clockMs() to loaded
+            }
+            _homeState.update { cur ->
+                if (cur.hubActiveMood != mood) cur
+                else cur.copy(
+                    hubMoodLoading = false,
+                    hubMoodShelves = loaded.ifEmpty { instantMatched },
+                )
+            }
+        } finally {
+            if (hubMoodLoadGate.isLatest(token) && _homeState.value.hubMoodLoading) {
+                _homeState.update { it.copy(hubMoodLoading = false) }
+            }
+        }
+    }
+
     fun invalidate() {
         homeLoadedAt = -1L
         exploreLoadedAt = -1L
         samplesLoadedAt = -1L
+        hubMoodCache.clear()
     }
 
     private fun mergeYtmMixedShelf(
@@ -2398,7 +2769,7 @@ class HomeFeed(
     )
 
     companion object {
-        private const val FRESH_MS = 5 * 60_000L
+        private const val FRESH_MS = 3 * 60_000L
         internal const val EXPLORE_MAX_ROWS = 20
         private const val EXPLORE_SPOTIFY_CATEGORIES_LIMIT = 16
         private const val EXPLORE_PROGRESSIVE_WAVE = 4

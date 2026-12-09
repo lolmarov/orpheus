@@ -44,6 +44,7 @@ class HomeFeedTest {
         var onPlaylistInfo: suspend (String) -> Playlist? = { null }
         var onPlaylistFirstTrackCover: suspend (String) -> String? = { null }
         var onFindReleaseRadar: suspend () -> Playlist? = { null }
+        var onSearchPlaylists: suspend (String, Int) -> List<Playlist> = { _, _ -> emptyList() }
 
         override suspend fun awaitReady(timeoutMs: Long): Boolean = onAwaitReady(timeoutMs)
         override suspend fun homeFeed(facet: String, itemsPerShelf: Int): SpotifyHomeFeed? = onHomeFeed(facet, itemsPerShelf)
@@ -58,6 +59,7 @@ class HomeFeedTest {
         override suspend fun playlistInfo(uri: String): Playlist? = onPlaylistInfo(uri)
         override suspend fun playlistFirstTrackCover(uri: String): String? = onPlaylistFirstTrackCover(uri)
         override suspend fun findReleaseRadarPlaylist(): Playlist? = onFindReleaseRadar()
+        override suspend fun searchPlaylists(query: String, limit: Int): List<Playlist> = onSearchPlaylists(query, limit)
     }
 
     private class FakeYtmFeedAdapter : YtmFeedAdapter {
@@ -68,6 +70,7 @@ class HomeFeedTest {
         var onHistory: suspend (Int) -> List<Track> = { emptyList() }
         var onExplore: suspend () -> YtmParse.YtmExplorePage = { YtmParse.YtmExplorePage() }
         var onSamples: suspend (String?) -> YtmParse.YtmSamplesPage = { YtmParse.YtmSamplesPage() }
+        var onSearchPlaylists: suspend (String, Int) -> List<Playlist> = { _, _ -> emptyList() }
 
         override suspend fun home(params: String?): YtmParse.YtmHomePage = onHome(params)
         override suspend fun homeMore(continuation: String): YtmParse.YtmHomePage = onHomeMore(continuation)
@@ -76,6 +79,7 @@ class HomeFeedTest {
         override suspend fun history(limit: Int): List<Track> = onHistory(limit)
         override suspend fun explore(): YtmParse.YtmExplorePage = onExplore()
         override suspend fun samples(continuation: String?): YtmParse.YtmSamplesPage = onSamples(continuation)
+        override suspend fun searchPlaylists(query: String, limit: Int): List<Playlist> = onSearchPlaylists(query, limit)
     }
 
     private fun spTrack(id: String, name: String, artist: String) = Track(
@@ -1164,5 +1168,151 @@ class HomeFeedTest {
         feed.loadHome(force = true)
         val rrAfterTrack = feed.homeState.value.mainRecommendations.first { it.uri == rrUri }
         assertEquals("https://i.scdn.co/image/first-track-cover", rrAfterTrack.coverUri)
+    }
+
+    @Test
+    fun loadHomeReplacesReleaseRadarSilhouettePlaceholderPrioritizesMfyMixesRefreshesContentEveryThreeMinAndSelectsMoods() = runBlocking {
+        val sp = FakeSpotifyFeedAdapter()
+        val yt = FakeYtmFeedAdapter()
+        val rrUri = "spotify:playlist:37i9dQZEVXbSil1"
+        var nowMs = 100_000L
+        var slot3Day = 6_800L
+        var refreshRound = 1
+
+        sp.onHomeFeed = { _, _ ->
+            SpotifyHomeFeed(
+                greeting = "Добрый день",
+                filters = emptyList(),
+                shelves = listOf(
+                    Shelf(
+                        uri = "spotify:section:albums",
+                        title = "Популярные альбомы",
+                        items = (1..3).map { i ->
+                            MediaCard("spotify:album:a${refreshRound}_$i", MediaKind.ALBUM, "Album r$refreshRound-$i", "Artist", emptyList())
+                        },
+                        total = 3,
+                    ),
+                    Shelf(
+                        uri = "spotify:section:energy",
+                        title = "Энергия и драйв",
+                        items = (1..3).map { i ->
+                            MediaCard("spotify:playlist:e${refreshRound}_$i", MediaKind.PLAYLIST, "Energy r$refreshRound-$i", "Spotify", emptyList())
+                        },
+                        total = 3,
+                    ),
+                ),
+            )
+        }
+        sp.onMadeForYou = {
+            listOf(
+                Shelf(
+                    uri = "spotify:section:mfy",
+                    title = "Только для тебя",
+                    items = listOf(
+                        MediaCard("spotify:playlist:37i9dQZEVXc1", MediaKind.PLAYLIST, "Открытия недели", "Spotify", emptyList()),
+                        MediaCard(
+                            rrUri,
+                            MediaKind.PLAYLIST,
+                            "Радар новинок",
+                            "Spotify",
+                            listOf(Image("https://open.spotifycdn.com/cdn/images/playlist-placeholder.svg", 300, 300)),
+                        ),
+                        MediaCard("spotify:playlist:37i9dQZF1E35a", MediaKind.PLAYLIST, "Микс дня 1", "Spotify", emptyList()),
+                        MediaCard("spotify:playlist:37i9dQZF1Ep1", MediaKind.PLAYLIST, "На повторе", "Spotify", emptyList()),
+                        MediaCard("spotify:playlist:37i9dQZF1Eday", MediaKind.PLAYLIST, "Daylist", "Spotify", emptyList()),
+                    ),
+                    total = 5,
+                ),
+            )
+        }
+        sp.onPlaylistInfo = {
+            Playlist(
+                uri = rrUri,
+                name = "Радар новинок",
+                description = null,
+                owner = "Spotify",
+                images = listOf(Image("https://misc.scdn.co/liked-songs/silhouette.png", 640, 640)),
+                trackCount = 30,
+            )
+        }
+        sp.onPlaylistFirstTrackCover = { "https://i.scdn.co/image/real-rr-track-cover" }
+        sp.onSearchPlaylists = { q, _ ->
+            listOf(Playlist("spotify:playlist:sp_mood_1", "Spotify $q Mix", null, "Spotify", emptyList(), 20))
+        }
+
+        yt.onHome = { params ->
+            when (params) {
+                "chip=focus" -> YtmParse.YtmHomePage(
+                    shelves = listOf(
+                        YtmParse.YtmShelf(
+                            title = "Для концентрации",
+                            items = listOf(YtmParse.Item.PlaylistItem(Playlist("ytmusic:playlist:yt_focus", "Focus Flow", null, "YTM", emptyList(), 20))),
+                        ),
+                    ),
+                )
+                else -> YtmParse.YtmHomePage(
+                    chips = listOf(YtmParse.YtmChip("Фокус", "FEmusic_home", "chip=focus", false)),
+                    shelves = listOf(
+                        YtmParse.YtmShelf(
+                            title = "Хиты дня",
+                            items = (1..3).map { i ->
+                                YtmParse.Item.PlaylistItem(Playlist("ytmusic:playlist:yh${refreshRound}_$i", "YT Hit r$refreshRound-$i", null, "YTM", emptyList(), 20))
+                            },
+                        ),
+                    ),
+                )
+            }
+        }
+
+        val feed = HomeFeed(
+            spotify = sp,
+            ytm = yt,
+            accounts = { AccountStatus(spotifyConnected = true, ytmConnected = true) },
+            epochDay = { slot3Day },
+            clockMs = { nowMs },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        feed.loadHome()
+        val s1 = feed.homeState.value
+
+        // Server-side placeholder/silhouette URLs on Release Radar are replaced by real track cover
+        assertEquals(
+            "https://i.scdn.co/image/real-rr-track-cover",
+            s1.mainRecommendations.first { it.uri == rrUri }.coverUri,
+        )
+        // Personal Spotify mixes are prioritized first in «Ещё от Spotify»
+        assertEquals(
+            listOf("Микс дня 1", "На повторе", "Daylist"),
+            s1.spotifyShelf.take(3).map { it.title },
+        )
+
+        val todayTitlesRound1 = s1.dailyTodayShelves.map { it.title }
+        assertTrue(s1.dailyTodayShelves.first { it.title == "Популярные альбомы" }.cards.first().title.startsWith("Album r1-"))
+
+        // Within 3-minute FRESH_MS, non-forced loadHome does not refetch
+        nowMs += 2 * 60_000L
+        refreshRound = 2
+        feed.loadHome(force = false)
+        assertTrue(feed.homeState.value.dailyTodayShelves.first { it.title == "Популярные альбомы" }.cards.first().title.startsWith("Album r1-"))
+
+        // After > 3 minutes (within same 3-day slot), categories stay the same while inner items update live
+        nowMs += 2 * 60_000L
+        feed.loadHome(force = false)
+        val s2 = feed.homeState.value
+        assertEquals(todayTitlesRound1, s2.dailyTodayShelves.map { it.title })
+        assertTrue(s2.dailyTodayShelves.first { it.title == "Популярные альбомы" }.cards.first().title.startsWith("Album r2-"))
+
+        // Mood chip selection loads mood shelves without disturbing Today or YTM Home
+        feed.selectHubMood(HubHomeMood.FOCUS)
+        val moodState = feed.homeState.value
+        assertEquals(HubHomeMood.FOCUS, moodState.hubActiveMood)
+        assertFalse(moodState.hubMoodLoading)
+        assertTrue(moodState.hubMoodShelves.any { it.title == "Для концентрации" })
+        assertEquals(todayTitlesRound1, moodState.dailyTodayShelves.map { it.title })
+
+        feed.selectHubMood(HubHomeMood.ALL)
+        assertEquals(HubHomeMood.ALL, feed.homeState.value.hubActiveMood)
+        assertTrue(feed.homeState.value.hubMoodShelves.isEmpty())
     }
 }

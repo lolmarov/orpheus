@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -86,6 +87,7 @@ import com.music.spotui.ui.components.SongOptionsSheet
 import com.music.spotui.ui.components.VideosShelf16x9
 import com.music.spotui.ui.components.YtmSignInDialog
 import com.music.spotui.ui.components.bottomBarsSpace
+import com.music.spotui.ui.components.hasMixedServices
 import com.music.spotui.ui.components.pressable
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.allRecsRoute
@@ -204,6 +206,8 @@ fun HubExploreScreen(navController: NavController) {
             }
 
             if (state.newReleases.isNotEmpty()) {
+                val mixedReleases = hasMixedServices(state.newReleases.map { it.service })
+                val singleReleaseService = if (mixedReleases) null else state.newReleases.first().service
                 item(key = "releases-hdr") {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -213,15 +217,23 @@ fun HubExploreScreen(navController: NavController) {
                             .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp),
                     ) {
                         Text("Новые релизы", color = OrpheusColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            text = "Все ›",
-                            color = OrpheusColors.TextSecondary,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .clickable { navController.navigate(allRecsRoute("releases")) }
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (singleReleaseService != null) {
+                                ServiceInlineIcon(service = singleReleaseService, size = 14.dp)
+                            }
+                            Text(
+                                text = "Все ›",
+                                color = OrpheusColors.TextSecondary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clickable { navController.navigate(allRecsRoute("releases")) }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                        }
                     }
                 }
                 item(key = "releases-row") {
@@ -241,7 +253,11 @@ fun HubExploreScreen(navController: NavController) {
                                     fallbackTitle = card.title,
                                     cornerRadius = 14.dp,
                                     modifier = Modifier.size(132.dp),
-                                    badge = { ServiceCornerBadge(card.service) },
+                                    badge = if (mixedReleases) {
+                                        { ServiceCornerBadge(card.service) }
+                                    } else {
+                                        null
+                                    },
                                 )
                                 Spacer(Modifier.height(7.dp))
                                 Text(card.title, color = OrpheusColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -250,6 +266,128 @@ fun HubExploreScreen(navController: NavController) {
                         }
                     }
                 }
+            }
+
+            item(key = "charts-hdr") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 12.dp),
+                ) {
+                    Text(
+                        text = "Чарты сейчас",
+                        color = OrpheusColors.TextPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    ChartsServiceSwitch(
+                        selected = chartSource,
+                        onSelect = { chartSource = it },
+                    )
+                }
+            }
+            item(key = "charts-card") {
+                val activeCharts = if (chartSource == ServiceSource.SPOTIFY) state.spotifyCharts else state.ytmCharts
+                val isConnected = if (chartSource == ServiceSource.SPOTIFY) account.spotifyConnected else account.ytmConnected
+                ChartsCardBox(
+                    charts = activeCharts,
+                    service = chartSource,
+                    connected = isConnected,
+                    loading = state.loading,
+                    onConnect = {
+                        if (chartSource == ServiceSource.YTM) showYtmLogin = true
+                        else navController.navigate(Routes.Settings.route)
+                    },
+                    onRetry = {
+                        scope.launch { DualHomeRepository.loadExplore(force = true) }
+                    },
+                    onPlay = { track ->
+                        YtmPlayback.playDualTrack(
+                            track = track.track,
+                            queue = activeCharts.map { it.track },
+                            contextName = if (chartSource == ServiceSource.SPOTIFY) "Чарты Spotify" else "Чарты YT Music",
+                        )
+                    },
+                    onTrackMenu = { row ->
+                        menuSong = DualCatalogService.toSongsModel(row.track)
+                    },
+                )
+            }
+
+            val exploreVideos = state.videosAndLives.ifEmpty {
+                state.exploreShelves.flatMap { it.videos }.distinctBy { it.videoId }
+            }
+            if (account.ytmConnected || exploreVideos.isNotEmpty()) {
+                val mixedVideos = hasMixedServices(exploreVideos.map { it.service })
+                item(key = "videos-hdr") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 12.dp),
+                    ) {
+                        Text(
+                            text = "Клипы и лайвы",
+                            color = OrpheusColors.TextPrimary,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.2).sp,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ServiceInlineIcon(service = ServiceSource.YTM, size = 14.dp)
+                            if (exploreVideos.isNotEmpty()) {
+                                Text(
+                                    text = "Все ›",
+                                    color = OrpheusColors.TextSecondary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clickable { navController.navigate(allRecsRoute("videos")) }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                if (exploreVideos.isNotEmpty()) {
+                    item(key = "videos-row") {
+                        VideosShelf16x9(
+                            videos = exploreVideos.take(14),
+                            showCornerBadge = mixedVideos,
+                            cornerRadius = 14.dp,
+                            onClick = { YtmPlayback.playVideo(it) },
+                        )
+                    }
+                } else {
+                    item(key = "videos-empty") {
+                        Text(
+                            text = if (state.loading) {
+                                "Подбираем клипы и выступления из YouTube Music…"
+                            } else {
+                                "Клипы и лайвы пока недоступны"
+                            },
+                            color = OrpheusColors.TextSecondary,
+                            fontSize = 12.5.sp,
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                        )
+                    }
+                }
+            }
+
+            item(key = "explore-samples-cta") {
+                ExploreSamplesQuickCard(
+                    ytmConnected = account.ytmConnected,
+                    onClick = {
+                        if (account.ytmConnected) navController.navigate(Routes.Samples.route)
+                        else showYtmLogin = true
+                    },
+                )
             }
 
             item(key = "moods-hdr") {
@@ -318,90 +456,6 @@ fun HubExploreScreen(navController: NavController) {
                 }
             }
 
-            item(key = "charts-hdr") {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 12.dp),
-                ) {
-                    Text(
-                        text = "Чарты сейчас",
-                        color = OrpheusColors.TextPrimary,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    ChartsServiceSwitch(
-                        selected = chartSource,
-                        onSelect = { chartSource = it },
-                    )
-                }
-            }
-            item(key = "charts-card") {
-                val activeCharts = if (chartSource == ServiceSource.SPOTIFY) state.spotifyCharts else state.ytmCharts
-                val isConnected = if (chartSource == ServiceSource.SPOTIFY) account.spotifyConnected else account.ytmConnected
-                ChartsCardBox(
-                    charts = activeCharts,
-                    service = chartSource,
-                    connected = isConnected,
-                    loading = state.loading,
-                    onConnect = {
-                        if (chartSource == ServiceSource.YTM) showYtmLogin = true
-                        else navController.navigate(Routes.Settings.route)
-                    },
-                    onRetry = {
-                        scope.launch { DualHomeRepository.loadExplore(force = true) }
-                    },
-                    onPlay = { track ->
-                        YtmPlayback.playDualTrack(
-                            track = track.track,
-                            queue = activeCharts.map { it.track },
-                            contextName = if (chartSource == ServiceSource.SPOTIFY) "Чарты Spotify" else "Чарты YT Music",
-                        )
-                    },
-                    onTrackMenu = { row ->
-                        menuSong = DualCatalogService.toSongsModel(row.track)
-                    },
-                )
-            }
-
-            val exploreVideos = state.videosAndLives.ifEmpty {
-                state.exploreShelves.flatMap { it.videos }.distinctBy { it.videoId }
-            }
-            if (account.ytmConnected || exploreVideos.isNotEmpty()) {
-                item(key = "videos-hdr") {
-                    SectionHeaderRow(
-                        title = "Клипы и лайвы",
-                        actionLabel = if (exploreVideos.isNotEmpty()) "Все ›" else null,
-                        onAction = { navController.navigate(allRecsRoute("videos")) },
-                    )
-                }
-                if (exploreVideos.isNotEmpty()) {
-                    item(key = "videos-row") {
-                        VideosShelf16x9(
-                            videos = exploreVideos.take(14),
-                            showCornerBadge = true,
-                            cornerRadius = 14.dp,
-                            onClick = { YtmPlayback.playVideo(it) },
-                        )
-                    }
-                } else {
-                    item(key = "videos-empty") {
-                        Text(
-                            text = if (state.loading) {
-                                "Подбираем клипы и выступления из YouTube Music…"
-                            } else {
-                                "Клипы и лайвы пока недоступны"
-                            },
-                            color = OrpheusColors.TextSecondary,
-                            fontSize = 12.5.sp,
-                            modifier = Modifier.padding(horizontal = 20.dp),
-                        )
-                    }
-                }
-            }
-
             if (state.exploreShelves.isNotEmpty()) {
                 items(state.exploreShelves, key = { "explore-${it.service}-${it.id}" }) { section ->
                     ShelfSection(
@@ -451,6 +505,78 @@ fun HubExploreScreen(navController: NavController) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ExploreSamplesQuickCard(
+    ytmConnected: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, top = 14.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF1A1318))
+            .border(1.dp, OrpheusColors.YouTubeMusicBrand.copy(alpha = 0.30f), RoundedCornerShape(16.dp))
+            .pressable(0.98f, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(OrpheusColors.YouTubeMusicBrand.copy(alpha = 0.16f)),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = "Samples",
+                    tint = OrpheusColors.YouTubeMusicBrand,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "Samples",
+                        color = OrpheusColors.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    ServiceInlineIcon(service = ServiceSource.YTM, size = 12.dp)
+                }
+                Text(
+                    text = if (ytmConnected) {
+                        "Вертикальная лента коротких клипов и новых открытий"
+                    } else {
+                        "Подключите YouTube Music для ленты Samples"
+                    },
+                    color = OrpheusColors.TextSecondary,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = if (ytmConnected) "Открыть ›" else "Войти ›",
+            color = OrpheusColors.YouTubeMusicBrand,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
     }
 }
 

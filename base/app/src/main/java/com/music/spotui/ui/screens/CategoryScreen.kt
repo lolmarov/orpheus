@@ -1,6 +1,7 @@
 package com.music.spotui.ui.screens
 
 import com.music.spotui.ui.components.wideClickable
+import com.music.spotui.ui.theme.AppMuted
 import com.music.spotui.ui.theme.AppText
 
 import androidx.compose.ui.res.stringResource
@@ -22,11 +23,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -60,6 +64,7 @@ import com.bumptech.glide.integration.compose.GlideImage
 import com.bumptech.glide.integration.compose.placeholder
 import app.myspoti.engine.R
 import com.music.spotui.data.api.Response
+import com.music.spotui.data.entity.CategoryShelf
 import com.music.spotui.data.entity.LibraryEntry
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.AppMode
@@ -94,7 +99,7 @@ fun CategoryScreen(
 
     if (useNativeSpotify) {
         LaunchedEffect(genre) { viewModel.load(genre) }
-        val playlists by viewModel.playlists.collectAsState()
+        val shelves by viewModel.shelves.collectAsState()
 
         Column(
             modifier = Modifier
@@ -128,9 +133,17 @@ fun CategoryScreen(
                 )
             }
 
-            when (playlists) {
+            when (val resp = shelves) {
                 is Response.Loading -> Loader()
-                is Response.Success -> CategoryGrid((playlists as Response.Success).data, navController)
+                is Response.Success -> {
+                    val data = resp.data
+                    val showGroupedShelves = data.size > 1 || data.any { it.title.isNotBlank() }
+                    if (showGroupedShelves) {
+                        CategoryShelvesList(data, navController)
+                    } else {
+                        CategoryGrid(data.flatMap { it.entries }, navController)
+                    }
+                }
                 else -> Box(modifier = Modifier.padding(20.dp, 60.dp)) { Snackbar(showMessage = stringResource(R.string.couldnt_load, title)) }
             }
         }
@@ -376,6 +389,84 @@ private fun SingleCategoryCardGrid(
                     card = card,
                     onClick = { onCardClick(card) },
                 )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+private fun CategoryShelvesList(shelves: List<CategoryShelf>, navController: NavController) {
+    if (shelves.isEmpty()) {
+        Box(modifier = Modifier.padding(20.dp, 40.dp)) { Snackbar(showMessage = stringResource(R.string.nothing_here)) }
+        return
+    }
+    LazyColumn(
+        contentPadding = PaddingValues(bottom = bottomBarsSpace() + 16.dp),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        itemsIndexed(shelves, key = { idx, s -> "sp-cat-shelf-$idx-${s.title}" }) { _, shelf ->
+            if (shelf.title.isNotBlank()) {
+                Text(
+                    text = shelf.title,
+                    color = AppText,
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(16.dp, 18.dp, 16.dp, 6.dp),
+                )
+            } else {
+                Spacer(Modifier.height(10.dp))
+            }
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 10.dp),
+            ) {
+                itemsIndexed(shelf.entries, key = { idx, e -> "$idx:${e.uri.ifBlank { e.spotifyId }}" }) { _, entry ->
+                    Column(
+                        modifier = Modifier
+                            .pressable(
+                                0.96f,
+                                onPressHint = {
+                                    if (entry.isPlaylist) ContextViewModel.prefetch("playlist", entry.spotifyId)
+                                },
+                            ) {
+                                navController.navigate(categoryEntryRoute(entry))
+                            }
+                            .width(150.dp)
+                            .padding(6.dp),
+                    ) {
+                        GlideImage(
+                            transition = CrossFade,
+                            modifier = Modifier
+                                .size(150.dp)
+                                .clip(RoundedCornerShape(8.dp)),
+                            model = entry.coverUri,
+                            contentScale = ContentScale.Crop,
+                            failure = placeholder(R.drawable.placeholder),
+                            loading = placeholder(R.drawable.placeholder),
+                            contentDescription = "",
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = entry.name,
+                            color = AppText,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = entry.subtitle,
+                            color = AppMuted,
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                            minLines = 2,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
     }

@@ -72,6 +72,7 @@ import com.music.spotui.ui.components.ShelfSection
 import com.music.spotui.ui.components.ShelfStyle
 import com.music.spotui.ui.components.SongOptionsSheet
 import com.music.spotui.ui.components.bottomBarsSpace
+import com.music.spotui.ui.components.hasMixedServices
 import com.music.spotui.ui.components.pressable
 import com.music.spotui.ui.components.wideClickable
 import com.music.spotui.ui.navigation.categoryRoute
@@ -280,12 +281,15 @@ fun AllRecommendationsScreen(
                                 ) {
                                     Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(22.dp))
                                 }
-                                ServiceCornerBadge(
-                                    service = ServiceSource.YTM,
-                                    modifier = Modifier
-                                        .align(Alignment.BottomStart)
-                                        .padding(8.dp),
-                                )
+                                val mixedVideoServices = hasMixedServices(videos.map { it.service })
+                                if (mixedVideoServices) {
+                                    ServiceCornerBadge(
+                                        service = ServiceSource.YTM,
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(8.dp),
+                                    )
+                                }
                                 if (clip.durationText.isNotBlank()) {
                                     Box(
                                         modifier = Modifier
@@ -329,6 +333,7 @@ fun AllRecommendationsScreen(
             } else if (cards.isEmpty()) {
                 EmptyListHint("Пока нет рекомендаций — потяните или обновите главную ленту")
             } else {
+                val mixedReleaseServices = hasMixedServices(cards.map { it.service })
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = bottomBarsSpace() + 16.dp),
@@ -339,6 +344,8 @@ fun AllRecommendationsScreen(
                     items(cards, key = { "${it.service}:${it.uri.ifBlank { it.id }}" }) { card ->
                         HubRecCardTile(
                             card = card,
+                            showServiceBadge = mixedReleaseServices,
+                            showSubtitleServiceIcon = !mixedReleaseServices,
                             onClick = { YtmPlayback.openRecCard(navController, card) },
                         )
                     }

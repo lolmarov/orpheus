@@ -12,6 +12,14 @@ data class HomeFeedModel(
 )
 
 /**
+ * One shelf inside a native Spotify browse category page (e.g. «Для тебя» -> Миксы дня, На повторе, Синтез).
+ */
+data class CategoryShelf(
+    val title: String,
+    val entries: List<LibraryEntry>,
+)
+
+/**
  * The chips Spotify opens beside a home chip once it is picked (Music > Following, Podcasts >
  * Following), by the parent's facet, as the last feeds told: (facet, label). Compose state.
  */

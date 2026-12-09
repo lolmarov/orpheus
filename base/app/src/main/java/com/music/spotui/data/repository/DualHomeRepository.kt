@@ -20,7 +20,7 @@ import com.music.spotui.di.YtmSessionManager
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
-import java.time.LocalDateTime
+import java.time.LocalDate
 
 internal class DefaultSpotifyFeedAdapter : SpotifyFeedAdapter {
     override val isReady: Boolean
@@ -100,9 +100,10 @@ internal class DefaultSpotifyFeedAdapter : SpotifyFeedAdapter {
         runCatching { MyspotiRuntime.api.playlists.playlist(uri) }.getOrNull()
 
     override suspend fun playlistFirstTrackCover(uri: String): String? {
-        val tracks = runCatching { MyspotiRuntime.api.playlists.tracks(uri, 0, 5).items }.getOrDefault(emptyList())
+        val tracks = runCatching { MyspotiRuntime.api.playlists.tracks(uri, 0, 10).items }.getOrDefault(emptyList())
         return tracks.firstNotNullOfOrNull { track ->
-            DualHomeMerge.bestCover(track.album?.images.orEmpty()).takeIf { it.isNotBlank() }
+            val imgs = track.album?.images.orEmpty().ifEmpty { track.images }
+            DualHomeMerge.bestCover(imgs).takeIf { !DualHomeMerge.isPlaceholderReleaseRadarCover(it) }
         }
     }
 
@@ -117,14 +118,20 @@ internal class DefaultSpotifyFeedAdapter : SpotifyFeedAdapter {
         val fromMine = runCatching { MyspotiRuntime.api.playlists.mine() }.getOrDefault(emptyList())
             .firstOrNull(::isReleaseRadar)
         if (fromMine != null) return fromMine
-        val fromSearch = runCatching { MyspotiRuntime.api.search.playlists("Release Radar", limit = 6).items }
-            .getOrDefault(emptyList())
-            .firstOrNull { p ->
-                val u = p.uri.lowercase()
-                u.startsWith("spotify:playlist:37i9dqzevx") && !u.startsWith("spotify:playlist:37i9dqzevxc")
-            }
-        return fromSearch
+        for (query in listOf("Release Radar", "Радар новинок")) {
+            val found = runCatching { MyspotiRuntime.api.search.playlists(query, limit = 6).items }
+                .getOrDefault(emptyList())
+                .firstOrNull { p ->
+                    val u = p.uri.lowercase()
+                    u.startsWith("spotify:playlist:37i9dqzevx") && !u.startsWith("spotify:playlist:37i9dqzevxc")
+                }
+            if (found != null) return found
+        }
+        return null
     }
+
+    override suspend fun searchPlaylists(query: String, limit: Int): List<Playlist> =
+        MyspotiRuntime.api.search.playlists(query, limit = limit).items
 }
 
 internal class DefaultYtmFeedAdapter : YtmFeedAdapter {
@@ -148,7 +155,13 @@ internal class DefaultYtmFeedAdapter : YtmFeedAdapter {
 
     override suspend fun samples(continuation: String?): YtmParse.YtmSamplesPage =
         YtmSessionManager.library.samples(continuation)
+
+    override suspend fun searchPlaylists(query: String, limit: Int): List<Playlist> =
+        YtmSessionManager.metadata.playlists(query, 0, limit).items
 }
+
+internal fun todayRotationSlot(date: LocalDate = LocalDate.now()): Long =
+    date.toEpochDay() / 3L
 
 /**
  * Thin singleton application facade delegating dual-source Home, Explore, and Samples
@@ -159,7 +172,7 @@ object DualHomeRepository {
         spotify = DefaultSpotifyFeedAdapter(),
         ytm = DefaultYtmFeedAdapter(),
         accounts = { AccountRepository.status.value },
-        epochDay = { LocalDateTime.now().let { it.toLocalDate().toEpochDay() * 2L + (it.hour / 12L) } },
+        epochDay = { todayRotationSlot() },
         pinnedKeys = { HubFeedPrefs.pinned.value.mapTo(HashSet()) { it.key.trim().lowercase() } },
         pinnedRefs = { HubFeedPrefs.pinned.value },
     )
@@ -195,6 +208,9 @@ object DualHomeRepository {
         state: DualHomeState = homeState.value,
         maxRows: Int = 10,
     ): List<DualRecSection> = feed.dailyTodayShelves(pinnedRefs, state, maxRows)
+
+    suspend fun selectHubMood(mood: HubHomeMood, force: Boolean = false) =
+        feed.selectHubMood(mood, force)
 
     fun sectionsFor(
         service: ServiceSource,

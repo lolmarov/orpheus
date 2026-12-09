@@ -11,7 +11,10 @@ import app.myspoti.api.Playlist
 import app.myspoti.api.Shelf
 import app.myspoti.api.Track
 import app.myspoti.ytmusic.YtmParse
+import java.time.LocalDate
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -955,5 +958,66 @@ class DualHomeMergeTest {
         val merged = DualHomeMerge.mergeDualCardsPreferringCover(listOf(blank, withArt))
         assertEquals(1, merged.size)
         assertEquals("https://newjams-images.scdn.co/rr.jpg", merged.single().coverUri)
+    }
+
+    @Test
+    fun isPlaceholderReleaseRadarCoverDetectsServerSilhouettesAndPreservesValidArtwork() {
+        assertTrue(DualHomeMerge.isPlaceholderReleaseRadarCover(""))
+        assertTrue(DualHomeMerge.isPlaceholderReleaseRadarCover("https://open.spotifycdn.com/cdn/images/playlist-placeholder.svg"))
+        assertTrue(DualHomeMerge.isPlaceholderReleaseRadarCover("https://misc.scdn.co/liked-songs/silhouette.png"))
+        assertTrue(DualHomeMerge.isPlaceholderReleaseRadarCover("https://newjams-images.scdn.co/image/ab67647800003f8a/dt/v3/release-radar//en"))
+        assertTrue(DualHomeMerge.isPlaceholderReleaseRadarCover("https://mosaic.scdn.co/640/"))
+
+        assertFalse(DualHomeMerge.isPlaceholderReleaseRadarCover("https://newjams-images.scdn.co/image/ab67647800003f8a/dt/v3/release-radar/abc/ru"))
+        assertFalse(DualHomeMerge.isPlaceholderReleaseRadarCover("https://i.scdn.co/image/ab67616d00001e02abcd1234"))
+    }
+
+    @Test
+    fun prioritizeSpotifyPersonalMixCardsPlacesMadeForYouMixesAheadOfAlbumsAndExcludesMainRecs() {
+        val discoverWeekly = spCard("37i9dQZEVXc1", "Открытия недели")
+        val albumCard = DualRecCard("alb1", "spotify:album:alb1", "Random Album", "Artist", "", ServiceSource.SPOTIFY, MediaKind.ALBUM)
+        val dailyMix1 = spCard("37i9dQZF1E35a", "Микс дня 1")
+        val onRepeat = spCard("37i9dQZF1Ep1", "На повторе")
+        val daylist = DualRecCard("dl1", "spotify:playlist:37i9dQZF1Eday", "Daylist", "Spotify", "", ServiceSource.SPOTIFY)
+        val blend = DualRecCard("bl1", "spotify:playlist:userblend1", "Синтез", "Spotify", "", ServiceSource.SPOTIFY)
+
+        val mfySections = listOf(
+            DualRecSection(
+                id = "mfy",
+                title = "Только для тебя",
+                service = ServiceSource.SPOTIFY,
+                cards = listOf(dailyMix1, onRepeat, daylist, blend),
+            ),
+        )
+        val allSpCards = listOf(albumCard, discoverWeekly, dailyMix1, onRepeat, daylist, blend)
+        val ordered = DualHomeMerge.prioritizeSpotifyPersonalMixCards(
+            mfySections = mfySections,
+            allSpCards = allSpCards,
+            excludedUris = setOf(discoverWeekly.uri),
+        )
+
+        assertEquals(
+            listOf("Микс дня 1", "На повторе", "Daylist", "Синтез", "Random Album"),
+            ordered.map { it.title },
+        )
+    }
+
+    @Test
+    fun todayRotationSlotChangesEveryThreeDaysAndExploreExcludesPersonalBubbleShelves() {
+        val d0 = LocalDate.of(2026, 12, 9)
+        val slot0 = todayRotationSlot(d0)
+        assertEquals(slot0, todayRotationSlot(d0.plusDays(1)))
+        assertEquals(slot0, todayRotationSlot(d0.plusDays(2)))
+        assertNotEquals(slot0, todayRotationSlot(d0.plusDays(3)))
+
+        val bubble = DualRecSection("yt-la", "Послушать ещё раз", ServiceSource.YTM, cards = listOf(ytmCard("1", "A"), ytmCard("2", "B"), ytmCard("3", "C")))
+        val editorial = DualRecSection("yt-ed", "Чарты настроения", ServiceSource.YTM, cards = listOf(ytmCard("4", "D"), ytmCard("5", "E"), ytmCard("6", "F")))
+        val picked = DualHomeMerge.selectExploreShelves(
+            spotifyShelves = emptyList(),
+            ytmShelves = listOf(bubble, editorial),
+            maxRows = 6,
+            excludedShelves = emptyList(),
+        )
+        assertEquals(listOf("Чарты настроения"), picked.map { it.title })
     }
 }
