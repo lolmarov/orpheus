@@ -6,7 +6,7 @@
 
 **Blocked by:** —
 
-**Status:** pending
+**Status:** done
 
 ## Concrete changes
 1. `MusicVideoController.kt`, `MusicVideo.kt`, `PlayerMediaSession.kt`:
@@ -19,7 +19,7 @@
    - В `ContextScreen.kt` (`type == "liked-ytm"`) загружать все страницы любимых треков через `lib.likedTracks(offset, 100)` до конца (или лимита `2000`) и показывать реальное общее количество.
 
 ## Acceptance criteria
-- [ ] Сворачивание/разворачивание плеера с активным клипом мгновенно перепривязывает `TextureView` и отрисовывает актуальный кадр без чёрного экрана.
-- [ ] Рассинхрон клипа и музыки исправляется с точностью `SeekParameters.EXACT` и порогом `450 мс`.
-- [ ] «Любимые треки · YT Music» загружают свыше 100 треков и отображают реальное число композиций (в т.ч. на русском интерфейсе YTM).
-- [ ] Проходят тесты `:api-ytmusic:test` и `:app:testDebugUnitTest` (добавлены тесты на `YtmParse.countOf`/`likedCount` на русском и на `PlayerMediaSession` surface-reopen/sync).
+- [x] Сворачивание/разворачивание плеера с активным клипом мгновенно перепривязывает `TextureView` и отрисовывает актуальный кадр без чёрного экрана.
+- [x] Рассинхрон клипа и музыки исправляется с точностью `SeekParameters.EXACT` и порогом `450 мс`.
+- [x] «Любимые треки · YT Music» загружают свыше 100 треков и отображают реальное число композиций (в т.ч. на русском интерфейсе YTM).
+- [x] Проходят тесты `:api-ytmusic:test` и `:app:testDebugUnitTest` (добавлены тесты на `YtmParse.countOf`/`likedCount` на русском и на `PlayerMediaSession` surface-reopen/sync).

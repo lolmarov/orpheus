@@ -606,4 +606,92 @@ class PlayerMediaSessionTest {
         session.dispatch(MediaIntent.SurfaceAvailable)
         assertEquals(startsAfterAudio, playback.starts.size)
     }
+
+    @Test
+    fun `surface transition 1 to 2 and SurfaceAvailable resyncs active clip`() = withSession(
+        initialPreferredMode = PreferredMediaMode.CLIP
+    ) { session, resolver, playback, _, _, _, _, _ ->
+        resolver.recent["t1"] = readyClip("t1")
+        session.setTrack("t1")
+        session.dispatch(MediaIntent.Prepare("t1", "T1", "A1", 180_000L))
+        session.dispatch(MediaIntent.SetSurfaces(1))
+        val startsAfterPortrait = playback.starts.size
+
+        // Fullscreen surface attaches before portrait surface detaches (surfaces: 1 -> 2)
+        session.dispatch(MediaIntent.SetSurfaces(2))
+        session.dispatch(MediaIntent.SurfaceAvailable)
+        assertEquals(startsAfterPortrait + 1, playback.starts.size)
+    }
+
+    @Test
+    fun `evaluateClipSync enforces 150ms initial STATE_READY snap and 450ms muted resync with 800ms cooldown`() {
+        // Initial STATE_READY snap triggers immediately above 150ms even with 0ms elapsed since lastSeekAt
+        val initialSnap = evaluateClipSync(
+            driftMs = 180L,
+            hushed = false,
+            playing = true,
+            rate = 1f,
+            nowMs = 1_000L,
+            lastSeekAtMs = 1_000L,
+            initialReadySynced = false,
+        )
+        assertEquals(SyncActionKind.HARD_SEEK, initialSnap.action)
+
+        val initialOk = evaluateClipSync(
+            driftMs = -150L,
+            hushed = false,
+            playing = true,
+            rate = 1f,
+            nowMs = 1_000L,
+            lastSeekAtMs = 1_000L,
+            initialReadySynced = false,
+        )
+        assertEquals(SyncActionKind.ADJUST_SPEED, initialOk.action)
+
+        // Muted resync: >450ms triggers hard seek after 800ms cooldown; <=800ms uses speed adjustment
+        val mutedHard = evaluateClipSync(
+            driftMs = 460L,
+            hushed = false,
+            playing = true,
+            rate = 1f,
+            nowMs = 2_000L,
+            lastSeekAtMs = 1_100L,
+            initialReadySynced = true,
+        )
+        assertEquals(SyncActionKind.HARD_SEEK, mutedHard.action)
+
+        val mutedCooldown = evaluateClipSync(
+            driftMs = 500L,
+            hushed = false,
+            playing = true,
+            rate = 1f,
+            nowMs = 1_900L,
+            lastSeekAtMs = 1_100L,
+            initialReadySynced = true,
+        )
+        assertEquals(SyncActionKind.ADJUST_SPEED, mutedCooldown.action)
+
+        val mutedAtBoundary = evaluateClipSync(
+            driftMs = 450L,
+            hushed = false,
+            playing = true,
+            rate = 1f,
+            nowMs = 5_000L,
+            lastSeekAtMs = 0L,
+            initialReadySynced = true,
+        )
+        assertEquals(SyncActionKind.ADJUST_SPEED, mutedAtBoundary.action)
+
+        // Hushed resync keeps 600ms threshold and 2000ms cooldown
+        val hushedNoSeek = evaluateClipSync(
+            driftMs = 550L,
+            hushed = true,
+            playing = true,
+            rate = 1f,
+            nowMs = 5_000L,
+            lastSeekAtMs = 0L,
+            initialReadySynced = true,
+        )
+        assertEquals(SyncActionKind.ADJUST_SPEED, hushedNoSeek.action)
+    }
 }

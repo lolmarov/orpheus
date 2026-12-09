@@ -1528,4 +1528,52 @@ class YtmParseTest {
             YtmParse.extractCoreTitle("herald of darkness (feat. mr. door и alan wake)"),
         )
     }
+
+    @Test fun `countOf and likedCount parse Russian track forms and non-breaking spaces`() {
+        assertEquals(1, YtmParse.countOf("1 трек"))
+        assertEquals(2, YtmParse.countOf("2 трека"))
+        assertEquals(5, YtmParse.countOf("5 треков"))
+        assertEquals(152, YtmParse.countOf("152 трека"))
+        assertEquals(100, YtmParse.countOf("100 ТРЕКОВ"))
+        assertEquals(21, YtmParse.countOf("21 композиция"))
+        assertEquals(22, YtmParse.countOf("22 композиции"))
+        assertEquals(340, YtmParse.countOf("340 композиций"))
+        assertEquals(1, YtmParse.countOf("1 песня"))
+        assertEquals(3, YtmParse.countOf("3 песни"))
+        assertEquals(10, YtmParse.countOf("10 песен"))
+        assertEquals(1234, YtmParse.countOf("1\u00A0234\u00A0трека"))
+        assertEquals(2500, YtmParse.countOf("2\u202F500 композиций"))
+        assertEquals(42, YtmParse.countOf("42 songs"))
+        assertEquals(1234, YtmParse.countOf("1,234 tracks"))
+        assertNull(YtmParse.countOf("2024"))
+        assertNull(YtmParse.countOf("3:45"))
+        assertNull(YtmParse.countOf("Track 1"))
+        assertNull(YtmParse.countOf("1 трекер"))
+
+        val vllmRu = Json.parseToJsonElement(
+            """
+            {
+              "header": {
+                "musicDetailHeaderRenderer": {
+                  "title": { "runs": [{ "text": "Понравившаяся музыка" }] },
+                  "secondSubtitle": { "runs": [{ "text": "1\u00A0234 трека" }, { "text": "•" }, { "text": "50 ч" }] }
+                }
+              },
+              "contents": {
+                "musicPlaylistShelfRenderer": {
+                  "contents": [{
+                    "musicResponsiveListItemRenderer": {
+                      "flexColumns": [
+                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Song 1", "navigationEndpoint": { "watchEndpoint": { "videoId": "vid1" } } }] } } },
+                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Artist 1" }] } } }
+                      ]
+                    }
+                  }]
+                }
+              }
+            }
+            """.trimIndent()
+        )
+        assertEquals(1234, YtmParse.likedCount(vllmRu))
+    }
 }

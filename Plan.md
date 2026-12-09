@@ -18,7 +18,7 @@
 
 ## Чеклист тикетов `v0.3.4-alpha` (`docs/tickets-v0.3.4/`)
 
-- [ ] **Тикет 01:** Фикс чёрного экрана/синхронизации клипов при сворачивании + реальное число и пагинация любимых треков YTM — [01-clip-surface-sync-and-ytm-liked-count.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/01-clip-surface-sync-and-ytm-liked-count.md)
+- [x] **Тикет 01:** Фикс чёрного экрана/синхронизации клипов при сворачивании + реальное число и пагинация любимых треков YTM — [01-clip-surface-sync-and-ytm-liked-count.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/01-clip-surface-sync-and-ytm-liked-count.md)
 - [ ] **Тикет 02:** Настоящая Адаптивная волна 96 + профили EQ по устройствам + Выравнивание громкости — [02-adaptive-waveform-eq-and-loudness.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/02-adaptive-waveform-eq-and-loudness.md)
 - [ ] **Тикет 03:** Ручные переводы текстов + контекстный ИИ-перевод + UX текстов и шаринг — [03-manual-and-ai-lyrics-translation-ux.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/03-manual-and-ai-lyrics-translation-ux.md)
 - [ ] **Тикет 04:** Удаление онлайн-обновлений и старых расширений + вшитый `dev.mark.lossless` — [04-remove-updates-legacy-extensions-bundle-lossless.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/04-remove-updates-legacy-extensions-bundle-lossless.md)

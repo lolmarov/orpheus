@@ -128,7 +128,7 @@ fun VideoSurface(
     val player = MusicVideoController.player
     // In the picture-in-picture window only its own surface shows the clip; outside it, never that one.
     val mine = pip == MusicVideoController.inPip.value
-    val currentAttached by rememberUpdatedState(player != null && active && mine)
+    val currentAttached by rememberUpdatedState(player != null && view != null && active && mine)
     DisposableEffect(player, view, active, mine) {
         val v = view
         val attached = player != null && v != null && active && mine

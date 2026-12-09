@@ -466,7 +466,7 @@ class ContextViewModel(
 
         return when {
             type == "liked-ytm" -> {
-                val tracks = lib.likedTracks(0, 100).items
+                val (tracks, totalCount) = loadAllYtmLikedTracks(lib)
                 val songs = ytmSongsOf(tracks)
                 songs.forEach { s ->
                     val vid = s.url.removePrefix("ytmusic:track:")
@@ -478,7 +478,7 @@ class ContextViewModel(
                     name = "Любимые треки · YT Music",
                     coverUri = songs.firstOrNull()?.coverUri.orEmpty(),
                     ownerName = com.music.spotui.di.YtmSessionManager.userName.value.orEmpty(),
-                    metaLine = "${songs.size} треков",
+                    metaLine = Graph.app.resources.getQuantityString(R.plurals.liked_songs_header_metadata_text, totalCount, totalCount),
                     tracks = songs,
                     complete = true,
                 )
@@ -1738,6 +1738,45 @@ data class TrackOrder(val sort: TrackSort = TrackSort.CUSTOM, val reversed: Bool
             }.apply()
         }
     }
+}
+
+internal fun ytmLikedTotalCount(loadedCount: Int, pageTotal: Int, hasMore: Boolean): Int =
+    if (!hasMore) loadedCount
+    else if (pageTotal > loadedCount + 1) pageTotal
+    else loadedCount
+
+internal suspend fun loadAllYtmLikedTracks(
+    lib: app.myspoti.api.account.AccountLibrary,
+    maxTracks: Int = 2000,
+): Pair<List<app.myspoti.api.Track>, Int> {
+    val collected = ArrayList<app.myspoti.api.Track>()
+    val seenUris = HashSet<String>()
+    var offset = 0
+    var pageTotal = 0
+    var hasMore = false
+    while (collected.size < maxTracks) {
+        val remaining = maxTracks - collected.size
+        val page = lib.likedTracks(offset, remaining)
+        pageTotal = maxOf(pageTotal, page.total)
+        hasMore = page.nextOffset != null
+        val added = page.items.count { t ->
+            if (seenUris.add(t.uri)) {
+                collected += t
+                true
+            } else {
+                false
+            }
+        }
+        val next = page.nextOffset
+        if (next == null || next <= offset || added == 0) break
+        offset = next
+    }
+    val totalCount = ytmLikedTotalCount(
+        loadedCount = collected.size,
+        pageTotal = pageTotal,
+        hasMore = hasMore,
+    )
+    return collected to totalCount
 }
 
 /** "More like this" under an album: Spotify's similar albums, from its first song. */

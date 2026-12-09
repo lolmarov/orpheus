@@ -657,4 +657,94 @@ class InnerTubeTest {
         val page = YtmLibrary(api(rec)).explore()
         assertEquals(listOf("ytmusic:track:vidAAAAAAA1", "ytmusic:track:vidAAAAAAA2"), page.charts.map { it.uri })
     }
+
+    @Test fun `YtmLibrary likedCount uses Russian header when present and paginates beyond 100 when absent`() = runTest {
+        val headerWithRuCount = """
+            {
+              "header": {
+                "musicResponsiveHeaderRenderer": {
+                  "title": { "runs": [{ "text": "Понравившаяся музыка" }] },
+                  "secondSubtitle": { "runs": [{ "text": "342 трека" }] }
+                }
+              },
+              "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                  "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": {
+                    "contents": [{
+                      "musicPlaylistShelfRenderer": {
+                        "continuations": [{ "nextContinuationData": { "continuation": "PAGE-2" } }],
+                        "contents": [{
+                          "musicResponsiveListItemRenderer": {
+                            "flexColumns": [
+                              { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "S1", "navigationEndpoint": { "watchEndpoint": { "videoId": "vid001" } } }] } } },
+                              { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "A1" }] } } }
+                            ]
+                          }
+                        }]
+                      }
+                    }]
+                  } } } }]
+                }
+              }
+            }
+        """.trimIndent()
+        val recRu = Recorded { _, _ -> headerWithRuCount }
+        assertEquals(342, YtmLibrary(api(recRu)).likedCount())
+        assertEquals(1, recRu.requests.size)
+
+        fun songRow(i: Int): String = """
+            {
+              "musicResponsiveListItemRenderer": {
+                "flexColumns": [
+                  { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Track $i", "navigationEndpoint": { "watchEndpoint": { "videoId": "vid$i" } } }] } } },
+                  { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Artist $i" }] } } }
+                ]
+              }
+            }
+        """.trimIndent()
+        val page1Rows = (1..100).joinToString(",") { songRow(it) }
+        val page2Rows = (101..150).joinToString(",") { songRow(it) }
+        val page1NoCount = """
+            {
+              "header": {
+                "musicResponsiveHeaderRenderer": {
+                  "title": { "runs": [{ "text": "Понравившаяся музыка" }] },
+                  "subtitle": { "runs": [{ "text": "Автоплейлист" }] }
+                }
+              },
+              "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                  "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": {
+                    "contents": [{
+                      "musicPlaylistShelfRenderer": {
+                        "continuations": [{ "nextContinuationData": { "continuation": "VLLM-CONT-2" } }],
+                        "contents": [$page1Rows]
+                      }
+                    }]
+                  } } } }]
+                }
+              }
+            }
+        """.trimIndent()
+        val page2 = """
+            {
+              "continuationContents": {
+                "musicPlaylistShelfContinuation": {
+                  "contents": [$page2Rows]
+                }
+              }
+            }
+        """.trimIndent()
+        val recPaged = Recorded { r, body ->
+            if (r.url.queryParameter("ctoken") == "VLLM-CONT-2" || "VLLM-CONT-2" in body) page2 else page1NoCount
+        }
+        val libPaged = YtmLibrary(api(recPaged))
+        assertEquals(150, libPaged.likedCount())
+        assertEquals(2, recPaged.requests.size)
+
+        val all = libPaged.likedTracks(0, 2000)
+        assertEquals(150, all.items.size)
+        assertEquals(150, all.total)
+        assertNull(all.nextOffset)
+    }
 }

@@ -41,33 +41,48 @@ data class YtmLibrarySnapshot(
 class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : AccountLibrary {
     override val provider: String get() = Ytm.PROVIDER
 
+    private data class SongPages(
+        val tracks: List<Track>,
+        val hasMore: Boolean,
+        val headerCount: Int?,
+    )
+
     /** The songs of a browse page and of its next pages, until [needed] are there (or the list ends). */
-    private suspend fun songs(browseId: String, needed: Int): Pair<List<Track>, Boolean> {
+    private suspend fun songs(browseId: String, needed: Int, firstAnswer: JsonObject? = null): SongPages {
         val out = ArrayList<Track>()
         val seenUris = HashSet<String>()
-        var answer: JsonObject = api.browse(browseId)
+        var answer: JsonObject = firstAnswer ?: api.browse(browseId)
+        val headerCount = YtmParse.headerCount(answer)
         var pages = 1
         while (true) {
             YtmParse.rows(answer).filterIsInstance<Item.Song>().forEach { item ->
                 if (seenUris.add(item.track.uri)) out += item.track
             }
             val token = YtmParse.continuation(answer)
-            if (token == null || out.size >= needed || pages >= maxPages) return out to (token != null)
+            if (token == null || out.size >= needed || pages >= maxPages) {
+                return SongPages(out, token != null, headerCount)
+            }
             answer = api.browseMore(token)
             pages++
         }
     }
 
     private suspend fun page(browseId: String, offset: Int, limit: Int): Page<Track> {
-        val (all, more) = songs(browseId, offset + limit)
+        val (all, more, headerCount) = songs(browseId, offset + limit)
         val items = all.drop(offset).take(limit)
         val hasNext = all.size > offset + limit || more
-        return Page(items, offset, if (more) all.size + 1 else all.size, if (hasNext) offset + items.size else null)
+        val total = if (more) maxOf(all.size + 1, headerCount ?: 0) else all.size
+        return Page(items, offset, total, if (hasNext) offset + items.size else null)
     }
 
     override suspend fun likedTracks(offset: Int, limit: Int): Page<Track> = page(LIKED_MUSIC, offset, limit)
 
-    suspend fun likedCount(): Int = YtmParse.likedCount(api.browse(LIKED_MUSIC)) ?: 0
+    suspend fun likedCount(): Int {
+        val first = api.browse(LIKED_MUSIC)
+        val fromHeader = YtmParse.headerCount(first)
+        if (fromHeader != null && fromHeader > 0) return fromHeader
+        return songs(LIKED_MUSIC, 2000, firstAnswer = first).tracks.size
+    }
 
     private suspend fun <T> pagedBrowse(browseId: String, extract: (JsonObject) -> List<T>): List<T> {
         val out = ArrayList<T>()
@@ -224,7 +239,7 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
         for (pl in candidates) {
             val browseId = idOf(pl.uri, "playlist").let { if (it.startsWith("VL")) it else "VL$it" }
             val extra = try {
-                songs(browseId, 20).first
+                songs(browseId, 20).tracks
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {

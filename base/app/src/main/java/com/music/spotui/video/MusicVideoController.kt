@@ -200,7 +200,7 @@ object MusicVideoController {
                 warmedFor = key
             }
             boundTextureView?.let { rebindTextureView(p, it) }
-            p.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+            p.setSeekParameters(SeekParameters.EXACT)
             p.seekTo(ready.map.toVideo((SongPlayer.getCurrentPosition() - outputLagMs()).coerceAtLeast(0)))
             p.playWhenReady = SongPlayer.isPlaying() && !SongPlayer.isBuffering && session.state.value.surfaces > 0
             p.addListener(object : Player.Listener {
@@ -232,7 +232,7 @@ object MusicVideoController {
 
         override fun seekToVideo(videoMs: Long) {
             player?.let { p ->
-                p.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                p.setSeekParameters(SeekParameters.EXACT)
                 p.seekTo(videoMs)
             }
         }
@@ -323,6 +323,9 @@ object MusicVideoController {
         boundTextureView = view
         player.setVideoTextureView(view)
         surfaces++
+        if (view.isAvailable) {
+            onSurfaceTextureAvailable(view)
+        }
     }
 
     @androidx.annotation.MainThread
@@ -335,7 +338,18 @@ object MusicVideoController {
     @androidx.annotation.MainThread
     fun onSurfaceTextureAvailable(view: android.view.TextureView) {
         if (boundTextureView !== view) return
-        player?.let { rebindTextureView(it, view) }
+        player?.let { p ->
+            rebindTextureView(p, view)
+            val s = session.state.value
+            val ready = (s.clipState as? ClipState.Ready)?.takeIf { it.trackId == s.trackKey }
+            if (s.clipOn && ready != null && s.appVisible && !s.hasRemoteDevice && s.surfaces > 0) {
+                p.setSeekParameters(SeekParameters.EXACT)
+                if (p.playbackState != Player.STATE_IDLE) {
+                    p.seekTo(ready.map.toVideo((SongPlayer.getCurrentPosition() - outputLagMs()).coerceAtLeast(0)))
+                }
+                p.playWhenReady = SongPlayer.isPlaying() && !SongPlayer.isBuffering
+            }
+        }
         session.dispatch(MediaIntent.SurfaceAvailable)
     }
 
@@ -603,6 +617,7 @@ object MusicVideoController {
         syncJob?.cancel()
         syncJob = scope.launch {
             var lastSeekAt = 0L
+            var initialReadySynced = false
             fun setSpeed(target: Float) {
                 if (abs(p.playbackParameters.speed - target) >= 0.01f) {
                     p.playbackParameters = PlaybackParameters(target)
@@ -621,6 +636,7 @@ object MusicVideoController {
                 p.volume = if (session.state.value.hushed) 1f else 0f
                 val rate = if (LocalPlayer.active.value) LocalPlayer.rate() else 1f
                 if (!shown) {
+                    initialReadySynced = false
                     setSpeed(rate)
                     delay(500)
                     continue
@@ -632,18 +648,26 @@ object MusicVideoController {
                     val target = map.toVideo((SongPlayer.getCurrentPosition() - outputLagMs()).coerceAtLeast(0))
                     val drift = p.currentPosition - target
                     val now = SystemClock.elapsedRealtime()
-                    when {
-                        (if (session.state.value.hushed) abs(drift) > 600 else abs(drift) > 2_500) && now - lastSeekAt > 2_000L -> {
+                    val decision = evaluateClipSync(
+                        driftMs = drift,
+                        hushed = session.state.value.hushed,
+                        playing = playing,
+                        rate = rate,
+                        nowMs = now,
+                        lastSeekAtMs = lastSeekAt,
+                        initialReadySynced = initialReadySynced,
+                    )
+                    initialReadySynced = true
+                    when (decision.action) {
+                        SyncActionKind.HARD_SEEK -> {
                             lastSeekAt = now
                             Logbook.log("clip: ${drift} ms off at ${SongPlayer.getCurrentPosition()} ms of the song, put back")
+                            p.setSeekParameters(SeekParameters.EXACT)
                             p.seekTo(target)
-                            setSpeed(rate)
+                            setSpeed(decision.speed)
                         }
-                        session.state.value.hushed && abs(drift) > 120 -> setSpeed(rate * (1f - drift / 4000f).coerceIn(0.97f, 1.03f))
-                        session.state.value.hushed -> if (abs(drift) < 50) setSpeed(rate)
-                        playing && abs(drift) > 700 -> setSpeed(rate * (1f - drift / 2200f).coerceIn(0.7f, 1.35f))
-                        playing && abs(drift) > 120 -> setSpeed(rate * (1f - drift / 2400f).coerceIn(0.92f, 1.08f))
-                        abs(drift) < 60 -> setSpeed(rate)
+                        SyncActionKind.ADJUST_SPEED, SyncActionKind.RESET_SPEED -> setSpeed(decision.speed)
+                        SyncActionKind.NONE -> Unit
                     }
                 }
                 delay(150)
@@ -658,5 +682,50 @@ object MusicVideoController {
             if (vid.isNotBlank()) return "ytm:$vid"
         }
         return SongPlayer.currentTrackId
+    }
+}
+
+internal enum class SyncActionKind {
+    NONE,
+    HARD_SEEK,
+    ADJUST_SPEED,
+    RESET_SPEED,
+}
+
+internal data class SyncDecision(
+    val action: SyncActionKind,
+    val speed: Float = 1f,
+)
+
+internal fun evaluateClipSync(
+    driftMs: Long,
+    hushed: Boolean,
+    playing: Boolean,
+    rate: Float,
+    nowMs: Long,
+    lastSeekAtMs: Long,
+    initialReadySynced: Boolean,
+): SyncDecision {
+    val absDrift = abs(driftMs)
+    if (!initialReadySynced && absDrift > 150L) {
+        return SyncDecision(SyncActionKind.HARD_SEEK, rate)
+    }
+    val hardThreshold = if (hushed) 600L else 450L
+    val cooldownMs = if (hushed) 2_000L else 800L
+    if (absDrift > hardThreshold && nowMs - lastSeekAtMs > cooldownMs) {
+        return SyncDecision(SyncActionKind.HARD_SEEK, rate)
+    }
+    return when {
+        hushed && absDrift > 120L ->
+            SyncDecision(SyncActionKind.ADJUST_SPEED, rate * (1f - driftMs / 4000f).coerceIn(0.97f, 1.03f))
+        hushed ->
+            if (absDrift < 50L) SyncDecision(SyncActionKind.RESET_SPEED, rate)
+            else SyncDecision(SyncActionKind.NONE)
+        playing && absDrift > 120L ->
+            SyncDecision(SyncActionKind.ADJUST_SPEED, rate * (1f - driftMs / 2400f).coerceIn(0.92f, 1.08f))
+        absDrift < 60L ->
+            SyncDecision(SyncActionKind.RESET_SPEED, rate)
+        else ->
+            SyncDecision(SyncActionKind.NONE)
     }
 }

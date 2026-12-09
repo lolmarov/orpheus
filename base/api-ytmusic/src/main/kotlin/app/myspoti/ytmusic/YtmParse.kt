@@ -484,8 +484,10 @@ object YtmParse {
     fun twoRow(c: JsonObject): Item? = RendererReader.readTwoRow(c)
 
     private val ALBUM_KINDS = setOf("album", "single", "ep")
-    private val COUNT = Regex("""([\d,.\s]+)\s+(songs?|tracks?|titres?|chansons?)""", RegexOption.IGNORE_CASE)
-    private fun countOf(s: String): Int? = COUNT.find(s)?.groupValues?.get(1)?.filter(Char::isDigit)?.toIntOrNull()
+    private val COUNT = Regex(
+        """(?iu)(\d[\d,.\s\u00A0\u2009\u202F]*)[\s\u00A0\u2009\u202F]+(songs?|tracks?|titres?|chansons?|трек(?:а|ов)?|композиц(?:ия|ии|ий)?|пес(?:ня|ни|ен)?)(?![\p{L}\p{N}])""",
+    )
+    internal fun countOf(s: String): Int? = COUNT.find(s)?.groupValues?.get(1)?.filter(Char::isDigit)?.toIntOrNull()
 
     // ── Whole answers ──
 
@@ -1363,9 +1365,13 @@ object YtmParse {
     /** Extracts video / music-video items from a search response (`OMV`/`UGC` rows, video shelves, and 16:9 cards). */
     fun searchVideos(answer: JsonElement): List<YtmVideoCard> = searchAll(answer).videos
 
+    /** Track count parsed from the page header subtitle when present. */
+    internal fun headerCount(answer: JsonElement): Int? =
+        header(answer)?.subtitle?.firstNotNullOfOrNull(::countOf)
+
     /** Count of liked tracks from `VLLM` header subtitle when available, else parsed row count. */
     fun likedCount(answer: JsonElement): Int? {
-        val fromHeader = header(answer)?.subtitle?.firstNotNullOfOrNull(::countOf)
+        val fromHeader = headerCount(answer)
         if (fromHeader != null && fromHeader > 0) return fromHeader
         val r = rows(answer).size
         return r.takeIf { it > 0 }
