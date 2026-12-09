@@ -48,10 +48,6 @@ import androidx.navigation.NavController
 import app.myspoti.engine.R
 import app.myspoti.extensions.Ask
 import app.myspoti.extensions.Setting
-import app.myspoti.extensions.Store
-import app.myspoti.extensions.StoreAction
-import com.music.spotui.extensions.ExtensionStore
-import com.music.spotui.extensions.ExtensionUpdates
 import com.music.spotui.extensions.Extensions
 import com.music.spotui.extensions.Grants
 import com.music.spotui.ui.theme.AppAccent
@@ -63,24 +59,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
-/**
- * "by <author> · repository by <owner>": the manifest's author is the package's own claim, so it
- * is never shown alone as if verified (a package from a file or an address is "not verified").
- */
+/** Author subtitle for an installed extension (built-in or local file). */
 @Composable
-internal fun authorLine(author: String, repo: String?): String {
-    val owner = repo?.let { app.myspoti.extensions.GitHubRepo.parse(it)?.owner }
-    return if (owner != null) stringResource(R.string.update_author_owner, author, owner) else stringResource(R.string.update_author_unverified, author)
-}
-
-/** Updates from the repository are refused: its host ids changed (re-registered or transferred). */
-@Composable
-internal fun RepoChangedWarning() {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clip(RoundedCornerShape(12.dp)).background(Warning.copy(alpha = 0.10f)).padding(12.dp)) {
-        Text(stringResource(R.string.update_repo_changed_title), color = Warning, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-        Text(stringResource(R.string.update_repo_changed_body), color = AppMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
-    }
-}
+internal fun authorLine(author: String, source: String?): String =
+    if (source == "bundled") stringResource(R.string.lossless_source_builtin, author) else author
 
 /** Icon, name, author, version and category: the top of both detail pages. */
 @Composable
@@ -142,83 +124,15 @@ private fun HomepageButton(url: String?) {
     }
 }
 
-// ── A repository's extension, before it is installed ──
-
-@Composable
-fun ExtensionEntryScreen(navController: NavController, id: String) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val registry by Extensions.registry.collectAsState()
-    val repos by ExtensionStore.repos.collectAsState()
-    val busy by ExtensionStore.busy.collectAsState()
-    val ratings by ExtensionStore.ratings.collectAsState()
-    val downloads by ExtensionStore.downloads.collectAsState()
-    LaunchedEffect(registry.repositories) { ExtensionStore.refresh(registry.repositories) }
-    val found = Store.newest(ExtensionStore.read())[id]
-
-    Page(null, navController, title = found?.second?.name ?: id) {
-        if (found == null) {
-            Text(stringResource(R.string.extension_not_listed), color = AppMuted, modifier = Modifier.padding(20.dp))
-            return@Page
-        }
-        val (repo, e) = found
-        val installed = registry.find(id)
-        val action = Store.action(e, installed?.versionCode, appVersion)
-        val m = e.preview()
-        Header(e.id, e.name, e.author, e.repo, e.version, e.category(), iconOf(repo, e), installed?.let { Extensions.pkg(id)?.icon })
-        if (e.repo != null) {
-            LaunchedEffect(e.repo) { ExtensionStore.loadDownloads(e.repo!!) }
-            Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                RatingLine(e.repo?.let { ratings[it] })
-                e.repo?.let { downloads[it] }?.let { Text("  ·  " + stringResource(R.string.extension_downloads, it.toString()), color = AppMuted, fontSize = 11.sp) }
-            }
-            RateButtons(e.repo!!)
-        }
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
-            if (action == StoreAction.INCOMPATIBLE) Text(incompatibleLine(e), color = Warning, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
-            if (action == StoreAction.UPDATE && installed != null) Text(stringResource(R.string.extension_update_from, installed.version, e.version), color = AppMuted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
-            StateButton(action, id in busy, large = true,
-                onInstall = { scope.launch { installFromStore(ctx, repo, e) } },
-                onOpen = { navController.navigate(installedRoute(id)) })
-        }
-        if (e.description.isNotBlank()) Text(e.description, color = AppText, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
-        Tags(e.tags)
-        if (e.changelog.isNotBlank()) {
-            ExtSection(R.string.extension_changelog)
-            Text(e.changelog, color = AppText, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp))
-        }
-        incompatibleWith(e, registry)?.let { Text(it, color = Warning, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) }
-        ActionsList(m.asksShown())
-        ExtDivider()
-        ExtSection(R.string.extension_details)
-        e.updatedAt?.let { Detail(R.string.extension_detail_updated, it.take(10)) }
-        e.minAppVersion?.let { Detail(R.string.extension_detail_min_app, it) }
-        if (e.size > 0) Detail(R.string.extension_detail_size, "${(e.size + 1023) / 1024} KB")
-        // What the package will be checked against when it is downloaded (the rest is on the store's list and, once installed, here).
-        if (e.sha256.isNotBlank()) Detail(R.string.extension_detail_sha, e.sha256.take(16) + "…", mono = true)
-        Row(Modifier.padding(horizontal = 12.dp)) {
-            HomepageButton(e.homepage)
-            ReportButton(e.id, e.version, e.repo, e.sha256.ifBlank { null })
-        }
-        Spacer(Modifier.height(com.music.spotui.ui.components.bottomBarsSpace()))
-    }
-    InstallPrompt()
-}
-
 // ── One installed extension's page ──
 
 @Composable
 fun ExtensionScreen(navController: NavController, id: String) {
-    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val registry by Extensions.registry.collectAsState()
     val errors by Extensions.errors.collectAsState()
     val statuses by Extensions.statuses.collectAsState()
     val logTick by Extensions.logTick.collectAsState()
-    val repos by ExtensionStore.repos.collectAsState()
-    val busy by ExtensionStore.busy.collectAsState()
-    val checking by ExtensionUpdates.checking.collectAsState()
-    LaunchedEffect(registry.repositories) { ExtensionStore.refresh(registry.repositories) }
     val e = registry.find(id)
     val pkg = remember(id, e?.sha256) { Extensions.pkg(id) }
     val m = pkg?.manifest
@@ -231,34 +145,12 @@ fun ExtensionScreen(navController: NavController, id: String) {
             Text(stringResource(R.string.extensions_none), color = AppMuted, modifier = Modifier.padding(20.dp))
             return@Page
         }
-        Header(e.id, e.name, e.author, e.origin?.repo, e.version, m.category(), null, pkg.icon)
-        if (e.updateBlocked != null || ExtensionStore.identityChanged(e)) RepoChangedWarning()
+        Header(e.id, e.name, e.author, e.source, e.version, m.category(), null, pkg.icon)
 
-        if (e.sourceGone) Text(stringResource(R.string.extension_source_gone), color = Warning, fontSize = 12.sp,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clip(RoundedCornerShape(10.dp)).background(Warning.copy(alpha = 0.10f)).padding(12.dp))
-        // A GitHub update that asks more than the user accepted: what it changes, Accept / Keep current.
         // Unticked actions left from before installs granted everything: paused until one OK.
         val refused = Grants.refused(e, m)
         if (refused.isNotEmpty()) RefusedNeedsOk(m.asksShown().filter { it.key in refused }) {
             scope.launch { Extensions.acceptAll(id); enable(id, true) }
-        }
-        e.pendingUpdate?.let { p -> UpdateNeedsOk(e.name, e.version, p, onAccept = { scope.launch { runCatching { ExtensionUpdates.accept(id) }.onFailure { toastError(ctx, it) } } },
-            onKeep = { ExtensionUpdates.keepCurrent(id) }) }
-
-        // An update in a repository: its button right here.
-        val listed = Store.newest(ExtensionStore.read())[id]
-        if (listed != null && listed.second.versionCode > e.versionCode && e.pendingUpdate == null && e.origin == null) {
-            val (repo, entry) = listed
-            val action = Store.action(entry, e.versionCode, appVersion)
-            Column(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clip(RoundedCornerShape(12.dp)).background(AppAccent.copy(alpha = 0.10f)).padding(12.dp),
-            ) {
-                Text(stringResource(R.string.extension_update_from, e.version, entry.version), color = AppText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                if (entry.changelog.isNotBlank()) Text(entry.changelog, color = AppMuted, fontSize = 12.sp, maxLines = 4, modifier = Modifier.padding(top = 2.dp))
-                if (action == StoreAction.INCOMPATIBLE) Text(incompatibleLine(entry), color = Warning, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
-                Spacer(Modifier.height(8.dp))
-                StateButton(action, id in busy, onInstall = { scope.launch { installFromStore(ctx, repo, entry) } }, onOpen = {})
-            }
         }
 
         // One state: why it is off, inactive, its last error, else whether it runs.
@@ -301,36 +193,15 @@ fun ExtensionScreen(navController: NavController, id: String) {
         ExtSection(R.string.extension_details)
         Detail(R.string.extension_detail_id, e.id, mono = true)
         Detail(R.string.extension_detail_source, e.source)
-        e.origin?.let { o ->
-            Detail(R.string.extension_detail_github, o.repo, mono = true)
-            Detail(R.string.extension_detail_ref, o.label(), mono = true)
-        }
         Detail(R.string.extension_detail_sha, e.sha256.take(16) + "…", mono = true)
         Row(Modifier.padding(horizontal = 12.dp)) {
-            if (e.origin != null) TextButton(enabled = id !in checking, onClick = {
-                scope.launch {
-                    val r = ExtensionUpdates.check(id, manual = true)
-                    android.widget.Toast.makeText(ctx, ctx.getString(checkResult(r)), android.widget.Toast.LENGTH_SHORT).show()
-                }
-            }) { Text(stringResource(R.string.extension_check_updates), color = AppAccent) }
-            e.previous?.let { prev ->
-                TextButton(onClick = {
-                    scope.launch {
-                        runCatching { ExtensionUpdates.revert(id) }
-                            .onSuccess { android.widget.Toast.makeText(ctx, ctx.getString(R.string.extension_reverted, prev.version), android.widget.Toast.LENGTH_SHORT).show() }
-                            .onFailure { toastError(ctx, it) }
-                    }
-                }) { Text(stringResource(R.string.extension_revert, prev.version), color = AppAccent) }
-            }
-            ReportButton(e.id, e.version, e.origin?.repo, e.sha256)
-        }
-        Row(Modifier.padding(horizontal = 12.dp)) {
             HomepageButton(m.homepage)
-            if (listed != null) TextButton(onClick = { navController.navigate(storeRoute(id)) }) { Text(stringResource(R.string.extension_see_in_store), color = AppAccent) }
             TextButton(onClick = pickFile) { Text(stringResource(R.string.extension_update_file), color = AppAccent) }
         }
-        OutlinedButton(onClick = { uninstall = true }, border = BorderStroke(1.dp, Warning.copy(alpha = 0.6f)), modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
-            Text(stringResource(R.string.extension_uninstall), color = Warning)
+        if (id != Extensions.BUNDLED_LOSSLESS_ID) {
+            OutlinedButton(onClick = { uninstall = true }, border = BorderStroke(1.dp, Warning.copy(alpha = 0.6f)), modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
+                Text(stringResource(R.string.extension_uninstall), color = Warning)
+            }
         }
         ExtDivider()
 
@@ -423,7 +294,7 @@ internal fun ExtensionSectionSettings(p: com.music.spotui.extensions.SectionPlac
 
 /** One of the extension's options (manifest `settings`), saved as JSON as it changes. */
 @Composable
-private fun SettingEditor(id: String, s: Setting) {
+internal fun SettingEditor(id: String, s: Setting) {
     var value by remember(id, s.key) { mutableStateOf(settingInitial(id, s)) }
     fun save(v: String) {
         value = v
@@ -460,63 +331,9 @@ private fun SettingEditor(id: String, s: Setting) {
     }
 }
 
-// ── GitHub: the update card, report, rating ──
-
-/** The toast after "Check for updates". */
-internal fun checkResult(r: ExtensionUpdates.Result): Int = when (r) {
-    ExtensionUpdates.Result.UP_TO_DATE, ExtensionUpdates.Result.NOT_FROM_GITHUB -> R.string.extension_check_up_to_date
-    ExtensionUpdates.Result.APPLIED -> R.string.extension_check_applied
-    ExtensionUpdates.Result.WAITING -> R.string.update_check_waiting
-    ExtensionUpdates.Result.REPO_CHANGED -> R.string.update_check_repo_changed
-    ExtensionUpdates.Result.NEEDS_OK -> R.string.extension_check_needs_ok
-    ExtensionUpdates.Result.DECLINED -> R.string.extension_check_declined
-    ExtensionUpdates.Result.SOURCE_GONE -> R.string.extension_source_gone
-    ExtensionUpdates.Result.INCOMPATIBLE -> R.string.extension_check_incompatible
-    ExtensionUpdates.Result.BLOCKED -> R.string.extension_check_blocked
-    ExtensionUpdates.Result.FAILED -> R.string.extension_check_failed
-}
-
-/**
- * "Update needs your OK": a newer version asks what the user has not accepted. Only what changes
- * is listed, with its icon and the author's (new) reason, then the one tick before Accept; the
- * old version runs until then.
- * A protected surface, like the install prompt.
- */
-@Composable
-internal fun UpdateNeedsOk(name: String, from: String, p: com.music.spotui.extensions.PendingUpdate, onAccept: () -> Unit, onKeep: () -> Unit) {
-    com.music.spotui.extensions.ProtectedSurfaceEffect(app.myspoti.extensions.ProtectedSurface.INSTALL)
-    val critical = p.changes.any { it.critical }
-    val tint = if (critical) Warning else AppAccent
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clip(RoundedCornerShape(12.dp)).background(tint.copy(alpha = 0.10f)).padding(12.dp)) {
-        // Only the code changed (in a package holding powerful rights): Update / Not now, no risk tick.
-        val codeOnly = p.changes.all { it.kind == app.myspoti.extensions.Change.Kind.CODE }
-        val code = p.changes.firstOrNull { it.kind == app.myspoti.extensions.Change.Kind.CODE }
-        if (codeOnly && code != null) {
-            Text(stringResource(R.string.update_code_title, name, code.added + code.removed, code.added, code.removed), color = AppText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Text(stringResource(R.string.update_code_body), color = AppMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp, bottom = 6.dp))
-        } else {
-            Text(stringResource(R.string.extension_update_needs_ok, from, p.kept.version), color = AppText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Text(stringResource(R.string.extension_update_needs_ok_body), color = AppMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp, bottom = 6.dp))
-        }
-        p.changes.forEach { c -> ChangeRow(c) }
-        if (p.changelog.isNotBlank()) Text(p.changelog, color = AppMuted, fontSize = 12.sp, maxLines = 4, modifier = Modifier.padding(top = 4.dp))
-        if (critical && !codeOnly) Text(stringResource(R.string.actions_critical_warning), color = Warning, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
-        var risk by remember(p) { mutableStateOf(false) }
-        if (!codeOnly) RiskBox(risk) { risk = it }
-        AcceptRow(
-            accept = stringResource(if (codeOnly) R.string.update_code_update else R.string.extension_update_accept),
-            enabled = risk || codeOnly,
-            tint = tint,
-            onAccept = onAccept,
-            keep = stringResource(if (codeOnly) R.string.update_code_later else R.string.extension_update_keep),
-            onKeep = onKeep,
-        )
-    }
-}
-
 /**
  * Accept as a filled button, there before the box is ticked (greyed, with what to tick), and the
- * other choice beside it. Reported: a greyed text-only Accept was not seen as a button at all.
+ * other choice beside it.
  */
 @Composable
 private fun AcceptRow(accept: String, enabled: Boolean, tint: Color, onAccept: () -> Unit, keep: String? = null, onKeep: () -> Unit = {}) {
@@ -547,81 +364,5 @@ internal fun RefusedNeedsOk(refused: List<Ask>, onAccept: () -> Unit) {
         var risk by remember { mutableStateOf(false) }
         RiskBox(risk) { risk = it }
         AcceptRow(stringResource(R.string.extension_update_accept), enabled = risk, tint = Warning, onAccept = onAccept)
-    }
-}
-
-@Composable
-private fun ChangeRow(c: app.myspoti.extensions.Change) {
-    val action = c.action
-    val ask = app.myspoti.extensions.Ask(if (c.kind == app.myspoti.extensions.Change.Kind.HOST && c.key == "*") app.myspoti.extensions.Action.NETWORK_ANY else action?.key ?: c.key,
-        if (c.critical) app.myspoti.extensions.Level.CRITICAL else app.myspoti.extensions.Level.NORMAL, c.why, action = action)
-    val label = action?.let { stringResource(com.music.spotui.extensions.askLabel(ask)) } ?: c.key
-    val title = when (c.kind) {
-        app.myspoti.extensions.Change.Kind.ACTION -> stringResource(R.string.extension_change_action, label)
-        app.myspoti.extensions.Change.Kind.HOST -> stringResource(R.string.extension_change_host, if (c.key == "*") stringResource(R.string.extension_change_any_host) else c.key)
-        app.myspoti.extensions.Change.Kind.WRITE -> stringResource(R.string.extension_change_write, c.key)
-        app.myspoti.extensions.Change.Kind.EXCLUSIVE -> stringResource(R.string.extension_change_exclusive, label)
-        app.myspoti.extensions.Change.Kind.WHY -> stringResource(R.string.extension_change_why, label)
-        app.myspoti.extensions.Change.Kind.CODE -> stringResource(R.string.update_code_files, c.key.ifBlank { "main" } + " (+${c.added}/−${c.removed})")
-        app.myspoti.extensions.Change.Kind.REPO -> stringResource(R.string.extension_change_repo, c.key, c.before)
-        app.myspoti.extensions.Change.Kind.AUTHOR -> stringResource(R.string.extension_change_author, c.key, c.before)
-        app.myspoti.extensions.Change.Kind.REPLACES -> stringResource(R.string.extension_change_replaces, c.key)
-        app.myspoti.extensions.Change.Kind.CONFLICTS -> stringResource(R.string.extension_change_conflicts, c.key)
-    }
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-        ActionTile(ask, 32.dp)
-        Column(Modifier.padding(start = 10.dp)) {
-            Text(title, color = if (c.critical) Warning else AppText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            if (c.why.isNotBlank()) Text("“${c.why}”", color = AppText, fontSize = 12.sp)
-            if (c.kind == app.myspoti.extensions.Change.Kind.WHY && c.before.isNotBlank()) Text(stringResource(R.string.extension_change_was, c.before), color = AppMuted, fontSize = 11.sp)
-        }
-    }
-}
-
-/** Opens a prefilled report on the official repository in the browser (no account in the app). */
-@Composable
-private fun ReportButton(id: String, version: String, repo: String?, sha256: String?) {
-    val ctx = LocalContext.current
-    TextButton(onClick = { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(app.myspoti.extensions.GitHub.reportUrl(id, version, repo, sha256)))) } }) {
-        Text(stringResource(R.string.extension_report), color = Warning)
-    }
-}
-
-/** 👍 / 👎 on the extension's ratings issue; hidden while the GitHub OAuth app is not set ([app.myspoti.extensions.GitHubAuth.enabled]). */
-@Composable
-internal fun RateButtons(repo: String) {
-    if (!app.myspoti.extensions.GitHubAuth.enabled) return
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val ratings by ExtensionStore.ratings.collectAsState()
-    val signIn by ExtensionStore.signIn.collectAsState()
-    if ((ratings[repo]?.issue ?: 0) <= 0) return
-    fun rate(up: Boolean) = scope.launch {
-        runCatching { ExtensionStore.rate(repo, up) }
-            .onSuccess { android.widget.Toast.makeText(ctx, ctx.getString(R.string.extension_rated), android.widget.Toast.LENGTH_SHORT).show() }
-            .onFailure { toastError(ctx, it) }
-    }
-    Row(Modifier.padding(horizontal = 12.dp)) {
-        TextButton(onClick = { rate(true) }) { Text("👍  " + stringResource(R.string.extension_rate_up), color = AppAccent) }
-        TextButton(onClick = { rate(false) }) { Text("👎  " + stringResource(R.string.extension_rate_down), color = AppMuted) }
-    }
-    signIn?.let { code ->
-        AlertDialog(
-            onDismissRequest = { ExtensionStore.signIn.value = null },
-            containerColor = tone(0xFF282828),
-            title = { Text(stringResource(R.string.extension_signin_title), color = AppText) },
-            text = {
-                Column {
-                    Text(stringResource(R.string.extension_signin_body, code.verificationUri), color = AppMuted, fontSize = 13.sp)
-                    Text(code.userCode, color = AppText, fontSize = 26.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(top = 10.dp))
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(code.verificationUri))) } }) {
-                    Text(stringResource(R.string.extension_signin_open), color = AppAccent)
-                }
-            },
-            dismissButton = { TextButton(onClick = { ExtensionStore.signIn.value = null }) { Text(stringResource(R.string.extensions_cancel), color = AppText) } },
-        )
     }
 }

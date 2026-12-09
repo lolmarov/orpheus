@@ -176,7 +176,7 @@ class MainActivity : AppCompatActivity() {
                         // An extension's sign-in page, in a web view of its own.
                         com.music.spotui.extensions.ExtensionAuthHost()
                         // Beta and dev builds only: hold the faint dot to copy the recent logs.
-                        if (com.music.spotui.data.api.UpdateChecker.isBeta || app.myspoti.engine.BuildConfig.DEBUG)
+                        if (app.myspoti.engine.BuildConfig.VERSION_NAME.contains("-beta") || app.myspoti.engine.BuildConfig.DEBUG)
                             com.music.spotui.ui.components.BetaLogButton(
                                 androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.BottomEnd))
                         // Picture-in-picture: the clip alone, over the app (which stays composed underneath,
@@ -352,7 +352,7 @@ class MainActivity : AppCompatActivity() {
     // The clip player follows the app on screen: paused with its side jobs in the background.
     override fun onStart() {
         // Beta and dev builds only, like the log button: a stable release has no freeze reports to read.
-        if (com.music.spotui.data.api.UpdateChecker.isBeta || app.myspoti.engine.BuildConfig.DEBUG) app.myspoti.host.android.MainThreadWatch.start()
+        if (app.myspoti.engine.BuildConfig.VERSION_NAME.contains("-beta") || app.myspoti.engine.BuildConfig.DEBUG) app.myspoti.host.android.MainThreadWatch.start()
         super.onStart()
         com.music.spotui.video.MusicVideoController.onForeground()
         // The song shown may have been liked or unliked in another app meanwhile.

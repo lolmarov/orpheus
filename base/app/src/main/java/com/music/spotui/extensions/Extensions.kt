@@ -17,7 +17,6 @@ import app.myspoti.extensions.Surface
 import app.myspoti.extensions.SurfaceGuard
 import app.myspoti.extensions.mode
 import app.myspoti.extensions.BasicHttp
-import app.myspoti.extensions.Catalog
 import app.myspoti.extensions.DownloadFile
 import app.myspoti.extensions.DownloadQuery
 import app.myspoti.extensions.PlaybackEvent
@@ -67,8 +66,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -78,10 +75,8 @@ import java.util.concurrent.ConcurrentHashMap
  * and `playback` events).
  *
  * Files: `files/extensions/registry.json`, and per extension `files/extensions/<id>/`
- * (`package.zip`, the running version, complete: it runs offline and outlives its repository;
- * `previous.zip`, the version before, to revert to; `staging.zip`, an update waiting for the
- * user's OK; `storage.json`, `settings.json`, `log.txt`). GitHub sources, updates and the kill
- * switch: [ExtensionUpdates].
+ * (`package.zip`, the running version, complete: it runs offline;
+ * `previous.zip`, the version before, to revert to; `storage.json`, `settings.json`, `log.txt`).
  *
  * Nothing here runs on the main thread except posting to it; a failing extension is turned off
  * with its reason (it failed to load, failed [FailureCounter] times in a row, or threw something
@@ -120,7 +115,8 @@ object Extensions {
     private const val SETTING_PAUSE_MS = 800L
     /** An `auth` event. */
     internal const val AUTH_MS = HookBudgets.AUTH
-    private const val MAX_INDEX = 1024 * 1024
+    const val BUNDLED_LOSSLESS_ID = "dev.mark.lossless"
+    private const val BUNDLED_LOSSLESS_ASSET = "extensions/dev.mark.lossless.zip"
 
     private lateinit var ctx: Application
     internal lateinit var dir: File
@@ -180,7 +176,7 @@ object Extensions {
         scope.launch {
             // Nothing is ever installed without the prompt: a folder the old debug inbox left is dropped.
             File(dir, "inbox").takeIf { it.exists() }?.deleteRecursively()
-            ExtensionUpdates.readCachedBlocks()
+            installBundledLossless()
             // One after the other, their sources asked only once all are loaded: a cold start is busy enough.
             // The audio sources first, then downloads and lyrics, then the rest: a song asked at launch
             // waits for the audio sources only, not for a slow extension of another kind before them.
@@ -199,7 +195,6 @@ object Extensions {
             started.complete(Unit)
             refreshProvided()
             probeAll()
-            ExtensionUpdates.daily()
         }
         watchTracks()
         watchPlayback()
@@ -356,7 +351,6 @@ object Extensions {
         origin: app.myspoti.extensions.Origin? = null, accepted: Boolean = true,
     ) = withContext(Dispatchers.IO) {
         val id = p.manifest.id
-        ExtensionUpdates.blocked(id, p.sha256)?.let { throw ExtensionException("blocked by Orpheus: ${it.reason.ifBlank { "no reason given" }}") }
         // Under the extension's start lock: a start racing this update never sees the new package
         // beside the old entry (it read as "changed on the phone" and turned the extension off).
         val (e, before) = synchronized(startLocks.getOrPut(id) { Any() }) {
@@ -418,7 +412,6 @@ object Extensions {
     fun setEnabled(id: String, on: Boolean, clashes: List<Clash> = emptyList(), keepNew: (Clash) -> Boolean = { true }) = scope.launch {
         val e = _registry.value.find(id) ?: return@launch
         if (on) {
-            ExtensionUpdates.blocked(id, e.sha256)?.let { return@launch disable(id, "blocked by Orpheus: ${it.reason.ifBlank { "no reason given" }}") }
             // The user kept the one it conflicts with: it stays off.
             if (Clashes.apply(_registry.value, id, clashes, keepNew).second) return@launch
             update { Clashes.apply(it, id, clashes, keepNew).first }
@@ -1405,75 +1398,89 @@ object Extensions {
         )
     }
 
-    // ── Repositories ──
+    // ── Bundled Lossless extension ──
 
-    fun addRepository(url: String) = update { r -> if (url in r.repositories) r else r.copy(repositories = r.repositories + url) }
-
-    fun removeRepository(url: String) = update { r -> r.copy(repositories = r.repositories - url) }
-
-    /** Reads a repository's index, and turns off what it blocks. */
-    suspend fun catalog(url: String, fresh: Boolean = false): Catalog = withContext(Dispatchers.IO) {
-        // Refresh: a throwaway query makes the CDN in front of raw.githubusercontent.com (cached for minutes) answer anew.
-        val at = if (fresh) url + (if ('?' in url) "&" else "?") + "t=" + System.currentTimeMillis() else url
-        val c = Catalog.parse(download(at, MAX_INDEX).decodeToString())
-        _registry.value.extensions.forEach { e ->
-            c.blocks(e.id, e.sha256)?.let { b -> if (e.enabled) disable(e.id, "blocked by ${c.name}: ${b.reason.ifBlank { "no reason given" }}") }
+    private fun installBundledLossless() {
+        val bytes = runCatching {
+            ctx.assets.open(BUNDLED_LOSSLESS_ASSET).use { it.readBytes() }
+        }.onFailure {
+            Logbook.log("ext: failed to read bundled $BUNDLED_LOSSLESS_ASSET: ${it.message}")
+        }.getOrNull() ?: return
+        runCatching {
+            ensureBundledExtension(bytes, startImmediately = false)
+        }.onFailure {
+            Logbook.log("ext: failed to unpack bundled $BUNDLED_LOSSLESS_ID: ${it.message}")
         }
-        c
+    }
+
+    /** Restores/re-enables the bundled `dev.mark.lossless` extension from app assets. */
+    suspend fun restoreBundledLossless(): Boolean = withContext(Dispatchers.IO) {
+        val bytes = runCatching { ctx.assets.open(BUNDLED_LOSSLESS_ASSET).use { it.readBytes() } }.getOrNull()
+            ?: return@withContext false
+        val changed = ensureBundledExtension(bytes, startImmediately = true)
+        val existing = _registry.value.find(BUNDLED_LOSSLESS_ID) ?: return@withContext false
+        if (!existing.enabled) {
+            setEnabled(BUNDLED_LOSSLESS_ID, true).join()
+        } else if (!changed && !isRunning(BUNDLED_LOSSLESS_ID)) {
+            start(existing)
+        }
+        true
     }
 
     /**
-     * The package of a catalogue entry: from GitHub when the entry names a repository (with the
-     * index's sha256 checked when it gives one), else from its address, sha256 checked.
+     * Installs or upgrades the bundled extension [zip] if not yet present, missing on disk, or older
+     * than the bundled versionCode. Returns true when a write/registry update occurred.
      */
-    suspend fun fetch(indexUrl: String, entry: Catalog.Entry): ExtensionUpdates.Fetched = withContext(Dispatchers.IO) {
-        val repo = entry.repo?.let { app.myspoti.extensions.GitHubRepo.parse(it) }
-        if (repo == null) return@withContext download(indexUrl, entry).let { (zip, p) -> ExtensionUpdates.Fetched(zip, p, null) }
-        val f = ExtensionUpdates.fromGitHub(repo, expectSha = entry.sha256.ifBlank { null })
-        if (f.pkg.manifest.id != entry.id) throw ExtensionException("the package is ${f.pkg.manifest.id}, the store lists ${entry.id}")
-        f
-    }
-
-    /** The package of a catalogue entry, its sha256 checked before anything of it is read. */
-    suspend fun download(indexUrl: String, entry: Catalog.Entry): Pair<ByteArray, ExtensionPackage> = withContext(Dispatchers.IO) {
-        val bytes = download(Catalog.resolve(indexUrl, entry.url), ExtensionPackage.MAX_ZIP)
-        if (ExtensionPackage.sha256(bytes) != entry.sha256.lowercase()) throw ExtensionException("the package is not the one the repository lists (sha256 differs)")
-        val p = ExtensionPackage.read(bytes)
-        if (p.manifest.id != entry.id) throw ExtensionException("the package is ${p.manifest.id}, the repository lists ${entry.id}")
-        bytes to p
-    }
-
-    /** A package at an https address. */
-    suspend fun downloadPackage(url: String): Pair<ByteArray, ExtensionPackage> = withContext(Dispatchers.IO) {
-        val bytes = download(url, ExtensionPackage.MAX_ZIP)
-        bytes to ExtensionPackage.read(bytes)
-    }
-
-    /** https only, no cookies, at most [max] bytes. */
-    private fun download(url: String, max: Int): ByteArray {
-        val uri = runCatching { URI(url) }.getOrNull()
-        if (uri?.scheme != "https" || uri.host.isNullOrBlank()) throw ExtensionException("an https address is needed")
-        if (com.music.spotui.data.DataSaver.active) throw ExtensionException("the data saver is on")
-        val c = uri.toURL().openConnection() as HttpURLConnection
-        c.connectTimeout = 15_000; c.readTimeout = 20_000; c.useCaches = false
-        c.setRequestProperty("User-Agent", "Orpheus-Extensions/1")
-        c.setRequestProperty("Cache-Control", "no-cache"); c.setRequestProperty("Pragma", "no-cache")
-        try {
-            if (c.responseCode !in 200..299) throw ExtensionException("the server answered ${c.responseCode}")
-            val out = java.io.ByteArrayOutputStream()
-            c.inputStream.use { s ->
-                val buf = ByteArray(16 * 1024)
-                while (true) {
-                    val n = s.read(buf)
-                    if (n < 0) break
-                    out.write(buf, 0, n)
-                    if (out.size() > max) throw ExtensionException("larger than ${max / 1024} KB")
-                }
+    internal fun ensureBundledExtension(zip: ByteArray, startImmediately: Boolean = false): Boolean {
+        val p = ExtensionPackage.read(zip)
+        val id = p.manifest.id
+        val installed = synchronized(startLocks.getOrPut(id) { Any() }) {
+            val existing = _registry.value.find(id)
+            val currentFile = File(dir, "$id/package.zip")
+            val packageValid = existing != null && runCatching {
+                currentFile.takeIf { it.isFile }?.readBytes()?.let(ExtensionPackage::read)?.sha256 == existing.sha256
+            }.getOrDefault(false)
+            if (existing != null && packageValid && existing.versionCode >= p.manifest.versionCode) {
+                return false
             }
-            return out.toByteArray()
-        } finally {
-            c.disconnect()
+            if (existing != null) stop(id)
+            val folder = File(dir, id).apply { mkdirs() }
+            val current = File(folder, "package.zip")
+            if (existing != null && current.isFile && existing.sha256 != p.sha256) {
+                current.copyTo(File(folder, "previous.zip"), overwrite = true)
+            }
+            writeBytesAtomically(current, zip)
+            packages[id] = p
+            val keepEnabled = existing?.enabled ?: true
+            val entry = InstalledExtension(
+                id = id,
+                name = p.manifest.name,
+                version = p.manifest.version,
+                versionCode = p.manifest.versionCode,
+                author = p.manifest.author,
+                sha256 = p.sha256,
+                granted = Grants.keys(p.manifest),
+                enabled = keepEnabled,
+                disabledReason = null,
+                installedAt = existing?.installedAt ?: System.currentTimeMillis(),
+                source = "bundled",
+                origin = null,
+                accepted = Snapshot.of(p.manifest, null, p.script, null),
+                previous = if (existing != null && existing.sha256 != p.sha256) KeptVersion(existing.version, existing.versionCode, existing.sha256, null) else existing?.previous,
+                rawGrants = existing?.rawGrants.orEmpty(),
+            )
+            update { r ->
+                val withNotice = r.copy(noticeAccepted = r.noticeAccepted + id)
+                withNotice.put(entry).let { if (existing == null) it.firstOnInstall(id, p.manifest) else it }
+            }
+            entry to existing
         }
+        val (entry, existing) = installed
+        failures.reset(id)
+        clearError(id)
+        log(id, if (existing == null) "installed bundled ${p.manifest.version}" else "updated bundled ${existing.version} → ${p.manifest.version}")
+        if (startImmediately && entry.enabled) start(entry)
+        return true
     }
 
     // ── Sandboxes ──
@@ -1502,7 +1509,6 @@ object Extensions {
         if (runtimes.containsKey(e.id)) { if (runningSha[e.id] == e.sha256) return else stop(e.id) }
         val p = pkg(e.id) ?: return disable(e.id, "its package is missing")
         if (p.sha256 != e.sha256) return disable(e.id, "its package changed on the phone")
-        ExtensionUpdates.blocked(e.id, e.sha256)?.let { return disable(e.id, "blocked by Orpheus: ${it.reason.ifBlank { "no reason given" }}") }
         // Unticked back when the prompt allowed it: it waits for the user's OK on its page.
         if (Grants.refused(e, p.manifest).isNotEmpty()) return disable(e.id, "it waits for your OK on its page")
         var rt = ExtensionRuntime(p.manifest, p.script, AndroidHost, e.granted)

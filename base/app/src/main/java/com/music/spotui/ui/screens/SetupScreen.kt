@@ -88,8 +88,8 @@ import com.music.spotui.ui.theme.AppBackground
 object Setup {
     private const val KEY = "SetupDone"
     private const val EXTENSIONS_KEY = "SetupExtensionsSeen"
-    /** The permissions step, the sound quality one or the extensions one (each new step is shown once after the update too). */
-    fun needed(context: Context) = !permissionsDone(context) || !com.music.spotui.data.preferences.isQualityChosen(context) || !extensionsSeen(context)
+    /** The permissions step or the sound quality step (extensions are bundled out of the box). */
+    fun needed(context: Context) = !permissionsDone(context) || !com.music.spotui.data.preferences.isQualityChosen(context)
     fun permissionsDone(context: Context) = prefs(context).getBoolean(KEY, false)
     fun done(context: Context) = prefs(context).edit().putBoolean(KEY, true).apply()
     fun extensionsSeen(context: Context) = prefs(context).getBoolean(EXTENSIONS_KEY, false)
@@ -111,11 +111,10 @@ fun SetupScreen(onDone: () -> Unit) {
     // done before an update. Every step after the look is drawn in the look chosen there.
     val needPerms = remember { !Setup.permissionsDone(context) }
     val needQuality = remember { !com.music.spotui.data.preferences.isQualityChosen(context) }
-    val needExtensions = remember { !Setup.extensionsSeen(context) }
     val order = remember {
         listOfNotNull(
             STEP_INTRO.takeIf { needPerms }, STEP_QUALITY.takeIf { needQuality },
-            STEP_PERMISSIONS.takeIf { needPerms }, STEP_EXTENSIONS.takeIf { needExtensions },
+            STEP_PERMISSIONS.takeIf { needPerms },
         ).ifEmpty { listOf(STEP_PERMISSIONS) }
     }
     var index by remember { mutableIntStateOf(0) }

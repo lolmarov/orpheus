@@ -35,7 +35,7 @@ object BetaLogs {
     private val TAGS = listOf(
         "Orpheus", "MspPlayer", "Api", "player", "Offline", "OfflineLists", "Extensions",
         "DashFlacRemux", "SpotifySync", "LyricsApi", "LyricTranslate", "MusicVideo",
-        "ScreenCache", "AppUpdater",
+        "ScreenCache",
     )
 
     /** Lines that only repeat what the page or the player already said. */

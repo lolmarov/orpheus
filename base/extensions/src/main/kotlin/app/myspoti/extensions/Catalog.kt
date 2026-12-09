@@ -75,8 +75,8 @@ data class Catalog(
 
         fun category(): Category = Category.of(category, preview().actionSet())
 
-        /** Whether this Orpheus ([appVersion]) can install it: its API and its minimum version. */
-        fun compatible(appVersion: String): Boolean = apiVersion <= API_VERSION && AppVersion.atLeast(appVersion, minAppVersion)
+        /** Whether this Orpheus ([appVersion]) can install it: checks API compatibility only (minAppVersion no longer blocks). */
+        fun compatible(appVersion: String): Boolean = apiVersion <= API_VERSION
     }
 
     /** An extension every Orpheus turns off: all of its versions, or the packages listed. */

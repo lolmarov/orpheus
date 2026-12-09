@@ -907,7 +907,7 @@
     <string name="settings_connect_cast_title">Spotify Connect и Cast</string>
     <string name="settings_connect_cast_detail">Управление с ПК и ТВ</string>
     <string name="settings_download_quality_row_title">Качество скачивания</string>
-    <string name="settings_extensions_sources_title">Расширения и источники</string>
+    <string name="settings_extensions_sources_title">Источники звука (Lossless)</string>
     <string name="settings_offline_cache_title">Офлайн и кэш</string>
     <string name="settings_lyrics_row_title">Тексты песен</string>
     <string name="settings_lyrics_row_detail">Перевод, синхронизация по словам, доп. источники, экран</string>

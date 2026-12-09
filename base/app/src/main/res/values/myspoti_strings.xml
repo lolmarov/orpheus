@@ -899,7 +899,7 @@
     <string name="settings_connect_cast_title">Spotify Connect &amp; Cast</string>
     <string name="settings_connect_cast_detail">Control from PC and TV</string>
     <string name="settings_download_quality_row_title">Download quality</string>
-    <string name="settings_extensions_sources_title">Extensions &amp; sources</string>
+    <string name="settings_extensions_sources_title">Audio sources (Lossless)</string>
     <string name="settings_offline_cache_title">Offline &amp; cache</string>
     <string name="settings_lyrics_row_title">Lyrics</string>
     <string name="settings_lyrics_row_detail">Translation, word-by-word sync, extra sources, screen awake</string>

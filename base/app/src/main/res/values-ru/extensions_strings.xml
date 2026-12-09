@@ -1,7 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="extensions_title">Расширения</string>
-    <string name="extensions_row_detail">Тексты песен, источник звука трека и скрипты, написанные другими, в песочнице.</string>
+    <string name="extensions_title">Источники звука (Lossless)</string>
+    <string name="extensions_row_detail">Встроенный источник FLAC (Monochrome, Tidal) и AAC с YouTube Music.</string>
+    <string name="lossless_sources_title">Источники звука (Lossless)</string>
+    <string name="lossless_toggle_title">Lossless-источники</string>
+    <string name="lossless_source_builtin">Встроенный модуль · %1$s</string>
+    <string name="lossless_update_zip">Обновить из .zip</string>
+    <string name="lossless_install_zip">Установить из .zip</string>
+    <string name="lossless_restore_builtin">Восстановить встроенный Lossless</string>
+    <string name="lossless_details_log">Подробности и журнал</string>
+    <string name="lossless_other_local">Другие локальные модули</string>
     <string name="extensions_install_file">Установить из файла</string>
     <string name="extensions_install_url">Установить по адресу</string>
     <string name="extensions_url_hint">https://…/extension.zip</string>

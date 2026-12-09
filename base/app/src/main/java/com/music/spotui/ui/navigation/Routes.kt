@@ -47,8 +47,6 @@ sealed class Routes(
     object SettingsAiApi : Routes(0, "SettingsAiApi", "settings-ai-api")
     object Extensions : Routes(0, "Extensions", "extensions")
     object Extension : Routes(0, "Extension", "extension")
-    /** A repository's extension, before it is installed (by id). */
-    object ExtensionEntry : Routes(0, "ExtensionEntry", "extension-store")
     object Profile : Routes(0, "Profile", "profile")
 }
 

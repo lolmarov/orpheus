@@ -7,7 +7,7 @@
 
 **Blocked by:** Тикет 03
 
-**Status:** pending
+**Status:** done
 
 ## Concrete changes
 1. Упаковать `manifest.json` + `main.js` из `our-extensions/lossless/` в `base/app/src/main/assets/extensions/dev.mark.lossless.zip` и проверить, что `ExtensionPackage` читает его без ошибок.
@@ -16,7 +16,7 @@
 4. В `Extensions.kt`, `ExtensionStore.kt`, `ExtensionUpdates.kt`, `ExtensionsScreen.kt`: убрать вкладку Store/GitHub discovery/репозитории/фоновый поллинг `daily()`/`blocks`, при старте распаковывать и авто-включать встроенный `assets/extensions/dev.mark.lossless.zip`, а экран настроек оставить максимально чистым (тумблер Lossless-источников, настройки `dev.mark.lossless` и кнопка «Обновить из .zip»).
 
 ## Acceptance criteria
-- [ ] В приложении и `SettingsScreen` полностью отсутствуют «Проверить обновления сейчас», фоновые проверки GitHub Releases и диалоги Orpheon.
-- [ ] Вырезаны магазин сторонних расширений, GitHub discovery и проверка совместимости `minAppVersion`.
-- [ ] `dev.mark.lossless` вшит в `assets/extensions/dev.mark.lossless.zip`, автоматически установлен и работает из коробки, в настройках есть управление им.
-- [ ] Проходят тесты `:extensions:test` и `:app:testDebugUnitTest`.
+- [x] В приложении и `SettingsScreen` полностью отсутствуют «Проверить обновления сейчас», фоновые проверки GitHub Releases и диалоги Orpheon.
+- [x] Вырезаны магазин сторонних расширений, GitHub discovery и проверка совместимости `minAppVersion`.
+- [x] `dev.mark.lossless` вшит в `assets/extensions/dev.mark.lossless.zip`, автоматически установлен и работает из коробки, в настройках есть управление им.
+- [x] Проходят тесты `:extensions:test` и `:app:testDebugUnitTest`.

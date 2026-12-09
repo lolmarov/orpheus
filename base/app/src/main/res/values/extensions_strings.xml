@@ -1,7 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="extensions_title">Extensions</string>
-    <string name="extensions_row_detail">Lyrics, a song\'s audio and scripts written by other people, in a sandbox.</string>
+    <string name="extensions_title">Audio sources (Lossless)</string>
+    <string name="extensions_row_detail">Built-in FLAC (Monochrome, Tidal) and YouTube Music AAC source.</string>
+    <string name="lossless_sources_title">Audio sources (Lossless)</string>
+    <string name="lossless_toggle_title">Lossless sources</string>
+    <string name="lossless_source_builtin">Built-in module · %1$s</string>
+    <string name="lossless_update_zip">Update from .zip</string>
+    <string name="lossless_install_zip">Install from .zip</string>
+    <string name="lossless_restore_builtin">Restore built-in Lossless</string>
+    <string name="lossless_details_log">Details &amp; log</string>
+    <string name="lossless_other_local">Other local modules</string>
     <string name="extensions_install_file">Install from a file</string>
     <string name="extensions_install_url">Install from an address</string>
     <string name="extensions_url_hint">https://…/extension.zip</string>

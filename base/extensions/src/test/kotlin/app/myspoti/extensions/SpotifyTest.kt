@@ -318,7 +318,7 @@ class SpotifyTest {
 
     @Test fun modelsComeBackAsPlainJson() {
         val json = JsonModel.encode(Page(listOf(Track("u", "n", 1, emptyList(), null, explicit = true)), 0, 1, null)).toString()
-        assertEquals("""{"items":[{"uri":"u","name":"n","durationMs":1,"artists":[],"album":null,"explicit":true,"playable":true,"uid":null,"addedAt":null,"hasVideo":false}],"offset":0,"total":1,"nextOffset":null}""", json)
+        assertEquals("""{"items":[{"uri":"u","name":"n","durationMs":1,"artists":[],"album":null,"explicit":true,"playable":true,"uid":null,"addedAt":null,"hasVideo":false,"images":[]}],"offset":0,"total":1,"nextOffset":null}""", json)
     }
 
     @Test fun spotifyRightsAreInTheInstallPrompt() {

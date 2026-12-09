@@ -1,0 +1,105 @@
+package com.music.spotui.extensions
+
+import android.app.Application
+import app.myspoti.extensions.Action
+import app.myspoti.extensions.Catalog
+import app.myspoti.extensions.ExtensionPackage
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.io.File
+import java.nio.file.Files
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class)
+class BundledLosslessTest {
+    private lateinit var tempDir: File
+    private lateinit var bundledZip: ByteArray
+
+    @Before
+    fun setUp() {
+        val app = RuntimeEnvironment.getApplication()
+        tempDir = Files.createTempDirectory("bundled-lossless-test").toFile()
+        Extensions.dir = File(tempDir, "extensions")
+        Extensions.packages.clear()
+        Extensions.update { Registry() }
+        bundledZip = app.assets.open("extensions/dev.mark.lossless.zip").use { it.readBytes() }
+    }
+
+    @After
+    fun tearDown() {
+        Extensions.packages.clear()
+        Extensions.update { Registry() }
+        tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun bundledAssetParsesCleanlyWithExtensionPackage() {
+        val pkg = ExtensionPackage.read(bundledZip)
+        assertEquals(Extensions.BUNDLED_LOSSLESS_ID, pkg.manifest.id)
+        assertEquals("Lossless sources", pkg.manifest.name)
+        assertEquals(emptyList<String>(), pkg.manifest.problems())
+        val actions = pkg.manifest.actionSet()
+        assertTrue(Action.AUDIO_SOURCE in actions)
+        assertTrue(Action.DOWNLOAD_SOURCE in actions)
+        assertTrue(Action.SETTINGS_PAGE in actions)
+        assertEquals(listOf("strict_artist", "check"), pkg.manifest.settings.map { it.key })
+    }
+
+    @Test
+    fun minAppVersionDoesNotBlockCompatibility() {
+        val entry = Catalog.Entry(
+            id = "dev.mark.lossless",
+            name = "Lossless sources",
+            version = "4.2.0",
+            versionCode = 39,
+            author = "Mark",
+            url = "dev.mark.lossless.zip",
+            sha256 = "00",
+            minAppVersion = "9.9.9",
+        )
+        assertTrue(entry.compatible("0.3.4-alpha"))
+    }
+
+    @Test
+    fun ensureBundledExtensionInstallsAndPreservesUserToggle() {
+        val pkg = ExtensionPackage.read(bundledZip)
+
+        assertTrue(Extensions.ensureBundledExtension(bundledZip, startImmediately = false))
+        val installed = Extensions.registry.value.find(Extensions.BUNDLED_LOSSLESS_ID)
+        assertNotNull(installed)
+        assertTrue(installed!!.enabled)
+        assertEquals("bundled", installed.source)
+        assertEquals(pkg.manifest.versionCode, installed.versionCode)
+        assertEquals(Grants.keys(pkg.manifest), installed.granted)
+        assertTrue(File(Extensions.dir, "${Extensions.BUNDLED_LOSSLESS_ID}/package.zip").isFile)
+        assertEquals(Extensions.BUNDLED_LOSSLESS_ID, Extensions.savedSourceLine(Action.AUDIO_SOURCE).first())
+        assertEquals(Extensions.BUNDLED_LOSSLESS_ID, Extensions.savedSourceLine(Action.DOWNLOAD_SOURCE).first())
+
+        // User disables it -> second startup check does not overwrite or re-enable it.
+        Extensions.update { r -> r.put(installed.copy(enabled = false)) }
+        assertFalse(Extensions.ensureBundledExtension(bundledZip, startImmediately = false))
+        assertFalse(Extensions.registry.value.find(Extensions.BUNDLED_LOSSLESS_ID)!!.enabled)
+
+        // Older bundled version on disk -> upgrades while preserving enabled = false.
+        Extensions.update { r ->
+            r.put(
+                Extensions.registry.value.find(Extensions.BUNDLED_LOSSLESS_ID)!!
+                    .copy(versionCode = pkg.manifest.versionCode - 1, version = "4.0.0"),
+            )
+        }
+        assertTrue(Extensions.ensureBundledExtension(bundledZip, startImmediately = false))
+        val upgraded = Extensions.registry.value.find(Extensions.BUNDLED_LOSSLESS_ID)!!
+        assertEquals(pkg.manifest.versionCode, upgraded.versionCode)
+        assertEquals(pkg.manifest.version, upgraded.version)
+        assertFalse(upgraded.enabled)
+    }
+}

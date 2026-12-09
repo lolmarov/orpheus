@@ -4,6 +4,7 @@ build/
 .kotlin/
 *.apk
 *.zip
+!base/app/src/main/assets/extensions/*.zip
 *.log
 dist/
 local.properties

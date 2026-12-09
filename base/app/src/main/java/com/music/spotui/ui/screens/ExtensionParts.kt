@@ -76,7 +76,6 @@ import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import app.myspoti.engine.R
 import app.myspoti.extensions.Ask
-import app.myspoti.extensions.Catalog
 import app.myspoti.extensions.Category
 import app.myspoti.extensions.ExtensionPackage
 import app.myspoti.extensions.Clash
@@ -86,10 +85,6 @@ import com.music.spotui.extensions.ProtectedSurfaceEffect
 import com.music.spotui.extensions.actionIcon
 import com.music.spotui.extensions.actionLabel
 import com.music.spotui.extensions.askLabel
-import app.myspoti.extensions.StoreAction
-import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
-import com.bumptech.glide.integration.compose.GlideImage
-import com.music.spotui.extensions.ExtensionStore
 import com.music.spotui.extensions.Extensions
 import com.music.spotui.extensions.Grants
 import com.music.spotui.extensions.InstallPlan
@@ -103,17 +98,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// The pieces the extension screens share: the install prompt (the trust model: what it asks, the
-// clashes, the third-party notice and the one tick that the user installs at their own risk), the
-// store row's icon, pill, action icons and button.
+// The pieces the extension screens share: the install prompt, action icons, status helpers.
 
 /** The colour of a critical action: the user reads it before ticking that they accept the risk. */
 internal val Warning = Color(0xFFFFA42B)
 
-/** This Orpheus's version name, compared with an extension's `minAppVersion`. */
-internal val appVersion: String get() = app.myspoti.engine.BuildConfig.VERSION_NAME
-
-/** A package read and waiting for the user's answer in the install prompt; [origin]: its GitHub source. */
+/** A package read and waiting for the user's answer in the install prompt. */
 internal class PendingInstall(val zip: ByteArray, val pkg: ExtensionPackage, val source: String, val plan: InstallPlan, val origin: app.myspoti.extensions.Origin? = null)
 
 internal val pending = MutableStateFlow<PendingInstall?>(null)
@@ -134,15 +124,6 @@ internal fun offer(ctx: Context, zip: ByteArray, source: String, origin: app.mys
     runCatching { ExtensionPackage.read(zip).localized(Extensions.language()) }
         .onSuccess { p -> pending.value = PendingInstall(zip, p, source, Extensions.plan(p), origin) }
         .onFailure { toastError(ctx, it) }
-}
-
-/** Downloads a repository's package for [entry] (a spinner on its button meanwhile), then the prompt. */
-internal suspend fun installFromStore(ctx: Context, repo: String, entry: Catalog.Entry) {
-    ExtensionStore.busy.value = ExtensionStore.busy.value + entry.id
-    runCatching { Extensions.fetch(repo, entry) }
-        .onSuccess { f -> offer(ctx, f.zip, f.origin?.let { "https://github.com/${it.repo}" } ?: repo, f.origin) }
-        .onFailure { toastError(ctx, it) }
-    ExtensionStore.busy.value = ExtensionStore.busy.value - entry.id
 }
 
 /** The system file picker, for a package (.zip). */
@@ -206,7 +187,7 @@ internal fun InstallPrompt() {
         },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(stringResource(R.string.extensions_prompt_by, authorLine(m.author, p.origin?.repo), m.version, m.id), color = AppMuted, fontSize = 12.sp)
+                Text(stringResource(R.string.extensions_prompt_by, authorLine(m.author, null), m.version, m.id), color = AppMuted, fontSize = 12.sp)
                 Text(stringResource(R.string.extensions_prompt_source, if (p.source == "file") stringResource(R.string.extensions_prompt_source_file) else p.source),
                     color = AppMuted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (m.description.isNotBlank()) Text(m.description, color = AppText, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
@@ -375,15 +356,11 @@ internal fun categoryLabel(c: Category?): Int = when (c) {
 // ── Store widgets ──
 
 /**
- * An extension's icon: its PNG (from the package, or the index's `icon_url` before download)
- * over a tile of a colour taken from its id, with its first letter (seen when there is no icon,
- * or it does not load).
+ * An extension's icon: its PNG from the package over a tinted tile with its first letter.
  */
-@OptIn(ExperimentalGlideComposeApi::class)
 @Composable
-internal fun ExtIcon(id: String, name: String, iconUrl: String?, bytes: ByteArray?, size: Dp = 44.dp) {
+internal fun ExtIcon(id: String, name: String, @Suppress("UNUSED_PARAMETER") iconUrl: String?, bytes: ByteArray?, size: Dp = 44.dp) {
     val tint = remember(id) { Color.hsv(((id.hashCode() and 0x7fffffff) % 360).toFloat(), 0.45f, 0.58f) }
-    // Decoded off the main thread, at the size shown (an icon file can be a large picture).
     val targetPx = with(androidx.compose.ui.platform.LocalDensity.current) { size.roundToPx() }
     val bitmap by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, bytes, targetPx) {
         value = bytes?.let { b -> withContext(Dispatchers.Default) { runCatching { decodeSampled(b, targetPx) }.getOrNull() } }
@@ -391,11 +368,7 @@ internal fun ExtIcon(id: String, name: String, iconUrl: String?, bytes: ByteArra
     val icon = bitmap
     Box(Modifier.size(size).clip(RoundedCornerShape(size / 4)).background(tint), contentAlignment = Alignment.Center) {
         Text(name.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?", color = Color.White, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.42f).sp)
-        when {
-            icon != null -> Image(icon, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            iconUrl != null && iconUrl.startsWith("https://") && !com.music.spotui.data.DataSaver.active ->
-                GlideImage(model = iconUrl, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        }
+        if (icon != null) Image(icon, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     }
 }
 
@@ -407,10 +380,6 @@ private fun decodeSampled(bytes: ByteArray, targetPx: Int): androidx.compose.ui.
     while (bounds.outWidth / (sample * 2) >= targetPx && bounds.outHeight / (sample * 2) >= targetPx) sample *= 2
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
 }
-
-/** An entry's icon address, resolved against its index's. */
-internal fun iconOf(repo: String, e: Catalog.Entry): String? =
-    e.iconAddress()?.let { runCatching { Catalog.resolve(repo, it) }.getOrNull() }
 
 /** `v1.2.0` in a small grey pill. */
 /** "Inactive: <what its status said>": its source does not answer now, the app skips it for songs' audio and downloads. */
@@ -454,27 +423,7 @@ internal fun ActionIcons(asks: List<Ask>, max: Int = 6) {
     }
 }
 
-/** The one state button of a store row: Install, Update (tonal), Installed (outlined), or a spinner. */
-@Composable
-internal fun StateButton(action: StoreAction, busy: Boolean, large: Boolean = false, onInstall: () -> Unit, onOpen: () -> Unit) {
-    val h = if (large) 44.dp else 32.dp
-    val pad = PaddingValues(horizontal = if (large) 24.dp else 14.dp)
-    val mod = Modifier.height(h).let { if (large) it.fillMaxWidth() else it.widthIn(min = 92.dp) }
-    val text = @Composable { id: Int -> Text(stringResource(id), fontSize = if (large) 15.sp else 13.sp, maxLines = 1) }
-    when {
-        busy -> Box(mod, contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(20.dp), color = AppAccent, strokeWidth = 2.dp) }
-        action == StoreAction.INSTALL -> Button(onInstall, mod, contentPadding = pad,
-            colors = ButtonDefaults.buttonColors(containerColor = AppAccent, contentColor = Color.Black)) { text(R.string.extensions_install) }
-        action == StoreAction.UPDATE -> FilledTonalButton(onInstall, mod, contentPadding = pad,
-            colors = ButtonDefaults.filledTonalButtonColors(containerColor = AppAccent.copy(alpha = 0.22f), contentColor = AppAccent)) { text(R.string.extensions_update) }
-        action == StoreAction.INSTALLED -> OutlinedButton(onOpen, mod, contentPadding = pad,
-            border = BorderStroke(1.dp, AppMuted.copy(alpha = 0.6f)), colors = ButtonDefaults.outlinedButtonColors(contentColor = AppText)) { text(R.string.extensions_up_to_date) }
-        else -> OutlinedButton({}, mod, enabled = false, contentPadding = pad,
-            border = BorderStroke(1.dp, AppMuted.copy(alpha = 0.3f))) { text(R.string.extensions_install) }
-    }
-}
-
-/** A small dot, for "failed to load" on an icon or "update" on a tab. */
+/** A small dot, for "failed to load" on an icon. */
 @Composable
 internal fun Dot(color: Color, size: Dp = 10.dp) =
     Box(Modifier.size(size).clip(CircleShape).background(color).border(1.5.dp, AppBackground, CircleShape))
@@ -523,25 +472,4 @@ internal fun SwitchRow(label: String, detail: String, checked: Boolean, detailCo
         }
         Switch(checked = checked, onCheckedChange = null)
     }
-}
-
-/** An https address typed by the user. */
-@Composable
-internal fun UrlDialog(title: Int, hint: Int, warning: Int? = null, onDismiss: () -> Unit, onOk: (String) -> Unit) {
-    var text by remember { mutableStateOf("") }
-    val ok = text.trim().startsWith("https://") && text.trim().length > 10
-    com.music.spotui.ui.components.LookAlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = tone(0xFF282828),
-        title = { Text(stringResource(title), color = AppText) },
-        text = {
-            Column {
-                OutlinedTextField(value = text, onValueChange = { text = it }, singleLine = true, placeholder = { Text(stringResource(hint)) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
-                warning?.let { Text(stringResource(it), color = Warning, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp)) }
-            }
-        },
-        confirmButton = { TextButton(enabled = ok, onClick = { onOk(text.trim()) }) { Text(stringResource(android.R.string.ok), color = AppAccent) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.extensions_cancel), color = AppText) } },
-    )
 }

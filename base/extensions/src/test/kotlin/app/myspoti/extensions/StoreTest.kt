@@ -67,8 +67,8 @@ class StoreTest {
         assertEquals(StoreAction.UPDATE, Store.action(entry(versionCode = 3), 2, app))
         assertEquals(StoreAction.INSTALLED, Store.action(entry(versionCode = 2), 2, app))
         assertEquals(StoreAction.INSTALLED, Store.action(entry(versionCode = 1), 2, app))
-        assertEquals(StoreAction.INCOMPATIBLE, Store.action(entry(minApp = "2.1.0"), null, app))
-        assertEquals(StoreAction.INCOMPATIBLE, Store.action(entry(versionCode = 3, minApp = "2.0.2"), 2, app))
+        assertEquals(StoreAction.INSTALL, Store.action(entry(minApp = "2.1.0"), null, app))
+        assertEquals(StoreAction.UPDATE, Store.action(entry(versionCode = 3, minApp = "2.0.2"), 2, app))
         assertEquals(StoreAction.INSTALLED, Store.action(entry(minApp = "9.0"), 2, app))
         assertEquals(StoreAction.INCOMPATIBLE, Store.action(entry(apiVersion = API_VERSION + 1), null, app))
         assertEquals(StoreAction.INSTALL, Store.action(entry(minApp = "2.0.2-beta.4"), null, app))
@@ -78,7 +78,7 @@ class StoreTest {
         val a = Catalog(name = "A", extensions = listOf(entry(versionCode = 3), entry(versionCode = 5, minApp = "3.0").copy(id = "x.y.z")))
         val b = Catalog(name = "B", extensions = listOf(entry(versionCode = 4)))
         val installed = mapOf("io.github.x.ext" to 2, "x.y.z" to 1)
-        assertEquals(setOf("io.github.x.ext"), Store.updates(listOf("a" to a, "b" to b), installed, "2.0.2"))
+        assertEquals(setOf("io.github.x.ext", "x.y.z"), Store.updates(listOf("a" to a, "b" to b), installed, "2.0.2"))
         assertEquals("b" to 4, Store.newest(listOf("a" to a, "b" to b))["io.github.x.ext"]!!.let { it.first to it.second.versionCode })
     }
 

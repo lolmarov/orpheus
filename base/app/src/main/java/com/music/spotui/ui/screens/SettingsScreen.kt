@@ -108,10 +108,8 @@ import com.music.spotui.data.AppStorage
 import com.music.spotui.data.DataSaver
 import com.music.spotui.data.NewReleaseNotifier
 import com.music.spotui.data.api.LyricsApi
-import com.music.spotui.data.api.rememberUpdateCheckState
 import com.music.spotui.data.offline.OfflineDownloader
 import com.music.spotui.data.offline.OfflineStore
-import com.music.spotui.data.preferences.AutoUpdateCheckPref
 import com.music.spotui.data.preferences.AutoplayPref
 import com.music.spotui.data.preferences.CollageStyle
 import com.music.spotui.data.preferences.CollageStylePref
@@ -548,13 +546,7 @@ fun SettingsScreen(navController: NavController) {
                 val langLabel = if (langTag == AppLanguage.SYSTEM) stringResource(R.string.language_auto) else AppLanguage.nativeName(langTag)
                 val sysSubtitle = "$langLabel · ${stringResource(R.string.settings_system_detail)}"
 
-                val liveRelease = com.music.spotui.updateRelease.value
-                val knownRelease = liveRelease ?: remember { com.music.spotui.data.api.UpdateChecker.known(ctx) }
-                val aboutSubtitle = if (knownRelease != null) {
-                    stringResource(R.string.settings_update_available, knownRelease.version)
-                } else {
-                    stringResource(R.string.settings_about_orpheus_version)
-                }
+                val aboutSubtitle = stringResource(R.string.settings_about_orpheus_version)
 
                 Column(verticalArrangement = Arrangement.spacedBy(TONAL_GAP)) {
                     TonalCategoryRow(
@@ -583,10 +575,10 @@ fun SettingsScreen(navController: NavController) {
                     )
                     TonalCategoryRow(
                         icon = Icons.Outlined.Info,
-                        iconTint = if (knownRelease != null) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
+                        iconTint = OrpheusColors.TextSecondary,
                         title = stringResource(R.string.settings_group_about),
                         subtitle = aboutSubtitle,
-                        subtitleColor = if (knownRelease != null) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
+                        subtitleColor = OrpheusColors.TextSecondary,
                         shape = segmentedShape(3, 4),
                         onClick = { sub = SUB_ABOUT },
                     )
@@ -1378,53 +1370,20 @@ private fun SettingsSubPage(
             }
 
             SUB_ABOUT -> {
-                val updateCheck = rememberUpdateCheckState(ctx)
-                val liveRelease = com.music.spotui.updateRelease.value
-                val knownRelease = liveRelease ?: remember { com.music.spotui.data.api.UpdateChecker.known(ctx) }
-                val aboutSubtitle = when {
-                    knownRelease != null -> stringResource(R.string.settings_update_available, knownRelease.version)
-                    updateCheck.checking -> stringResource(R.string.settings_update_checking)
-                    updateCheck.message != null -> updateCheck.message!!
-                    else -> stringResource(R.string.settings_check_update_title)
-                }
-
                 Column(
                     verticalArrangement = Arrangement.spacedBy(TONAL_GAP),
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
                 ) {
                     TonalListRow(
                         title = stringResource(R.string.settings_about_orpheus_version),
-                        subtitle = aboutSubtitle,
-                        subtitleColor = if (knownRelease != null) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
-                        shape = segmentedShape(0, 5),
-                        trailing = if (updateCheck.checking) {
-                            {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = OrpheusColors.AccentCoral,
-                                )
-                            }
-                        } else null,
-                        onClick = {
-                            if (knownRelease != null) {
-                                com.music.spotui.updateRelease.value = knownRelease
-                            } else if (!updateCheck.checking) {
-                                scope.launch { updateCheck.run() }
-                            }
-                        },
-                    )
-                    TonalSwitchRow(
-                        title = stringResource(R.string.settings_auto_update_title),
-                        subtitle = stringResource(R.string.settings_auto_update_detail),
-                        checked = AutoUpdateCheckPref.on,
-                        shape = segmentedShape(1, 5),
-                        onChecked = { AutoUpdateCheckPref.set(ctx, it) },
+                        subtitle = stringResource(R.string.settings_about_version, app.myspoti.engine.BuildConfig.VERSION_NAME),
+                        shape = segmentedShape(0, 4),
+                        onClick = {},
                     )
                     TonalListRow(
                         title = stringResource(R.string.settings_backup_export_title),
                         subtitle = stringResource(R.string.settings_backup_export_detail),
-                        shape = segmentedShape(2, 5),
+                        shape = segmentedShape(1, 4),
                         onClick = {
                             if (!SettingsBackup.exportAndShare(ctx)) {
                                 Toast.makeText(ctx, ctx.getString(R.string.settings_backup_export_failed), Toast.LENGTH_SHORT).show()
@@ -1434,7 +1393,7 @@ private fun SettingsSubPage(
                     TonalListRow(
                         title = stringResource(R.string.diagnostic_export_title),
                         subtitle = stringResource(R.string.diagnostic_export_detail),
-                        shape = segmentedShape(3, 5),
+                        shape = segmentedShape(2, 4),
                         onClick = {
                             val file = runCatching { Logbook.export(ctx) }.getOrNull()
                             if (file != null) shareDiagnosticReport(ctx, file)
@@ -1444,7 +1403,7 @@ private fun SettingsSubPage(
                     TonalListRow(
                         title = stringResource(R.string.restart_player_title),
                         subtitle = stringResource(R.string.restart_player_detail),
-                        shape = segmentedShape(4, 5),
+                        shape = segmentedShape(3, 4),
                         onClick = {
                             MyspotiRuntime.host.reload()
                             Toast.makeText(ctx, ctx.getString(R.string.restart_player_done), Toast.LENGTH_SHORT).show()

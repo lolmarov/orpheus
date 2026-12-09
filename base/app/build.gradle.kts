@@ -17,7 +17,7 @@ val keystoreProperties = Properties().apply {
 val automixLab = findProperty("automixLab") != null
 
 
-/** The ABIs a release has an APK for, and how they are named in it (UpdateChecker reads the same names). */
+/** The ABIs a release has an APK for, and how they are named in it. */
 val RELEASE_ABIS = listOf("arm64-v8a", "armeabi-v7a")
 val ABI_NAMES = mapOf("arm64-v8a" to "ARMv8", "armeabi-v7a" to "ARMv7")
 
@@ -36,7 +36,7 @@ android {
     // signed with their own key, as "Orpheus".
     // Local builds (no version given) are on the beta side, like the phone test builds.
     val version = (findProperty("appVersionName") as String?) ?: "0.3.3-alpha"
-    // "-beta" as in UpdateChecker.isBeta, one predicate for the app id, the label and the log stripping.
+    // "-beta" / "-alpha" predicate for the app id, the label and the log stripping.
     val beta = findProperty("appVersionName") == null || version.contains("-beta") || version.contains("-alpha")
     defaultConfig {
         // Orpheus v0.3.0-alpha uses its own package id: app.orpheus.music.
@@ -49,9 +49,6 @@ android {
         // CI release builds pass the tag's version (-PappVersionName / -PappVersionCode).
         versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 205
         versionName = version
-        // GitHub "owner/repo" whose releases the app checks for updates; empty = off
-        // (local builds). CI sets it to the repository it builds.
-        buildConfigField("String", "UPDATE_REPO", "\"${(findProperty("updateRepo") as String?) ?: System.getenv("MYSPOTI_UPDATE_REPO") ?: ""}\"")
         // -Pabis=arm64-v8a: one APK for one phone (the test builds). Without it, the ABI splits below.
         (findProperty("abis") as String?)?.let { ndk { abiFilters += it.split(",") } }
         // On-device tests (codecs): ./gradlew connectedDebugAndroidTest

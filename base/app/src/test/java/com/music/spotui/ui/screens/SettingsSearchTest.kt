@@ -93,6 +93,10 @@ class SettingsSearchTest {
         assertFalse(R.string.lyrics_romanization in titles)
         assertFalse(R.string.settings_refresh_rate_title in titles)
         assertFalse(R.string.settings_rotation_title in titles)
+        // Ticket 04 cuts:
+        assertFalse(R.string.settings_auto_update_title in titles)
+        assertFalse(R.string.settings_check_update_title in titles)
+        assertEquals(0, SettingsSearch.classic.first { it.title == R.string.settings_about_orpheus_version }.detail)
 
         assertTrue(R.string.settings_double_like_title in titles)
         assertTrue(R.string.settings_ai_api_title in titles)

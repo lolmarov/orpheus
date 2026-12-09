@@ -116,8 +116,7 @@ internal object SettingsSearch {
 
         // 8: About
         SettingsEntry(R.string.settings_group_about, 0, GROUP_ABOUT),
-        SettingsEntry(R.string.settings_about_orpheus_version, R.string.settings_check_update_title, GROUP_ABOUT),
-        SettingsEntry(R.string.settings_auto_update_title, R.string.settings_auto_update_detail, GROUP_ABOUT),
+        SettingsEntry(R.string.settings_about_orpheus_version, 0, GROUP_ABOUT),
         SettingsEntry(R.string.settings_backup_logs_title, R.string.settings_backup_logs_detail, GROUP_ABOUT),
         SettingsEntry(R.string.settings_backup_export_title, R.string.settings_backup_export_detail, GROUP_ABOUT),
         SettingsEntry(R.string.diagnostic_export_title, R.string.diagnostic_export_detail, GROUP_ABOUT),

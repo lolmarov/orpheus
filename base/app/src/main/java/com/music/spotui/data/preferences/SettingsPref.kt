@@ -156,22 +156,6 @@ object DownloadSyncPref {
     }
 }
 
-/**
- * The automatic update check at launch (on by default: the app behaved that way before this
- * option existed). Off means no check when the app starts — a check asked for in Settings still
- * works, it reads the same release list.
- */
-object AutoUpdateCheckPref {
-    private const val KEY = "auto_update_check"
-    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))
-        private set
-
-    fun set(c: Context, value: Boolean) {
-        on = value
-        prefs(c).edit().putBoolean(KEY, value).apply()
-    }
-}
-
 /** Library layout: false = rows (default), true = Spotify-style 3-column grid. */
 fun isLibraryGridView(c: Context): Boolean = prefs(c).getBoolean(KEY_LIBRARY_GRID, false)
 fun setLibraryGridView(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_LIBRARY_GRID, v).apply()

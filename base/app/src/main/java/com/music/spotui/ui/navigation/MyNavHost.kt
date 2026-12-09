@@ -176,15 +176,12 @@ fun MyNavHost(
             com.music.spotui.ui.screens.SettingsAiApiScreen(onBack = { navHostController.popBackStack() })
         }
 
-        // Extensions: the Store and Installed tabs; one installed extension's page; a repository's extension before install.
+        // Lossless audio sources and locally installed extensions.
         page(Routes.Extensions.route){
             com.music.spotui.ui.screens.ExtensionsScreen(navHostController)
         }
         page("${Routes.Extension.route}/{id}", arguments = listOf(navArgument("id") { defaultValue = "" })){ entry ->
             com.music.spotui.ui.screens.ExtensionScreen(navHostController, entry.arguments?.getString("id").orEmpty())
-        }
-        page("${Routes.ExtensionEntry.route}/{id}", arguments = listOf(navArgument("id") { defaultValue = "" })){ entry ->
-            com.music.spotui.ui.screens.ExtensionEntryScreen(navHostController, entry.arguments?.getString("id").orEmpty())
         }
         // An extension's own page (webview.page), sandboxed.
         page("extension-page/{id}", arguments = listOf(navArgument("id") { defaultValue = "" })){ entry ->
