@@ -101,4 +101,21 @@ class SettingsPrefTest {
         setLoudnessNorm(ctx, false)
         assertFalse(isLoudnessNorm(ctx))
     }
+
+    @Test
+    fun humanAndAiLyricsTranslatePrefsDefaultToTrueAndPersist() {
+        val ctx = fakeContext()
+        assertTrue(isLyricsHumanTranslate(ctx))
+        assertTrue(isLyricsAiTranslate(ctx))
+
+        setLyricsHumanTranslate(ctx, false)
+        setLyricsAiTranslate(ctx, false)
+        assertFalse(isLyricsHumanTranslate(ctx))
+        assertFalse(isLyricsAiTranslate(ctx))
+
+        setLyricsHumanTranslate(ctx, true)
+        setLyricsAiTranslate(ctx, true)
+        assertTrue(isLyricsHumanTranslate(ctx))
+        assertTrue(isLyricsAiTranslate(ctx))
+    }
 }

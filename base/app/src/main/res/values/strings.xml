@@ -45,4 +45,14 @@
     <string name="lyrics_translate_same_language" tools:ignore="MissingTranslation">Lyrics are already in the selected language</string>
     <string name="lyrics_translate_data_saver" tools:ignore="MissingTranslation">Translation is unavailable while Data Saver is on</string>
     <string name="lyrics_translated_by" tools:ignore="MissingTranslation">Translation: %1$s</string>
+    <string name="lyrics_translation_provider_human" tools:ignore="MissingTranslation">Human translation · %1$s</string>
+    <string name="lyrics_translation_provider_ai" tools:ignore="MissingTranslation">AI translation · %1$s</string>
+    <string name="lyrics_human_translate_title" tools:ignore="MissingTranslation">Human lyrics translations</string>
+    <string name="lyrics_human_translate_summary" tools:ignore="MissingTranslation">LyricsTranslate, Genius &amp; Amalgama-lab when lines align 1:1</string>
+    <string name="lyrics_ai_translate_title" tools:ignore="MissingTranslation">Contextual AI translation</string>
+    <string name="lyrics_ai_translate_summary_ready" tools:ignore="MissingTranslation">Uses your AI key (%1$s), preserving context and tone</string>
+    <string name="lyrics_ai_translate_summary_unconfigured" tools:ignore="MissingTranslation">Set an API key in AI API Settings, otherwise machine translation is used</string>
+    <string name="lyrics_back_to_current" tools:ignore="MissingTranslation">↓ Back to current line</string>
+    <string name="lyrics_share_text" tools:ignore="MissingTranslation">Text</string>
+    <string name="lyrics_share_card" tools:ignore="MissingTranslation">Card</string>
 </resources>

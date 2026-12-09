@@ -5,6 +5,9 @@ import androidx.lifecycle.viewModelScope
 import com.music.spotui.data.api.LyricTranslate
 import com.music.spotui.data.api.LyricsApi
 import com.music.spotui.data.entity.Lyrics
+import com.music.spotui.data.preferences.isLyricsAiTranslate
+import com.music.spotui.data.preferences.isLyricsHumanTranslate
+import com.music.spotui.di.Graph
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +36,8 @@ class LyricsViewModel constructor() : ViewModel() {
             /** [translations] are the source's own (human, from the lyrics), not a machine translation. */
             val translationBySource: Boolean = false,
             val translationProvider: String? = null,
+            val translationTier: LyricTranslate.TranslationTier = LyricTranslate.TranslationTier.MACHINE,
+            val translationConfigKey: String? = null,
             val translationError: TranslationError? = null,
             val translationErrorSeq: Int = 0,
         ) : State()
@@ -53,6 +58,7 @@ class LyricsViewModel constructor() : ViewModel() {
     val state: StateFlow<State> = _state
 
     private var loadedKey: String? = null
+    private var loadedTrack: LyricsApi.Track? = null
 
     init {
         // Romanizations an extension gave after the lyrics showed join the lines still shown.
@@ -122,6 +128,7 @@ class LyricsViewModel constructor() : ViewModel() {
         _trying.value = sourceId
         _triedNothing.value = null
         val key = track.key
+        loadedTrack = track
         viewModelScope.launch {
             val lyrics = runCatching { LyricsApi.fetchFrom(track, sourceId) }.getOrNull()
             // A skip meanwhile: the answer is for the previous song.
@@ -138,6 +145,7 @@ class LyricsViewModel constructor() : ViewModel() {
         val key = track.key
         if (!force && loadedKey == key && _state.value !is State.NotFound) return
         loadedKey = key
+        loadedTrack = track
         stopSelecting()
         _triedNothing.value = null
         if (force) LyricsApi.forget(track)
@@ -187,13 +195,18 @@ class LyricsViewModel constructor() : ViewModel() {
         translationChecked = lyrics.language != null,
     )
 
-    fun toggleTranslation(targetLang: String) {
+    fun toggleTranslation(
+        targetLang: String,
+        humanEnabled: Boolean = defaultHumanEnabled(),
+        aiEnabled: Boolean = defaultAiEnabled(),
+    ) {
         val cur = _state.value as? State.Loaded ?: return
         if (cur.showTranslation) {
             _state.value = cur.copy(showTranslation = false, translationError = null)
             return
         }
-        if (cur.translations != null && cur.translationLanguage == targetLang) {
+        val configKey = configKey(humanEnabled, aiEnabled)
+        if (cur.translations != null && cur.translationLanguage == targetLang && cur.translationConfigKey == configKey) {
             _state.value = cur.copy(showTranslation = true, translationError = null)
             return
         }
@@ -201,10 +214,40 @@ class LyricsViewModel constructor() : ViewModel() {
             _state.value = cur.copy(translationRequested = true, translationError = null)
             return
         }
-        translate(cur, targetLang, showWhenDone = true)
+        translate(cur, targetLang, showWhenDone = true, humanEnabled = humanEnabled, aiEnabled = aiEnabled)
     }
 
-    private fun translate(cur: State.Loaded, targetLang: String, showWhenDone: Boolean) {
+    private fun defaultHumanEnabled(): Boolean =
+        if (Graph.isInitialized) isLyricsHumanTranslate(Graph.app) else true
+
+    private fun defaultAiEnabled(): Boolean =
+        if (Graph.isInitialized) isLyricsAiTranslate(Graph.app) else true
+
+    private fun configKey(humanEnabled: Boolean, aiEnabled: Boolean): String =
+        "${if (humanEnabled) 1 else 0}|${if (aiEnabled) 1 else 0}"
+
+    private fun translate(
+        cur: State.Loaded,
+        targetLang: String,
+        showWhenDone: Boolean,
+        humanEnabled: Boolean,
+        aiEnabled: Boolean,
+    ) {
+        val track = loadedTrack
+        val lines = cur.lyrics.lines.map { it.text }
+        val configKey = configKey(humanEnabled, aiEnabled)
+        val cachedDisk = LyricTranslate.readCachedTrackTranslation(
+            lines = lines,
+            targetLang = targetLang,
+            title = track?.title.orEmpty(),
+            artist = track?.artist.orEmpty(),
+            humanEnabled = humanEnabled,
+            aiEnabled = aiEnabled,
+        )
+        if (cachedDisk != null && cur.lyrics.translationsFor(targetLang) == null) {
+            applyTranslationResult(cur, cachedDisk, targetLang, showWhenDone, configKey)
+            return
+        }
         if (com.music.spotui.data.DataSaver.active) {
             _state.value = cur.copy(
                 translating = false,
@@ -220,11 +263,19 @@ class LyricsViewModel constructor() : ViewModel() {
             translationError = null,
         )
         viewModelScope.launch(Dispatchers.IO) {
-            val lines = cur.lyrics.lines.map { it.text }
+            val title = track?.title.orEmpty()
+            val artist = track?.artist.orEmpty()
             // The lyrics' own translation (from the source, in this language) first; fallback translators fill what it lacks.
             cur.lyrics.translationsFor(targetLang)?.let { own ->
                 val missing = lines.indices.filter { own[it] == null && lines[it].isNotBlank() && lines[it].trim() != "♪" }
-                val filledRes = if (missing.isEmpty()) null else LyricTranslate.translateLines(missing.map { lines[it] }, targetLang)
+                val filledRes = if (missing.isEmpty()) null else LyricTranslate.translateTrackLyrics(
+                    lines = missing.map { lines[it] },
+                    targetLang = targetLang,
+                    title = title,
+                    artist = artist,
+                    humanEnabled = false,
+                    aiEnabled = aiEnabled,
+                )
                 val filled: Map<Int, String> = filledRes?.lines?.let { missing.zip(it).toMap() } ?: emptyMap()
                 withContext(Dispatchers.Main) {
                     val latest = _state.value as? State.Loaded ?: return@withContext
@@ -238,56 +289,78 @@ class LyricsViewModel constructor() : ViewModel() {
                         translationLanguage = targetLang,
                         translationBySource = true,
                         translationProvider = cur.lyrics.provider ?: filledRes?.provider,
+                        translationTier = LyricTranslate.TranslationTier.SOURCE,
+                        translationConfigKey = configKey,
                         translationError = null,
                     )
                 }
                 return@launch
             }
-            val result = LyricTranslate.translateLines(lines, targetLang)
+            val result = LyricTranslate.translateTrackLyrics(
+                lines = lines,
+                targetLang = targetLang,
+                title = title,
+                artist = artist,
+                humanEnabled = humanEnabled,
+                aiEnabled = aiEnabled,
+            )
             withContext(Dispatchers.Main) {
                 val latest = _state.value as? State.Loaded ?: return@withContext
                 if (latest.lyrics != cur.lyrics) return@withContext
-                if (result == null) {
-                    _state.value = latest.copy(
-                        translating = false,
-                        translationChecked = true,
-                        showTranslation = false,
-                        translationRequested = false,
-                        translationError = TranslationError.FAILED,
-                        translationErrorSeq = latest.translationErrorSeq + 1,
-                    )
-                    return@withContext
-                }
-                val actuallyChanged = lines.indices.any { i ->
-                    val orig = lines[i].trim()
-                    val tr = result.lines.getOrElse(i) { "" }.trim()
-                    orig.isNotEmpty() && orig != "♪" && tr.isNotEmpty() && !tr.equals(orig, ignoreCase = true)
-                }
-                if (!actuallyChanged && sameLanguage(result.sourceLanguage, targetLang)) {
-                    _state.value = latest.copy(
-                        translating = false,
-                        translationChecked = true,
-                        showTranslation = false,
-                        translationRequested = false,
-                        sourceLanguage = result.sourceLanguage,
-                        translationError = TranslationError.SAME_LANGUAGE,
-                        translationErrorSeq = latest.translationErrorSeq + 1,
-                    )
-                    return@withContext
-                }
-                _state.value = latest.copy(
-                    translating = false,
-                    translationChecked = true,
-                    showTranslation = latest.translationRequested,
-                    translationRequested = false,
-                    translations = result.lines,
-                    translationLanguage = targetLang,
-                    translationBySource = false,
-                    sourceLanguage = result.sourceLanguage,
-                    translationProvider = result.provider,
-                    translationError = null,
-                )
+                applyTranslationResult(latest, result, targetLang, latest.translationRequested, configKey)
             }
         }
+    }
+
+    private fun applyTranslationResult(
+        latest: State.Loaded,
+        result: LyricTranslate.Result?,
+        targetLang: String,
+        showWhenDone: Boolean,
+        configKey: String,
+    ) {
+        if (result == null) {
+            _state.value = latest.copy(
+                translating = false,
+                translationChecked = true,
+                showTranslation = false,
+                translationRequested = false,
+                translationError = TranslationError.FAILED,
+                translationErrorSeq = latest.translationErrorSeq + 1,
+            )
+            return
+        }
+        val lines = latest.lyrics.lines.map { it.text }
+        val actuallyChanged = lines.indices.any { i ->
+            val orig = lines[i].trim()
+            val tr = result.lines.getOrElse(i) { "" }.trim()
+            orig.isNotEmpty() && orig != "♪" && tr.isNotEmpty() && !tr.equals(orig, ignoreCase = true)
+        }
+        if (!actuallyChanged && sameLanguage(result.sourceLanguage, targetLang)) {
+            _state.value = latest.copy(
+                translating = false,
+                translationChecked = true,
+                showTranslation = false,
+                translationRequested = false,
+                sourceLanguage = result.sourceLanguage,
+                translationError = TranslationError.SAME_LANGUAGE,
+                translationErrorSeq = latest.translationErrorSeq + 1,
+            )
+            return
+        }
+        _state.value = latest.copy(
+            translating = false,
+            translationChecked = true,
+            showTranslation = showWhenDone,
+            translationRequested = false,
+            translations = result.lines,
+            translationLanguage = targetLang,
+            translationBySource = false,
+            sourceLanguage = result.sourceLanguage,
+            translationProvider = result.provider,
+            translationTier = result.tier,
+            translationConfigKey = configKey,
+            translationError = null,
+        )
     }
 }

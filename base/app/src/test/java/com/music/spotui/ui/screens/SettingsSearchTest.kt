@@ -47,6 +47,8 @@ class SettingsSearchTest {
         val lyricsIds = setOf(
             R.string.settings_lyrics_row_title,
             R.string.lyrics_translation_title,
+            R.string.lyrics_human_translate_title,
+            R.string.lyrics_ai_translate_title,
             R.string.lyrics_word_sync_title,
             R.string.lyrics_extra_title,
             R.string.settings_lyrics_keep_awake_title,

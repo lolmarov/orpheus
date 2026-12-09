@@ -137,10 +137,14 @@ import com.music.spotui.data.preferences.TransitionPref.Mode as TransitionMode
 import com.music.spotui.data.preferences.getDownloadQuality
 import com.music.spotui.data.preferences.getLyricTranslateLang
 import com.music.spotui.data.preferences.getStreamingQuality
+import com.music.spotui.data.preferences.isLyricsAiTranslate
 import com.music.spotui.data.preferences.isLyricsExtraSources
+import com.music.spotui.data.preferences.isLyricsHumanTranslate
 import com.music.spotui.data.preferences.isLyricsWordSync
 import com.music.spotui.data.preferences.setLyricTranslateLang
+import com.music.spotui.data.preferences.setLyricsAiTranslate
 import com.music.spotui.data.preferences.setLyricsExtraSources
+import com.music.spotui.data.preferences.setLyricsHumanTranslate
 import com.music.spotui.data.preferences.setLyricsWordSync
 import com.music.spotui.data.repository.AccountRepository
 import com.music.spotui.di.Graph
@@ -1256,18 +1260,46 @@ private fun SettingsSubPage(
             }
 
             SUB_LYRICS -> {
+                val aiConfig by AiConfigStore.config.collectAsStateWithLifecycle()
                 var wordSync by remember { mutableStateOf(isLyricsWordSync(ctx)) }
                 var lyricsExtra by remember { mutableStateOf(isLyricsExtraSources(ctx)) }
+                var humanTranslate by remember { mutableStateOf(isLyricsHumanTranslate(ctx)) }
+                var aiTranslate by remember { mutableStateOf(isLyricsAiTranslate(ctx)) }
+                val aiSummary = if (aiConfig.isConfigured) {
+                    stringResource(R.string.lyrics_ai_translate_summary_ready, aiConfig.modelId)
+                } else {
+                    stringResource(R.string.lyrics_ai_translate_summary_unconfigured)
+                }
                 Column(
                     verticalArrangement = Arrangement.spacedBy(TONAL_GAP),
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
                 ) {
-                    LyricsTranslationRow(shape = segmentedShape(0, 4))
+                    LyricsTranslationRow(shape = segmentedShape(0, 6))
+                    TonalSwitchRow(
+                        title = stringResource(R.string.lyrics_human_translate_title),
+                        subtitle = stringResource(R.string.lyrics_human_translate_summary),
+                        checked = humanTranslate,
+                        shape = segmentedShape(1, 6),
+                        onChecked = {
+                            humanTranslate = it
+                            setLyricsHumanTranslate(ctx, it)
+                        },
+                    )
+                    TonalSwitchRow(
+                        title = stringResource(R.string.lyrics_ai_translate_title),
+                        subtitle = aiSummary,
+                        checked = aiTranslate,
+                        shape = segmentedShape(2, 6),
+                        onChecked = {
+                            aiTranslate = it
+                            setLyricsAiTranslate(ctx, it)
+                        },
+                    )
                     TonalSwitchRow(
                         title = stringResource(R.string.lyrics_word_sync_title),
                         subtitle = stringResource(if (wordSync) R.string.lyrics_word_sync_on else R.string.lyrics_word_sync_off),
                         checked = wordSync,
-                        shape = segmentedShape(1, 4),
+                        shape = segmentedShape(3, 6),
                         onChecked = {
                             wordSync = it
                             setLyricsWordSync(ctx, it)
@@ -1279,7 +1311,7 @@ private fun SettingsSubPage(
                         title = stringResource(R.string.lyrics_extra_title),
                         subtitle = stringResource(R.string.lyrics_extra_summary),
                         checked = lyricsExtra,
-                        shape = segmentedShape(2, 4),
+                        shape = segmentedShape(4, 6),
                         onChecked = {
                             lyricsExtra = it
                             setLyricsExtraSources(ctx, it)
@@ -1292,7 +1324,7 @@ private fun SettingsSubPage(
                         title = stringResource(R.string.settings_lyrics_keep_awake_title),
                         subtitle = stringResource(R.string.settings_lyrics_keep_awake_detail),
                         checked = LyricsKeepAwakePref.on,
-                        shape = segmentedShape(3, 4),
+                        shape = segmentedShape(5, 6),
                         onChecked = { LyricsKeepAwakePref.set(ctx, it) },
                     )
                 }

@@ -1,29 +1,51 @@
 package com.music.spotui.data.api
 
 import android.util.Log
+import com.music.spotui.ai.AiConfig
+import com.music.spotui.ai.AiConfigStore
+import com.music.spotui.ai.LlmClient
 import com.music.spotui.data.DataSaver
+import com.music.spotui.di.Graph
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Translates lyric lines with a resilient multi-provider fallback chain:
- * Google Translate (POST) -> Google Mirror (clients5) -> Yandex Translate -> Bing Translator -> MyMemory.
+ * Translates lyric lines with a 3-tier pipeline:
+ * 1. Human translations (LyricsTranslate, Genius Translations, Amalgama-lab) when strictly 1:1 aligned;
+ * 2. Contextual single-shot AI translation via [AiConfigStore] + [LlmClient];
+ * 3. Machine fallback chain: Google Translate (POST) -> Google Mirror (clients5) -> Yandex -> Bing -> MyMemory;
+ * backed by a disk cache in `cacheDir/lyrics_tr_v2/`.
  */
 object LyricTranslate {
     private const val TAG = "LyricTranslate"
     private const val COOLDOWN_MS = 60_000L
     private const val BING_TOKEN_TTL_MS = 8 * 60_000L
+    private const val CACHE_DIR_NAME = "lyrics_tr_v2"
+    private const val CACHE_MAX_FILES = 300
+    private const val CACHE_MAX_AGE_MS = 30L * 24 * 3_600_000L
     private const val BROWSER_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+    enum class TranslationTier {
+        SOURCE,
+        HUMAN,
+        AI,
+        MACHINE,
+    }
 
     data class Result(
         val lines: List<String>,
         val sourceLanguage: String?,
         val provider: String? = null,
+        val tier: TranslationTier = TranslationTier.MACHINE,
     )
 
     internal data class ChunkResponse(
@@ -79,6 +101,301 @@ object LyricTranslate {
             providers = defaultProviders,
             cooldowns = cooldowns,
         )
+
+    /**
+     * Full 3-tier lyrics translation with disk caching in `cacheDir/lyrics_tr_v2/`:
+     * 1. Human translation ([HumanLyricsTranslate]) if [humanEnabled] and strictly 1:1 aligned;
+     * 2. Contextual AI translation via [LlmClient] if [aiEnabled] and [aiConfig] is configured;
+     * 3. Machine fallback ([translateLines]).
+     */
+    suspend fun translateTrackLyrics(
+        lines: List<String>,
+        targetLang: String,
+        title: String = "",
+        artist: String = "",
+        humanEnabled: Boolean = true,
+        aiEnabled: Boolean = true,
+        aiConfig: AiConfig? = null,
+        llmClient: LlmClient = LlmClient.shared,
+        cacheDir: File? = defaultCacheDir(),
+        humanTranslator: suspend (List<String>, String, String, String) -> HumanLyricsTranslate.HumanResult? = { l, t, a, lang ->
+            HumanLyricsTranslate.translate(l, t, a, lang)
+        },
+        machineTranslator: (List<String>, String) -> Result? = { l, lang -> translateLines(l, lang) },
+    ): Result? {
+        if (lines.isEmpty()) return Result(emptyList(), null, null, TranslationTier.MACHINE)
+        val hasPayload = lines.any { val t = it.trim(); t.isNotEmpty() && t != "♪" }
+        if (!hasPayload) return Result(lines.map { "" }, null, null, TranslationTier.MACHINE)
+
+        val resolvedAi = aiConfig ?: currentAiConfigSafe()
+        val useAi = aiEnabled && resolvedAi != null && resolvedAi.isConfigured
+        val cacheKey = buildTrackCacheKey(
+            targetLang = targetLang,
+            title = title,
+            artist = artist,
+            lines = lines,
+            humanEnabled = humanEnabled,
+            useAi = useAi,
+            aiModelId = resolvedAi?.modelId,
+        )
+        readTrackCache(cacheDir, cacheKey, lines.size)?.let { cached ->
+            logInfo("cache hit (${cached.tier}) for '$title'")
+            return cached
+        }
+
+        val result: Result? = withContext(Dispatchers.IO) {
+            if (humanEnabled && title.isNotBlank()) {
+                val human = runCatching { humanTranslator(lines, title, artist, targetLang) }.getOrNull()
+                if (human != null && human.lines.size == lines.size) {
+                    return@withContext Result(
+                        lines = human.lines,
+                        sourceLanguage = human.sourceLanguage,
+                        provider = human.provider,
+                        tier = TranslationTier.HUMAN,
+                    )
+                }
+            }
+
+            if (useAi) {
+                val aiResult = translateWithAi(
+                    lines = lines,
+                    targetLang = targetLang,
+                    title = title,
+                    artist = artist,
+                    config = resolvedAi,
+                    llmClient = llmClient,
+                )
+                if (aiResult != null) return@withContext aiResult
+            }
+
+            machineTranslator(lines, targetLang)
+        }
+
+        if (result != null && result.lines.size == lines.size) {
+            writeTrackCache(cacheDir, cacheKey, result)
+        }
+        return result
+    }
+
+    /** Returns a cached translation from `lyrics_tr_v2/` if present, without touching the network. */
+    fun readCachedTrackTranslation(
+        lines: List<String>,
+        targetLang: String,
+        title: String = "",
+        artist: String = "",
+        humanEnabled: Boolean = true,
+        aiEnabled: Boolean = true,
+        aiConfig: AiConfig? = null,
+        cacheDir: File? = defaultCacheDir(),
+    ): Result? {
+        if (lines.isEmpty()) return null
+        val resolvedAi = aiConfig ?: currentAiConfigSafe()
+        val useAi = aiEnabled && resolvedAi != null && resolvedAi.isConfigured
+        val cacheKey = buildTrackCacheKey(
+            targetLang = targetLang,
+            title = title,
+            artist = artist,
+            lines = lines,
+            humanEnabled = humanEnabled,
+            useAi = useAi,
+            aiModelId = resolvedAi?.modelId,
+        )
+        return readTrackCache(cacheDir, cacheKey, lines.size)
+    }
+
+    // ── Contextual AI Translation (LlmClient) ────────────────────────────────────────────────
+
+    internal suspend fun translateWithAi(
+        lines: List<String>,
+        targetLang: String,
+        title: String,
+        artist: String,
+        config: AiConfig,
+        llmClient: LlmClient = LlmClient.shared,
+    ): Result? {
+        if (!config.isConfigured) return null
+        if (runCatching { DataSaver.check() }.isFailure) return null
+
+        val idx = ArrayList<Int>()
+        val payload = ArrayList<String>()
+        lines.forEachIndexed { i, line ->
+            val t = line.trim()
+            if (t.isNotEmpty() && t != "♪") {
+                idx.add(i)
+                payload.add(t)
+            }
+        }
+        if (payload.isEmpty()) return Result(lines.map { "" }, null, config.modelId, TranslationTier.AI)
+
+        val systemPrompt = buildAiSystemPrompt(targetLang)
+        val userPrompt = buildAiUserPrompt(payload, targetLang, title, artist)
+        val rawJson = llmClient.chatCompletionJson(config, systemPrompt, userPrompt).getOrElse { err ->
+            logWarn("AI translation failed (${err.message}); falling back to machine")
+            return null
+        }
+        val parsed = parseAiTranslationResponse(rawJson, payload.size)
+        if (parsed == null) {
+            logWarn("AI translation line-count or JSON mismatch (expected ${payload.size}); falling back")
+            return null
+        }
+
+        val out = MutableList(lines.size) { "" }
+        idx.forEachIndexed { j, lineIdx ->
+            out[lineIdx] = parsed.lines[j]
+        }
+        logInfo("translated ${payload.size} lines via AI (${config.modelId})")
+        return Result(
+            lines = out,
+            sourceLanguage = parsed.sourceLanguage,
+            provider = config.modelId,
+            tier = TranslationTier.AI,
+        )
+    }
+
+    internal fun buildAiSystemPrompt(targetLang: String): String {
+        val lang = translatorTag(targetLang)
+        val extraRussianHint = if (lang == "ru") {
+            " For Russian, use natural informal \"ты\" (singular you) rather than formal \"вы\" unless the song explicitly addresses a group."
+        } else {
+            ""
+        }
+        return "You are a literary song lyrics translator. Translate the song lyrics into language '$lang', " +
+            "preserving emotional tone, context, metaphors, slang, and natural phrasing.$extraRussianHint " +
+            "Translate strictly line-by-line 1:1: never merge, split, omit, reorder, or add lines, and do not add commentary. " +
+            "Return ONLY a valid JSON object: {\"sourceLanguage\":\"<iso-639-1>\",\"lines\":[\"<translated line 0>\", ...]} " +
+            "where \"lines\" has the exact same length as the input."
+    }
+
+    internal fun buildAiUserPrompt(
+        payload: List<String>,
+        targetLang: String,
+        title: String,
+        artist: String,
+    ): String = JSONObject().apply {
+        if (title.isNotBlank()) put("title", title)
+        if (artist.isNotBlank()) put("artist", artist)
+        put("targetLanguage", translatorTag(targetLang))
+        put("expectedCount", payload.size)
+        put(
+            "lines",
+            JSONArray().also { arr ->
+                payload.forEachIndexed { i, text ->
+                    arr.put(JSONObject().put("i", i).put("text", text))
+                }
+            },
+        )
+    }.toString()
+
+    internal data class AiParsed(val lines: List<String>, val sourceLanguage: String?)
+
+    internal fun parseAiTranslationResponse(rawJson: String, expectedCount: Int): AiParsed? = runCatching {
+        val root = JSONObject(rawJson)
+        val arr = root.optJSONArray("lines") ?: root.optJSONArray("translations") ?: return null
+        if (arr.length() != expectedCount) return null
+        val translated = ArrayList<String>(expectedCount)
+        for (i in 0 until arr.length()) {
+            val item = arr.opt(i)
+            val text = when (item) {
+                is JSONObject -> item.optString("text", item.optString("translation", ""))
+                else -> arr.optString(i, "")
+            }.trim()
+            if (text.isEmpty()) return null
+            translated.add(text)
+        }
+        val src = root.optString("sourceLanguage").takeIf { it.isNotBlank() && it != "null" }
+        AiParsed(translated, src)
+    }.getOrNull()
+
+    // ── Disk cache (`cacheDir/lyrics_tr_v2/`) ────────────────────────────────────────────────
+
+    @Volatile
+    private var cacheWrites = 0
+
+    private fun defaultCacheDir(): File? =
+        if (Graph.isInitialized) runCatching { Graph.app.cacheDir }.getOrNull() else null
+
+    private fun currentAiConfigSafe(): AiConfig? =
+        if (Graph.isInitialized) runCatching { AiConfigStore.current() }.getOrNull() else null
+
+    internal fun buildTrackCacheKey(
+        targetLang: String,
+        title: String,
+        artist: String,
+        lines: List<String>,
+        humanEnabled: Boolean,
+        useAi: Boolean,
+        aiModelId: String?,
+    ): String {
+        val normTitle = title.trim().lowercase()
+        val normArtist = artist.trim().lowercase()
+        val normLang = translatorTag(targetLang)
+        val mode = "h=${if (humanEnabled) 1 else 0}|a=${if (useAi) aiModelId.orEmpty().trim() else "off"}"
+        return "$normLang|$mode|$normTitle|$normArtist\n${lines.joinToString("\n")}"
+    }
+
+    private fun cacheFile(baseCacheDir: File, cacheKey: String): File {
+        val dir = File(baseCacheDir, CACHE_DIR_NAME).apply { mkdirs() }
+        val sha = MessageDigest.getInstance("SHA-256").digest(cacheKey.toByteArray(Charsets.UTF_8))
+        val hex = sha.joinToString("") { "%02x".format(it) }
+        return File(dir, "$hex.json")
+    }
+
+    internal fun readTrackCache(
+        baseCacheDir: File?,
+        cacheKey: String,
+        expectedLineCount: Int,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Result? {
+        if (baseCacheDir == null) return null
+        return runCatching {
+            val file = cacheFile(baseCacheDir, cacheKey)
+            if (!file.exists()) return null
+            val obj = JSONObject(file.readText(Charsets.UTF_8))
+            if (obj.optString("key") != cacheKey) return null
+            val writtenAt = obj.optLong("at", 0L)
+            if (nowMs - writtenAt > CACHE_MAX_AGE_MS) {
+                file.delete()
+                return null
+            }
+            val arr = obj.optJSONArray("lines") ?: return null
+            if (arr.length() != expectedLineCount) return null
+            val lines = List(arr.length()) { i -> arr.optString(i, "") }
+            val tier = runCatching {
+                TranslationTier.valueOf(obj.optString("tier", TranslationTier.MACHINE.name))
+            }.getOrDefault(TranslationTier.MACHINE)
+            val provider = obj.optString("provider").takeIf { it.isNotBlank() && it != "null" }
+            val src = obj.optString("sourceLanguage").takeIf { it.isNotBlank() && it != "null" }
+            file.setLastModified(nowMs)
+            Result(lines = lines, sourceLanguage = src, provider = provider, tier = tier)
+        }.getOrNull()
+    }
+
+    internal fun writeTrackCache(
+        baseCacheDir: File?,
+        cacheKey: String,
+        result: Result,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        if (baseCacheDir == null) return
+        runCatching {
+            val file = cacheFile(baseCacheDir, cacheKey)
+            val obj = JSONObject()
+                .put("key", cacheKey)
+                .put("at", nowMs)
+                .put("tier", result.tier.name)
+                .put("provider", result.provider ?: JSONObject.NULL)
+                .put("sourceLanguage", result.sourceLanguage ?: JSONObject.NULL)
+                .put("lines", JSONArray(result.lines))
+            com.music.spotui.data.writeTextSafely(file, obj.toString(), sync = false)
+            if (++cacheWrites % 20 == 0) {
+                File(baseCacheDir, CACHE_DIR_NAME)
+                    .listFiles { f -> f.name.endsWith(".json") }
+                    ?.sortedByDescending { it.lastModified() }
+                    ?.drop(CACHE_MAX_FILES)
+                    ?.forEach { it.delete() }
+            }
+        }
+    }
 
     /**
      * The target as the translator names it: the app's languages carry regions ("pt-BR", "fr-CA",

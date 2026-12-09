@@ -14,6 +14,8 @@ private const val PREF = "settings_prefs"
 private const val KEY_LIBRARY_GRID = "library_grid_view"
 private const val KEY_LYRIC_TRANSLATE_LANG = "lyric_translate_lang"
 internal const val KEY_LYRICS_EXTRA = "lyrics_extra_sources"
+internal const val KEY_LYRICS_HUMAN_TRANSLATE = "lyrics_human_translate"
+internal const val KEY_LYRICS_AI_TRANSLATE = "lyrics_ai_translate"
 internal const val KEY_LOUDNESS_NORM = "loudness_norm"
 private const val KEY_CROSSFADE = "crossfade_seconds"
 
@@ -53,6 +55,14 @@ fun isLyricsExtraSourcesOff(c: Context): Boolean = prefs(c).let { it.contains(KE
 /** Lyrics timed word by word first (karaoke); off: line by line, Spotify's first. */
 fun isLyricsWordSync(c: Context): Boolean = prefs(c).getBoolean("lyrics_word_sync", true)
 fun setLyricsWordSync(c: Context, v: Boolean) = prefs(c).edit().putBoolean("lyrics_word_sync", v).apply()
+
+/** Human-written lyrics translations (LyricsTranslate, Genius, Amalgama-lab) when aligned 1:1. On by default. */
+fun isLyricsHumanTranslate(c: Context): Boolean = prefs(c).getBoolean(KEY_LYRICS_HUMAN_TRANSLATE, true)
+fun setLyricsHumanTranslate(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_LYRICS_HUMAN_TRANSLATE, v).apply()
+
+/** Contextual single-shot AI translation via BYOK LlmClient when no 1:1 human translation matches. On by default. */
+fun isLyricsAiTranslate(c: Context): Boolean = prefs(c).getBoolean(KEY_LYRICS_AI_TRANSLATE, true)
+fun setLyricsAiTranslate(c: Context, v: Boolean) = prefs(c).edit().putBoolean(KEY_LYRICS_AI_TRANSLATE, v).apply()
 
 private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 

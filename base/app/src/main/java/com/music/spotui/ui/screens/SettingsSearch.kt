@@ -100,6 +100,8 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_group_lyrics, 0, GROUP_LYRICS),
         SettingsEntry(R.string.settings_lyrics_row_title, R.string.settings_lyrics_row_detail, PLACE_LYRICS),
         SettingsEntry(R.string.lyrics_translation_title, R.string.lyrics_translation_detail, PLACE_LYRICS),
+        SettingsEntry(R.string.lyrics_human_translate_title, R.string.lyrics_human_translate_summary, PLACE_LYRICS),
+        SettingsEntry(R.string.lyrics_ai_translate_title, R.string.lyrics_ai_translate_summary_unconfigured, PLACE_LYRICS),
         SettingsEntry(R.string.lyrics_word_sync_title, 0, PLACE_LYRICS),
         SettingsEntry(R.string.lyrics_extra_title, R.string.lyrics_extra_summary, PLACE_LYRICS),
         SettingsEntry(R.string.settings_lyrics_keep_awake_title, R.string.settings_lyrics_keep_awake_detail, PLACE_LYRICS),

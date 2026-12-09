@@ -37,6 +37,8 @@ data class SettingsBackupSnapshot(
     val aiModelId: String,
     val miniPlayerStyle: String = MiniPlayerStyle.FROSTED_PILL.name,
     val singleCoverStyle: String = SingleCoverStyle.FULL_BLEED.name,
+    val lyricsHumanTranslate: Boolean = true,
+    val lyricsAiTranslate: Boolean = true,
 )
 
 object SettingsBackup {
@@ -63,6 +65,8 @@ object SettingsBackup {
             aiModelId = ai.modelId,
             miniPlayerStyle = MiniPlayerStylePref.style.name,
             singleCoverStyle = SingleCoverStylePref.style.name,
+            lyricsHumanTranslate = isLyricsHumanTranslate(context),
+            lyricsAiTranslate = isLyricsAiTranslate(context),
         )
     }
 
@@ -79,6 +83,8 @@ object SettingsBackup {
             put("lyricsLargeFont", snapshot.lyricsLargeFont)
             put("lyricsWordSync", snapshot.lyricsWordSync)
             put("lyricsExtraSources", snapshot.lyricsExtraSources)
+            put("lyricsHumanTranslate", snapshot.lyricsHumanTranslate)
+            put("lyricsAiTranslate", snapshot.lyricsAiTranslate)
             put("scrubberStyle", snapshot.scrubberStyle)
             put("collageStyle", snapshot.collageStyle)
             put("miniPlayerStyle", snapshot.miniPlayerStyle)
@@ -120,6 +126,8 @@ object SettingsBackup {
             aiModelId = ai?.get("modelId")?.jsonPrimitive?.content ?: "",
             miniPlayerStyle = MiniPlayerStyle.parse(root["miniPlayerStyle"]?.jsonPrimitive?.content).name,
             singleCoverStyle = SingleCoverStyle.parse(root["singleCoverStyle"]?.jsonPrimitive?.content).name,
+            lyricsHumanTranslate = root["lyricsHumanTranslate"]?.jsonPrimitive?.booleanOrNull ?: true,
+            lyricsAiTranslate = root["lyricsAiTranslate"]?.jsonPrimitive?.booleanOrNull ?: true,
         )
     }.getOrNull()
 

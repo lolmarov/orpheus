@@ -1,10 +1,21 @@
 package com.music.spotui.data.api
 
+import com.music.spotui.ai.AiConfig
+import com.music.spotui.ai.AiProvider
+import com.music.spotui.ai.LlmClient
+import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.net.InetSocketAddress
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
 
 class LyricTranslateTest {
 
@@ -168,5 +179,156 @@ class LyricTranslateTest {
         assertEquals("pt-BR", LyricTranslate.myMemoryTag("pt"))
         assertEquals("id", LyricTranslate.translatorTag("in"))
         assertEquals("he", LyricTranslate.yandexTag("iw"))
+    }
+
+    @Test
+    fun translateTrackLyricsPrefersHumanThenAiThenMachineAndCachesInLyricsTrV2() = runBlocking {
+        val tempCache = Files.createTempDirectory("lyrics_tr_v2_test").toFile()
+        try {
+            val lines = listOf("I miss you", "♪", "Hold me close")
+            val humanCalls = AtomicInteger(0)
+            val machineCalls = AtomicInteger(0)
+
+            // 1. Human hit wins immediately and writes to cacheDir/lyrics_tr_v2/.
+            val humanRes = LyricTranslate.translateTrackLyrics(
+                lines = lines,
+                targetLang = "ru",
+                title = "Test Song",
+                artist = "Test Artist",
+                humanEnabled = true,
+                aiEnabled = true,
+                aiConfig = AiConfig(),
+                cacheDir = tempCache,
+                humanTranslator = { l, _, _, _ ->
+                    humanCalls.incrementAndGet()
+                    assertEquals(lines, l)
+                    HumanLyricsTranslate.HumanResult(
+                        lines = listOf("Я скучаю по тебе", "", "Обними меня крепче"),
+                        provider = "Genius",
+                        sourceLanguage = "en",
+                    )
+                },
+                machineTranslator = { _, _ ->
+                    machineCalls.incrementAndGet()
+                    null
+                },
+            )
+            assertNotNull(humanRes)
+            assertEquals(LyricTranslate.TranslationTier.HUMAN, humanRes!!.tier)
+            assertEquals("Genius", humanRes.provider)
+            assertEquals(listOf("Я скучаю по тебе", "", "Обними меня крепче"), humanRes.lines)
+            assertEquals(1, humanCalls.get())
+            assertEquals(0, machineCalls.get())
+            assertTrue(File(tempCache, "lyrics_tr_v2").listFiles()?.isNotEmpty() == true)
+
+            // 2. Second call hits disk cache without calling human/machine translators.
+            val cachedRes = LyricTranslate.translateTrackLyrics(
+                lines = lines,
+                targetLang = "ru",
+                title = "Test Song",
+                artist = "Test Artist",
+                humanEnabled = true,
+                aiEnabled = true,
+                aiConfig = AiConfig(),
+                cacheDir = tempCache,
+                humanTranslator = { _, _, _, _ ->
+                    humanCalls.incrementAndGet()
+                    null
+                },
+                machineTranslator = { _, _ ->
+                    machineCalls.incrementAndGet()
+                    null
+                },
+            )
+            assertNotNull(cachedRes)
+            assertEquals(LyricTranslate.TranslationTier.HUMAN, cachedRes!!.tier)
+            assertEquals(1, humanCalls.get())
+            assertEquals(0, machineCalls.get())
+        } finally {
+            tempCache.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun contextualAiTranslatesSingleRequestAndFallsBackToMachineOnLineMismatch() = runBlocking {
+        val tempCache = Files.createTempDirectory("lyrics_ai_test").toFile()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/v1/chat/completions") { exchange ->
+                val reqBody = exchange.requestBody.bufferedReader().readText()
+                val contentJson = if (reqBody.contains("BadCountSong")) {
+                    // Returns only 1 line when 2 were requested -> must fall back to machine.
+                    """{"sourceLanguage":"en","lines":["Только одна строка"]}"""
+                } else {
+                    """{"sourceLanguage":"en","lines":["Ты не одна","Сквозь тёмную ночь"]}"""
+                }
+                val payload = """
+                    {"id":"chatcmpl-tr","choices":[{"index":0,"message":{"role":"assistant","content":${org.json.JSONObject.quote(contentJson)}}}]}
+                """.trimIndent().toByteArray(Charsets.UTF_8)
+                exchange.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+                exchange.sendResponseHeaders(200, payload.size.toLong())
+                exchange.responseBody.use { it.write(payload) }
+            }
+            start()
+        }
+        val http = OkHttpClient()
+        val llmClient = LlmClient(http)
+        val aiCfg = AiConfig(
+            provider = AiProvider.CUSTOM,
+            baseUrl = "http://127.0.0.1:${server.address.port}/v1",
+            apiKey = "sk-test",
+            modelId = "deepseek-chat",
+        )
+        try {
+            val lines = listOf("You are not alone", "", "Through the dark night")
+
+            // Exact N -> N AI translation succeeds when human has no match.
+            val aiRes = LyricTranslate.translateTrackLyrics(
+                lines = lines,
+                targetLang = "ru",
+                title = "GoodSong",
+                artist = "Artist",
+                humanEnabled = true,
+                aiEnabled = true,
+                aiConfig = aiCfg,
+                llmClient = llmClient,
+                cacheDir = tempCache,
+                humanTranslator = { _, _, _, _ -> null },
+                machineTranslator = { _, _ ->
+                    LyricTranslate.Result(listOf("m1", "", "m2"), "en", "Google Translate", LyricTranslate.TranslationTier.MACHINE)
+                },
+            )
+            assertNotNull(aiRes)
+            assertEquals(LyricTranslate.TranslationTier.AI, aiRes!!.tier)
+            assertEquals("deepseek-chat", aiRes.provider)
+            assertEquals("en", aiRes.sourceLanguage)
+            assertEquals(listOf("Ты не одна", "", "Сквозь тёмную ночь"), aiRes.lines)
+
+            // Line-count mismatch from LLM falls back cleanly to Machine.
+            val fallbackRes = LyricTranslate.translateTrackLyrics(
+                lines = lines,
+                targetLang = "ru",
+                title = "BadCountSong",
+                artist = "Artist",
+                humanEnabled = false,
+                aiEnabled = true,
+                aiConfig = aiCfg,
+                llmClient = llmClient,
+                cacheDir = tempCache,
+                humanTranslator = { _, _, _, _ -> null },
+                machineTranslator = { _, _ ->
+                    LyricTranslate.Result(listOf("Вы не одни", "", "Сквозь ночь"), "en", "Google Translate", LyricTranslate.TranslationTier.MACHINE)
+                },
+            )
+            assertNotNull(fallbackRes)
+            assertEquals(LyricTranslate.TranslationTier.MACHINE, fallbackRes!!.tier)
+            assertEquals("Google Translate", fallbackRes.provider)
+            assertEquals(listOf("Вы не одни", "", "Сквозь ночь"), fallbackRes.lines)
+            assertFalse(LyricTranslate.buildAiSystemPrompt("ru").isBlank())
+        } finally {
+            server.stop(0)
+            http.dispatcher.executorService.shutdownNow()
+            http.connectionPool.evictAll()
+            tempCache.deleteRecursively()
+        }
     }
 }

@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -59,6 +60,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,12 +109,15 @@ import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import com.bumptech.glide.integration.compose.placeholder
 import com.music.spotui.data.api.GeniusMeaning
+import com.music.spotui.data.api.LyricTranslate
 import com.music.spotui.data.api.LyricsApi
 import com.music.spotui.data.entity.LyricLine
 import com.music.spotui.data.entity.LyricWord
 import com.music.spotui.data.entity.Lyrics
 import com.music.spotui.data.preferences.LyricsKeepAwakePref
 import com.music.spotui.data.preferences.getLyricTranslateLang
+import com.music.spotui.data.preferences.isLyricsAiTranslate
+import com.music.spotui.data.preferences.isLyricsHumanTranslate
 import com.music.spotui.di.Graph
 import com.music.spotui.di.Haptics
 import com.music.spotui.di.OutputLag
@@ -129,6 +134,7 @@ import com.music.spotui.ui.components.readerLanguage
 import com.music.spotui.ui.components.rememberCoverBackdropColor
 import com.music.spotui.ui.components.rememberFrameClock
 import com.music.spotui.ui.components.secondaryClick
+import com.music.spotui.ui.components.shareLyricCard
 import com.music.spotui.ui.components.shareLyricLines
 import com.music.spotui.ui.look.lastPress
 import com.music.spotui.ui.look.rememberReduceMotion
@@ -137,6 +143,7 @@ import com.music.spotui.ui.look.toSwept
 import com.music.spotui.ui.theme.OrpheusColors
 import com.music.spotui.ui.viewmodel.LyricsViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 private data class LyricsPalette(
@@ -286,24 +293,28 @@ internal fun KeepScreenOnForLyrics(active: Boolean) {
 }
 
 @Composable
-private fun AutoFollow(listState: LazyListState, activeIndex: Int, offsetPx: Int, enabled: Boolean) {
-    var userScrollAt by remember { mutableLongStateOf(0L) }
+private fun AutoFollow(
+    listState: LazyListState,
+    activeIndex: Int,
+    offsetPx: Int,
+    enabled: Boolean,
+    autoFollow: Boolean,
+    onManualScroll: () -> Unit,
+) {
     LaunchedEffect(listState) {
         listState.interactionSource.interactions.collect {
-            if (it is DragInteraction.Start || it is DragInteraction.Stop) userScrollAt = System.currentTimeMillis()
+            if (it is DragInteraction.Start) onManualScroll()
         }
     }
-    var placed by remember { mutableStateOf(false) }
-    LaunchedEffect(activeIndex, enabled) {
-        if (!enabled || activeIndex < 0) return@LaunchedEffect
+    var placed by remember(listState) { mutableStateOf(false) }
+    LaunchedEffect(activeIndex, enabled, autoFollow) {
+        if (!enabled || !autoFollow || activeIndex < 0) return@LaunchedEffect
         if (!placed) {
             placed = true
             listState.scrollToItem(activeIndex, -offsetPx)
-            return@LaunchedEffect
+        } else {
+            listState.animateScrollToItem(activeIndex, -offsetPx)
         }
-        val wait = 3000 - (System.currentTimeMillis() - userScrollAt)
-        if (wait > 0) delay(wait)
-        listState.animateScrollToItem(activeIndex, -offsetPx)
     }
 }
 
@@ -579,6 +590,7 @@ fun LyricsScreen(
     val translatingNow = loadedState?.translating == true && loadedState.translationRequested
     val baseFontSize = 18.5.sp
     val backdropColor = rememberCoverBackdropColor(coverUri = coverUri, fallbackColor = accentColor)
+    val shareScope = rememberCoroutineScope()
 
     LaunchedEffect(loadedState?.translationErrorSeq) {
         val st = loadedState ?: return@LaunchedEffect
@@ -686,7 +698,11 @@ fun LyricsScreen(
                         shape = RoundedCornerShape(12.dp),
                     )
                     .clickable(enabled = loadedState != null && !translatingNow) {
-                        vm.toggleTranslation(targetLanguage)
+                        vm.toggleTranslation(
+                            targetLang = targetLanguage,
+                            humanEnabled = isLyricsHumanTranslate(context),
+                            aiEnabled = isLyricsAiTranslate(context),
+                        )
                     }
                     .padding(horizontal = 12.dp),
             ) {
@@ -772,7 +788,15 @@ fun LyricsScreen(
 
                     BoxWithConstraints(Modifier.fillMaxSize()) {
                         val offsetPx = with(LocalDensity.current) { (maxHeight * 0.28f).roundToPx() }
-                        AutoFollow(listState, curActive, offsetPx, enabled = curLyrics.synced && !selecting)
+                        var autoFollow by remember(curLyrics) { mutableStateOf(true) }
+                        AutoFollow(
+                            listState = listState,
+                            activeIndex = curActive,
+                            offsetPx = offsetPx,
+                            enabled = curLyrics.synced && !selecting,
+                            autoFollow = autoFollow,
+                            onManualScroll = { if (curLyrics.synced && !selecting) autoFollow = false },
+                        )
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
@@ -817,7 +841,10 @@ fun LyricsScreen(
                                                 android.widget.Toast.LENGTH_SHORT,
                                             ).show()
                                         }
-                                    }) else if (curLyrics.synced) ({ jumpTo(it) }) else null,
+                                    }) else if (curLyrics.synced) ({
+                                        autoFollow = true
+                                        jumpTo(it)
+                                    }) else null,
                                     annotated = i in notes,
                                     onHold = if (selecting) null else notes[i]?.let { n ->
                                         {
@@ -854,8 +881,16 @@ fun LyricsScreen(
                                         val trProv = state.translationProvider?.takeIf { it.isNotBlank() }
                                             ?: curLyrics.provider
                                         trProv?.let { prov ->
+                                            val label = when {
+                                                state.translationBySource -> stringResource(R.string.lyrics_translated_by, prov)
+                                                state.translationTier == LyricTranslate.TranslationTier.HUMAN ->
+                                                    stringResource(R.string.lyrics_translation_provider_human, prov)
+                                                state.translationTier == LyricTranslate.TranslationTier.AI ->
+                                                    stringResource(R.string.lyrics_translation_provider_ai, prov)
+                                                else -> stringResource(R.string.lyrics_translated_by, prov)
+                                            }
                                             Text(
-                                                text = "· " + stringResource(R.string.lyrics_translated_by, prov),
+                                                text = "· $label",
                                                 color = OrpheusColors.TextMuted,
                                                 fontSize = 11.5.sp,
                                             )
@@ -873,6 +908,40 @@ fun LyricsScreen(
                                 }
                             }
                         }
+
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = curLyrics.synced && !autoFollow && curActive >= 0 && !selecting,
+                            enter = fadeIn(tween(180)),
+                            exit = fadeOut(tween(150)),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 12.dp),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .heightIn(min = 40.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color(0xEB181B28))
+                                    .border(
+                                        width = 1.dp,
+                                        color = OrpheusColors.AccentCoral.copy(alpha = 0.65f),
+                                        shape = RoundedCornerShape(50),
+                                    )
+                                    .clickable {
+                                        Haptics.click()
+                                        autoFollow = true
+                                    }
+                                    .padding(horizontal = 18.dp, vertical = 9.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.lyrics_back_to_current),
+                                    color = OrpheusColors.TextPrimary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -880,12 +949,21 @@ fun LyricsScreen(
 
         // ── Bottom Dock: Selection Bar OR Compact Playback Panel (#131620, r=22) ──
         if (selecting && lyrics != null) {
+            val activeTranslations = if (loadedState?.showTranslation == true) loadedState.translations else null
             LyricsSelectionBar(
                 canShare = picked != null,
                 onCancel = { vm.stopSelecting() },
-                onShare = {
+                onShareText = {
                     picked?.let {
-                        shareLyricLines(context, lyrics, it, title, artist)
+                        shareLyricLines(context, lyrics, it, title, artist, activeTranslations)
+                        vm.stopSelecting()
+                    }
+                },
+                onShareCard = {
+                    picked?.let { range ->
+                        shareScope.launch {
+                            shareLyricCard(context, lyrics, range, title, artist, coverUri, accentColor, activeTranslations)
+                        }
                         vm.stopSelecting()
                     }
                 },
@@ -1017,7 +1095,12 @@ private fun OrpheusLyricsBottomDock(
 }
 
 @Composable
-private fun LyricsSelectionBar(canShare: Boolean, onCancel: () -> Unit, onShare: () -> Unit) {
+private fun LyricsSelectionBar(
+    canShare: Boolean,
+    onCancel: () -> Unit,
+    onShareText: () -> Unit,
+    onShareCard: () -> Unit,
+) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -1036,7 +1119,9 @@ private fun LyricsSelectionBar(canShare: Boolean, onCancel: () -> Unit, onShare:
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
+                    .heightIn(min = 38.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(OrpheusColors.SurfaceRaised)
                     .border(1.dp, OrpheusColors.SwitcherBorder, RoundedCornerShape(12.dp))
@@ -1046,14 +1131,29 @@ private fun LyricsSelectionBar(canShare: Boolean, onCancel: () -> Unit, onShare:
                 Text(stringResource(R.string.cancel), color = OrpheusColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
             Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
+                    .heightIn(min = 38.dp)
+                    .graphicsLayer { alpha = if (canShare) 1f else 0.4f }
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(OrpheusColors.SurfaceRaised)
+                    .border(1.dp, OrpheusColors.AccentCoral.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                    .clickable(enabled = canShare, onClick = onShareText)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Text(stringResource(R.string.lyrics_share_text), color = OrpheusColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .heightIn(min = 38.dp)
                     .graphicsLayer { alpha = if (canShare) 1f else 0.4f }
                     .clip(RoundedCornerShape(12.dp))
                     .background(OrpheusColors.AccentCoral)
-                    .clickable(enabled = canShare, onClick = onShare)
+                    .clickable(enabled = canShare, onClick = onShareCard)
                     .padding(horizontal = 14.dp, vertical = 8.dp),
             ) {
-                Text(stringResource(R.string.lyrics_fullscreen_chip_label_share), color = OrpheusColors.Background, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(stringResource(R.string.lyrics_share_card), color = OrpheusColors.Background, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
