@@ -396,7 +396,9 @@ private object JamLinks {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SleepTimerSheet(onDismiss: () -> Unit) {
-    val active = SongPlayer.sleepEndsAt.value != null
+    val endsAt by SongPlayer.sleepEndsAt
+    val active = endsAt != null
+    val endOfTrackSelected = endsAt == -1L
     com.music.spotui.ui.components.LookSheet(onDismissRequest = onDismiss, containerColor = SheetColor) {
         Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 16.dp)) {
             Text(
@@ -406,14 +408,17 @@ fun SleepTimerSheet(onDismiss: () -> Unit) {
             )
             val endOfTrack = stringResource(R.string.context_menu_sleep_timer_end_of_track)
             val options = buildList {
-                for (m in listOf(5, 10, 15, 30, 45)) add(stringResource(R.string.sleep_minutes, m) to m)
+                for (m in listOf(15, 30, 45)) add(stringResource(R.string.sleep_minutes, m) to m)
                 add(stringResource(R.string.mute_chat_duration_one_hour) to 60)
                 add(endOfTrack to 0)
             }
             options.forEach { (label, minutes) ->
+                val isSelected = minutes == 0 && endOfTrackSelected
                 Text(
                     label,
-                    color = AppText, fontSize = 16.sp,
+                    color = if (isSelected) Green else AppText,
+                    fontSize = 16.sp,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { SongPlayer.setSleepTimer(minutes); onDismiss() }

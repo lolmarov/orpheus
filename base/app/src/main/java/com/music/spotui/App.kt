@@ -1,8 +1,31 @@
 package com.music.spotui
 
 import android.annotation.SuppressLint
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.WifiOff
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -10,7 +33,13 @@ import androidx.compose.runtime.getValue
 import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.activity.compose.BackHandler
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -169,6 +198,73 @@ fun App() {
         }
         // Over the pages and the bottom bar: pulling it down shows them, already in place.
         com.music.spotui.ui.navigation.PlayerOverlay(navController)
+        // Unobtrusive Hub offline banner: calm single bar instead of error toast spam.
+        val isOnline by com.music.spotui.data.offline.NetworkMonitor.online
+        var offlineBannerDismissed by androidx.compose.runtime.remember { mutableStateOf(false) }
+        LaunchedEffect(isOnline) {
+            if (isOnline) offlineBannerDismissed = false
+        }
+        val showOfflineBanner = AppModePref.mode == AppMode.HUB &&
+            !isOnline &&
+            !fullScreen &&
+            !com.music.spotui.ui.navigation.PlayerSheet.open.value &&
+            shownRoute != Routes.Downloads.route &&
+            !offlineBannerDismissed
+        AnimatedVisibility(
+            visible = showOfflineBanner,
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(com.music.spotui.ui.theme.OrpheusColors.SurfaceElevated.copy(alpha = 0.96f))
+                    .border(
+                        1.dp,
+                        com.music.spotui.ui.theme.OrpheusColors.AccentCoral.copy(alpha = 0.40f),
+                        RoundedCornerShape(14.dp),
+                    )
+                    .clickable { navController.navigateSingleTop(Routes.Downloads.route) }
+                    .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.WifiOff,
+                    contentDescription = null,
+                    tint = com.music.spotui.ui.theme.OrpheusColors.AccentCoral,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = "Нет сети · Открыть скачанное →",
+                    color = com.music.spotui.ui.theme.OrpheusColors.TextPrimary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { offlineBannerDismissed = true },
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Скрыть",
+                        tint = com.music.spotui.ui.theme.OrpheusColors.TextSecondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
         // "Not interested" and its Undo, over the pages and the players.
         com.music.spotui.ui.components.HiddenSongUndo()
         // A sponsor read skipped in a podcast (SponsorBlock), and its Undo.

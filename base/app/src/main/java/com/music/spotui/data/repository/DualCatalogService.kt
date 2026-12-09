@@ -346,9 +346,14 @@ object DualCatalogService {
                 durationMs = t.durationMs,
             )
         },
-        searchSpotify = { query ->
-            if (!MyspotiRuntime.api.ready.value) return@DoubleLikeEngine emptyList()
-            runCatching { MyspotiRuntime.api.search.tracks(query, 0, 12).items }
+        searchSpotify = { query -> searchMatchableTracks(ServiceSource.SPOTIFY, query) },
+        searchYtm = { query -> searchMatchableTracks(ServiceSource.YTM, query) },
+    )
+
+    internal suspend fun searchMatchableTracks(service: ServiceSource, query: String): List<MatchableTrack> = when (service) {
+        ServiceSource.SPOTIFY -> {
+            if (!MyspotiRuntime.api.ready.value) emptyList()
+            else runCatching { MyspotiRuntime.api.search.tracks(query, 0, 12).items }
                 .getOrDefault(emptyList())
                 .map { t ->
                     MatchableTrack(
@@ -359,9 +364,8 @@ object DualCatalogService {
                         durationMs = t.durationMs,
                     )
                 }
-        },
-        searchYtm = { query ->
-            if (!YtmSessionManager.signedIn.value) return@DoubleLikeEngine emptyList()
+        }
+        ServiceSource.YTM -> {
             runCatching { YtmSessionManager.metadata.tracks(query, 0, 12).items }
                 .getOrDefault(emptyList())
                 .map { t ->
@@ -373,8 +377,8 @@ object DualCatalogService {
                         durationMs = t.durationMs,
                     )
                 }
-        },
-    )
+        }
+    }
 
     fun serviceOf(song: SongsModel): ServiceSource =
         if (song.url.startsWith("ytmusic:") || song.spotifyTrackId.startsWith("ytm:")) ServiceSource.YTM
@@ -416,6 +420,24 @@ object DualCatalogService {
             spotifyTrackId = "",
             explicit = track.explicit,
             durationMs = track.durationMs.toInt(),
+        )
+    }
+
+    fun toDualTrack(song: SongsModel): DualTrackItem {
+        val svc = serviceOf(song)
+        val id = trackIdOf(song)
+        val uri = dualUriOf(song)
+        return DualTrackItem(
+            id = id,
+            uri = uri,
+            title = song.title,
+            artist = song.singer,
+            album = song.album,
+            coverUri = if (svc == ServiceSource.YTM) app.myspoti.api.resolveYtmCoverUri(song.coverUri, uri) else song.coverUri,
+            durationMs = song.durationMs.toLong(),
+            service = svc,
+            playUrl = song.url.ifBlank { uri },
+            explicit = song.explicit,
         )
     }
 

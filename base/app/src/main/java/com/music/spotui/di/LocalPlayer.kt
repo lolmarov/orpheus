@@ -1943,13 +1943,28 @@ object LocalPlayer {
         publish()
     }
 
-    fun remove(index: Int) {
-        val p = exo ?: return
-        if (index !in tracks.indices || index == p.currentMediaItemIndex) return
+    data class RemovedTrack(val index: Int, val track: LocalTrack, val wasQueued: Boolean)
+
+    fun remove(index: Int) { removeWithUndo(index) }
+
+    fun removeWithUndo(index: Int): RemovedTrack? {
+        val p = exo ?: return null
+        if (index !in tracks.indices || index == p.currentMediaItemIndex) return null
         p.removeMediaItem(index)
         val t = tracks.removeAt(index)
-        queued -= t
+        val wasQueued = queued.remove(t)
         unshuffled = unshuffled?.filterNot { it === t }
+        publish()
+        return RemovedTrack(index, t, wasQueued)
+    }
+
+    fun restore(removed: RemovedTrack) {
+        val p = exo ?: return
+        val minIdx = (p.currentMediaItemIndex + 1).coerceAtMost(tracks.size)
+        val at = removed.index.coerceIn(minIdx, tracks.size)
+        if (removed.wasQueued) queued += removed.track
+        p.addMediaItem(at, item(removed.track))
+        tracks.add(at, removed.track)
         publish()
     }
 

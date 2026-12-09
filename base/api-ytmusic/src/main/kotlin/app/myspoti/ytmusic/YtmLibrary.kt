@@ -260,8 +260,20 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
         api.removeLike(videoId)
     }
 
+    suspend fun createPlaylist(
+        title: String,
+        privacyStatus: String = "PRIVATE",
+        videoIds: List<String> = emptyList(),
+    ): String = api.createPlaylist(title, privacyStatus, videoIds)
+
     suspend fun addToPlaylist(playlistId: String, videoId: String) {
         api.addToPlaylist(playlistId, videoId)
+    }
+
+    suspend fun addTracksToPlaylist(playlistId: String, videoIds: List<String>) {
+        videoIds.filter { it.isNotBlank() }.chunked(50).forEach { chunk ->
+            api.addTracksToPlaylist(playlistId, chunk)
+        }
     }
 
     suspend fun removeFromPlaylist(playlistId: String, videoId: String, setVideoId: String) {

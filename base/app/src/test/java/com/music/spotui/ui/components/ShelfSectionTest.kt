@@ -139,6 +139,7 @@ class ShelfSectionTest {
         assertFalse(hub.showDownloadBadge)
         assertEquals(14.dp, hub.cardCornerRadius)
         assertEquals(14.dp, hub.videoCornerRadius)
+        assertTrue(hub.menuIconBoxSize >= 48.dp)
 
         assertFalse(ytm.showCornerBadge)
         assertTrue(ytm.usePagerForTracks)

@@ -45,6 +45,8 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.OndemandVideo
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.ThumbDownOffAlt
 import kotlinx.coroutines.launch
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -73,8 +75,15 @@ import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.data.preferences.AppMode
+import com.music.spotui.data.preferences.AppModePref
+import com.music.spotui.data.repository.CrossServiceSearchBridge
+import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.ui.navigation.PlayerSheet
+import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.albumRoute
+import com.music.spotui.ui.navigation.navigateSingleTop
 
 private val MenuSheetColor: androidx.compose.ui.graphics.Color get() = tone(0xFF282828)
 private val MenuIconColor: androidx.compose.ui.graphics.Color get() = AppMuted
@@ -216,15 +225,17 @@ fun SongOptionsSheet(
             }
             if (!nowPlaying) {
                 MenuRow(Icons.AutoMirrored.Filled.PlaylistPlay, stringResource(R.string.context_menu_play_next), enabled = hasId) {
-                    playerViewModel.playNext(song)
-                    com.music.spotui.di.Haptics.confirm()
-                    toast(context.getString(R.string.context_menu_play_next))
+                    if (playerViewModel.playNext(song)) {
+                        com.music.spotui.di.Haptics.confirm()
+                        toast(context.getString(R.string.context_menu_play_next))
+                    }
                     onDismiss()
                 }
                 MenuRow(Icons.AutoMirrored.Filled.QueueMusic, stringResource(R.string.context_menu_add_to_queue), enabled = hasId) {
-                    playerViewModel.addToQueue(song)
-                    com.music.spotui.di.Haptics.confirm()
-                    toast(context.getString(R.string.snackbar_added_to_queue))
+                    if (playerViewModel.addToQueue(song)) {
+                        com.music.spotui.di.Haptics.confirm()
+                        toast(context.getString(R.string.snackbar_added_to_queue))
+                    }
                     onDismiss()
                 }
             } else if (onOpenQueue != null) {
@@ -346,6 +357,33 @@ fun SongOptionsSheet(
                 MenuRow(Icons.Outlined.GraphicEq, stringResource(R.string.equalizer_title)) {
                     onDismiss()
                     navController.navigate(com.music.spotui.ui.navigation.Routes.Equalizer.route)
+                }
+            }
+            if (AppModePref.mode == AppMode.HUB && hasId && !isRadio && !song.url.startsWith("episode:")) {
+                val primaryArtist = song.singer.substringBefore(",").trim()
+                val crossQuery = "${song.title} $primaryArtist".trim()
+                if (!isYtm) {
+                    MenuRow(
+                        Icons.Outlined.OndemandVideo,
+                        "Найти клип / открыть в YT Music",
+                        enabled = crossQuery.isNotBlank(),
+                    ) {
+                        CrossServiceSearchBridge.requestSearch(crossQuery, ServiceSource.YTM)
+                        if (nowPlaying) PlayerSheet.close()
+                        onDismiss()
+                        navController.navigateSingleTop(Routes.Search.route)
+                    }
+                } else {
+                    MenuRow(
+                        Icons.Outlined.Search,
+                        "Найти в Spotify",
+                        enabled = crossQuery.isNotBlank(),
+                    ) {
+                        CrossServiceSearchBridge.requestSearch(crossQuery, ServiceSource.SPOTIFY)
+                        if (nowPlaying) PlayerSheet.close()
+                        onDismiss()
+                        navController.navigateSingleTop(Routes.Search.route)
+                    }
                 }
             }
             MenuRow(Icons.Outlined.Share, stringResource(R.string.context_menu_share), enabled = hasId || isRadio) {

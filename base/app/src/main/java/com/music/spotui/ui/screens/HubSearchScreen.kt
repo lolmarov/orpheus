@@ -75,6 +75,7 @@ import com.music.spotui.data.api.ProfileCache
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.SearchHistoryPrefs
 import com.music.spotui.data.repository.AccountRepository
+import com.music.spotui.data.repository.CrossServiceSearchBridge
 import com.music.spotui.data.repository.DualCardItem
 import com.music.spotui.data.repository.DualCatalogService
 import com.music.spotui.data.repository.DualExploreState
@@ -254,6 +255,7 @@ private fun GroupedDualSearchScreen(
 
     var menuSong by remember { mutableStateOf<SongsModel?>(null) }
     var showYtmLogin by remember { mutableStateOf(false) }
+    var preferredService by remember { mutableStateOf<ServiceSource?>(CrossServiceSearchBridge.preferredServiceForSession) }
 
     val listState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
@@ -271,7 +273,14 @@ private fun GroupedDualSearchScreen(
 
     LaunchedEffect(Unit) {
         ProfileCache.ensure(context)
-        if (query.isNotBlank()) searchViewModel.search(query)
+        val crossReq = CrossServiceSearchBridge.consumePendingSearch()
+        if (crossReq != null) {
+            preferredService = crossReq.preferredService
+            searchViewModel.selectHubFilter(HubSearchFilter.ALL)
+            searchViewModel.search(crossReq.query)
+        } else if (query.isNotBlank()) {
+            searchViewModel.search(query)
+        }
         TabReselect.search.collect {
             runCatching { focusRequester.requestFocus() }
             if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
@@ -719,8 +728,10 @@ private fun GroupedDualSearchScreen(
             return@LazyColumn
         }
 
-        // ── Section 1: Spotify ──
-        if (!ytmOnlyNative && account.spotifyConnected) {
+        val showSpotifySection = !ytmOnlyNative && (account.spotifyConnected || !dual.spotify.isEmpty)
+        val showYtmSection = account.ytmConnected || ytmOnlyNative || !dual.ytm.isEmpty || preferredService == ServiceSource.YTM
+
+        val renderSpotifySection: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {
             item(key = "sp-section-hdr") {
                 SearchServiceHeader(
                     service = ServiceSource.SPOTIFY,
@@ -767,6 +778,8 @@ private fun GroupedDualSearchScreen(
                 items(spRows, key = { it.key }) { entry ->
                     GroupedSearchRow(
                         entry = entry,
+                        swipeEnabled = !ytmOnlyNative,
+                        rowBackground = bgColor,
                         onOpenTrack = { track ->
                             SearchHistoryPrefs.record(context, query)
                             dismissKeyboard()
@@ -790,20 +803,9 @@ private fun GroupedDualSearchScreen(
                     )
                 }
             }
-
-            if (account.ytmConnected) {
-                item(key = "svc-divider") {
-                    HorizontalDivider(
-                        color = dividerColor,
-                        thickness = 1.dp,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
-                    )
-                }
-            }
         }
 
-        // ── Section 2: YouTube Music ──
-        if (account.ytmConnected || ytmOnlyNative) {
+        val renderYtmSection: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {
             if (!ytmOnlyNative) {
                 item(key = "ytm-section-hdr") {
                     SearchServiceHeader(
@@ -851,6 +853,8 @@ private fun GroupedDualSearchScreen(
                 items(ytRows, key = { it.key }) { entry ->
                     GroupedSearchRow(
                         entry = entry,
+                        swipeEnabled = !ytmOnlyNative,
+                        rowBackground = bgColor,
                         onOpenTrack = { track ->
                             SearchHistoryPrefs.record(context, query)
                             dismissKeyboard()
@@ -893,6 +897,33 @@ private fun GroupedDualSearchScreen(
                     }
                 }
             }
+        }
+
+        val ytmFirst = !ytmOnlyNative && preferredService == ServiceSource.YTM
+        if (ytmFirst) {
+            if (showYtmSection) renderYtmSection()
+            if (showYtmSection && showSpotifySection) {
+                item(key = "svc-divider") {
+                    HorizontalDivider(
+                        color = dividerColor,
+                        thickness = 1.dp,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                    )
+                }
+            }
+            if (showSpotifySection) renderSpotifySection()
+        } else {
+            if (showSpotifySection) renderSpotifySection()
+            if (showSpotifySection && showYtmSection) {
+                item(key = "svc-divider") {
+                    HorizontalDivider(
+                        color = dividerColor,
+                        thickness = 1.dp,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                    )
+                }
+            }
+            if (showYtmSection) renderYtmSection()
         }
     }
     }
@@ -956,6 +987,8 @@ private fun SearchServiceHeader(
 @Composable
 private fun GroupedSearchRow(
     entry: HubSearchEntry,
+    swipeEnabled: Boolean,
+    rowBackground: Color,
     onOpenTrack: (DualTrackItem) -> Unit,
     onOpenVideo: (VideoClipItem) -> Unit,
     onOpenCard: (DualCardItem) -> Unit,
@@ -964,6 +997,7 @@ private fun GroupedSearchRow(
     when (entry) {
         is HubSearchEntry.TrackEntry -> {
             val t = entry.track
+            val asSong = remember(t) { DualCatalogService.toSongsModel(t) }
             val trackUri = if (t.service == ServiceSource.YTM) "ytmusic:track:${t.id}" else "spotify:track:${t.id}"
             val liked = SongPlayer.library[trackUri] == true
             val subtitle = buildString {
@@ -977,85 +1011,101 @@ private fun GroupedSearchRow(
                     append(formatMillis(t.durationMs))
                 }
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpenTrack(t) }
-                    .padding(horizontal = 20.dp, vertical = 7.dp),
-            ) {
-                // Clean 48×48 dp square cover without corner badges (Ticket 04 / DESIGN.md)
-                GlideImage(
-                    transition = CrossFade,
-                    model = t.coverUri,
-                    contentDescription = t.title,
-                    contentScale = ContentScale.Crop,
-                    failure = placeholder(R.drawable.placeholder),
-                    loading = placeholder(R.drawable.placeholder),
+            val rowContent: @Composable () -> Unit = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(10.dp)),
-                )
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(start = 12.dp, end = 8.dp),
+                        .fillMaxWidth()
+                        .clickable { onOpenTrack(t) }
+                        .padding(horizontal = 20.dp, vertical = 7.dp),
                 ) {
-                    Text(
-                        text = t.title,
-                        color = OrpheusColors.TextPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    // Clean 48×48 dp square cover without corner badges (Ticket 04 / DESIGN.md)
+                    GlideImage(
+                        transition = CrossFade,
+                        model = t.coverUri,
+                        contentDescription = t.title,
+                        contentScale = ContentScale.Crop,
+                        failure = placeholder(R.drawable.placeholder),
+                        loading = placeholder(R.drawable.placeholder),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(10.dp)),
                     )
-                    if (subtitle.isNotBlank()) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 12.dp, end = 8.dp),
+                    ) {
                         Text(
-                            text = subtitle,
-                            color = OrpheusColors.TextSecondary,
-                            fontSize = 12.sp,
+                            text = t.title,
+                            color = OrpheusColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                    }
-                }
-                com.music.spotui.ui.components.DoubleLikeHeartButton(
-                    liked = liked,
-                    requestProvider = {
-                        t.id.takeIf { it.isNotBlank() }?.let {
-                            com.music.spotui.data.repository.DoubleLikeRequest(
-                                service = t.service,
-                                trackId = it,
-                                title = t.title,
-                                artist = t.artist,
-                                album = t.album,
-                                durationMs = t.durationMs,
-                                currentlyLiked = liked,
+                        if (subtitle.isNotBlank()) {
+                            Text(
+                                text = subtitle,
+                                color = OrpheusColors.TextSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                    },
-                    onSingleTap = {
-                        DualCatalogService.toggleSingleLike(
-                            service = t.service,
-                            id = t.id,
-                            title = t.title,
-                            artist = t.artist,
-                            durationMs = t.durationMs,
-                            liked = !liked,
+                    }
+                    com.music.spotui.ui.components.DoubleLikeHeartButton(
+                        liked = liked,
+                        requestProvider = {
+                            t.id.takeIf { it.isNotBlank() }?.let {
+                                com.music.spotui.data.repository.DoubleLikeRequest(
+                                    service = t.service,
+                                    trackId = it,
+                                    title = t.title,
+                                    artist = t.artist,
+                                    album = t.album,
+                                    durationMs = t.durationMs,
+                                    currentlyLiked = liked,
+                                )
+                            }
+                        },
+                        onSingleTap = {
+                            DualCatalogService.toggleSingleLike(
+                                service = t.service,
+                                id = t.id,
+                                title = t.title,
+                                artist = t.artist,
+                                durationMs = t.durationMs,
+                                liked = !liked,
+                            )
+                        },
+                        hitSize = 36.dp,
+                        heartSize = 16.dp,
+                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable { onOpenMenu(asSong) },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreHoriz,
+                            contentDescription = stringResource(R.string.content_description_context_menu),
+                            tint = OrpheusColors.TextMuted,
+                            modifier = Modifier.size(20.dp),
                         )
-                    },
-                    hitSize = 36.dp,
-                    heartSize = 16.dp,
-                )
-                Icon(
-                    imageVector = Icons.Default.MoreHoriz,
-                    contentDescription = null,
-                    tint = OrpheusColors.TextMuted,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clickable { onOpenMenu(DualCatalogService.toSongsModel(t)) }
-                        .padding(6.dp),
-                )
+                    }
+                }
+            }
+            if (swipeEnabled) {
+                com.music.spotui.ui.components.SwipeToQueue(
+                    song = asSong,
+                    rightOnly = true,
+                    rowBackground = rowBackground,
+                ) { rowContent() }
+            } else {
+                rowContent()
             }
         }
         is HubSearchEntry.VideoEntry -> {
@@ -1066,66 +1116,84 @@ private fun GroupedSearchRow(
                 v.durationText.takeIf { it.isNotBlank() },
                 "Клип",
             ).joinToString(" · ")
-            val asSong = DualCatalogService.toSongsModel(
-                DualTrackItem(
-                    id = v.videoId,
-                    uri = "ytmusic:track:${v.videoId}",
-                    title = v.title,
-                    artist = v.subtitle.ifBlank { "YouTube Music" },
-                    coverUri = resolvedThumb,
-                    service = ServiceSource.YTM,
-                    playUrl = "ytmusic:track:${v.videoId}",
-                ),
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpenVideo(v) }
-                    .padding(horizontal = 20.dp, vertical = 7.dp),
-            ) {
-                // Clean 48×48 dp square cover without corner badges
-                GlideImage(
-                    transition = CrossFade,
-                    model = resolvedThumb,
-                    contentDescription = v.title,
-                    contentScale = ContentScale.Crop,
-                    failure = placeholder(R.drawable.placeholder),
-                    loading = placeholder(R.drawable.placeholder),
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(10.dp)),
+            val asSong = remember(v) {
+                DualCatalogService.toSongsModel(
+                    DualTrackItem(
+                        id = v.videoId,
+                        uri = "ytmusic:track:${v.videoId}",
+                        title = v.title,
+                        artist = v.subtitle.ifBlank { "YouTube Music" },
+                        coverUri = resolvedThumb,
+                        service = ServiceSource.YTM,
+                        playUrl = "ytmusic:track:${v.videoId}",
+                    ),
                 )
-                Column(
+            }
+            val rowContent: @Composable () -> Unit = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .weight(1f)
-                        .padding(start = 12.dp, end = 8.dp),
+                        .fillMaxWidth()
+                        .clickable { onOpenVideo(v) }
+                        .padding(horizontal = 20.dp, vertical = 7.dp),
                 ) {
-                    Text(
-                        text = v.title,
-                        color = OrpheusColors.TextPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    // Clean 48×48 dp square cover without corner badges
+                    GlideImage(
+                        transition = CrossFade,
+                        model = resolvedThumb,
+                        contentDescription = v.title,
+                        contentScale = ContentScale.Crop,
+                        failure = placeholder(R.drawable.placeholder),
+                        loading = placeholder(R.drawable.placeholder),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(10.dp)),
                     )
-                    Text(
-                        text = subtitle,
-                        color = OrpheusColors.TextSecondary,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 12.dp, end = 8.dp),
+                    ) {
+                        Text(
+                            text = v.title,
+                            color = OrpheusColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = subtitle,
+                            color = OrpheusColors.TextSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable { onOpenMenu(asSong) },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreHoriz,
+                            contentDescription = stringResource(R.string.content_description_context_menu),
+                            tint = OrpheusColors.TextMuted,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
-                Icon(
-                    imageVector = Icons.Default.MoreHoriz,
-                    contentDescription = null,
-                    tint = OrpheusColors.TextMuted,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clickable { onOpenMenu(asSong) }
-                        .padding(6.dp),
-                )
+            }
+            if (swipeEnabled) {
+                com.music.spotui.ui.components.SwipeToQueue(
+                    song = asSong,
+                    rightOnly = true,
+                    rowBackground = rowBackground,
+                ) { rowContent() }
+            } else {
+                rowContent()
             }
         }
         is HubSearchEntry.CardEntry -> {

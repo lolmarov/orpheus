@@ -33,14 +33,10 @@ class PlayerViewModel constructor(private val currentSongState: CurrentSongState
 
     fun updateQueue(songs: List<SongsModel>) = currentSongState.updateQueue(songs)
 
-    /** "Play next" / "Add to queue": Spotify's own queue. */
-    fun playNext(song: SongsModel) = SongPlayer.playNext(song.spotifyTrackId)
+    /** "Play next" / "Add to queue": Spotify or YouTube Music queue. */
+    fun playNext(song: SongsModel): Boolean = SongPlayer.playNext(song)
 
-    fun addToQueue(song: SongsModel): Boolean {
-        if (song.spotifyTrackId.isBlank()) return false
-        SongPlayer.addToQueue(song.spotifyTrackId)
-        return true
-    }
+    fun addToQueue(song: SongsModel): Boolean = SongPlayer.addToQueue(song)
 
 
     val shuffleState = currentSongState.shuffle

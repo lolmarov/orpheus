@@ -215,6 +215,31 @@ class InnerTubeTest {
         assertEquals("setUid999", rmAction["setVideoId"]!!.jsonPrimitive.content)
     }
 
+    @Test fun `createPlaylist and addTracksToPlaylist send expected endpoints and batch payloads`() = runTest {
+        val rec = Recorded { req, _ ->
+            if (req.url.encodedPath.endsWith("/playlist/create")) """{"playlistId":"PLnew777"}""" else """{"status":"STATUS_SUCCEEDED"}"""
+        }
+        val lib = YtmLibrary(api(rec))
+
+        val createdId = lib.createPlaylist("Transferred Mix", "PRIVATE", listOf("v1", "v2"))
+        assertEquals("PLnew777", createdId)
+        lib.addTracksToPlaylist(createdId, listOf("v3", "v4"))
+
+        assertEquals(2, rec.requests.size)
+        val (createReq, createBody) = rec.requests[0]
+        assertEquals("https://music.youtube.com/youtubei/v1/playlist/create?prettyPrint=false", createReq.url.toString())
+        val createJson = Json.parseToJsonElement(createBody).jsonObject
+        assertEquals("Transferred Mix", createJson["title"]!!.jsonPrimitive.content)
+        assertEquals("PRIVATE", createJson["privacyStatus"]!!.jsonPrimitive.content)
+        assertEquals(listOf("v1", "v2"), createJson["videoIds"]!!.jsonArray.map { it.jsonPrimitive.content })
+
+        val (batchReq, batchBody) = rec.requests[1]
+        assertEquals("https://music.youtube.com/youtubei/v1/browse/edit_playlist?prettyPrint=false", batchReq.url.toString())
+        val batchJson = Json.parseToJsonElement(batchBody).jsonObject
+        assertEquals("PLnew777", batchJson["playlistId"]!!.jsonPrimitive.content)
+        assertEquals(listOf("v3", "v4"), batchJson["actions"]!!.jsonArray.map { it.jsonObject["addedVideoId"]!!.jsonPrimitive.content })
+    }
+
     @Test fun `home pagination and samples continuation and fallback`() = runTest {
         val home1 = """
             {

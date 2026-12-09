@@ -137,34 +137,18 @@ object YtmPlayback {
         )
         val localTracks = tracks.map { item ->
             val videoId = item.id.removePrefix("ytmusic:track:").substringBefore('|')
-            val offlineKey = "$YTM_PREFIX$videoId"
             val itemCover = app.myspoti.api.resolveYtmCoverUri(
                 item.coverUri,
                 item.playUrl.ifBlank { item.uri.ifBlank { "ytmusic:track:$videoId" } },
             )
-            val downloaded = OfflineStore.findDownloaded(item.title, item.artist, item.durationMs, offlineKey)
-                ?.takeIf { OfflineStore.audioFile(it).isFile }
-            if (downloaded != null) {
-                OfflineStore.toLocalTrack(downloaded)
-            } else {
-                LocalTrack(
-                    id = OfflineStore.localIdOf(offlineKey),
-                    uri = YtmAudioResolver.uri(
-                        videoId = videoId,
-                        title = item.title,
-                        artist = item.artist,
-                        album = item.album,
-                        durationMs = item.durationMs,
-                        cover = itemCover,
-                    ),
-                    title = item.title,
-                    artist = item.artist.ifBlank { "YouTube Music" },
-                    album = item.album,
-                    durationMs = item.durationMs,
-                    artUri = Uri.parse(itemCover),
-                    trackNo = 0,
-                )
-            }
+            toLocalYtmTrack(
+                videoId = videoId,
+                title = item.title,
+                artist = item.artist,
+                album = item.album,
+                durationMs = item.durationMs,
+                coverUri = itemCover,
+            )
         }
         LocalPlayer.play(
             list = localTracks,
@@ -172,6 +156,50 @@ object YtmPlayback {
             shuffle = false,
             context = contextName,
             contextUri = contextUri,
+        )
+    }
+
+    internal fun toLocalYtmTrack(song: SongsModel): LocalTrack {
+        val videoId = song.url.removePrefix("ytmusic:track:").substringBefore('|').trim()
+        val cover = app.myspoti.api.resolveYtmCoverUri(song.coverUri, song.url.ifBlank { "ytmusic:track:$videoId" })
+        return toLocalYtmTrack(
+            videoId = videoId,
+            title = song.title,
+            artist = song.singer,
+            album = song.album,
+            durationMs = song.durationMs.toLong(),
+            coverUri = cover,
+        )
+    }
+
+    private fun toLocalYtmTrack(
+        videoId: String,
+        title: String,
+        artist: String,
+        album: String,
+        durationMs: Long,
+        coverUri: String,
+    ): LocalTrack {
+        val offlineKey = "$YTM_PREFIX$videoId"
+        val downloaded = OfflineStore.findDownloaded(title, artist, durationMs, offlineKey)
+            ?.takeIf { OfflineStore.audioFile(it).isFile }
+        if (downloaded != null) return OfflineStore.toLocalTrack(downloaded)
+        return LocalTrack(
+            id = OfflineStore.localIdOf(offlineKey),
+            uri = YtmAudioResolver.uri(
+                videoId = videoId,
+                title = title,
+                artist = artist,
+                album = album,
+                durationMs = durationMs,
+                cover = coverUri,
+            ),
+            title = title,
+            artist = artist.ifBlank { "YouTube Music" },
+            album = album,
+            durationMs = durationMs,
+            artUri = Uri.parse(coverUri),
+            trackNo = 0,
         )
     }
 

@@ -78,6 +78,7 @@ import com.music.spotui.di.YtmPlayback
 import com.music.spotui.ui.components.AiDjLaunchHost
 import com.music.spotui.ui.components.AiWaveformGlyph
 import com.music.spotui.ui.components.DualCoverBox
+import com.music.spotui.ui.components.SwipeToQueue
 import com.music.spotui.ui.components.OrpheusHeader
 import com.music.spotui.ui.components.ServiceCornerBadge
 import com.music.spotui.ui.components.ServiceInlineIcon
@@ -729,65 +730,76 @@ private fun ChartsCardBox(
             else -> {
                 val shown = charts.take(10)
                 shown.forEachIndexed { idx, row ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onPlay(row) }
-                            .padding(vertical = 7.dp),
+                    val chartSong = remember(row.track) { DualCatalogService.toSongsModel(row.track) }
+                    SwipeToQueue(
+                        song = chartSong,
+                        rightOnly = true,
+                        rowBackground = OrpheusColors.Surface,
                     ) {
-                        Text(
-                            text = row.rank.toString(),
-                            color = if (row.rank == 1) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.width(18.dp),
-                        )
-                        Box(
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier
-                                .size(44.dp)
+                                .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(OrpheusColors.SurfaceRaised),
+                                .clickable { onPlay(row) }
+                                .padding(vertical = 7.dp),
                         ) {
-                            if (row.track.coverUri.isNotBlank()) {
-                                GlideImage(
-                                    transition = CrossFade,
-                                    model = row.track.coverUri,
-                                    contentDescription = row.track.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
+                            Text(
+                                text = row.rank.toString(),
+                                color = if (row.rank == 1) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.width(18.dp),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(OrpheusColors.SurfaceRaised),
+                            ) {
+                                if (row.track.coverUri.isNotBlank()) {
+                                    GlideImage(
+                                        transition = CrossFade,
+                                        model = row.track.coverUri,
+                                        contentDescription = row.track.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = row.track.title,
+                                    color = OrpheusColors.TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = row.track.artist,
+                                    color = OrpheusColors.TextSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onTrackMenu(row) },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreHoriz,
+                                    contentDescription = "Меню трека",
+                                    tint = OrpheusColors.TextMuted,
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
                         }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = row.track.title,
-                                color = OrpheusColors.TextPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = row.track.artist,
-                                color = OrpheusColors.TextSecondary,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.Default.MoreHoriz,
-                            contentDescription = "Меню трека",
-                            tint = OrpheusColors.TextMuted,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable { onTrackMenu(row) }
-                                .padding(6.dp)
-                                .size(18.dp),
-                        )
                     }
                     if (idx < shown.lastIndex) {
                         HorizontalDivider(thickness = 0.5.dp, color = OrpheusColors.Divider)

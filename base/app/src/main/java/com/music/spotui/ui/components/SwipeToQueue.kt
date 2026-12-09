@@ -7,6 +7,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -43,7 +45,13 @@ import kotlin.math.roundToInt
  * passes the threshold, adds the song ONCE on release, then springs back.
  */
 @Composable
-fun SwipeToQueue(song: SongsModel, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+fun SwipeToQueue(
+    song: SongsModel,
+    modifier: Modifier = Modifier,
+    rightOnly: Boolean = false,
+    rowBackground: Color = com.music.spotui.ui.theme.AppBackground,
+    content: @Composable () -> Unit,
+) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -51,6 +59,11 @@ fun SwipeToQueue(song: SongsModel, modifier: Modifier = Modifier, content: @Comp
     val maxDrag = threshold * 1.4f
     val offset = remember { Animatable(0f) }
     var armed by remember { mutableStateOf(false) }
+    val iconTint = if (com.music.spotui.data.preferences.AppModePref.mode == com.music.spotui.data.preferences.AppMode.HUB) {
+        Color.White
+    } else {
+        Color.Black
+    }
 
     Box(modifier = modifier.fillMaxWidth()) {
         if (offset.value != 0f) {
@@ -63,7 +76,7 @@ fun SwipeToQueue(song: SongsModel, modifier: Modifier = Modifier, content: @Comp
                 Icon(
                     Icons.AutoMirrored.Filled.PlaylistAdd,
                     contentDescription = stringResource(R.string.add_to_queue_action_content_description),
-                    tint = Color.Black,
+                    tint = iconTint,
                     modifier = Modifier.padding(horizontal = 24.dp).size(26.dp),
                 )
             }
@@ -71,28 +84,87 @@ fun SwipeToQueue(song: SongsModel, modifier: Modifier = Modifier, content: @Comp
         Box(
             modifier = Modifier
                 .offset { IntOffset(offset.value.roundToInt(), 0) }
-                .background(com.music.spotui.ui.theme.AppBackground)
-                .pointerInput(song.id) {
-                    detectHorizontalDragGestures(
-                        onDragEnd = {
-                            if (armed && song.spotifyTrackId.isNotBlank()) {
-                                com.music.spotui.di.SongPlayer.addToQueue(song.spotifyTrackId)
-                                android.widget.Toast.makeText(context, context.getString(R.string.snackbar_added_to_queue), android.widget.Toast.LENGTH_SHORT).show()
+                .background(rowBackground)
+                .pointerInput(song.id, song.url, rightOnly) {
+                    if (rightOnly) {
+                        val slop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var dragStarted = false
+                            var released = false
+                            var prevX = down.position.x
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) {
+                                        if (dragStarted) {
+                                            released = true
+                                            if (armed && com.music.spotui.di.SongPlayer.addToQueue(song)) {
+                                                android.widget.Toast.makeText(
+                                                    context,
+                                                    context.getString(R.string.snackbar_added_to_queue),
+                                                    android.widget.Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                            armed = false
+                                            scope.launch { offset.animateTo(0f, spring()) }
+                                        }
+                                        break
+                                    }
+                                    if (!dragStarted) {
+                                        val totalDx = change.position.x - down.position.x
+                                        val totalDy = change.position.y - down.position.y
+                                        if (abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) break
+                                        if (totalDx < -slop && abs(totalDx) > abs(totalDy)) break
+                                        if (totalDx > slop && abs(totalDx) > abs(totalDy)) {
+                                            dragStarted = true
+                                            change.consume()
+                                            val next = (offset.value + (totalDx - slop)).coerceIn(0f, maxDrag)
+                                            scope.launch { offset.snapTo(next) }
+                                            val nowArmed = next >= threshold
+                                            if (nowArmed && !armed) haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+                                            armed = nowArmed
+                                        }
+                                    } else {
+                                        change.consume()
+                                        val dx = change.position.x - prevX
+                                        val next = (offset.value + dx).coerceIn(0f, maxDrag)
+                                        scope.launch { offset.snapTo(next) }
+                                        val nowArmed = next >= threshold
+                                        if (nowArmed && !armed) haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+                                        armed = nowArmed
+                                    }
+                                    prevX = change.position.x
+                                }
+                            } finally {
+                                if (dragStarted && !released) {
+                                    armed = false
+                                    scope.launch { offset.animateTo(0f, spring()) }
+                                }
                             }
-                            armed = false
-                            scope.launch { offset.animateTo(0f, spring()) }
-                        },
-                        onDragCancel = {
-                            armed = false
-                            scope.launch { offset.animateTo(0f, spring()) }
-                        },
-                    ) { change, dx ->
-                        change.consume()
-                        val next = (offset.value + dx).coerceIn(-maxDrag, maxDrag)
-                        scope.launch { offset.snapTo(next) }
-                        val nowArmed = abs(next) >= threshold
-                        if (nowArmed && !armed) haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
-                        armed = nowArmed
+                        }
+                    } else {
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                if (armed && com.music.spotui.di.SongPlayer.addToQueue(song)) {
+                                    android.widget.Toast.makeText(context, context.getString(R.string.snackbar_added_to_queue), android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                                armed = false
+                                scope.launch { offset.animateTo(0f, spring()) }
+                            },
+                            onDragCancel = {
+                                armed = false
+                                scope.launch { offset.animateTo(0f, spring()) }
+                            },
+                        ) { change, dx ->
+                            change.consume()
+                            val next = (offset.value + dx).coerceIn(-maxDrag, maxDrag)
+                            scope.launch { offset.snapTo(next) }
+                            val nowArmed = abs(next) >= threshold
+                            if (nowArmed && !armed) haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+                            armed = nowArmed
+                        }
                     }
                 },
         ) { content() }

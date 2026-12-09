@@ -92,8 +92,8 @@ enum class ShelfStyle(internal val config: ShelfStyleConfig) {
             pressScaleTracks = true,
             showDownloadBadge = false,
             menuTint = OrpheusColors.TextMuted,
-            menuIconBoxSize = 30.dp,
-            menuIconPadding = 6.dp,
+            menuIconBoxSize = 48.dp,
+            menuIconPadding = 14.dp,
         ),
     ),
     YTM_NATIVE(
@@ -533,64 +533,79 @@ internal fun ShelfTrackRow(
         Modifier.clickable(onClick = onClick)
     }
 
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(config.trackItemGap),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(config.trackItemCornerRadius))
-            .then(clickModifier)
-            .padding(
-                vertical = config.trackItemVerticalPadding,
-                horizontal = config.trackItemHorizontalPadding,
-            ),
-    ) {
-        DualCoverBox(
-            coverUri = track.coverUri,
-            fallbackColorArgb = config.trackFallbackColorArgb,
-            fallbackTitle = track.title,
-            cornerRadius = config.trackCoverCornerRadius,
-            modifier = Modifier.size(config.trackCoverSize),
-            badge = if (showCornerBadge) {
-                { ServiceCornerBadge(track.service) }
-            } else {
-                null
-            },
-        )
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = track.title,
-                color = config.titleColor,
-                fontSize = config.trackTitleSize,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+    val rowContent: @Composable () -> Unit = {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(config.trackItemGap),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(config.trackItemCornerRadius))
+                .then(clickModifier)
+                .padding(
+                    vertical = config.trackItemVerticalPadding,
+                    horizontal = config.trackItemHorizontalPadding,
+                ),
+        ) {
+            DualCoverBox(
+                coverUri = track.coverUri,
+                fallbackColorArgb = config.trackFallbackColorArgb,
+                fallbackTitle = track.title,
+                cornerRadius = config.trackCoverCornerRadius,
+                modifier = Modifier.size(config.trackCoverSize),
+                badge = if (showCornerBadge) {
+                    { ServiceCornerBadge(track.service) }
+                } else {
+                    null
+                },
             )
-            if (track.artist.isNotBlank()) {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = track.artist,
-                    color = config.subtitleColor,
-                    fontSize = config.trackArtistSize,
+                    text = track.title,
+                    color = config.titleColor,
+                    fontSize = config.trackTitleSize,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (track.artist.isNotBlank()) {
+                    Text(
+                        text = track.artist,
+                        color = config.subtitleColor,
+                        fontSize = config.trackArtistSize,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
+            if (config.showDownloadBadge && OfflineStore.isDownloaded(DualCatalogService.toSongsModel(track))) {
+                DownloadBadge(OfflineStatus.Done, size = 14.dp)
+            }
+            Icon(
+                imageVector = Icons.Default.MoreVert,
+                contentDescription = stringResource(R.string.content_description_context_menu),
+                tint = config.menuTint,
+                modifier = Modifier
+                    .size(config.menuIconBoxSize)
+                    .clip(CircleShape)
+                    .then(
+                        if (onMenu != null) Modifier.clickable(onClick = onMenu) else Modifier,
+                    )
+                    .padding(config.menuIconPadding),
+            )
         }
-        if (config.showDownloadBadge && OfflineStore.isDownloaded(DualCatalogService.toSongsModel(track))) {
-            DownloadBadge(OfflineStatus.Done, size = 14.dp)
+    }
+
+    if (style == ShelfStyle.HUB) {
+        val song = remember(track) { DualCatalogService.toSongsModel(track) }
+        SwipeToQueue(
+            song = song,
+            rightOnly = true,
+            rowBackground = OrpheusColors.Background,
+        ) {
+            rowContent()
         }
-        Icon(
-            imageVector = Icons.Default.MoreVert,
-            contentDescription = stringResource(R.string.content_description_context_menu),
-            tint = config.menuTint,
-            modifier = Modifier
-                .size(config.menuIconBoxSize)
-                .clip(CircleShape)
-                .then(
-                    if (onMenu != null) Modifier.clickable(onClick = onMenu) else Modifier,
-                )
-                .padding(config.menuIconPadding),
-        )
+    } else {
+        rowContent()
     }
 }
 

@@ -8,6 +8,12 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
+import android.net.Uri
 import android.widget.RemoteViews
 import app.myspoti.engine.R
 import com.music.spotui.di.SongPlayer
@@ -61,9 +67,7 @@ class NowPlayingWidget : AppWidgetProvider() {
             render(app, manager, ids)
             if (coverUrl != null && coverUrl != this.coverUrl) io.launch {
                 val bmp = runCatching {
-                    http.newCall(Request.Builder().url(coverUrl).build()).execute().use { r ->
-                        BitmapFactory.decodeStream(r.body.byteStream())?.let { Bitmap.createScaledBitmap(it, 160, 160, true) }
-                    }
+                    decodeCover(app, coverUrl)?.let { roundCorners(it, 36f) }
                 }.getOrNull() ?: return@launch
                 // A later track may have replaced it meanwhile.
                 if (shown.coverUrl != coverUrl) return@launch
@@ -71,6 +75,32 @@ class NowPlayingWidget : AppWidgetProvider() {
                 this@Companion.coverUrl = coverUrl
                 render(app, manager, ids)
             }
+        }
+
+        private fun decodeCover(context: Context, coverUrl: String): Bitmap? {
+            val raw = when {
+                coverUrl.startsWith("http://") || coverUrl.startsWith("https://") ->
+                    http.newCall(Request.Builder().url(coverUrl).build()).execute().use { r ->
+                        BitmapFactory.decodeStream(r.body.byteStream())
+                    }
+                coverUrl.startsWith("file://") ->
+                    Uri.parse(coverUrl).path?.let(BitmapFactory::decodeFile)
+                coverUrl.startsWith("content://") ->
+                    context.contentResolver.openInputStream(Uri.parse(coverUrl))?.use(BitmapFactory::decodeStream)
+                else -> BitmapFactory.decodeFile(coverUrl)
+            } ?: return null
+            return Bitmap.createScaledBitmap(raw, 160, 160, true)
+        }
+
+        private fun roundCorners(source: Bitmap, radiusPx: Float): Bitmap {
+            val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            }
+            val rect = RectF(0f, 0f, source.width.toFloat(), source.height.toFloat())
+            canvas.drawRoundRect(rect, radiusPx, radiusPx, paint)
+            return out
         }
 
         private fun render(context: Context, manager: AppWidgetManager, ids: IntArray) {

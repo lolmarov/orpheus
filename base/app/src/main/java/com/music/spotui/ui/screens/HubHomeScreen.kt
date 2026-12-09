@@ -61,6 +61,7 @@ import com.music.spotui.data.offline.OfflineCollections
 import com.music.spotui.data.offline.OfflineStatus
 import com.music.spotui.data.preferences.HubFeedPrefs
 import com.music.spotui.data.repository.AccountRepository
+import com.music.spotui.data.repository.CrossServiceFeatures
 import com.music.spotui.data.repository.DualCatalogService
 import com.music.spotui.data.repository.DualHomeRepository
 import com.music.spotui.data.repository.DualHomeState
@@ -112,6 +113,7 @@ fun HubHomeScreen(navController: NavController) {
     var showYtmLogin by remember { mutableStateOf(false) }
     var showFeedEditor by remember { mutableStateOf(false) }
     var menuSong by remember { mutableStateOf<SongsModel?>(null) }
+    var combinedMixLoading by remember { mutableStateOf(false) }
     val pinnedRefs by HubFeedPrefs.pinned.collectAsState()
 
     val pinnedSections = remember(pinnedRefs, state) {
@@ -314,6 +316,19 @@ fun HubHomeScreen(navController: NavController) {
                         if (account.spotifyConnected) navController.navigate(Routes.Recent.route)
                         else if (last != null) YtmPlayback.playDualTrack(last)
                         else showYtmLogin = !account.ytmConnected
+                    },
+                    combinedMixLoading = combinedMixLoading,
+                    onCombinedLikedMix = {
+                        if (!combinedMixLoading) {
+                            combinedMixLoading = true
+                            scope.launch {
+                                val res = CrossServiceFeatures.startCombinedLikedMix(context)
+                                combinedMixLoading = false
+                                res.onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "Нет треков для микса", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
                     },
                 )
             }
@@ -574,6 +589,8 @@ private fun HubBentoBlock(
     onYtmLiked: () -> Unit,
     onAiDj: () -> Unit,
     onHistory: () -> Unit,
+    combinedMixLoading: Boolean = false,
+    onCombinedLikedMix: () -> Unit = {},
 ) {
     Column(
         modifier = Modifier
@@ -710,6 +727,71 @@ private fun HubBentoBlock(
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
             )
+        }
+        if (spotifyConnected || ytmConnected) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(OrpheusColors.SurfaceElevated)
+                    .border(1.dp, OrpheusColors.AccentCoral.copy(alpha = 0.28f), RoundedCornerShape(12.dp))
+                    .pressable(0.985f, onClick = onCombinedLikedMix)
+                    .padding(horizontal = 14.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(OrpheusColors.SpotifyBrand))
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(OrpheusColors.YouTubeMusicBrand))
+                    }
+                    Column {
+                        Text(
+                            text = "Общий микс любимых",
+                            color = OrpheusColors.TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "Spotify + YT Music вперемешку",
+                            color = OrpheusColors.TextSecondary,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (combinedMixLoading) {
+                    CircularProgressIndicator(
+                        color = OrpheusColors.AccentCoral,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp),
+                    )
+                } else {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(OrpheusColors.AccentCoral),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = "Запустить общий микс любимых",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }

@@ -8,7 +8,9 @@ import androidx.compose.runtime.setValue
 import com.music.spotui.data.repository.ServiceSource
 import java.text.Collator
 
-enum class HubLibraryFilter { ALL, SPOTIFY, YTM, DOWNLOADED }
+enum class HubLibraryFilter { ALL, DOWNLOADED, SPOTIFY, YTM, PLAYLISTS, ALBUMS, ARTISTS }
+
+enum class HubLibraryKind { PLAYLIST, ALBUM, ARTIST }
 
 enum class HubLibrarySort { RECENT, BY_SERVICE, ALPHABETICAL, DOWNLOADED_FIRST }
 
@@ -25,6 +27,7 @@ data class HubLibraryItem(
     val isDownloaded: Boolean = false,
     val lastOpenedAt: Long = 0L,
     val artists: String = "",
+    val kind: HubLibraryKind = if (isPlaylist) HubLibraryKind.PLAYLIST else HubLibraryKind.ALBUM,
 )
 
 /**
@@ -54,9 +57,12 @@ object HubLibrarySortEngine {
 
         val filteredByChip = when (filter) {
             HubLibraryFilter.ALL -> clean
+            HubLibraryFilter.DOWNLOADED -> clean.filter { it.isDownloaded }
             HubLibraryFilter.SPOTIFY -> clean.filter { it.service == ServiceSource.SPOTIFY }
             HubLibraryFilter.YTM -> clean.filter { it.service == ServiceSource.YTM }
-            HubLibraryFilter.DOWNLOADED -> clean.filter { it.isDownloaded }
+            HubLibraryFilter.PLAYLISTS -> clean.filter { it.kind == HubLibraryKind.PLAYLIST }
+            HubLibraryFilter.ALBUMS -> clean.filter { it.kind == HubLibraryKind.ALBUM }
+            HubLibraryFilter.ARTISTS -> clean.filter { it.kind == HubLibraryKind.ARTIST }
         }
 
         val q = query.trim()

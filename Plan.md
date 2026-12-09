@@ -24,7 +24,7 @@
 - [x] **Тикет 04:** Удаление онлайн-обновлений и старых расширений + вшитый `dev.mark.lossless` — [04-remove-updates-legacy-extensions-bundle-lossless.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/04-remove-updates-legacy-extensions-bundle-lossless.md)
 - [x] **Тикет 05:** Шов коллажа, лайк плейлиста, обложки треков, превью в Оформлении, Стеклянная панель под FigCraft и чистый Share — [05-playlist-header-seam-like-covers-previews-glass-stage.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/05-playlist-header-seam-like-covers-previews-glass-stage.md)
 - [x] **Тикет 06:** Бейджи на смешанных обложках, Радар новинок, Spotify «Для тебя», «Ещё от Spotify», 3-дневное «Сегодня» и Главная vs Обзор — [06-home-explore-badges-radar-spotify-mfy-3day-today.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/06-home-explore-badges-radar-spotify-mfy-3day-today.md)
-- [ ] **Тикет 07:** Эргономика, свайпы, Undo очереди, таймер сна в плеере, 2-в-1 фишки, офлайн-баннер, фильтры и виджет Хаба — [07-ux-ergonomics-swipes-sleep-cross-service-offline-widget.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/07-ux-ergonomics-swipes-sleep-cross-service-offline-widget.md)
+- [x] **Тикет 07:** Эргономика, свайпы, Undo очереди, таймер сна в плеере, 2-в-1 фишки, офлайн-баннер, фильтры и виджет Хаба — [07-ux-ergonomics-swipes-sleep-cross-service-offline-widget.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/07-ux-ergonomics-swipes-sleep-cross-service-offline-widget.md)
 - [ ] **Тикет 08:** Версия `0.3.4-alpha` (`versionCode = 206`), полный прогон тестов, Release APK и синхронизация доков — [08-version-bump-release-verify-docs.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/08-version-bump-release-verify-docs.md)
 
 ---

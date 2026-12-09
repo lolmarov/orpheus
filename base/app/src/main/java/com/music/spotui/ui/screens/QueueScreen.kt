@@ -1,6 +1,11 @@
 package com.music.spotui.ui.screens
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.RepeatMode
@@ -102,8 +107,10 @@ import com.music.spotui.ui.components.rememberFrameClock
 import com.music.spotui.ui.look.rememberReduceMotion
 import com.music.spotui.ui.theme.OrpheusColors
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -256,6 +263,22 @@ fun QueueScreen(onClose: () -> Unit) {
     val combined = remember(queued, nextUp) { queued + nextUp }
     val keys = remember(combined) { queueKeys(combined) }
 
+    data class QueueUndoState(
+        val seq: Long,
+        val token: SongPlayer.QueueUndoToken,
+        val item: SongPlayer.QueueItem,
+        val wasQueued: Boolean,
+        val sectionIndex: Int,
+    )
+    var pendingUndo by remember { mutableStateOf<QueueUndoState?>(null) }
+    var undoSeq by remember { mutableIntStateOf(0) }
+    LaunchedEffect(pendingUndo?.seq) {
+        if (pendingUndo != null) {
+            delay(3_000L)
+            pendingUndo = null
+        }
+    }
+
     val listState = rememberLazyListState()
     val stepPx = with(density) { (QueueItemHeight + QueueItemSpacing).toPx() }
     val edgePx = with(density) { QueueEdgeZone.toPx() }
@@ -271,9 +294,25 @@ fun QueueScreen(onClose: () -> Unit) {
         autoScrollJob = null
     }
 
-    fun syncHovered(fromIndex: Int) {
+    fun resolveTargetSlot(fromIndex: Int): Int {
+        if (combined.isEmpty()) return 0
+        val draggedKey = keys.getOrNull(fromIndex)
+        val visible = listState.layoutInfo.visibleItemsInfo
+        val draggedInfo = draggedKey?.let { k -> visible.firstOrNull { it.key == k } }
+        if (draggedInfo != null) {
+            val draggedCenter = draggedInfo.offset + draggedInfo.size / 2f + dragOffsetY
+            val keyToIndex = keys.withIndex().associate { (i, k) -> k to i }
+            val closest = visible
+                .mapNotNull { info -> keyToIndex[info.key]?.let { idx -> idx to abs((info.offset + info.size / 2f) - draggedCenter) } }
+                .minByOrNull { it.second }
+            if (closest != null) return closest.first.coerceIn(0, combined.lastIndex)
+        }
         val raw = fromIndex + (dragOffsetY / stepPx).roundToInt()
-        val target = raw.coerceIn(0, (combined.size - 1).coerceAtLeast(0))
+        return raw.coerceIn(0, combined.lastIndex)
+    }
+
+    fun syncHovered(fromIndex: Int) {
+        val target = resolveTargetSlot(fromIndex)
         if (target != hoveredSlot) {
             hoveredSlot = target
             haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
@@ -315,7 +354,7 @@ fun QueueScreen(onClose: () -> Unit) {
     fun finishDrag(fromIndex: Int) {
         stopAutoScroll()
         val item = combined.getOrNull(fromIndex)
-        val rawTarget = (fromIndex + (dragOffsetY / stepPx).roundToInt()).coerceIn(0, (combined.size - 1).coerceAtLeast(0))
+        val rawTarget = resolveTargetSlot(fromIndex)
         draggingKey = null
         dragOffsetY = 0f
         hoveredSlot = -1
@@ -411,14 +450,17 @@ fun QueueScreen(onClose: () -> Unit) {
             }
         }
 
-        // ── Scrollable Queue Body ──
+        // ── Scrollable Queue Body + 3s Undo Snackbar ──
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
         LazyColumn(
             state = listState,
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(QueueItemSpacing),
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
+            modifier = Modifier.fillMaxSize(),
         ) {
             q.current?.let { currentSong ->
                 item(key = "now-playing-label") {
@@ -438,17 +480,16 @@ fun QueueScreen(onClose: () -> Unit) {
                 }
             }
 
-            item(key = "up-next-label") {
-                Text(
-                    text = "Далее в очереди · Spotify + YT Music",
-                    color = OrpheusColors.TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(top = 10.dp),
-                )
-            }
-
             if (combined.isEmpty()) {
+                item(key = "up-next-label") {
+                    Text(
+                        text = "Далее",
+                        color = OrpheusColors.TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = 10.dp),
+                    )
+                }
                 item(key = "queue-empty") {
                     Box(
                         contentAlignment = Alignment.Center,
@@ -469,72 +510,168 @@ fun QueueScreen(onClose: () -> Unit) {
                     }
                 }
             } else {
-                itemsIndexed(combined, key = { index, _ -> keys[index] }) { index, item ->
-                    val rowKey = keys[index]
-                    val isDragged = draggingKey == rowKey
-                    val isDropTarget = draggingKey != null && !isDragged && hoveredSlot == index
-                    val onStartNow by rememberUpdatedState {
-                        draggingKey = rowKey
-                        dragOffsetY = 0f
-                        hoveredSlot = index
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        startAutoScroll(index)
-                    }
-                    val onDragNow by rememberUpdatedState { dy: Float ->
-                        dragOffsetY += dy
-                        syncHovered(index)
-                    }
-                    val onEndNow by rememberUpdatedState { finishDrag(index) }
+                val renderQueueItem: @Composable (globalIdx: Int, localIdx: Int, item: SongPlayer.QueueItem, wasQueued: Boolean) -> Unit =
+                    { index, localIdx, item, wasQueued ->
+                        val rowKey = keys[index]
+                        val isDragged = draggingKey == rowKey
+                        val isDropTarget = draggingKey != null && !isDragged && hoveredSlot == index
+                        val onStartNow by rememberUpdatedState {
+                            draggingKey = rowKey
+                            dragOffsetY = 0f
+                            hoveredSlot = index
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            startAutoScroll(index)
+                        }
+                        val onDragNow by rememberUpdatedState { dy: Float ->
+                            dragOffsetY += dy
+                            syncHovered(index)
+                        }
+                        val onEndNow by rememberUpdatedState { finishDrag(index) }
 
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .zIndex(if (isDragged) 2f else 0f)
-                            .graphicsLayer { translationY = if (isDragged) dragOffsetY else 0f }
-                            .drawWithContent {
-                                drawContent()
-                                if (isDropTarget) {
-                                    val barH = 2.dp.toPx()
-                                    drawRoundRect(
-                                        color = OrpheusColors.AccentCoral,
-                                        topLeft = Offset(12.dp.toPx(), -barH),
-                                        size = Size(size.width - 24.dp.toPx(), barH),
-                                        cornerRadius = CornerRadius(barH / 2f, barH / 2f),
-                                    )
-                                }
-                            },
-                    ) {
-                        SwipeLeftToRemoveQueueRow(
-                            enabled = draggingKey == null,
-                            onRemove = {
-                                if (index < queued.size) queued = queued - item else nextUp = nextUp - item
-                                SongPlayer.removeFromQueue(item)
-                            },
-                        ) {
-                            UnifiedQueueRow(
-                                song = item.song,
-                                isDragged = isDragged,
-                                onClick = { if (draggingKey == null) SongPlayer.skipTo(item) },
-                                dragHandleModifier = Modifier.pointerInput(rowKey) {
-                                    detectDragGestures(
-                                        onDragStart = { onStartNow() },
-                                        onDragEnd = { onEndNow() },
-                                        onDragCancel = {
-                                            stopAutoScroll()
-                                            draggingKey = null
-                                            dragOffsetY = 0f
-                                            hoveredSlot = -1
-                                        },
-                                    ) { change, amount ->
-                                        change.consume()
-                                        onDragNow(amount.y)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .zIndex(if (isDragged) 2f else 0f)
+                                .graphicsLayer { translationY = if (isDragged) dragOffsetY else 0f }
+                                .drawWithContent {
+                                    drawContent()
+                                    if (isDropTarget) {
+                                        val barH = 2.dp.toPx()
+                                        drawRoundRect(
+                                            color = OrpheusColors.AccentCoral,
+                                            topLeft = Offset(12.dp.toPx(), -barH),
+                                            size = Size(size.width - 24.dp.toPx(), barH),
+                                            cornerRadius = CornerRadius(barH / 2f, barH / 2f),
+                                        )
                                     }
                                 },
-                            )
+                        ) {
+                            SwipeLeftToRemoveQueueRow(
+                                enabled = draggingKey == null,
+                                onRemove = {
+                                    val beforeItem = combined.getOrNull(index + 1)
+                                    if (wasQueued) {
+                                        queued = queued.toMutableList().apply { removeAt(localIdx) }
+                                    } else {
+                                        nextUp = nextUp.toMutableList().apply { removeAt(localIdx) }
+                                    }
+                                    val token = SongPlayer.removeFromQueueWithUndo(
+                                        item = item,
+                                        wasQueued = wasQueued,
+                                        sectionIndex = localIdx,
+                                        beforeItem = beforeItem,
+                                    )
+                                    if (token != null) {
+                                        undoSeq++
+                                        pendingUndo = QueueUndoState(undoSeq.toLong(), token, item, wasQueued, localIdx)
+                                    }
+                                },
+                            ) {
+                                UnifiedQueueRow(
+                                    song = item.song,
+                                    isDragged = isDragged,
+                                    onClick = { if (draggingKey == null) SongPlayer.skipTo(item) },
+                                    dragHandleModifier = Modifier.pointerInput(rowKey) {
+                                        detectDragGestures(
+                                            onDragStart = { onStartNow() },
+                                            onDragEnd = { onEndNow() },
+                                            onDragCancel = {
+                                                stopAutoScroll()
+                                                draggingKey = null
+                                                dragOffsetY = 0f
+                                                hoveredSlot = -1
+                                            },
+                                        ) { change, amount ->
+                                            change.consume()
+                                            onDragNow(amount.y)
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
+
+                if (queued.isNotEmpty()) {
+                    item(key = "queued-label") {
+                        Text(
+                            text = "Добавлено вами",
+                            color = OrpheusColors.TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 10.dp),
+                        )
+                    }
+                }
+                itemsIndexed(queued, key = { index, _ -> keys[index] }) { index, item ->
+                    renderQueueItem(index, index, item, true)
+                }
+                if (nextUp.isNotEmpty()) {
+                    item(key = "next-up-label") {
+                        Text(
+                            text = "Далее",
+                            color = OrpheusColors.TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 10.dp),
+                        )
+                    }
+                }
+                itemsIndexed(nextUp, key = { localIdx, _ -> keys[queued.size + localIdx] }) { localIdx, item ->
+                    renderQueueItem(queued.size + localIdx, localIdx, item, false)
                 }
             }
+        }
+
+        androidx.compose.animation.AnimatedVisibility(
+            visible = pendingUndo != null,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+        ) {
+            val undo = pendingUndo ?: return@AnimatedVisibility
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(OrpheusColors.SurfaceRaised)
+                    .border(1.dp, OrpheusColors.HairlineBorder, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            ) {
+                Text(
+                    text = "Удалено из очереди",
+                    color = OrpheusColors.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "Отменить",
+                    color = OrpheusColors.AccentCoral,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            if (undo.wasQueued) {
+                                queued = queued.toMutableList().apply {
+                                    add(undo.sectionIndex.coerceIn(0, size), undo.item)
+                                }
+                            } else {
+                                nextUp = nextUp.toMutableList().apply {
+                                    add(undo.sectionIndex.coerceIn(0, size), undo.item)
+                                }
+                            }
+                            SongPlayer.restoreToQueue(undo.token)
+                            pendingUndo = null
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        }
         }
 
         // ── Compact Bottom Playback Controls ──

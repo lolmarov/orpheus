@@ -55,6 +55,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
@@ -72,6 +73,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -148,6 +150,8 @@ import com.music.spotui.data.repository.DualCatalogService
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.di.Palette
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.di.SleepTimerFormat
+import com.music.spotui.ui.components.SleepTimerSheet
 import com.music.spotui.ui.components.AddToPlaylistSheet
 import com.music.spotui.ui.components.ArtistChooser
 import com.music.spotui.ui.components.CanvasPlayer
@@ -241,6 +245,20 @@ fun PlayerScreen(navController: NavController) {
     var showLyrics by rememberSaveable { mutableStateOf(false) }
     var showAddToPlaylist by rememberSaveable { mutableStateOf(false) }
     var showQueue by rememberSaveable { mutableStateOf(false) }
+    var showSleepTimer by rememberSaveable { mutableStateOf(false) }
+
+    val sleepEndsAt by SongPlayer.sleepEndsAt
+    var nowElapsed by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
+    LaunchedEffect(sleepEndsAt) {
+        nowElapsed = android.os.SystemClock.elapsedRealtime()
+        while (sleepEndsAt != null && (sleepEndsAt ?: 0L) > 0L) {
+            kotlinx.coroutines.delay(1_000L)
+            nowElapsed = android.os.SystemClock.elapsedRealtime()
+        }
+    }
+    val sleepLabel = remember(sleepEndsAt, nowElapsed) {
+        SleepTimerFormat.formatChipLabel(sleepEndsAt, nowElapsed)
+    }
 
     val mv = MusicVideoController
     val session = mv.session
@@ -263,6 +281,9 @@ fun PlayerScreen(navController: NavController) {
             onDismiss = { showMenu = false },
             onOpenQueue = { showQueue = true },
         )
+    }
+    if (showSleepTimer) {
+        SleepTimerSheet { showSleepTimer = false }
     }
 
     // Cover-matched matte glow colors
@@ -828,7 +849,7 @@ fun PlayerScreen(navController: NavController) {
 
                 Spacer(Modifier.height(18.dp))
 
-                if (aiDjState.active) {
+                if (aiDjState.active && !aiDjState.isStaticMix) {
                     // Screen 07: Unified AI DJ bottom dock (djLine + ↻ Новая волна + Направить ИИ…)
                     OrpheusAiDjDock(
                         state = aiDjState,
@@ -837,12 +858,14 @@ fun PlayerScreen(navController: NavController) {
                         onRedirect = { prompt -> AiDjSessionManager.launchRedirect(prompt) },
                     )
                 } else {
-                    // Centered 2-button glass dock: Текст | Очередь (strictly NO "Устройства")
+                    // Frosted glass dock: Текст | Очередь | 🌙 (sleep timer)
                     OrpheusUtilityDock(
                         enabled = !mediaState.canvasClean,
                         overCanvas = overCanvas,
+                        sleepLabel = sleepLabel,
                         onLyricsClick = { showLyrics = true },
                         onQueueClick = { showQueue = true },
+                        onSleepClick = { showSleepTimer = true },
                     )
                 }
 
@@ -1746,19 +1769,22 @@ private fun OrpheusAiDjDock(
 }
 
 /**
- * Centered 2-button frosted glass utility dock: `Текст | Очередь` (no Devices button).
- * Each half centers its `icon + label` pair optically inside `weight(1f)`.
+ * Centered frosted glass utility dock: `Текст | Очередь | 🌙` (sleep timer with live countdown).
  */
 @Composable
 private fun OrpheusUtilityDock(
     enabled: Boolean,
     overCanvas: Boolean,
+    sleepLabel: String?,
     onLyricsClick: () -> Unit,
     onQueueClick: () -> Unit,
+    onSleepClick: () -> Unit,
 ) {
     val tint = Color.White.copy(alpha = 0.90f)
     val glassBg = if (overCanvas) Color(0x7A141822) else Color(0x8A141822)
     val borderColor = Color.White.copy(alpha = 0.14f)
+    val sleepActive = sleepLabel != null
+    val sleepTint = if (sleepActive) OrpheusColors.AccentCoral else tint
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -1825,6 +1851,41 @@ private fun OrpheusUtilityDock(
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                 )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .height(22.dp)
+                .background(Color.White.copy(alpha = 0.15f)),
+        )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .widthIn(min = 52.dp)
+                .fillMaxHeight()
+                .clickable(enabled = enabled) { onSleepClick() }
+                .padding(horizontal = 14.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Bedtime,
+                    contentDescription = stringResource(R.string.context_menu_sleep_timer),
+                    tint = sleepTint,
+                    modifier = Modifier.size(16.dp),
+                )
+                if (sleepLabel != null) {
+                    Text(
+                        text = sleepLabel,
+                        color = sleepTint,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }

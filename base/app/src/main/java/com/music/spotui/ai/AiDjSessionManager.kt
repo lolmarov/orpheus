@@ -39,6 +39,7 @@ data class AiDjQueueEntry(
 
 data class AiDjSessionState(
     val active: Boolean = false,
+    val isStaticMix: Boolean = false,
     val loading: Boolean = false,
     val shifting: Boolean = false,
     val prompt: String = "",
@@ -106,6 +107,55 @@ class AiDjSessionController(
         private set
 
     fun isActiveSession(): Boolean = mutableState.value.active
+
+    fun startStaticMixSession(title: String, tracks: List<DualTrackItem>): Boolean {
+        if (tracks.isEmpty()) return false
+        val epoch = ++sessionEpoch
+        activeOperationJob?.cancel()
+        activeOperationJob = null
+        prefetchJob?.cancel()
+        prefetchJob = null
+        prefetchTargetWave = -1
+
+        val entries = tracks.map { track ->
+            AiDjQueueEntry(
+                track = track,
+                waveNumber = 1,
+                djLine = "",
+                sessionTitle = title,
+            )
+        }
+        if (epoch != sessionEpoch) return false
+        mutableState.value = AiDjSessionState(
+            active = true,
+            isStaticMix = true,
+            loading = false,
+            shifting = false,
+            sessionTitle = title,
+            waveNumber = 1,
+            currentIndex = 0,
+            entries = entries,
+        )
+        dispatchPlayAt(entries, 0, title)
+        playbackBridge.openPlayerUi()
+        return true
+    }
+
+    fun enqueueTrack(track: DualTrackItem, next: Boolean): Boolean {
+        val cur = mutableState.value
+        if (!cur.active || cur.currentIndex !in cur.entries.indices) return false
+        val insertAt = if (next) cur.currentIndex + 1 else cur.entries.size
+        val entry = AiDjQueueEntry(
+            track = track,
+            waveNumber = cur.currentEntry?.waveNumber ?: cur.waveNumber,
+            djLine = cur.djLine,
+            sessionTitle = cur.sessionTitle,
+        )
+        val updated = cur.entries.toMutableList().apply { add(insertAt, entry) }
+        mutableState.value = cur.copy(entries = updated)
+        playbackBridge.syncQueue(updated, cur.currentIndex, cur.sessionTitle)
+        return true
+    }
 
     suspend fun startOpenFlowSession(): Result<AiDjWave> = startPromptSession("")
 
@@ -398,6 +448,10 @@ class AiDjSessionController(
             moveToIndex(nextIdx)
             return
         }
+        if (cur.isStaticMix) {
+            if (cur.entries.size > 1) moveToIndex(0)
+            return
+        }
         // User or playback reached the end before prefetch finished: force fetch next wave now.
         if (!cur.shifting && !cur.loading) {
             val epoch = sessionEpoch
@@ -430,18 +484,33 @@ class AiDjSessionController(
         return true
     }
 
-    fun removeByUid(uid: String): Boolean {
+    data class RemovedEntry(val entry: AiDjQueueEntry, val index: Int)
+
+    fun removeByUidWithUndo(uid: String): RemovedEntry? {
         val cur = mutableState.value
-        if (!cur.active) return false
+        if (!cur.active) return null
         val idx = cur.entries.indexOfFirst { it.uid == uid }
-        if (idx < 0 || idx == cur.currentIndex) return false
+        if (idx < 0 || idx == cur.currentIndex) return null
+        val removed = cur.entries[idx]
         val updated = cur.entries.toMutableList().apply { removeAt(idx) }
         val newCurrent = if (idx < cur.currentIndex) cur.currentIndex - 1 else cur.currentIndex
         mutableState.value = cur.copy(entries = updated, currentIndex = newCurrent)
         playbackBridge.syncQueue(updated, newCurrent, cur.sessionTitle)
         maybePrefetchNextWaveLocked(sessionEpoch)
+        return RemovedEntry(removed, idx)
+    }
+
+    fun restoreEntry(removed: RemovedEntry): Boolean {
+        val cur = mutableState.value
+        if (!cur.active) return false
+        val insertAt = removed.index.coerceIn((cur.currentIndex + 1).coerceAtMost(cur.entries.size), cur.entries.size)
+        val updated = cur.entries.toMutableList().apply { add(insertAt, removed.entry) }
+        mutableState.value = cur.copy(entries = updated)
+        playbackBridge.syncQueue(updated, cur.currentIndex, cur.sessionTitle)
         return true
     }
+
+    fun removeByUid(uid: String): Boolean = removeByUidWithUndo(uid) != null
 
     fun reorderByUid(fromUid: String, targetUid: String, after: Boolean): Boolean {
         val cur = mutableState.value
@@ -542,7 +611,7 @@ class AiDjSessionController(
 
     private fun maybePrefetchNextWaveLocked(epoch: Long) {
         val cur = mutableState.value
-        if (!cur.active || cur.loading || cur.shifting) return
+        if (!cur.active || cur.isStaticMix || cur.loading || cur.shifting) return
         val curEntry = cur.currentEntry ?: return
         val curWave = curEntry.waveNumber
         val latestWave = cur.entries.lastOrNull()?.waveNumber ?: curWave
@@ -853,6 +922,18 @@ object AiDjSessionManager {
     fun playPrevious() = controller.playPrevious()
 
     fun skipToUid(uid: String): Boolean = controller.skipToUid(uid)
+
+    fun startStaticMixSession(title: String, tracks: List<DualTrackItem>): Boolean =
+        controller.startStaticMixSession(title, tracks)
+
+    fun enqueueTrack(track: DualTrackItem, next: Boolean): Boolean =
+        controller.enqueueTrack(track, next)
+
+    fun removeByUidWithUndo(uid: String): AiDjSessionController.RemovedEntry? =
+        controller.removeByUidWithUndo(uid)
+
+    fun restoreEntry(removed: AiDjSessionController.RemovedEntry): Boolean =
+        controller.restoreEntry(removed)
 
     fun removeByUid(uid: String): Boolean = controller.removeByUid(uid)
 

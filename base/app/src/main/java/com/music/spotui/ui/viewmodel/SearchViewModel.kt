@@ -166,8 +166,12 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
 
     private fun currentDualScope(): DualScope {
         val mode = AppModePref.mode
-        val includeSpotify = mode == AppMode.HUB && AccountRepository.status.value.spotifyConnected
-        val includeYtm = mode == AppMode.YTM || AccountRepository.status.value.ytmConnected
+        val preferred = com.music.spotui.data.repository.CrossServiceSearchBridge.preferredServiceForSession
+        val includeSpotify = mode == AppMode.HUB &&
+            (AccountRepository.status.value.spotifyConnected || preferred == com.music.spotui.data.repository.ServiceSource.SPOTIFY)
+        val includeYtm = mode == AppMode.YTM ||
+            AccountRepository.status.value.ytmConnected ||
+            (mode == AppMode.HUB && preferred == com.music.spotui.data.repository.ServiceSource.YTM)
         val ytmFilter = hubFilter.toYtmFilter()
         return DualScope(
             scopeKey = "${mode.name}:$includeSpotify:$includeYtm:${ytmFilter.name}",

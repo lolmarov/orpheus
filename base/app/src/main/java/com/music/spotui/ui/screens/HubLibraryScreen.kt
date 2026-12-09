@@ -1,7 +1,9 @@
 package com.music.spotui.ui.screens
 
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -27,8 +29,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -67,11 +71,13 @@ import com.music.spotui.data.api.ProfileCache
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.local.HubLibraryFilter
 import com.music.spotui.data.local.HubLibraryItem
+import com.music.spotui.data.local.HubLibraryKind
 import com.music.spotui.data.local.HubLibrarySort
 import com.music.spotui.data.local.HubLibrarySortEngine
 import com.music.spotui.data.local.HubRecentOpenedStore
 import com.music.spotui.data.offline.OfflineCollections
 import com.music.spotui.data.repository.AccountRepository
+import com.music.spotui.data.repository.CrossServiceFeatures
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.di.Graph
 import com.music.spotui.di.YtmSessionManager
@@ -81,6 +87,7 @@ import com.music.spotui.ui.components.bottomBarsSpace
 import com.music.spotui.ui.components.pressable
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.albumRoute
+import com.music.spotui.ui.navigation.artistRoute
 import com.music.spotui.ui.navigation.playlistRoute
 import com.music.spotui.ui.theme.OrpheusColors
 import kotlinx.coroutines.Dispatchers
@@ -110,6 +117,7 @@ fun HubLibraryScreen(navController: NavController) {
     var query by rememberSaveable { mutableStateOf("") }
     var sortSheetOpen by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
+    var combinedMixLoading by remember { mutableStateOf(false) }
     var rawItems by remember { mutableStateOf<List<HubLibraryItem>>(emptyList()) }
 
     val sort = HubRecentOpenedStore.sort
@@ -127,14 +135,29 @@ fun HubLibraryScreen(navController: NavController) {
                     }
                 } else null
 
+                val spArtistsDef = if (account.spotifyConnected) {
+                    async { runCatching { Graph.api.getFollowedArtists() }.getOrDefault(emptyList()) }
+                } else null
+
                 val ytmDef = if (account.ytmConnected) {
                     async {
                         runCatching { YtmSessionManager.library.playlists() }.getOrDefault(emptyList())
                     }
                 } else null
 
+                val ytmAlbumsDef = if (account.ytmConnected) {
+                    async { runCatching { YtmSessionManager.library.albums() }.getOrDefault(emptyList()) }
+                } else null
+
+                val ytmArtistsDef = if (account.ytmConnected) {
+                    async { runCatching { YtmSessionManager.library.artists() }.getOrDefault(emptyList()) }
+                } else null
+
                 val spEntries = spDef?.await().orEmpty()
+                val spArtists = spArtistsDef?.await().orEmpty()
                 val ytmPlaylists = ytmDef?.await().orEmpty()
+                val ytmAlbums = ytmAlbumsDef?.await().orEmpty()
+                val ytmArtists = ytmArtistsDef?.await().orEmpty()
 
                 val out = ArrayList<HubLibraryItem>()
 
@@ -176,6 +199,22 @@ fun HubLibraryScreen(navController: NavController) {
                             isDownloaded = OfflineCollections.isDownloaded(itemUri),
                             lastOpenedAt = HubRecentOpenedStore.lastOpenedAt(itemUri),
                             artists = e.artists,
+                            kind = if (e.isPlaylist) HubLibraryKind.PLAYLIST else HubLibraryKind.ALBUM,
+                        )
+                    }
+                    spArtists.filter { it.id.isNotBlank() }.forEach { a ->
+                        val itemUri = "spotify:artist:${a.id}"
+                        out += HubLibraryItem(
+                            id = a.id,
+                            uri = itemUri,
+                            name = a.name,
+                            subtitle = "Исполнитель",
+                            coverUri = a.coverUri,
+                            service = ServiceSource.SPOTIFY,
+                            isPlaylist = false,
+                            isDownloaded = false,
+                            lastOpenedAt = HubRecentOpenedStore.lastOpenedAt(itemUri),
+                            kind = HubLibraryKind.ARTIST,
                         )
                     }
                 }
@@ -193,6 +232,7 @@ fun HubLibraryScreen(navController: NavController) {
                         isPinnedLiked = true,
                         isDownloaded = OfflineCollections.isDownloaded(likedYtmUri),
                         lastOpenedAt = HubRecentOpenedStore.lastOpenedAt(likedYtmUri),
+                        kind = HubLibraryKind.PLAYLIST,
                     )
                     ytmPlaylists.filterNot { it.uri.endsWith(":LM") }.forEach { pl ->
                         val cleanId = pl.uri.substringAfterLast(':').removePrefix("VL")
@@ -213,6 +253,41 @@ fun HubLibraryScreen(navController: NavController) {
                             isServicePinned = false,
                             isDownloaded = OfflineCollections.isDownloaded(itemUri),
                             lastOpenedAt = HubRecentOpenedStore.lastOpenedAt(itemUri),
+                            kind = HubLibraryKind.PLAYLIST,
+                        )
+                    }
+                    ytmAlbums.forEach { al ->
+                        val cleanId = al.uri.substringAfterLast(':')
+                        val itemUri = "ytmusic:album:$cleanId"
+                        val artistText = al.artists.joinToString(", ") { it.name }
+                        out += HubLibraryItem(
+                            id = cleanId,
+                            uri = itemUri,
+                            name = al.name,
+                            subtitle = artistText.ifBlank { "Альбом" },
+                            coverUri = al.images.best(250)?.url.orEmpty(),
+                            service = ServiceSource.YTM,
+                            isPlaylist = false,
+                            isDownloaded = OfflineCollections.isDownloaded(itemUri),
+                            lastOpenedAt = HubRecentOpenedStore.lastOpenedAt(itemUri),
+                            artists = artistText,
+                            kind = HubLibraryKind.ALBUM,
+                        )
+                    }
+                    ytmArtists.forEach { ar ->
+                        val cleanId = ar.uri.substringAfterLast(':')
+                        val itemUri = "ytmusic:artist:$cleanId"
+                        out += HubLibraryItem(
+                            id = cleanId,
+                            uri = itemUri,
+                            name = ar.name,
+                            subtitle = "Исполнитель",
+                            coverUri = ar.images.best(250)?.url.orEmpty(),
+                            service = ServiceSource.YTM,
+                            isPlaylist = false,
+                            isDownloaded = false,
+                            lastOpenedAt = HubRecentOpenedStore.lastOpenedAt(itemUri),
+                            kind = HubLibraryKind.ARTIST,
                         )
                     }
                 }
@@ -345,7 +420,7 @@ fun HubLibraryScreen(navController: NavController) {
             }
         }
 
-        // Filter chips: Все | Spotify | YT Music | Скачанные ↓
+        // Filter chips: Всё · Скачанное · Spotify · YT Music · Плейлисты · Альбомы · Артисты
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
@@ -354,15 +429,24 @@ fun HubLibraryScreen(navController: NavController) {
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 10.dp),
         ) {
-            HubLibChip("Все", null, filter == HubLibraryFilter.ALL) { filter = HubLibraryFilter.ALL }
+            HubLibChip("Всё", null, filter == HubLibraryFilter.ALL) { filter = HubLibraryFilter.ALL }
+            HubLibChip("Скачанное", null, filter == HubLibraryFilter.DOWNLOADED) {
+                filter = if (filter == HubLibraryFilter.DOWNLOADED) HubLibraryFilter.ALL else HubLibraryFilter.DOWNLOADED
+            }
             HubLibChip("Spotify", OrpheusColors.SpotifyBrand, filter == HubLibraryFilter.SPOTIFY) {
                 filter = if (filter == HubLibraryFilter.SPOTIFY) HubLibraryFilter.ALL else HubLibraryFilter.SPOTIFY
             }
             HubLibChip("YT Music", OrpheusColors.YouTubeMusicBrand, filter == HubLibraryFilter.YTM) {
                 filter = if (filter == HubLibraryFilter.YTM) HubLibraryFilter.ALL else HubLibraryFilter.YTM
             }
-            HubLibChip("Скачанные ↓", null, filter == HubLibraryFilter.DOWNLOADED) {
-                filter = if (filter == HubLibraryFilter.DOWNLOADED) HubLibraryFilter.ALL else HubLibraryFilter.DOWNLOADED
+            HubLibChip("Плейлисты", null, filter == HubLibraryFilter.PLAYLISTS) {
+                filter = if (filter == HubLibraryFilter.PLAYLISTS) HubLibraryFilter.ALL else HubLibraryFilter.PLAYLISTS
+            }
+            HubLibChip("Альбомы", null, filter == HubLibraryFilter.ALBUMS) {
+                filter = if (filter == HubLibraryFilter.ALBUMS) HubLibraryFilter.ALL else HubLibraryFilter.ALBUMS
+            }
+            HubLibChip("Артисты", null, filter == HubLibraryFilter.ARTISTS) {
+                filter = if (filter == HubLibraryFilter.ARTISTS) HubLibraryFilter.ALL else HubLibraryFilter.ARTISTS
             }
         }
 
@@ -437,25 +521,110 @@ fun HubLibraryScreen(navController: NavController) {
                 contentPadding = PaddingValues(top = 6.dp, bottom = bottomBarsSpace() + 16.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
+                if (filter == HubLibraryFilter.ALL && query.isBlank() && (account.spotifyConnected || account.ytmConnected)) {
+                    item(key = "combined-liked-mix") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 6.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(OrpheusColors.SurfaceElevated)
+                                .border(1.dp, OrpheusColors.AccentCoral.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+                                .pressable(0.985f) {
+                                    if (!combinedMixLoading) {
+                                        combinedMixLoading = true
+                                        scope.launch {
+                                            val res = CrossServiceFeatures.startCombinedLikedMix(context)
+                                            combinedMixLoading = false
+                                            res.onFailure { err ->
+                                                Toast.makeText(context, err.message ?: "Нет треков для микса", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Box(Modifier.size(7.dp).clip(CircleShape).background(OrpheusColors.SpotifyBrand))
+                                    Box(Modifier.size(7.dp).clip(CircleShape).background(OrpheusColors.YouTubeMusicBrand))
+                                }
+                                Column {
+                                    Text(
+                                        text = "Общий микс любимых",
+                                        color = OrpheusColors.TextPrimary,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "Spotify + YT Music в одной очереди",
+                                        color = OrpheusColors.TextSecondary,
+                                        fontSize = 11.5.sp,
+                                    )
+                                }
+                            }
+                            if (combinedMixLoading) {
+                                CircularProgressIndicator(
+                                    color = OrpheusColors.AccentCoral,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            } else {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(OrpheusColors.AccentCoral),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = "Запустить общий микс любимых",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 if (shown.isEmpty()) {
                     item(key = "empty") {
                         Text(
-                            text = if (filter == HubLibraryFilter.DOWNLOADED) "Нет скачанных плейлистов" else "Медиатека пуста",
+                            text = when (filter) {
+                                HubLibraryFilter.DOWNLOADED -> "Нет скачанных плейлистов"
+                                HubLibraryFilter.ARTISTS -> "Нет сохранённых артистов"
+                                HubLibraryFilter.ALBUMS -> "Нет сохранённых альбомов"
+                                else -> "Медиатека пуста"
+                            },
                             color = OrpheusColors.TextSecondary,
                             fontSize = 14.sp,
                             modifier = Modifier.padding(20.dp),
                         )
                     }
                 } else {
-                    items(shown, key = { "${it.service}:${it.uri}" }) { item ->
+                    items(shown, key = { "${it.service}:${it.kind}:${it.uri}" }) { item ->
                         HubLibraryRow(item = item) {
                             HubRecentOpenedStore.recordOpened(item.uri)
                             when {
                                 item.isPinnedLiked && item.service == ServiceSource.SPOTIFY -> navController.navigate(Routes.Liked.route)
                                 item.isPinnedLiked && item.service == ServiceSource.YTM -> navController.navigate(Routes.LikedYtm.route)
+                                item.kind == HubLibraryKind.ARTIST && item.service == ServiceSource.YTM ->
+                                    navController.navigate(artistRoute(item.name, "ytmusic:artist:${item.id}"))
+                                item.kind == HubLibraryKind.ARTIST ->
+                                    navController.navigate(artistRoute(item.name, item.id))
+                                item.kind == HubLibraryKind.ALBUM && item.service == ServiceSource.YTM ->
+                                    navController.navigate(albumRoute(item.name, item.artists, "ytmusic:album:${item.id}"))
+                                item.kind == HubLibraryKind.ALBUM ->
+                                    navController.navigate(albumRoute(item.name, item.artists, item.id))
                                 item.service == ServiceSource.YTM -> navController.navigate(playlistRoute("ytmusic:playlist:${item.id}", item.name))
-                                item.isPlaylist -> navController.navigate(playlistRoute(item.id, item.name))
-                                else -> navController.navigate(albumRoute(item.name, item.artists, item.id))
+                                else -> navController.navigate(playlistRoute(item.id, item.name))
                             }
                         }
                     }
@@ -539,10 +708,11 @@ private fun HubLibraryRow(
                 Icon(Icons.Default.Favorite, null, tint = dotColor, modifier = Modifier.size(22.dp))
             }
         } else {
+            val coverShape = if (item.kind == HubLibraryKind.ARTIST) CircleShape else RoundedCornerShape(10.dp)
             Box(
                 modifier = Modifier
                     .size(52.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(coverShape)
                     .background(OrpheusColors.SurfaceRaised),
             ) {
                 if (item.coverUri.isNotBlank()) {

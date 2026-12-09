@@ -10,9 +10,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
@@ -124,15 +127,41 @@ class InnerTube(
         body { putJsonObject("target") { put("videoId", videoId) } },
     )
 
+    /** Creates a YouTube Music playlist and returns its new `playlistId`. */
+    suspend fun createPlaylist(
+        title: String,
+        privacyStatus: String = "PRIVATE",
+        videoIds: List<String> = emptyList(),
+    ): String {
+        val answer = post(
+            "playlist/create",
+            body {
+                put("title", title)
+                put("privacyStatus", privacyStatus)
+                if (videoIds.isNotEmpty()) {
+                    putJsonArray("videoIds") { videoIds.forEach { add(JsonPrimitive(it)) } }
+                }
+            },
+        )
+        return answer["playlistId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: throw IOException("YouTube Music createPlaylist: missing playlistId")
+    }
+
     /** Adds [videoId] to an existing YouTube Music playlist ([playlistId] with or without `VL` prefix). */
-    suspend fun addToPlaylist(playlistId: String, videoId: String): JsonObject = post(
+    suspend fun addToPlaylist(playlistId: String, videoId: String): JsonObject =
+        addTracksToPlaylist(playlistId, listOf(videoId))
+
+    /** Adds [videoIds] in batch to an existing YouTube Music playlist ([playlistId] with or without `VL` prefix). */
+    suspend fun addTracksToPlaylist(playlistId: String, videoIds: List<String>): JsonObject = post(
         "browse/edit_playlist",
         body {
             put("playlistId", playlistId.removePrefix("VL"))
             putJsonArray("actions") {
-                addJsonObject {
-                    put("action", "ACTION_ADD_VIDEO")
-                    put("addedVideoId", videoId)
+                videoIds.forEach { vid ->
+                    addJsonObject {
+                        put("action", "ACTION_ADD_VIDEO")
+                        put("addedVideoId", vid)
+                    }
                 }
             }
         },

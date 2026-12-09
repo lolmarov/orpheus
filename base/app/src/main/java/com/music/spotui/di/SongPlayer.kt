@@ -36,6 +36,20 @@ import java.util.concurrent.ConcurrentHashMap
  * flows. Spotify owns the queue, so next/previous/shuffle/repeat are Spotify's.
  * Local Files play in [LocalPlayer]; the controls route there while it is active.
  */
+/** Pure formatter for the player dock's live sleep timer chip (`14м`, `45с`, `до конца`). */
+object SleepTimerFormat {
+    fun formatChipLabel(sleepEndsAt: Long?, nowElapsedMs: Long): String? {
+        val target = sleepEndsAt ?: return null
+        if (target < 0L) return "до конца"
+        val remainingMs = (target - nowElapsedMs).coerceAtLeast(0L)
+        return if (remainingMs >= 60_000L) {
+            "${remainingMs / 60_000L}м"
+        } else {
+            "${((remainingMs + 999L) / 1000L).coerceAtLeast(0L)}с"
+        }
+    }
+}
+
 object SongPlayer {
     private const val SPOTIFY_TRACK_PREFIX = "spotify:track:"
     private const val PENDING_MS = 6000L
@@ -74,8 +88,8 @@ object SongPlayer {
     private const val PLAY_CHECK_MS = 4_000L
     /** A resume of an episode that the page did not take is asked for again after that. */
     private const val EPISODE_RESUME_CHECK_MS = 2_500L
-    /** A timed sleep timer lowers the volume over its last seconds. */
-    private const val SLEEP_FADE_MS = 15_000L
+    /** A timed sleep timer lowers the volume over its last 10 seconds. */
+    private const val SLEEP_FADE_MS = 10_000L
     /** "Next" taps closer than this are sent as one jump. */
     private const val SKIP_BURST_MS = 350L
     /** Skip commands are at least this far apart; taps in between add up (see [next]). */
@@ -242,6 +256,11 @@ object SongPlayer {
     private val main = Handler(Looper.getMainLooper())
     private var boundState: CurrentSongState? = null
 
+    private fun shouldSuppressOfflineErrorToast(): Boolean =
+        com.music.spotui.data.preferences.AppModePref.mode == com.music.spotui.data.preferences.AppMode.HUB &&
+            com.music.spotui.data.offline.NetworkMonitor.isInitialized &&
+            !com.music.spotui.data.offline.NetworkMonitor.online.value
+
     /** Wires the API's flows into the UI's now-playing state. Call once, on the main thread. */
     fun attachEngine(state: CurrentSongState) {
         boundState = state
@@ -366,6 +385,7 @@ object SongPlayer {
         }
         scope.launch {
             MyspotiRuntime.spotify.player.refused.collect {
+                if (shouldSuppressOfflineErrorToast()) return@collect
                 // No Widevine in this WebView: the refusal is the WebView's, not the account's.
                 val message = if (MyspotiRuntime.spotify.player.drmMissing.value) app.myspoti.engine.R.string.drm_missing else app.myspoti.engine.R.string.play_refused
                 android.widget.Toast.makeText(Graph.app, message, android.widget.Toast.LENGTH_LONG).show()
@@ -373,16 +393,19 @@ object SongPlayer {
         }
         scope.launch {
             MyspotiRuntime.spotify.player.refusedAll.collect {
+                if (shouldSuppressOfflineErrorToast()) return@collect
                 android.widget.Toast.makeText(Graph.app, app.myspoti.engine.R.string.play_refused_all, android.widget.Toast.LENGTH_LONG).show()
             }
         }
         scope.launch {
             MyspotiRuntime.spotify.player.skipChained.collect {
+                if (shouldSuppressOfflineErrorToast()) return@collect
                 android.widget.Toast.makeText(Graph.app, app.myspoti.engine.R.string.songs_skipped_by_spotify, android.widget.Toast.LENGTH_LONG).show()
             }
         }
         scope.launch {
             MyspotiRuntime.spotify.player.licencesRefused.collect {
+                if (shouldSuppressOfflineErrorToast()) return@collect
                 // A Widevine older than Spotify still accepts is the phone, not the account: waiting
                 // or another account changes nothing, an extension's source does.
                 val drm = app.myspoti.host.android.Widevine.version
@@ -1472,11 +1495,15 @@ object SongPlayer {
         if (next == null || fallbackFailures > MAX_FALLBACK_FAILURES) {
             app.myspoti.host.android.Logbook.log("local: Spotify did not play $title either, ${if (next == null) "no song after it" else "$fallbackFailures songs failed in a row"}: stopped")
             fallbackFailures = 0; spotifyFallbackId = null; fallbackRest = null
-            android.widget.Toast.makeText(Graph.app, Graph.app.getString(app.myspoti.engine.R.string.song_unavailable, title), android.widget.Toast.LENGTH_LONG).show()
+            if (!shouldSuppressOfflineErrorToast()) {
+                android.widget.Toast.makeText(Graph.app, Graph.app.getString(app.myspoti.engine.R.string.song_unavailable, title), android.widget.Toast.LENGTH_LONG).show()
+            }
             return
         }
         app.myspoti.host.android.Logbook.log("local: Spotify did not play $title within ${FALLBACK_START_MS / 1000} s: the queue goes on with ${next.title}")
-        android.widget.Toast.makeText(Graph.app, Graph.app.getString(app.myspoti.engine.R.string.song_unavailable_skipped, title), android.widget.Toast.LENGTH_SHORT).show()
+        if (!shouldSuppressOfflineErrorToast()) {
+            android.widget.Toast.makeText(Graph.app, Graph.app.getString(app.myspoti.engine.R.string.song_unavailable_skipped, title), android.widget.Toast.LENGTH_SHORT).show()
+        }
         val name = rest!!.third
         playThroughExtensions(next.spotifyTrackId, next, name, fallback = {
             // The next one is not on the extensions either: Spotify is tried for it, watched the same way.
@@ -3102,6 +3129,44 @@ object SongPlayer {
         command { api.player.addToQueue(listOf(SPOTIFY_TRACK_PREFIX + trackId)) }
     }
 
+    fun playNext(song: SongsModel): Boolean = enqueueSong(song, next = true)
+
+    fun addToQueue(song: SongsModel): Boolean = enqueueSong(song, next = false)
+
+    private fun enqueueSong(song: SongsModel, next: Boolean): Boolean {
+        if (com.music.spotui.ai.AiDjSessionManager.isActiveSession()) {
+            val dual = com.music.spotui.data.repository.DualCatalogService.toDualTrack(song)
+            if (dual.id.isBlank()) return false
+            Haptics.confirm()
+            return com.music.spotui.ai.AiDjSessionManager.enqueueTrack(dual, next)
+        }
+        val isYtm = com.music.spotui.data.repository.DualCatalogService.serviceOf(song) ==
+            com.music.spotui.data.repository.ServiceSource.YTM
+        if (!isYtm) {
+            if (song.spotifyTrackId.isBlank()) return false
+            if (next) playNext(song.spotifyTrackId) else addToQueue(song.spotifyTrackId)
+            return true
+        }
+        val vid = com.music.spotui.data.repository.DualCatalogService.trackIdOf(song)
+        if (vid.isBlank()) return false
+        if (LocalPlayer.active.value) {
+            Haptics.confirm()
+            LocalPlayer.enqueue(YtmPlayback.toLocalYtmTrack(song), next)
+            return true
+        }
+        if (_queue.value.current == null && !isPlaying()) {
+            Haptics.confirm()
+            YtmPlayback.playYtmSongs(listOf(song), 0, "YouTube Music", song.url)
+            return true
+        }
+        android.widget.Toast.makeText(
+            Graph.app,
+            "Запустите трек YouTube Music или общий поток для очереди YTM",
+            android.widget.Toast.LENGTH_SHORT,
+        ).show()
+        return false
+    }
+
     /**
      * While the local player plays, the paused engine's queue would never be heard: the song goes
      * into the local queue, and only one neither a download nor an extension has goes to Spotify.
@@ -3304,6 +3369,59 @@ object SongPlayer {
             if (api.player.queue.value?.let { placed(it, added.uri, t.uri, placeAfter) } == true) return@queueMove
             api.player.moveInQueue(added, t, placeAfter)
             awaitQueue { placed(it, added.uri, t.uri, placeAfter) }
+        }
+    }
+
+    sealed interface QueueUndoToken {
+        data class AiDj(val removed: com.music.spotui.ai.AiDjSessionController.RemovedEntry) : QueueUndoToken
+        data class Local(val removed: LocalPlayer.RemovedTrack) : QueueUndoToken
+        data class Spotify(
+            val item: QueueItem,
+            val wasQueued: Boolean,
+            val sectionIndex: Int,
+            val beforeItem: QueueItem?,
+        ) : QueueUndoToken
+    }
+
+    fun removeFromQueueWithUndo(
+        item: QueueItem,
+        wasQueued: Boolean,
+        sectionIndex: Int,
+        beforeItem: QueueItem?,
+    ): QueueUndoToken? {
+        if (item.provider == com.music.spotui.ai.AiDjSessionManager.AI_DJ_PROVIDER) {
+            return com.music.spotui.ai.AiDjSessionManager.removeByUidWithUndo(item.uid)?.let(QueueUndoToken::AiDj)
+        }
+        if (item.provider == LOCAL) {
+            return localIndex(item)?.let { LocalPlayer.removeWithUndo(it) }?.let(QueueUndoToken::Local)
+        }
+        removeFromQueue(item)
+        return QueueUndoToken.Spotify(item, wasQueued, sectionIndex, beforeItem)
+    }
+
+    fun restoreToQueue(token: QueueUndoToken) {
+        when (token) {
+            is QueueUndoToken.AiDj -> com.music.spotui.ai.AiDjSessionManager.restoreEntry(token.removed)
+            is QueueUndoToken.Local -> LocalPlayer.restore(token.removed)
+            is QueueUndoToken.Spotify -> {
+                val cur = _queue.value
+                _queue.value = if (token.wasQueued) {
+                    val list = cur.queued.toMutableList().apply { add(token.sectionIndex.coerceIn(0, size), token.item) }
+                    cur.copy(queued = list)
+                } else {
+                    val list = cur.nextUp.toMutableList().apply { add(token.sectionIndex.coerceIn(0, size), token.item) }
+                    cur.copy(nextUp = list)
+                }
+                queueCommand {
+                    val beforeLive = token.beforeItem?.let { liveItem(it) }
+                    if (beforeLive != null) {
+                        api.player.insertInQueue(listOf(token.item.uri), beforeLive)
+                    } else {
+                        api.player.addToQueue(listOf(token.item.uri))
+                    }
+                    awaitQueue { q -> (q.queued + q.nextUp).any { it.uri == token.item.uri } }
+                }
+            }
         }
     }
 

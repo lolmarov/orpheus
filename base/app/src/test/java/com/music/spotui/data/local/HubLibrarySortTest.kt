@@ -135,4 +135,25 @@ class HubLibrarySortTest {
         )
         assertEquals(listOf("liked-songs", "ytm-liked", "z", "a"), bySvc.map { it.id })
     }
+
+    @Test
+    fun kindFiltersSeparatePlaylistsAlbumsAndArtists() {
+        val pl = item("pl1", "My Playlist", ServiceSource.SPOTIFY)
+        val al = item("al1", "My Album", ServiceSource.YTM).copy(isPlaylist = false, kind = HubLibraryKind.ALBUM)
+        val ar = item("ar1", "My Artist", ServiceSource.SPOTIFY).copy(isPlaylist = false, kind = HubLibraryKind.ARTIST)
+        val all = listOf(likedSp(), pl, al, ar)
+
+        assertEquals(
+            listOf("liked-songs", "pl1"),
+            HubLibrarySortEngine.arrange(all, HubLibraryFilter.PLAYLISTS, HubLibrarySort.RECENT).map { it.id },
+        )
+        assertEquals(
+            listOf("al1"),
+            HubLibrarySortEngine.arrange(all, HubLibraryFilter.ALBUMS, HubLibrarySort.RECENT).map { it.id },
+        )
+        assertEquals(
+            listOf("ar1"),
+            HubLibrarySortEngine.arrange(all, HubLibraryFilter.ARTISTS, HubLibrarySort.RECENT).map { it.id },
+        )
+    }
 }

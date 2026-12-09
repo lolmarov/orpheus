@@ -2,6 +2,7 @@ package com.music.spotui.ai
 
 import app.myspoti.api.MediaKind
 import com.music.spotui.data.repository.DualCardItem
+import com.music.spotui.data.repository.DualTrackItem
 import com.music.spotui.data.repository.ServiceSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -305,5 +306,28 @@ class AiDjSessionManagerTest {
 
         controller.deactivate()
         assertFalse(controller.state.value.active)
+    }
+
+    @Test
+    fun `static mix session enqueue and remove with undo restore original position`() = runBlocking {
+        val (controller, bridge, llm) = buildFixture()
+        val t1 = DualTrackItem(id = "sp1", uri = "spotify:track:sp1", title = "One", artist = "A", service = ServiceSource.SPOTIFY, playUrl = "spotify:track:sp1")
+        val t2 = DualTrackItem(id = "yt2", uri = "ytmusic:track:yt2", title = "Two", artist = "B", service = ServiceSource.YTM, playUrl = "ytmusic:track:yt2")
+        val t3 = DualTrackItem(id = "sp3", uri = "spotify:track:sp3", title = "Three", artist = "C", service = ServiceSource.SPOTIFY, playUrl = "spotify:track:sp3")
+
+        assertTrue(controller.startStaticMixSession("Общий микс любимых", listOf(t1, t2)))
+        assertTrue(controller.state.value.active)
+        assertTrue(controller.state.value.isStaticMix)
+        assertEquals(0, llm.calls.get())
+        assertEquals(1, bridge.openPlayerCount)
+
+        assertTrue(controller.enqueueTrack(t3, next = true))
+        assertEquals(listOf("sp1", "sp3", "yt2"), controller.state.value.tracks.map { it.id })
+
+        val removed = controller.removeByUidWithUndo(controller.state.value.entries[1].uid)!!
+        assertEquals(listOf("sp1", "yt2"), controller.state.value.tracks.map { it.id })
+
+        assertTrue(controller.restoreEntry(removed))
+        assertEquals(listOf("sp1", "sp3", "yt2"), controller.state.value.tracks.map { it.id })
     }
 }
