@@ -117,6 +117,7 @@ fun HubLibraryScreen(navController: NavController) {
     var query by rememberSaveable { mutableStateOf("") }
     var sortSheetOpen by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(true) }
     var combinedMixLoading by remember { mutableStateOf(false) }
     var rawItems by remember { mutableStateOf<List<HubLibraryItem>>(emptyList()) }
 
@@ -124,7 +125,9 @@ fun HubLibraryScreen(navController: NavController) {
     val storeVersion = HubRecentOpenedStore.version
 
     suspend fun loadItems() {
-        val loaded = withContext(Dispatchers.IO) {
+        loading = true
+        try {
+            val loaded = withContext(Dispatchers.IO) {
             coroutineScope {
                 val spDef = if (account.spotifyConnected) {
                     async {
@@ -291,10 +294,13 @@ fun HubLibraryScreen(navController: NavController) {
                         )
                     }
                 }
-                out
+                out.distinctBy { "${it.service}:${it.kind}:${it.uri}" }
             }
         }
         rawItems = loaded
+        } finally {
+            loading = false
+        }
     }
 
     LaunchedEffect(account.spotifyConnected, account.ytmConnected) {
@@ -511,8 +517,11 @@ fun HubLibraryScreen(navController: NavController) {
             onRefresh = {
                 scope.launch {
                     refreshing = true
-                    loadItems()
-                    refreshing = false
+                    try {
+                        loadItems()
+                    } finally {
+                        refreshing = false
+                    }
                 }
             },
             modifier = Modifier.fillMaxSize(),
@@ -536,8 +545,11 @@ fun HubLibraryScreen(navController: NavController) {
                                     if (!combinedMixLoading) {
                                         combinedMixLoading = true
                                         scope.launch {
-                                            val res = CrossServiceFeatures.startCombinedLikedMix(context)
-                                            combinedMixLoading = false
+                                            val res = try {
+                                                CrossServiceFeatures.startCombinedLikedMix(context)
+                                            } finally {
+                                                combinedMixLoading = false
+                                            }
                                             res.onFailure { err ->
                                                 Toast.makeText(context, err.message ?: "Нет треков для микса", Toast.LENGTH_SHORT).show()
                                             }
@@ -594,7 +606,22 @@ fun HubLibraryScreen(navController: NavController) {
                         }
                     }
                 }
-                if (shown.isEmpty()) {
+                if (loading && shown.isEmpty()) {
+                    item(key = "loading") {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 40.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                color = OrpheusColors.AccentCoral,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(28.dp),
+                            )
+                        }
+                    }
+                } else if (shown.isEmpty()) {
                     item(key = "empty") {
                         Text(
                             text = when (filter) {

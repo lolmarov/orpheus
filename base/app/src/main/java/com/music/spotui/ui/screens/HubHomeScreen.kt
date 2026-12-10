@@ -125,12 +125,16 @@ fun HubHomeScreen(navController: NavController) {
     }
 
     val listState = rememberLazyListState()
+    var prevAccounts by remember { mutableStateOf<Pair<Boolean, Boolean>?>(null) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        scope.launch { DualHomeRepository.loadHome() }
+        if (prevAccounts != null && !DualHomeRepository.homeState.value.loading) {
+            scope.launch { DualHomeRepository.loadHome() }
+        }
     }
     LaunchedEffect(Unit) {
         ProfileCache.ensure(context)
-        DualHomeRepository.loadHome()
+    }
+    LaunchedEffect(Unit) {
         TabReselect.home.collect {
             if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
                 listState.animateScrollToItem(0)
@@ -139,10 +143,13 @@ fun HubHomeScreen(navController: NavController) {
     }
     val spotifyReady by app.myspoti.host.android.MyspotiRuntime.api.ready.collectAsState()
     LaunchedEffect(account.spotifyConnected, account.ytmConnected) {
-        DualHomeRepository.loadHome(force = true)
+        val cur = account.spotifyConnected to account.ytmConnected
+        val changed = prevAccounts != null && prevAccounts != cur
+        prevAccounts = cur
+        DualHomeRepository.loadHome(force = changed)
     }
-    LaunchedEffect(spotifyReady, account.spotifyConnected) {
-        if (spotifyReady && account.spotifyConnected && state.spotifySections.isEmpty()) {
+    LaunchedEffect(spotifyReady, account.spotifyConnected, state.loading) {
+        if (spotifyReady && account.spotifyConnected && !state.loading && state.spotifySections.isEmpty()) {
             DualHomeRepository.loadHome(force = true)
         }
     }
@@ -182,12 +189,15 @@ fun HubHomeScreen(navController: NavController) {
         onRefresh = {
             scope.launch {
                 refreshing = true
-                if (state.hubActiveMood == HubHomeMood.ALL) {
-                    DualHomeRepository.loadHome(force = true)
-                } else {
-                    DualHomeRepository.selectHubMood(state.hubActiveMood, force = true)
+                try {
+                    if (state.hubActiveMood == HubHomeMood.ALL) {
+                        DualHomeRepository.loadHome(force = true)
+                    } else {
+                        DualHomeRepository.selectHubMood(state.hubActiveMood, force = true)
+                    }
+                } finally {
+                    refreshing = false
                 }
-                refreshing = false
             }
         },
         modifier = Modifier
@@ -322,8 +332,11 @@ fun HubHomeScreen(navController: NavController) {
                         if (!combinedMixLoading) {
                             combinedMixLoading = true
                             scope.launch {
-                                val res = CrossServiceFeatures.startCombinedLikedMix(context)
-                                combinedMixLoading = false
+                                val res = try {
+                                    CrossServiceFeatures.startCombinedLikedMix(context)
+                                } finally {
+                                    combinedMixLoading = false
+                                }
                                 res.onFailure { err ->
                                     Toast.makeText(context, err.message ?: "Нет треков для микса", Toast.LENGTH_SHORT).show()
                                 }

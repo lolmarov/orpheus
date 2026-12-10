@@ -18,7 +18,9 @@ import com.music.spotui.data.repository.DualHomeRepository
 import com.music.spotui.di.Graph
 import com.music.spotui.di.YtmSessionManager
 import com.music.spotui.ui.repository.AppRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -68,12 +70,16 @@ class CategoryViewModel constructor(private val repository: AppRepository = Grap
 
     private val catalogLoader = DualCategoryLoader(DefaultCategoryCatalogPort(), Dispatchers.IO)
     private var genreKey: String? = null
+    @Volatile
     private var hubCatalogKey: String? = null
+    private var loadJob: Job? = null
+    private var hubCatalogJob: Job? = null
 
     fun load(genre: String) {
         if (genreKey == genre) return
         genreKey = genre
-        viewModelScope.launch(Dispatchers.IO) {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch(Dispatchers.IO) {
             repository.provideCategoryShelves(genre).collect { resp ->
                 _shelves.value = resp
                 _playlists.value = when (resp) {
@@ -96,9 +102,15 @@ class CategoryViewModel constructor(private val repository: AppRepository = Grap
     ) {
         val key = "$genre|$title|$browseId|$params"
         if (!force && hubCatalogKey == key && _hubCatalog.value.sections.isNotEmpty()) return
+        val keyChanged = hubCatalogKey != key
         hubCatalogKey = key
-        _hubCatalog.value = _hubCatalog.value.copy(loading = true)
-        viewModelScope.launch(Dispatchers.IO) {
+        hubCatalogJob?.cancel()
+        _hubCatalog.value = if (keyChanged) {
+            DualCategoryState(loading = true, sections = emptyList())
+        } else {
+            _hubCatalog.value.copy(loading = true)
+        }
+        hubCatalogJob = viewModelScope.launch(Dispatchers.IO) {
             val sections = runCatching {
                 catalogLoader.load(
                     genre = genre,
@@ -107,7 +119,8 @@ class CategoryViewModel constructor(private val repository: AppRepository = Grap
                     params = params,
                     exploreState = DualHomeRepository.exploreState.value,
                 )
-            }.getOrDefault(emptyList())
+            }.onFailure { if (it is CancellationException) throw it }
+                .getOrDefault(emptyList())
             if (hubCatalogKey == key) {
                 _hubCatalog.value = DualCategoryState(loading = false, sections = sections)
             }

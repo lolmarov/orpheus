@@ -845,9 +845,8 @@ class HomeFeedTest {
         assertEquals(6, first.exploreShelves.size)
         assertEquals(
             listOf(
-                ServiceSource.SPOTIFY, ServiceSource.YTM,
-                ServiceSource.SPOTIFY, ServiceSource.YTM,
-                ServiceSource.SPOTIFY, ServiceSource.YTM,
+                ServiceSource.YTM, ServiceSource.YTM, ServiceSource.YTM,
+                ServiceSource.SPOTIFY, ServiceSource.SPOTIFY, ServiceSource.SPOTIFY,
             ),
             first.exploreShelves.map { it.service },
         )
@@ -940,6 +939,7 @@ class HomeFeedTest {
         assertFalse(done.loading)
         assertEquals(20, done.exploreShelves.size)
         assertTrue(done.exploreShelves.size >= 18)
+        assertEquals(mid.exploreShelves.map { it.id }, done.exploreShelves.take(10).map { it.id })
     }
 
     @Test
@@ -1314,5 +1314,238 @@ class HomeFeedTest {
         feed.selectHubMood(HubHomeMood.ALL)
         assertEquals(HubHomeMood.ALL, feed.homeState.value.hubActiveMood)
         assertTrue(feed.homeState.value.hubMoodShelves.isEmpty())
+    }
+
+    @Test
+    fun loadExploreUsesStableCatUriIdsAndAnchorsWavePublishedShelves() = runBlocking {
+        val sp = FakeSpotifyFeedAdapter()
+        val yt = FakeYtmFeedAdapter()
+        val slowCatGate = CompletableDeferred<Unit>()
+
+        val categories = (1..6).map { i -> Category("spotify:page:cat$i", "Жанр $i", emptyList(), "#E6536D") }
+        sp.onCategories = { categories }
+        sp.onCategoryPage = { uri ->
+            val num = uri.substringAfter("cat").toInt()
+            if (num <= 2) slowCatGate.await()
+            BrowsePage(
+                uri = uri,
+                title = "Жанр $num",
+                shelves = listOf(
+                    Shelf(
+                        uri = "s_$num",
+                        title = "Подборка $num",
+                        items = (1..3).map { k ->
+                            MediaCard("spotify:playlist:${num}_$k", MediaKind.PLAYLIST, "PL $num-$k", "Spotify", emptyList())
+                        },
+                        total = 3,
+                    ),
+                ),
+            )
+        }
+        yt.onExplore = {
+            YtmParse.YtmExplorePage(
+                sections = (1..3).map { i ->
+                    YtmParse.YtmShelf(
+                        title = "YTM $i",
+                        items = (1..3).map { k ->
+                            YtmParse.Item.PlaylistItem(Playlist("ytmusic:playlist:y${i}_$k", "YTM $i-$k", null, "YTM", emptyList(), 10))
+                        },
+                    )
+                },
+            )
+        }
+
+        val feed = HomeFeed(
+            spotify = sp,
+            ytm = yt,
+            accounts = { AccountStatus(spotifyConnected = true, ytmConnected = true) },
+            epochDay = { 20_000L },
+            clockMs = { 100_000L },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        val job = launch(start = CoroutineStart.UNDISPATCHED) { feed.loadExplore() }
+        val midIds = feed.exploreState.value.exploreShelves.map { it.service to it.id }
+        // Wave 1 already has YTM + fast Spotify categories (cat3..cat6)
+        assertEquals(7, midIds.size)
+        assertEquals(ServiceSource.YTM, midIds.first().first)
+        assertTrue(midIds.any { it.second.startsWith("sp-exp-spotify:page:cat3-") })
+
+        slowCatGate.complete(Unit)
+        job.join()
+
+        val finalIds = feed.exploreState.value.exploreShelves.map { it.service to it.id }
+        assertEquals(9, finalIds.size)
+        // Previously published shelves stay anchored on top with identical IDs (no wave-index shift)
+        assertEquals(midIds, finalIds.take(midIds.size))
+        assertEquals(finalIds.distinct().size, finalIds.size)
+    }
+
+    @Test
+    fun selectHubMoodAnchorsInstantMatchedTopAndDeduplicatesByServiceAndId() = runBlocking {
+        val sp = FakeSpotifyFeedAdapter()
+        val yt = FakeYtmFeedAdapter()
+
+        sp.onHomeFeed = { _, _ ->
+            SpotifyHomeFeed(
+                greeting = "Добрый день",
+                filters = emptyList(),
+                shelves = listOf(
+                    Shelf(
+                        uri = "spotify:section:focus_home",
+                        title = "Фокус и работа",
+                        items = (1..3).map { i ->
+                            MediaCard("spotify:playlist:fh_$i", MediaKind.PLAYLIST, "Focus Home $i", "Spotify", emptyList())
+                        },
+                        total = 3,
+                    ),
+                ),
+            )
+        }
+        sp.onCategories = { listOf(Category("spotify:page:focus", "Фокус", emptyList(), "#50B8A8")) }
+        sp.onCategoryPage = {
+            BrowsePage(
+                uri = "spotify:page:focus",
+                title = "Фокус",
+                shelves = listOf(
+                    // Same id as home section + new section (2+ cards each so spotlight merge doesn't collapse them)
+                    Shelf(
+                        "spotify:section:focus_home",
+                        "Фокус и работа",
+                        listOf(
+                            MediaCard("spotify:playlist:fh_1", MediaKind.PLAYLIST, "Focus Home 1", "Spotify", emptyList()),
+                            MediaCard("spotify:playlist:fh_2", MediaKind.PLAYLIST, "Focus Home 2", "Spotify", emptyList()),
+                        ),
+                        2,
+                    ),
+                    Shelf(
+                        "spotify:section:focus_deep",
+                        "Глубокий фокус",
+                        listOf(
+                            MediaCard("spotify:playlist:fd_1", MediaKind.PLAYLIST, "Deep Focus 1", "Spotify", emptyList()),
+                            MediaCard("spotify:playlist:fd_2", MediaKind.PLAYLIST, "Deep Focus 2", "Spotify", emptyList()),
+                        ),
+                        2,
+                    ),
+                ),
+            )
+        }
+        yt.onHome = {
+            YtmParse.YtmHomePage(
+                chips = listOf(YtmParse.YtmChip("Фокус", "FEmusic_home", "chip=focus", false)),
+                shelves = emptyList(),
+            )
+        }
+
+        val feed = HomeFeed(
+            spotify = sp,
+            ytm = yt,
+            accounts = { AccountStatus(spotifyConnected = true, ytmConnected = true) },
+            epochDay = { 20_000L },
+            clockMs = { 100_000L },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+        feed.loadHome()
+
+        val slowYtmMood = CompletableDeferred<Unit>()
+        yt.onHome = { params ->
+            if (params == "chip=focus") slowYtmMood.await()
+            YtmParse.YtmHomePage(
+                shelves = listOf(
+                    YtmParse.YtmShelf(
+                        title = "YTM Концентрация",
+                        items = listOf(YtmParse.Item.PlaylistItem(Playlist("ytmusic:playlist:yf_1", "YT Focus", null, "YTM", emptyList(), 10))),
+                    ),
+                ),
+            )
+        }
+
+        val moodJob = launch(start = CoroutineStart.UNDISPATCHED) { feed.selectHubMood(HubHomeMood.FOCUS) }
+        val instant = feed.homeState.value.hubMoodShelves
+        assertTrue(instant.isNotEmpty())
+        assertEquals("Фокус и работа", instant.first().title)
+
+        slowYtmMood.complete(Unit)
+        moodJob.join()
+
+        val finalShelves = feed.homeState.value.hubMoodShelves
+        assertEquals(instant.map { it.service to it.id }, finalShelves.take(instant.size).map { it.service to it.id })
+        assertTrue(finalShelves.any { it.title == "Глубокий фокус" })
+        assertTrue(finalShelves.any { it.title == "YTM Концентрация" })
+        assertEquals(finalShelves.map { it.service to it.id }.distinct().size, finalShelves.size)
+    }
+
+    @Test
+    fun loadHomeChecksLoadGateAfterReleaseRadarResolutionAndPreservesNewjamsFallback() = runBlocking {
+        val sp = FakeSpotifyFeedAdapter()
+        val yt = FakeYtmFeedAdapter()
+        val rrUri = "spotify:playlist:37i9dQZEVXbNewJams"
+        val newjamsUrl = "https://newjams-images.scdn.co/image/ab67647800003f8a/dt/v3/release-radar/abc/ru"
+        var nowMs = 100_000L
+        var round = 0
+        val staleGate = CompletableDeferred<Unit>()
+
+        sp.onHomeFeed = { _, _ ->
+            round++
+            val curRound = round
+            SpotifyHomeFeed(
+                greeting = "Добрый вечер",
+                filters = emptyList(),
+                shelves = listOf(
+                    Shelf(
+                        uri = "spotify:section:mfy",
+                        title = "Только для тебя",
+                        items = listOf(
+                            MediaCard(
+                                rrUri,
+                                MediaKind.PLAYLIST,
+                                "Радар новинок",
+                                "Round $curRound",
+                                listOf(Image(newjamsUrl, 640, 640)),
+                            ),
+                            MediaCard("spotify:playlist:37i9dQZEVXc1", MediaKind.PLAYLIST, "Открытия недели", "Round $curRound", emptyList()),
+                        ),
+                        total = 2,
+                    ),
+                ),
+            )
+        }
+        sp.onPlaylistInfo = {
+            if (round == 1) {
+                staleGate.await()
+            }
+            Playlist(rrUri, "Радар новинок", null, "Spotify", listOf(Image(newjamsUrl, 640, 640)), 30)
+        }
+        sp.onPlaylistFirstTrackCover = { null }
+
+        val feed = HomeFeed(
+            spotify = sp,
+            ytm = yt,
+            accounts = { AccountStatus(spotifyConnected = true, ytmConnected = false) },
+            epochDay = { 20_000L },
+            clockMs = { nowMs },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        val staleJob = launch(start = CoroutineStart.UNDISPATCHED) { feed.loadHome() }
+        nowMs = 200_000L
+        feed.loadHome(force = true)
+        val afterSecond = feed.homeState.value.mainRecommendations.first { it.uri == rrUri }
+        assertEquals("Round 2", feed.homeState.value.spotifySections.first().cards.first { it.uri == rrUri }.subtitle)
+        // newjams-images release-radar URL is kept as fallback when playlistFirstTrackCover finds nothing
+        assertEquals(newjamsUrl, afterSecond.coverUri)
+
+        // When stale request resumes past resolveReleaseRadarCard, homeLoadGate must drop it
+        staleGate.complete(Unit)
+        staleJob.join()
+        assertEquals("Round 2", feed.homeState.value.spotifySections.first().cards.first { it.uri == rrUri }.subtitle)
+
+        // When playlistFirstTrackCover finds real track artwork, it replaces the newjams release-radar URL
+        sp.onPlaylistFirstTrackCover = { "https://i.scdn.co/image/real-track-art" }
+        feed.loadHome(force = true)
+        assertEquals(
+            "https://i.scdn.co/image/real-track-art",
+            feed.homeState.value.mainRecommendations.first { it.uri == rrUri }.coverUri,
+        )
     }
 }

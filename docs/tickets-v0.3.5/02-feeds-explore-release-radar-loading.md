@@ -1,6 +1,6 @@
 # Тикет 02: Стабильные ленты без скачков, обложка Радара новинок, кэш и загрузка экранов
 
-**Status:** pending
+**Status:** done
 **Ветка:** `orpheus-0.3.0-alpha`
 **Приоритет:** Critical
 
@@ -36,6 +36,6 @@
    - `ContextScreen.kt` (`BUG-15`, `BUG-16`, L177–188, L231–245, L526–577): сохранять и отменять `refreshSavedJob` при вызове `load()`, проверять актуальный `loadGen`/URI перед записью `savedUris`/`contextSaved`/`editableContext`/`members`/`adders`/`collabLocked`, пометить `loadGen`/`savedChecked` как `@Volatile`, и делать ранний `return` в `prefetch()` для `ytmusic:` и `liked-ytm`.
 
 ## Критерии приёмки
-- [ ] В `HomeFeedTest` покрыты сценарии: отсутствие скачков полок в `loadExplore` и `selectHubMood`, стабильные ID полок, проверка `homeLoadGate` после `resolveReleaseRadarCard`, дедупликация `(service, id)` и резолв обложки Радара новинок.
-- [ ] Исправлены `BUG-1..8`, `BUG-11..17` и обложка Радара новинок; все тесты `:app:testDebugUnitTest` зелёные.
-- [ ] Сделан чистый коммит `fix(v0.3.5-t02): ...`.
+- [x] В `HomeFeedTest` покрыты сценарии: отсутствие скачков полок в `loadExplore` и `selectHubMood`, стабильные ID полок, проверка `homeLoadGate` после `resolveReleaseRadarCard`, дедупликация `(service, id)` и резолв обложки Радара новинок.
+- [x] Исправлены `BUG-1..8`, `BUG-11..17` и обложка Радара новинок; все тесты `:app:testDebugUnitTest` зелёные.
+- [x] Сделан чистый коммит `fix(v0.3.5-t02): ...`.

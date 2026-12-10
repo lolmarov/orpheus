@@ -147,11 +147,11 @@ fun HubExploreScreen(navController: NavController) {
     LaunchedEffect(account.spotifyConnected, account.ytmConnected) {
         DualHomeRepository.loadExplore(force = false)
     }
-    LaunchedEffect(spotifyReady, account.spotifyConnected, account.ytmConnected) {
+    LaunchedEffect(spotifyReady, account.spotifyConnected, account.ytmConnected, state.loading) {
         if (spotifyReady && account.spotifyConnected && !spotifyReadyRetried) {
-            spotifyReadyRetried = true
             val cur = DualHomeRepository.exploreState.value
             if (!cur.loading && cur.spotifyCategories.isEmpty() && cur.spotifyCharts.isEmpty()) {
+                spotifyReadyRetried = true
                 DualHomeRepository.loadExplore(force = false)
             }
         }
@@ -180,8 +180,11 @@ fun HubExploreScreen(navController: NavController) {
         onRefresh = {
             scope.launch {
                 refreshing = true
-                DualHomeRepository.loadExplore(force = true)
-                refreshing = false
+                try {
+                    DualHomeRepository.loadExplore(force = true)
+                } finally {
+                    refreshing = false
+                }
             }
         },
         modifier = Modifier

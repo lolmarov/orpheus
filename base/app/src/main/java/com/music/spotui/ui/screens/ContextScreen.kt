@@ -175,6 +175,7 @@ class ContextViewModel(
 
         /** Start loading a page the user is about to open (first page of tracks). */
         fun prefetch(type: String, id: String) {
+            if (type == "liked-ytm" || id.startsWith("ytmusic:")) return
             if (id.isBlank() && type != "liked") return
             val key = "$type:$id"
             if (recent[key] is Response.Success || inflight.containsKey(key)) return
@@ -228,10 +229,13 @@ class ContextViewModel(
     val collabLocked = mutableStateOf(false)
     private var key: String? = null
     private val loadSlot = SingleJobSlot()
+    @Volatile
     private var loadGen = 0L
     private val likedTapsSlot = SingleJobSlot()
     private val likedChangesSlot = SingleJobSlot()
+    @Volatile
     private var savedChecked = 0
+    private var refreshSavedJob: kotlinx.coroutines.Job? = null
 
     private var lastType = ""
     private var lastId = ""
@@ -299,6 +303,8 @@ class ContextViewModel(
         if (key == cacheKey) return
         key = cacheKey
         val myGen = ++loadGen
+        savedChecked = 0
+        refreshSavedJob?.cancel()
         loadSlot.cancel()
         likedTapsSlot.cancel()
         likedChangesSlot.cancel()
@@ -428,7 +434,8 @@ class ContextViewModel(
                                 // Check saved state on the first page and again once complete.
                                 if ((savedChecked == 0 && p.tracks.isNotEmpty()) || (p.complete && savedChecked < 2)) {
                                     savedChecked = if (p.complete) 2 else 1
-                                    refreshSaved(p)
+                                    refreshSavedJob?.cancel()
+                                    refreshSavedJob = refreshSaved(p, myGen)
                                 }
                             }
                         }
@@ -523,8 +530,11 @@ class ContextViewModel(
         }
     }
 
-    private fun refreshSaved(p: ContextPageModel) = viewModelScope.launch {
+    private fun refreshSaved(p: ContextPageModel, expectedGen: Long) = viewModelScope.launch {
         if (p.uri.startsWith("ytmusic:")) return@launch
+        fun isStale(): Boolean =
+            loadGen != expectedGen || (_page.value as? Response.Success)?.data?.uri?.let { it != p.uri } == true
+        if (isStale()) return@launch
         if (p.type == "liked" || p.type == "liked-artist") {
             // Everything here is liked by definition.
             savedUris.value = p.tracks.map { "spotify:track:${it.spotifyTrackId}" }.toSet()
@@ -536,12 +546,14 @@ class ContextViewModel(
         // all of them.
         launch {
             val saved = SongPlayer.libraryContains(uris)
+            if (isStale()) return@launch
             savedUris.value = saved
             contextSaved.value = p.uri in saved
             // Reported: a playlist in the Library with an empty heart, nothing to take it out with,
             // until a pull-to-refresh of the Library. The list catches up by itself.
             if (p.type == "playlist") {
                 val listed = withContext(Dispatchers.IO) { com.music.spotui.data.preferences.getCachedLibraryEntries(Graph.app) }
+                if (isStale()) return@launch
                 if (com.music.spotui.data.api.LibraryEdits.listedButNotSaved(p.uri, saved, listed)) {
                     app.myspoti.host.android.Logbook.log("library: ${p.uri} listed but not saved, the list is read again")
                     com.music.spotui.data.api.LibraryEdits.reloadSoon()
@@ -550,15 +562,23 @@ class ContextViewModel(
         }
         // A11: Spotify refuses an edit to a list the user cannot change, so the entry is only
         // offered where it would work (own and collaborative playlists, as Spotify itself).
-        if (p.type == "playlist") editableContext.value = withContext(Dispatchers.IO) {
-            runCatching { EditablePlaylists.load().any { it.id == p.uri.substringAfterLast(':') } }.getOrDefault(false)
+        if (p.type == "playlist") {
+            val editable = withContext(Dispatchers.IO) {
+                runCatching { EditablePlaylists.load().any { it.id == p.uri.substringAfterLast(':') } }.getOrDefault(false)
+            }
+            if (isStale()) return@launch
+            editableContext.value = editable
         }
-        if (p.type == "playlist" && !p.isBlend) members.value = withContext(Dispatchers.IO) {
-            runCatching { MyspotiRuntime.api.playlists.members(p.uri) }.getOrDefault(emptyList())
+        if (p.type == "playlist" && !p.isBlend) {
+            val loadedMembers = withContext(Dispatchers.IO) {
+                runCatching { MyspotiRuntime.api.playlists.members(p.uri) }.getOrDefault(emptyList())
+            }
+            if (isStale()) return@launch
+            members.value = loadedMembers
         }
         // Collaborative: each song shows who added it (the official app's small face on the row).
         val crew = members.value.associateBy { it.username }
-        adders.value = if (crew.size < 2) emptyMap() else withContext(Dispatchers.IO) {
+        val loadedAdders = if (crew.size < 2) emptyMap() else withContext(Dispatchers.IO) {
             runCatching {
                 val out = HashMap<String, app.myspoti.api.PlaylistMember>()
                 MyspotiRuntime.api.playlists.addedBy(p.uri).forEach { r ->
@@ -569,11 +589,15 @@ class ContextViewModel(
                 out
             }.getOrDefault(emptyMap())
         }
+        if (isStale()) return@launch
+        adders.value = loadedAdders
         // Collaborative yet not editable here: only an invitation link lets this account add songs.
         // Said on the page instead of leaving the user wondering where the + went.
-        collabLocked.value = p.type == "playlist" && !p.isBlend && !editableContext.value && withContext(Dispatchers.IO) {
+        val locked = p.type == "playlist" && !p.isBlend && !editableContext.value && withContext(Dispatchers.IO) {
             runCatching { MyspotiRuntime.api.playlists.access(p.uri) == app.myspoti.api.PlaylistAccess.COLLABORATIVE }.getOrDefault(false)
         }
+        if (isStale()) return@launch
+        collabLocked.value = locked
     }
 
     /**

@@ -33,6 +33,7 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReferenceArray
 
 internal class LatestGenerationGate {
     private val seq = AtomicLong(0L)
@@ -400,6 +401,11 @@ object DualHomeMerge {
             "discover mix" in t
     }
 
+    internal fun isNewjamsReleaseRadarUrl(coverUri: String?): Boolean {
+        val lower = coverUri?.trim()?.lowercase().orEmpty()
+        return "newjams-images.scdn.co" in lower && "release-radar" in lower
+    }
+
     /**
      * Detects blank or known Spotify server-side placeholder/silhouette URLs for Release Radar
      * so we fall back to `playlistInfo` or first-track artwork instead of showing a blank silhouette.
@@ -432,7 +438,7 @@ object DualHomeMerge {
         if ("misc.scdn.co" in lower || "open.spotifycdn.com/cdn/images/" in lower || "t.scdn.co/images/" in lower) {
             return true
         }
-        if ("newjams-images.scdn.co" in lower && ("/release-radar//" in lower || lower.endsWith("/release-radar") || lower.endsWith("/release-radar/"))) {
+        if (isNewjamsReleaseRadarUrl(raw)) {
             return true
         }
         if ("mosaic.scdn.co" in lower && ("/null" in lower || "/undefined" in lower || lower.substringAfter("mosaic.scdn.co/").substringAfter('/', "").isBlank())) {
@@ -680,12 +686,12 @@ object DualHomeMerge {
 
     fun buildSpotifyExploreCategoryShelves(pages: List<Pair<Category, BrowsePage>>): List<DualRecSection> {
         val out = ArrayList<DualRecSection>()
-        pages.forEachIndexed { idx, (cat, page) ->
-            if (isExcludedExploreCategory(cat.title, cat.uri)) return@forEachIndexed
+        pages.forEach { (cat, page) ->
+            if (isExcludedExploreCategory(cat.title, cat.uri)) return@forEach
             val catTitle = cat.title.trim()
             val built = buildSpotifySections(page.shelves, excludePersonalHistory = true)
                 .filter { it.cards.isNotEmpty() }
-            if (built.isEmpty()) return@forEachIndexed
+            if (built.isEmpty()) return@forEach
 
             val rich = built.firstOrNull { it.cards.size >= MIN_TODAY_ITEMS }
             val chosen = if (rich != null) {
@@ -703,16 +709,16 @@ object DualHomeMerge {
                     else -> rawTitle
                 }
                 rich.copy(
-                    id = "sp-exp-$idx-${cat.uri}-${rich.id}",
+                    id = "sp-exp-${cat.uri}-${rich.id}",
                     title = finalTitle,
                     stableKey = sectionStableKey(ServiceSource.SPOTIFY, cat.uri, finalTitle),
                 )
             } else {
                 val combinedCards = built.flatMap { it.cards }.distinctBy { it.uri.ifBlank { it.id } }
-                if (combinedCards.isEmpty()) return@forEachIndexed
+                if (combinedCards.isEmpty()) return@forEach
                 val finalTitle = catTitle.ifBlank { built.first().title }
                 DualRecSection(
-                    id = "sp-exp-$idx-${cat.uri}",
+                    id = "sp-exp-${cat.uri}",
                     title = finalTitle,
                     service = ServiceSource.SPOTIFY,
                     cards = combinedCards,
@@ -1892,17 +1898,12 @@ class HomeFeed(
                         previousMainRecs = latest.mainRecommendations,
                         canQuerySpotify = spConnected && spBundle != null,
                     )
+                    if (!homeLoadGate.isLatest(requestToken)) return@coroutineScope
                     val resolvedSpReleaseCover = mainRecs.firstOrNull(::isReleaseRadarCard)
                         ?.takeIf { !DualHomeMerge.isPlaceholderReleaseRadarCover(it.coverUri) }
                     val enrichedSpSections = if (resolvedSpReleaseCover != null) {
                         spSections.map { sec ->
-                            val updatedCards = sec.cards.map { c ->
-                                if (c.uri == resolvedSpReleaseCover.uri && DualHomeMerge.isPlaceholderReleaseRadarCover(c.coverUri)) {
-                                    c.copy(coverUri = resolvedSpReleaseCover.coverUri)
-                                } else {
-                                    c
-                                }
-                            }
+                            val updatedCards = sec.cards.withResolvedCover(resolvedSpReleaseCover)
                             if (updatedCards == sec.cards) sec else sec.copy(cards = updatedCards)
                         }
                     } else {
@@ -1914,10 +1915,8 @@ class HomeFeed(
                         spCards
                     }
                     val mainUris = mainRecs.mapTo(HashSet()) { it.uri }
-                    val spotifyShelf = if (preserveSp && enrichedSpCards.isEmpty()) {
-                        latest.spotifyShelf
-                    } else if (preserveSp) {
-                        latest.spotifyShelf
+                    val spotifyShelf = if (preserveSp) {
+                        latest.spotifyShelf.withResolvedCover(resolvedSpReleaseCover)
                     } else {
                         DualHomeMerge.prioritizeSpotifyPersonalMixCards(
                             mfySections = spMfySections,
@@ -1955,6 +1954,7 @@ class HomeFeed(
                         mainRecommendations = mainRecs,
                     )
 
+                    if (!homeLoadGate.isLatest(requestToken)) return@coroutineScope
                     val allConnectedReady = (!spConnected || enrichedSpSections.isNotEmpty()) &&
                         (!ytConnected || ytmSections.isNotEmpty())
                     if (allConnectedReady) {
@@ -2097,6 +2097,7 @@ class HomeFeed(
         var curYtMoodTiles = if (ytConnected) prevYtMoodTiles else emptyList()
         var spHasData = false
         var ytHasData = false
+        var anchoredExploreShelves = emptyList<DualRecSection>()
 
         fun publishLocked(stillLoading: Boolean) {
             if (!exploreLoadGate.isLatest(requestToken)) return
@@ -2111,12 +2112,29 @@ class HomeFeed(
                 },
                 maxItems = EXPLORE_MAX_MOODS,
             )
-            val exploreShelves = DualHomeMerge.selectExploreShelves(
+            val selected = DualHomeMerge.selectExploreShelves(
                 spotifyShelves = curSpShelves,
                 ytmShelves = curYtSections,
                 maxRows = EXPLORE_MAX_ROWS,
                 excludedShelves = _homeState.value.dailyTodayShelves,
             )
+            // Keep already-published top shelves anchored in place across progressive waves so the UI never jumps.
+            val exploreShelves = if (anchoredExploreShelves.isEmpty()) {
+                selected
+            } else {
+                val selectedByKey = selected.associateBy { it.service to it.id }
+                val availableKeys = (curSpShelves + curYtSections).mapTo(HashSet()) { it.service to it.id }
+                val kept = anchoredExploreShelves.mapNotNull { prev ->
+                    val key = prev.service to prev.id
+                    selectedByKey[key] ?: if (stillLoading || key in availableKeys) prev else null
+                }
+                val keptKeys = kept.mapTo(HashSet()) { it.service to it.id }
+                val added = selected.filter { (it.service to it.id) !in keptKeys }
+                (kept + added).distinctBy { it.service to it.id }.take(EXPLORE_MAX_ROWS)
+            }
+            if (exploreShelves.isNotEmpty()) {
+                anchoredExploreShelves = exploreShelves
+            }
             _exploreState.value = DualExploreState(
                 loading = stillLoading,
                 spotifyConnected = spConnected,
@@ -2233,7 +2251,7 @@ class HomeFeed(
 
                             val topCats = DualHomeMerge.pickTopSpotifyExploreCategories(cats, limit = EXPLORE_SPOTIFY_CATEGORIES_LIMIT)
                             if (topCats.isNotEmpty()) {
-                                val orderedPages = arrayOfNulls<Pair<Category, BrowsePage>?>(topCats.size)
+                                val orderedPages = AtomicReferenceArray<Pair<Category, BrowsePage>?>(topCats.size)
                                 val completed = AtomicInteger(0)
                                 coroutineScope {
                                     topCats.forEachIndexed { idx, cat ->
@@ -2242,10 +2260,10 @@ class HomeFeed(
                                                 .getOrNull()
                                                 ?.takeIf { it.shelves.isNotEmpty() }
                                                 ?.let { cat to it }
-                                            orderedPages[idx] = page
+                                            orderedPages.set(idx, page)
                                             val done = completed.incrementAndGet()
                                             if (done % EXPLORE_PROGRESSIVE_WAVE == 0 && done < topCats.size) {
-                                                val partialPages = orderedPages.filterNotNull()
+                                                val partialPages = (0 until orderedPages.length()).mapNotNull { orderedPages.get(it) }
                                                 val partialShelves = DualHomeMerge.buildSpotifyExploreCategoryShelves(partialPages)
                                                 if (partialShelves.isNotEmpty()) {
                                                     publishMutex.withLock {
@@ -2258,7 +2276,7 @@ class HomeFeed(
                                         }
                                     }
                                 }
-                                val finalPages = orderedPages.filterNotNull()
+                                val finalPages = (0 until orderedPages.length()).mapNotNull { orderedPages.get(it) }
                                 val freshSpShelves = DualHomeMerge.buildSpotifyExploreCategoryShelves(finalPages)
                                 if (freshSpShelves.isNotEmpty()) {
                                     publishMutex.withLock {
@@ -2434,6 +2452,16 @@ class HomeFeed(
             "новинки недели" in title
     }
 
+    private fun List<DualRecCard>.withResolvedCover(resolved: DualRecCard?): List<DualRecCard> =
+        if (resolved == null) this
+        else map { c ->
+            if (c.uri == resolved.uri && DualHomeMerge.isPlaceholderReleaseRadarCover(c.coverUri)) {
+                c.copy(coverUri = resolved.coverUri)
+            } else {
+                c
+            }
+        }
+
     private suspend fun resolveReleaseRadarCard(
         mainRecs: List<DualRecCard>,
         spCards: List<DualRecCard>,
@@ -2454,6 +2482,7 @@ class HomeFeed(
         }
 
         if (DualHomeMerge.isPlaceholderReleaseRadarCover(target.coverUri)) {
+            var fallbackNewjamsCover = target.coverUri.takeIf { DualHomeMerge.isNewjamsReleaseRadarUrl(it) }.orEmpty()
             val fromCards = spCards.firstOrNull {
                 (it.uri == target.uri || isReleaseRadarCard(it)) && !DualHomeMerge.isPlaceholderReleaseRadarCover(it.coverUri)
             }?.coverUri
@@ -2465,8 +2494,13 @@ class HomeFeed(
                     val infoCover = DualHomeMerge.bestCover(info.images)
                     if (!DualHomeMerge.isPlaceholderReleaseRadarCover(infoCover)) {
                         resolvedCover = infoCover
-                    } else if (target.title == "Радар новинок" && info.name.isNotBlank()) {
-                        target = target.copy(title = info.name)
+                    } else {
+                        if (fallbackNewjamsCover.isBlank() && DualHomeMerge.isNewjamsReleaseRadarUrl(infoCover)) {
+                            fallbackNewjamsCover = infoCover
+                        }
+                        if (target.title == "Радар новинок" && info.name.isNotBlank()) {
+                            target = target.copy(title = info.name)
+                        }
                     }
                 }
             }
@@ -2486,6 +2520,9 @@ class HomeFeed(
 
             if (!DualHomeMerge.isPlaceholderReleaseRadarCover(resolvedCover)) {
                 target = target.copy(coverUri = resolvedCover)
+            } else if (fallbackNewjamsCover.isNotBlank()) {
+                // Keep non-empty newjams-images release-radar URL as fallback rather than blanking it out.
+                target = target.copy(coverUri = fallbackNewjamsCover)
             } else if (DualHomeMerge.isPlaceholderReleaseRadarCover(target.coverUri)) {
                 target = target.copy(coverUri = "")
             }
@@ -2609,9 +2646,20 @@ class HomeFeed(
                     val spShelves = spDef?.await().orEmpty()
                     val ytShelves = ytDef?.await().orEmpty()
                     val interleaved = DualHomeMerge.interleaveShelves(spShelves, ytShelves, maxRows = 12)
-                    val seenTitles = interleaved.mapTo(HashSet()) { DualHomeMerge.normalizeShelfTitle(it.title) }
-                    val extras = instantMatched.filter { DualHomeMerge.normalizeShelfTitle(it.title) !in seenTitles }
-                    (interleaved + extras).take(12)
+                    val combined = if (instantMatched.isEmpty()) {
+                        interleaved
+                    } else {
+                        val seenIds = instantMatched.mapTo(HashSet()) { it.service to it.id }
+                        val seenTitles = instantMatched.mapNotNullTo(HashSet()) { sec ->
+                            DualHomeMerge.normalizeShelfTitle(sec.title).takeIf { it.isNotBlank() }?.let { sec.service to it }
+                        }
+                        val below = interleaved.filter { sec ->
+                            val norm = DualHomeMerge.normalizeShelfTitle(sec.title)
+                            (sec.service to sec.id) !in seenIds && (norm.isBlank() || (sec.service to norm) !in seenTitles)
+                        }
+                        instantMatched + below
+                    }
+                    combined.distinctBy { it.service to it.id }.take(12)
                 }
             }
             if (!hubMoodLoadGate.isLatest(token)) return

@@ -967,8 +967,9 @@ class DualHomeMergeTest {
         assertTrue(DualHomeMerge.isPlaceholderReleaseRadarCover("https://misc.scdn.co/liked-songs/silhouette.png"))
         assertTrue(DualHomeMerge.isPlaceholderReleaseRadarCover("https://newjams-images.scdn.co/image/ab67647800003f8a/dt/v3/release-radar//en"))
         assertTrue(DualHomeMerge.isPlaceholderReleaseRadarCover("https://mosaic.scdn.co/640/"))
+        assertTrue(DualHomeMerge.isPlaceholderReleaseRadarCover("https://newjams-images.scdn.co/image/ab67647800003f8a/dt/v3/release-radar/abc/ru"))
 
-        assertFalse(DualHomeMerge.isPlaceholderReleaseRadarCover("https://newjams-images.scdn.co/image/ab67647800003f8a/dt/v3/release-radar/abc/ru"))
+        assertFalse(DualHomeMerge.isPlaceholderReleaseRadarCover("https://newjams-images.scdn.co/rr-info.jpg"))
         assertFalse(DualHomeMerge.isPlaceholderReleaseRadarCover("https://i.scdn.co/image/ab67616d00001e02abcd1234"))
     }
 
