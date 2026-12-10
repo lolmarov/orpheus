@@ -1,23 +1,23 @@
-# План работ Orpheus (`v0.3.4-alpha` поверх ветки `orpheus-0.3.0-alpha`)
+# План работ Orpheus (`v0.3.5-alpha` поверх ветки `orpheus-0.3.0-alpha`)
 
-> **Статус:** **Завершён (`v0.3.4-alpha`)** — реализованы исправления клипов и пагинации YTM, реальная адаптивная волна `WF97` + профили EQ + выравнивание громкости, ручные и ИИ-переводы текстов, встроенный `dev.mark.lossless` без онлайн-обновлений и магазина расширений, полировка Хаба, «Сегодня» раз в 3 дня, разделение Главной и Обзора, UX-улучшения и выпуск `0.3.4-alpha` (`versionCode = 206`) по [docs/spec-0.3.4-alpha.md](file:///e:/Work/Projects/orpheus/docs/spec-0.3.4-alpha.md).
-
----
-
-## Согласованные решения пользователя (`v0.3.4-alpha`)
-
-1. **Клипы и библиотека YT Music:** устранение чёрного прямоугольника при сворачивании/разворачивании плеера, жёсткая синхронизация аудио и видео, снятие лимита `100` и поддержка русского счётчика треков в «Любимых треках · YT Music».
-2. **Адаптивная волна 96 + звук:** декодирование реального полного трека из `LocalPlayer.currentPlaybackUri` / `OfflineStore` (смена `MAGIC = "WF97"`), профили Эквалайзера по устройствам и переключатель «Выравнивание громкости».
-3. **Тексты песен:** приоритетные **ручные переводы** (при совпадении строк без рассинхрона) + **контекстный ИИ-перевод** через ключ ИИ DJ + машинный фоллбэк и дисковый кеш; кнопка возврата к текущей строке и шаринг цитаты с переводом.
-4. **Отказ от онлайн-обновлений и магазина расширений:** полное удаление `UpdateChecker`/`AppUpdater`/`OrpheonPrompt`, «Проверить обновления сейчас», сторонних репозиториев и блокировки `minAppVersion`; упаковка `dev.mark.lossless` вшитым расширением из коробки.
-5. **Полировка UI Хаба и Оформления:** устранение горизонтального шва шапки, кнопка лайка плейлиста сразу за Play, показ обложек треков и в альбомах, точное размытие мини-плеера «Стеклянная панель» под FigCraft, прокрутка длинных названий, реалистичные превью шапки плейлиста в «Оформлении» (без «Вариант A/B» и «по умолчанию»), отключение `SpotifyCodeSheet` в Хабе и YT Music.
-6. **Полки, Обзор и Главная:** значки Spotify/YT Music только на смешанных обложках (односервисные — только в заголовке категории), фикс заглушки «Радара новинок», сгруппированный «Для тебя» в нативном Spotify, персональные миксы в «Ещё от Spotify», «Сегодня» со сменой категорий раз в 3 дня при постоянном обновлении содержимого и чёткое разделение Главной (с чипами настроений) и Обзора.
-7. **UX и 2-в-1 фишки:** свайп в очередь в Хабе, «Отменить» при удалении из очереди, таймер сна прямо в плеере, «Найти клип / открыть в YT Music / Spotify», «Общий микс любимых», перенос плейлиста, умный офлайн-баннер, фильтры Медиатеки и виджет в стиле Хаба.
+> **Статус:** **В работе (`v0.3.5-alpha`)** — фиксы по результатам аудита (`/bug-hunt` + `/ponytail`), перенос таймера сна в шапку плеера, 2 кнопки в нижнем доке, блокировка сна экрана на клипах, починка скачков полок и обложки Радара новинок, укрепление `dev.mark.lossless` v4.2.1 и выпуск `0.3.5-alpha` (`versionCode = 207`) по [docs/spec-0.3.5-alpha.md](file:///e:/Work/Projects/orpheus/docs/spec-0.3.5-alpha.md).
 
 ---
 
-## Чеклист тикетов `v0.3.4-alpha` (`docs/tickets-v0.3.4/`)
+## Чеклист тикетов `v0.3.5-alpha` (`docs/tickets-v0.3.5/`)
 
+- [ ] **Тикет 01:** Плеер (`Текст | Очередь` снизу, `🌙` в шапке), анти-дубль Очереди на миксах, `keepScreenOn` на клипах и баги Player/Queue/MusicVideo — [01-player-dock-sleeptimer-clip-awake.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.5/01-player-dock-sleeptimer-clip-awake.md)
+- [ ] **Тикет 02:** Устранение скачков полок в Обзоре/Настроениях, фикс обложки «Радара новинок», кэш Главной и загрузка экранов — [02-feeds-explore-release-radar-loading.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.5/02-feeds-explore-release-radar-loading.md)
+- [ ] **Тикет 03:** Системные фиксы стабильности, гонок, утечек, Поиска, ИИ DJ, звука, текстов и офлайна — [03-stability-search-aidj-audio-lyrics-offline.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.5/03-stability-search-aidj-audio-lyrics-offline.md)
+- [ ] **Тикет 04:** Укрепление `dev.mark.lossless` v4.2.1 (fast-fail на 308/401/502), авто-апгрейд assets и прогон 20+20 треков — [04-lossless-extension-hardening-and-test.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.5/04-lossless-extension-hardening-and-test.md)
+- [ ] **Тикет 05:** Версия `0.3.5-alpha` (`versionCode = 207`), полный прогон тестов, Release APK и синхронизация доков — [05-release-v0.3.5-verify-apk.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.5/05-release-v0.3.5-verify-apk.md)
+
+---
+
+<details>
+<summary>Архив завершённых этапов: v0.3.4-alpha (2b8a3324) и v0.3.3-alpha (1749e460)</summary>
+
+## Этап `v0.3.4-alpha` (`2b8a3324`, `versionCode = 206`, `1652` тестов)
 - [x] **Тикет 01:** Фикс чёрного экрана/синхронизации клипов при сворачивании + реальное число и пагинация любимых треков YTM — [01-clip-surface-sync-and-ytm-liked-count.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/01-clip-surface-sync-and-ytm-liked-count.md)
 - [x] **Тикет 02:** Настоящая Адаптивная волна 96 + профили EQ по устройствам + Выравнивание громкости — [02-adaptive-waveform-eq-and-loudness.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/02-adaptive-waveform-eq-and-loudness.md)
 - [x] **Тикет 03:** Ручные переводы текстов + контекстный ИИ-перевод + UX текстов и шаринг — [03-manual-and-ai-lyrics-translation-ux.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/03-manual-and-ai-lyrics-translation-ux.md)
@@ -27,11 +27,7 @@
 - [x] **Тикет 07:** Эргономика, свайпы, Undo очереди, таймер сна в плеере, 2-в-1 фишки, офлайн-баннер, фильтры и виджет Хаба — [07-ux-ergonomics-swipes-sleep-cross-service-offline-widget.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/07-ux-ergonomics-swipes-sleep-cross-service-offline-widget.md)
 - [x] **Тикет 08:** Версия `0.3.4-alpha` (`versionCode = 206`), полный прогон тестов, Release APK и синхронизация доков — [08-version-bump-release-verify-docs.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.4/08-version-bump-release-verify-docs.md)
 
----
-
-<details>
-<summary>Архив предыдущего этапа: v0.3.3-alpha (завершён на коммите 1749e460)</summary>
-
+## Этап `v0.3.3-alpha` (`1749e460`)
 - [x] Тикеты 01–06 (`docs/tickets-v0.3.3/`) — выполнены, протестированы (`1382` юнит-теста) и помечены тегом `v0.3.3-alpha`.
 
 </details>
