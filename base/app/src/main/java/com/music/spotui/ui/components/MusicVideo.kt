@@ -110,6 +110,13 @@ private class ClipTextureView(context: android.content.Context) : android.view.T
     }
 }
 
+internal fun shouldKeepClipScreenOn(
+    active: Boolean,
+    mine: Boolean,
+    pip: Boolean,
+    playing: Boolean,
+): Boolean = active && mine && !pip && playing
+
 /**
  * The music video (YouTube, synced to Spotify/YTM by [MusicVideoController]) rendered by
  * ExoPlayer into a TextureView: a normal view, so it scrolls, clips and animates with
@@ -128,6 +135,8 @@ fun VideoSurface(
     val player = MusicVideoController.player
     // In the picture-in-picture window only its own surface shows the clip; outside it, never that one.
     val mine = pip == MusicVideoController.inPip.value
+    val playing = Graph.currentSongState.playingState.value
+    val keepAwake = shouldKeepClipScreenOn(active = active, mine = mine, pip = pip, playing = playing)
     val currentAttached by rememberUpdatedState(player != null && view != null && active && mine)
     DisposableEffect(player, view, active, mine) {
         val v = view
@@ -136,6 +145,7 @@ fun VideoSurface(
             MusicVideoController.attachSurface(player, v)
         }
         onDispose {
+            v?.keepScreenOn = false
             MusicVideoController.detachSurface(player, v, decrementSurface = attached)
         }
     }
@@ -150,6 +160,7 @@ fun VideoSurface(
                 view = tv
             }
         },
+        update = { it.keepScreenOn = keepAwake },
         modifier = modifier
             .then(
                 if (fitHeight) Modifier.aspectRatio(ratio, matchHeightConstraintsFirst = true)

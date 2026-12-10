@@ -129,6 +129,7 @@ object MusicVideoController {
     private val hwDecoders = HashMap<String, Boolean>()
     private val hushLock = Mutex()
     private var syncJob: Job? = null
+    private var firstFrameListener: Player.Listener? = null
     private var boundTextureView: android.view.TextureView? = null
     @Volatile private var warmedFor: String? = null
 
@@ -192,7 +193,7 @@ object MusicVideoController {
             )
             val p = ensurePlayer()
             val audioSource = vs.audio
-            val withSound = clipSound && audioSource != null
+            val withSound = clipSound && audioSource != null && !LocalPlayer.active.value
             val key = ready.videoUrl + if (withSound) SOUND_KEY else ""
             if (warmedFor != key || p.playbackState == Player.STATE_IDLE) {
                 p.setMediaSource(if (withSound) MergingMediaSource(true, vs.source, audioSource) else vs.source)
@@ -203,18 +204,23 @@ object MusicVideoController {
             p.setSeekParameters(SeekParameters.EXACT)
             p.seekTo(ready.map.toVideo((SongPlayer.getCurrentPosition() - outputLagMs()).coerceAtLeast(0)))
             p.playWhenReady = SongPlayer.isPlaying() && !SongPlayer.isBuffering && session.state.value.surfaces > 0
-            p.addListener(object : Player.Listener {
+            firstFrameListener?.let { p.removeListener(it) }
+            val listener = object : Player.Listener {
                 override fun onRenderedFirstFrame() {
                     Log.i(TAG, "first frame ${SystemClock.elapsedRealtime() - t0} ms after the switch")
                     p.removeListener(this)
+                    if (firstFrameListener === this) firstFrameListener = null
                 }
-            })
+            }
+            firstFrameListener = listener
+            p.addListener(listener)
             sync(p, ready.map)
         }
 
         override fun stop(clearMedia: Boolean) {
             syncJob?.cancel()
             player?.let { p ->
+                firstFrameListener?.let { p.removeListener(it) }
                 p.playWhenReady = false
                 if (clearMedia) {
                     warmedFor = null
@@ -222,6 +228,7 @@ object MusicVideoController {
                     p.clearMediaItems()
                 }
             }
+            firstFrameListener = null
             if (clearMedia) warmedFor = null
         }
 

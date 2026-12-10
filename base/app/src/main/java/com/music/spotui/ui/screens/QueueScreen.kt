@@ -197,6 +197,11 @@ internal object QueueReorderLogic {
             }
         }
     }
+
+    /** Resolves an item's current index inside its own section before removal (identity first, then [sameKey]). */
+    fun <T> findItemIndex(list: List<T>, item: T, sameKey: (T, T) -> Boolean): Int =
+        list.indexOfFirst { it === item }.takeIf { it >= 0 }
+            ?: list.indexOfFirst { sameKey(it, item) }
 }
 
 @Composable
@@ -430,8 +435,10 @@ fun QueueScreen(onClose: () -> Unit) {
                     .border(1.dp, Color(0xFF232A3D), RoundedCornerShape(12.dp))
                     .pressable(0.94f) {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        val hadQueued = queued.isNotEmpty()
+                        val isAiDj = com.music.spotui.ai.AiDjSessionManager.isActiveSession()
+                        val hadQueued = queued.isNotEmpty() || (isAiDj && nextUp.isNotEmpty())
                         queued = emptyList()
+                        if (isAiDj) nextUp = emptyList()
                         SongPlayer.clearQueue()
                         Toast.makeText(
                             context,
@@ -549,21 +556,26 @@ fun QueueScreen(onClose: () -> Unit) {
                             SwipeLeftToRemoveQueueRow(
                                 enabled = draggingKey == null,
                                 onRemove = {
-                                    val beforeItem = combined.getOrNull(index + 1)
+                                    val section = if (wasQueued) queued else nextUp
+                                    val actualIdx = QueueReorderLogic.findItemIndex(section, item) { a, b ->
+                                        a.uid == b.uid && a.uri == b.uri
+                                    }
+                                    if (actualIdx < 0) return@SwipeLeftToRemoveQueueRow
+                                    val beforeItem = section.getOrNull(actualIdx + 1)
                                     if (wasQueued) {
-                                        queued = queued.toMutableList().apply { removeAt(localIdx) }
+                                        queued = queued.toMutableList().apply { removeAt(actualIdx) }
                                     } else {
-                                        nextUp = nextUp.toMutableList().apply { removeAt(localIdx) }
+                                        nextUp = nextUp.toMutableList().apply { removeAt(actualIdx) }
                                     }
                                     val token = SongPlayer.removeFromQueueWithUndo(
                                         item = item,
                                         wasQueued = wasQueued,
-                                        sectionIndex = localIdx,
+                                        sectionIndex = actualIdx,
                                         beforeItem = beforeItem,
                                     )
                                     if (token != null) {
                                         undoSeq++
-                                        pendingUndo = QueueUndoState(undoSeq.toLong(), token, item, wasQueued, localIdx)
+                                        pendingUndo = QueueUndoState(undoSeq.toLong(), token, item, wasQueued, actualIdx)
                                     }
                                 },
                             ) {
@@ -841,6 +853,7 @@ private fun SwipeLeftToRemoveQueueRow(
     val threshold = with(LocalDensity.current) { 100.dp.toPx() }
     val offset = remember { Animatable(0f) }
     var armed by remember { mutableStateOf(false) }
+    val currentOnRemove by rememberUpdatedState(onRemove)
 
     Box(
         modifier = Modifier
@@ -873,7 +886,7 @@ private fun SwipeLeftToRemoveQueueRow(
                             if (armed) {
                                 scope.launch {
                                     offset.animateTo(-size.width.toFloat(), tween(160))
-                                    onRemove()
+                                    currentOnRemove()
                                     offset.snapTo(0f)
                                 }
                             } else {
@@ -987,15 +1000,17 @@ private fun OrpheusQueueBottomControls(
         OrpheusWaveformScrubber(
             fraction = {
                 frame.value
+                val d = SongPlayer.getDuration().coerceAtLeast(0L)
                 if (dragging) dragValue
-                else if (durationMs > 0) (SongPlayer.getCurrentPosition().toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+                else if (d > 0) (SongPlayer.getCurrentPosition().toFloat() / d).coerceIn(0f, 1f) else 0f
             },
             onDrag = {
                 dragging = true
                 dragValue = it
             },
             onRelease = {
-                if (durationMs > 0) SongPlayer.seekTo((dragValue * durationMs).toLong())
+                val d = SongPlayer.getDuration().coerceAtLeast(0L)
+                if (d > 0) SongPlayer.seekTo((dragValue * d).toLong())
                 dragging = false
             },
             modifier = Modifier.fillMaxWidth().height(28.dp),

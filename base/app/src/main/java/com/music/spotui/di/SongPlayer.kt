@@ -36,7 +36,14 @@ import java.util.concurrent.ConcurrentHashMap
  * flows. Spotify owns the queue, so next/previous/shuffle/repeat are Spotify's.
  * Local Files play in [LocalPlayer]; the controls route there while it is active.
  */
-/** Pure formatter for the player dock's live sleep timer chip (`14м`, `45с`, `до конца`). */
+/** Pure formatter and deadline evaluator for the player's sleep timer (`14м`, `45с`, `до конца`). */
+internal sealed interface SleepTimerAction {
+    data object None : SleepTimerAction
+    data object PauseNow : SleepTimerAction
+    data class FadeNow(val fadeMs: Long) : SleepTimerAction
+    data class Reschedule(val fadeDelayMs: Long, val endDelayMs: Long) : SleepTimerAction
+}
+
 object SleepTimerFormat {
     fun formatChipLabel(sleepEndsAt: Long?, nowElapsedMs: Long): String? {
         val target = sleepEndsAt ?: return null
@@ -46,6 +53,22 @@ object SleepTimerFormat {
             "${remainingMs / 60_000L}м"
         } else {
             "${((remainingMs + 999L) / 1000L).coerceAtLeast(0L)}с"
+        }
+    }
+
+    internal fun evaluate(
+        sleepEndsAt: Long?,
+        nowElapsedMs: Long,
+        fadeWindowMs: Long,
+        fadeActive: Boolean,
+    ): SleepTimerAction {
+        val target = sleepEndsAt ?: return SleepTimerAction.None
+        if (target < 0L) return SleepTimerAction.None
+        val remaining = target - nowElapsedMs
+        return when {
+            remaining <= 0L -> if (fadeActive) SleepTimerAction.None else SleepTimerAction.PauseNow
+            remaining <= fadeWindowMs -> if (fadeActive) SleepTimerAction.None else SleepTimerAction.FadeNow(remaining)
+            else -> SleepTimerAction.Reschedule(fadeDelayMs = remaining - fadeWindowMs, endDelayMs = remaining)
         }
     }
 }
@@ -334,6 +357,10 @@ object SongPlayer {
                 if (!remote && !overdue && now - lastRead < LOCAL_REFRESH_MS) continue
                 lastRead = now
                 runCatching { MyspotiRuntime.spotify.player.refresh() }
+                val timerEnd = _sleepEndsAt.value
+                if (timerEnd != null && timerEnd > 0L && now >= timerEnd - SLEEP_FADE_MS) {
+                    main.post { checkSleepTimer() }
+                }
             }
         }
         scope.launch { api.player.queue.collect { q -> if (acceptsSessionUpdates()) applyQueue(q) } }
@@ -593,7 +620,7 @@ object SongPlayer {
         _queue.value = EngineQueue(); apiQueue = null; _nowPlaying.value = NowPlaying()
         lastTrackPrefs().edit().clear().apply(); savedLast = ""; resumeWhenReady = false
         savedSource = com.music.spotui.data.preferences.LastSession.SOURCE_SPOTIFY; savedAtMs = 0L; restoredLocal = false
-        _activeDevice.value = null; _sleepEndsAt.value = null; sleepFade?.cancel(); main.removeCallbacks(sleepFadeRunnable); sleepTrackId = null; spotifyFallbackId = null
+        _activeDevice.value = null; _sleepEndsAt.value = null; sleepFade?.cancel(); main.removeCallbacks(sleepRunnable); main.removeCallbacks(sleepFadeRunnable); sleepTrackId = null; spotifyFallbackId = null
         // The Connect device picked was the account's that leaves: the next one starts on this phone.
         chosenRemote = null
         boundState?.let { state ->
@@ -2978,14 +3005,33 @@ object SongPlayer {
     // ── Sleep timer ──
     private val _sleepEndsAt = mutableStateOf<Long?>(null)   // elapsedRealtime, or -1 = end of track
     val sleepEndsAt: State<Long?> get() = _sleepEndsAt
-    private val sleepRunnable = Runnable {
-        _sleepEndsAt.value = null
-        // The fade ends in the pause itself.
-        if (sleepFade?.isActive != true) pauseSilently()
-    }
-    private val sleepFadeRunnable = Runnable { startSleepFade() }
+    private val sleepRunnable = Runnable { checkSleepTimer() }
+    private val sleepFadeRunnable = Runnable { checkSleepTimer() }
     private var sleepFade: kotlinx.coroutines.Job? = null
     private var sleepTrackId: String? = null
+
+    private fun checkSleepTimer() {
+        when (val action = SleepTimerFormat.evaluate(_sleepEndsAt.value, SystemClock.elapsedRealtime(), SLEEP_FADE_MS, sleepFade?.isActive == true)) {
+            SleepTimerAction.None -> Unit
+            SleepTimerAction.PauseNow -> {
+                main.removeCallbacks(sleepRunnable)
+                main.removeCallbacks(sleepFadeRunnable)
+                _sleepEndsAt.value = null
+                if (isPlaying()) pauseSilently()
+            }
+            is SleepTimerAction.FadeNow -> {
+                main.removeCallbacks(sleepRunnable)
+                main.postDelayed(sleepRunnable, action.fadeMs)
+                startSleepFade(action.fadeMs)
+            }
+            is SleepTimerAction.Reschedule -> {
+                main.removeCallbacks(sleepRunnable)
+                main.removeCallbacks(sleepFadeRunnable)
+                main.postDelayed(sleepFadeRunnable, action.fadeDelayMs)
+                main.postDelayed(sleepRunnable, action.endDelayMs)
+            }
+        }
+    }
 
     /** [minutes] null = off, 0 = at the end of the current track. */
     fun setSleepTimer(minutes: Int?) {
@@ -3015,16 +3061,19 @@ object SongPlayer {
      * and the song is paused at the end of the timer, the volume back for the next play. Spotify
      * songs use the pause's own ramp ([app.myspoti.api.Player.pauseSlowly]), the others the player's volume.
      */
-    private fun startSleepFade() {
+    private fun startSleepFade(fadeMs: Long = SLEEP_FADE_MS) {
         if (!isPlaying()) return
+        val clampedFade = fadeMs.coerceIn(1L, SLEEP_FADE_MS)
         sleepFade?.cancel()
         sleepFade = scope.launch {
             if (LocalPlayer.active.value) {
-                fadeLocalOut(SLEEP_FADE_MS)
+                fadeLocalOut(clampedFade)
                 return@launch
             }
-            runCatching { api.player.pauseSlowly(SLEEP_FADE_MS) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
-            if (playing) { _sleepEndsAt.value = null; pauseSilently(send = false) }
+            val faded = runCatching { api.player.pauseSlowly(clampedFade) }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                .isSuccess
+            if (playing) { _sleepEndsAt.value = null; pauseSilently(send = !faded) }
         }
     }
 
@@ -3412,7 +3461,7 @@ object SongPlayer {
                     val list = cur.nextUp.toMutableList().apply { add(token.sectionIndex.coerceIn(0, size), token.item) }
                     cur.copy(nextUp = list)
                 }
-                queueCommand {
+                queueMove {
                     val beforeLive = token.beforeItem?.let { liveItem(it) }
                     if (beforeLive != null) {
                         api.player.insertInQueue(listOf(token.item.uri), beforeLive)

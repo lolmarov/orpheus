@@ -1,5 +1,6 @@
 package com.music.spotui.data.repository
 
+import com.music.spotui.di.SleepTimerAction
 import com.music.spotui.di.SleepTimerFormat
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -92,5 +93,24 @@ class CrossServiceFeaturesTest {
         assertEquals("14м", SleepTimerFormat.formatChipLabel(now + 14 * 60_000L + 25_000L, now))
         assertEquals("45с", SleepTimerFormat.formatChipLabel(now + 44_200L, now))
         assertEquals("0с", SleepTimerFormat.formatChipLabel(now - 500L, now))
+    }
+
+    @Test
+    fun sleepTimerEvaluateHandlesDeepSleepOverrunEarlyWakeAndActiveFade() {
+        val now = 1_000_000L
+        val fadeWindow = 10_000L
+        assertEquals(SleepTimerAction.None, SleepTimerFormat.evaluate(null, now, fadeWindow, fadeActive = false))
+        assertEquals(SleepTimerAction.None, SleepTimerFormat.evaluate(-1L, now, fadeWindow, fadeActive = false))
+        // Deep sleep woke up after deadline -> immediate pause
+        assertEquals(SleepTimerAction.PauseNow, SleepTimerFormat.evaluate(now - 2_000L, now, fadeWindow, fadeActive = false))
+        assertEquals(SleepTimerAction.None, SleepTimerFormat.evaluate(now - 2_000L, now, fadeWindow, fadeActive = true))
+        // Within fade window -> fade for remaining time
+        assertEquals(SleepTimerAction.FadeNow(4_000L), SleepTimerFormat.evaluate(now + 4_000L, now, fadeWindow, fadeActive = false))
+        assertEquals(SleepTimerAction.None, SleepTimerFormat.evaluate(now + 4_000L, now, fadeWindow, fadeActive = true))
+        // Before fade window -> reschedule
+        assertEquals(
+            SleepTimerAction.Reschedule(fadeDelayMs = 20_000L, endDelayMs = 30_000L),
+            SleepTimerFormat.evaluate(now + 30_000L, now, fadeWindow, fadeActive = false),
+        )
     }
 }

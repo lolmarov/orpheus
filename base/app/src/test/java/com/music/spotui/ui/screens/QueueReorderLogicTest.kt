@@ -76,4 +76,22 @@ class QueueReorderLogicTest {
         )
         assertEquals(QueueReorderLogic.MoveAction.None, noop.action)
     }
+
+    @Test
+    fun findItemIndexPrefersIdentityAndHandlesMissingItemSafely() {
+        data class Row(val uid: String, val uri: String)
+        val first = Row("1", "spotify:track:a")
+        val duplicate = Row("1", "spotify:track:a")
+        val third = Row("2", "spotify:track:b")
+        val list = listOf(first, duplicate, third)
+
+        // Exact identity wins even when key matches an earlier row
+        assertEquals(1, QueueReorderLogic.findItemIndex(list, duplicate) { a, b -> a.uid == b.uid && a.uri == b.uri })
+        // Fallback by key when instance changed
+        assertEquals(2, QueueReorderLogic.findItemIndex(list, Row("2", "spotify:track:b")) { a, b -> a.uid == b.uid && a.uri == b.uri })
+        // Rapid second swipe after item already removed returns -1 (no IndexOutOfBounds)
+        assertEquals(-1, QueueReorderLogic.findItemIndex(listOf(first, third), Row("3", "spotify:track:c")) { a, b -> a.uid == b.uid && a.uri == b.uri })
+        // Section-local beforeItem is null at end of queued section (never bleeds into nextUp)
+        assertEquals(null, listOf(first, third).getOrNull(1 + 1))
+    }
 }

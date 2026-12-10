@@ -1,6 +1,8 @@
 package com.music.spotui.video
 
+import com.music.spotui.ui.components.shouldKeepClipScreenOn
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -90,5 +92,13 @@ class MusicVideoMatchTest {
 
     @Test fun primaryArtistOfAListIsMatched() {
         assertEquals(1, accepted("Song", "Eve, Someone", 200_000, e("Song - Eve", "Eve", 200)).size)
+    }
+
+    @Test fun clipSurfaceKeepsScreenOnOnlyWhileActiveMineNonPipAndPlaying() {
+        assertTrue(shouldKeepClipScreenOn(active = true, mine = true, pip = false, playing = true))
+        assertFalse(shouldKeepClipScreenOn(active = true, mine = true, pip = false, playing = false))
+        assertFalse(shouldKeepClipScreenOn(active = true, mine = true, pip = true, playing = true))
+        assertFalse(shouldKeepClipScreenOn(active = true, mine = false, pip = false, playing = true))
+        assertFalse(shouldKeepClipScreenOn(active = false, mine = true, pip = false, playing = true))
     }
 }

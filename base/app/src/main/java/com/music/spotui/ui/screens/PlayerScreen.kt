@@ -241,7 +241,6 @@ fun PlayerScreen(navController: NavController) {
     val isLiked = playerViewModel.likeState
     val titleScope = rememberCoroutineScope()
 
-    var showMenu by rememberSaveable { mutableStateOf(false) }
     var showLyrics by rememberSaveable { mutableStateOf(false) }
     var showAddToPlaylist by rememberSaveable { mutableStateOf(false) }
     var showQueue by rememberSaveable { mutableStateOf(false) }
@@ -273,15 +272,6 @@ fun PlayerScreen(navController: NavController) {
         session.dispatch(MediaIntent.ExitCanvasClean)
     }
 
-    if (showMenu) {
-        PlayerOptionsSheet(
-            navController = navController,
-            playerViewModel = playerViewModel,
-            context = context,
-            onDismiss = { showMenu = false },
-            onOpenQueue = { showQueue = true },
-        )
-    }
     if (showSleepTimer) {
         SleepTimerSheet { showSleepTimer = false }
     }
@@ -561,10 +551,13 @@ fun PlayerScreen(navController: NavController) {
                 fallbackName = playerViewModel.currentSongAlbum.value,
                 overCanvas = mediaState.effectiveIsCanvas,
                 aiDjState = aiDjState,
+                enabled = !mediaState.canvasClean,
+                sleepLabel = sleepLabel,
                 showClipSwitch = mediaState.effectiveIsClip && mediaState.showClipSwitch,
                 isClip = mediaState.effectiveIsClip,
                 onSelectAudio = { session.dispatch(MediaIntent.SetPreferredMode(PreferredMediaMode.AUDIO)) },
                 onSelectClip = {},
+                onSleepClick = { showSleepTimer = true },
                 onAddClick = { showAddToPlaylist = true },
                 modifier = Modifier.graphicsLayer { alpha = chromeAlpha },
             )
@@ -798,6 +791,7 @@ fun PlayerScreen(navController: NavController) {
                     },
                     onDrag = { scrubber.onDrag(it, enabled = !mediaState.canvasClean) },
                     onRelease = { scrubber.onRelease(enabled = !mediaState.canvasClean) },
+                    enabled = !mediaState.canvasClean,
                     playedColor = if (overCanvas) Color.White.copy(alpha = 0.94f) else OrpheusColors.AccentCoral,
                     unplayedColor = if (overCanvas) Color.White.copy(alpha = 0.28f) else Color(0xFF232A3E),
                     mixZone = { mixCue?.zoneOn(duration, incomingShown = blend != null && outgoing == null) },
@@ -843,7 +837,7 @@ fun PlayerScreen(navController: NavController) {
                     queueSongs = queueSongs,
                     enabled = !mediaState.canvasClean,
                     overCanvas = overCanvas,
-                    isAiDj = aiDjState.active,
+                    isAiDj = aiDjState.active && !aiDjState.isStaticMix,
                     onQueueClick = { showQueue = true },
                 )
 
@@ -858,14 +852,12 @@ fun PlayerScreen(navController: NavController) {
                         onRedirect = { prompt -> AiDjSessionManager.launchRedirect(prompt) },
                     )
                 } else {
-                    // Frosted glass dock: Текст | Очередь | 🌙 (sleep timer)
+                    // Frosted glass dock: Текст | Очередь
                     OrpheusUtilityDock(
                         enabled = !mediaState.canvasClean,
                         overCanvas = overCanvas,
-                        sleepLabel = sleepLabel,
                         onLyricsClick = { showLyrics = true },
                         onQueueClick = { showQueue = true },
-                        onSleepClick = { showSleepTimer = true },
                     )
                 }
 
@@ -989,14 +981,17 @@ private fun OrpheusPlayerHeader(
     fallbackName: String,
     overCanvas: Boolean,
     aiDjState: AiDjSessionState = AiDjSessionState(),
+    enabled: Boolean = true,
+    sleepLabel: String? = null,
     showClipSwitch: Boolean = false,
     isClip: Boolean = false,
     onSelectAudio: () -> Unit = {},
     onSelectClip: () -> Unit = {},
+    onSleepClick: () -> Unit = {},
     onAddClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isAiDj = aiDjState.active
+    val isAiDj = aiDjState.active && !aiDjState.isStaticMix
     val (kicker, title) = if (isAiDj) {
         val prov = aiDjState.providerLabel.ifBlank { "AI" }
         "ИИ DJ · $prov" to aiDjState.sessionTitle.ifBlank { "Живая сессия" }
@@ -1020,6 +1015,7 @@ private fun OrpheusPlayerHeader(
             .padding(vertical = 4.dp),
     ) {
         HeaderIconButton(
+            enabled = enabled,
             onClick = { PlayerSheet.close() },
         ) {
             Icon(
@@ -1033,7 +1029,7 @@ private fun OrpheusPlayerHeader(
         if (showClipSwitch) {
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
             ) {
                 OrpheusMediaSwitchPill(
                     isClip = isClip,
@@ -1048,7 +1044,7 @@ private fun OrpheusPlayerHeader(
                     .weight(1f)
                     .padding(horizontal = 12.dp)
                     .clickable(
-                        enabled = route != null,
+                        enabled = enabled && route != null,
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                     ) { route?.let { navController.navigate(it) } },
@@ -1086,21 +1082,68 @@ private fun OrpheusPlayerHeader(
             }
         }
 
-        HeaderIconButton(
-            onClick = onAddClick,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Icon(
-                imageVector = Icons.Default.Add,
-                tint = iconTint,
-                contentDescription = stringResource(R.string.context_menu_add_to_another_playlist),
-                modifier = Modifier.size(22.dp),
-            )
+            if (sleepLabel != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(OrpheusColors.AccentCoral.copy(alpha = 0.16f))
+                        .border(1.dp, OrpheusColors.AccentCoral.copy(alpha = 0.45f), RoundedCornerShape(15.dp))
+                        .pressable(0.90f, enabled = enabled, onClick = onSleepClick)
+                        .padding(horizontal = 9.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Bedtime,
+                        contentDescription = stringResource(R.string.context_menu_sleep_timer),
+                        tint = OrpheusColors.AccentCoral,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = sleepLabel,
+                        color = OrpheusColors.AccentCoral,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            } else {
+                HeaderIconButton(
+                    enabled = enabled,
+                    onClick = onSleepClick,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Bedtime,
+                        contentDescription = stringResource(R.string.context_menu_sleep_timer),
+                        tint = iconTint,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            HeaderIconButton(
+                enabled = enabled,
+                onClick = onAddClick,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    tint = iconTint,
+                    contentDescription = stringResource(R.string.context_menu_add_to_another_playlist),
+                    modifier = Modifier.size(22.dp),
+                )
+            }
         }
     }
 }
 
 @Composable
 private fun HeaderIconButton(
+    enabled: Boolean = true,
     onClick: () -> Unit,
     content: @Composable () -> Unit,
 ) {
@@ -1109,7 +1152,7 @@ private fun HeaderIconButton(
         modifier = Modifier
             .size(38.dp)
             .clip(CircleShape)
-            .pressable(0.90f, onClick = onClick),
+            .pressable(0.90f, enabled = enabled, onClick = onClick),
     ) {
         content()
     }
@@ -1314,6 +1357,7 @@ fun OrpheusWaveformScrubber(
     onDrag: (Float) -> Unit,
     onRelease: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     barCount: Int = ScrubberGeometry.WAVE_96_BAR_COUNT,
     style: ScrubberStyle = ScrubberStylePref.style,
     playedColor: Color = OrpheusColors.AccentCoral,
@@ -1337,6 +1381,8 @@ fun OrpheusWaveformScrubber(
         null
     }
     var widthPx by remember { mutableFloatStateOf(1f) }
+    val currentOnDrag by rememberUpdatedState(onDrag)
+    val currentOnRelease by rememberUpdatedState(onRelease)
     val seekDescription = stringResource(R.string.playback_seek_description)
     val semanticProgress = remember(fraction) {
         derivedStateOf {
@@ -1353,27 +1399,29 @@ fun OrpheusWaveformScrubber(
                 contentDescription = seekDescription
                 progressBarRangeInfo = ProgressBarRangeInfo(semanticProgress.value, 0f..1f)
                 setProgress { requested ->
-                    if (!requested.isFinite()) return@setProgress false
-                    onDrag(requested.coerceIn(0f, 1f))
-                    onRelease()
+                    if (!enabled || !requested.isFinite()) return@setProgress false
+                    currentOnDrag(requested.coerceIn(0f, 1f))
+                    currentOnRelease()
                     true
                 }
             }
             .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
-            .pointerInput(Unit) {
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
                 detectTapGestures { o ->
-                    onDrag((o.x / widthPx).coerceIn(0f, 1f))
-                    onRelease()
+                    currentOnDrag((o.x / widthPx).coerceIn(0f, 1f))
+                    currentOnRelease()
                 }
             }
-            .pointerInput(Unit) {
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
                 detectHorizontalDragGestures(
-                    onDragStart = { o -> onDrag((o.x / widthPx).coerceIn(0f, 1f)) },
-                    onDragEnd = { onRelease() },
-                    onDragCancel = { onRelease() },
+                    onDragStart = { o -> currentOnDrag((o.x / widthPx).coerceIn(0f, 1f)) },
+                    onDragEnd = { currentOnRelease() },
+                    onDragCancel = { currentOnRelease() },
                 ) { change, _ ->
                     change.consume()
-                    onDrag((change.position.x / widthPx).coerceIn(0f, 1f))
+                    currentOnDrag((change.position.x / widthPx).coerceIn(0f, 1f))
                 }
             },
     ) {
@@ -1769,22 +1817,18 @@ private fun OrpheusAiDjDock(
 }
 
 /**
- * Centered frosted glass utility dock: `Текст | Очередь | 🌙` (sleep timer with live countdown).
+ * Centered frosted glass utility dock: `Текст | Очередь`.
  */
 @Composable
 private fun OrpheusUtilityDock(
     enabled: Boolean,
     overCanvas: Boolean,
-    sleepLabel: String?,
     onLyricsClick: () -> Unit,
     onQueueClick: () -> Unit,
-    onSleepClick: () -> Unit,
 ) {
     val tint = Color.White.copy(alpha = 0.90f)
     val glassBg = if (overCanvas) Color(0x7A141822) else Color(0x8A141822)
     val borderColor = Color.White.copy(alpha = 0.14f)
-    val sleepActive = sleepLabel != null
-    val sleepTint = if (sleepActive) OrpheusColors.AccentCoral else tint
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -1851,41 +1895,6 @@ private fun OrpheusUtilityDock(
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                 )
-            }
-        }
-        Box(
-            modifier = Modifier
-                .width(1.dp)
-                .height(22.dp)
-                .background(Color.White.copy(alpha = 0.15f)),
-        )
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .widthIn(min = 52.dp)
-                .fillMaxHeight()
-                .clickable(enabled = enabled) { onSleepClick() }
-                .padding(horizontal = 14.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Bedtime,
-                    contentDescription = stringResource(R.string.context_menu_sleep_timer),
-                    tint = sleepTint,
-                    modifier = Modifier.size(16.dp),
-                )
-                if (sleepLabel != null) {
-                    Text(
-                        text = sleepLabel,
-                        color = sleepTint,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
-                }
             }
         }
     }
