@@ -1,6 +1,6 @@
 # Спецификация Orpheus `v0.3.5-alpha`
 
-**Ветка:** `orpheus-0.3.0-alpha` (`app.orpheus.music`, `versionCode = 207`, целевой релиз `0.3.5-alpha`).
+**Ветка:** `orpheus-0.3.0-alpha` (`app.orpheus.music`, `versionCode = 207`, релиз `0.3.5-alpha`, статус: **выполнен**).
 
 ## Цели релиза
 

@@ -68,7 +68,7 @@ class BundledLosslessTest {
             sha256 = "00",
             minAppVersion = "9.9.9",
         )
-        assertTrue(entry.compatible("0.3.4-alpha"))
+        assertTrue(entry.compatible("0.3.5-alpha"))
     }
 
     @Test

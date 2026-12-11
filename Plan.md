@@ -1,6 +1,6 @@
 # План работ Orpheus (`v0.3.5-alpha` поверх ветки `orpheus-0.3.0-alpha`)
 
-> **Статус:** **В работе (`v0.3.5-alpha`)** — фиксы по результатам аудита (`/bug-hunt` + `/ponytail`), перенос таймера сна в шапку плеера, 2 кнопки в нижнем доке, блокировка сна экрана на клипах, починка скачков полок и обложки Радара новинок, укрепление `dev.mark.lossless` v4.2.1 и выпуск `0.3.5-alpha` (`versionCode = 207`) по [docs/spec-0.3.5-alpha.md](file:///e:/Work/Projects/orpheus/docs/spec-0.3.5-alpha.md).
+> **Статус:** **Завершён (`v0.3.5-alpha`, `versionCode = 207`, `1670` тестов)** — фиксы по результатам аудита (`/bug-hunt` + `/ponytail`), перенос таймера сна в шапку плеера, 2 кнопки в нижнем доке, блокировка сна экрана на клипах, починка скачков полок и обложки Радара новинок, укрепление `dev.mark.lossless` v4.2.1 и выпуск `0.3.5-alpha` (`versionCode = 207`) по [docs/spec-0.3.5-alpha.md](file:///e:/Work/Projects/orpheus/docs/spec-0.3.5-alpha.md).
 
 ---
 
@@ -10,7 +10,7 @@
 - [x] **Тикет 02:** Устранение скачков полок в Обзоре/Настроениях, фикс обложки «Радара новинок», кэш Главной и загрузка экранов — [02-feeds-explore-release-radar-loading.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.5/02-feeds-explore-release-radar-loading.md)
 - [x] **Тикет 03:** Системные фиксы стабильности, гонок, утечек, Поиска, ИИ DJ, звука, текстов и офлайна — [03-stability-search-aidj-audio-lyrics-offline.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.5/03-stability-search-aidj-audio-lyrics-offline.md)
 - [x] **Тикет 04:** Укрепление `dev.mark.lossless` v4.2.1 (fast-fail на 308/401/502), авто-апгрейд assets и прогон 20+20 треков — [04-lossless-extension-hardening-and-test.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.5/04-lossless-extension-hardening-and-test.md)
-- [ ] **Тикет 05:** Версия `0.3.5-alpha` (`versionCode = 207`), полный прогон тестов, Release APK и синхронизация доков — [05-release-v0.3.5-verify-apk.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.5/05-release-v0.3.5-verify-apk.md)
+- [x] **Тикет 05:** Версия `0.3.5-alpha` (`versionCode = 207`), полный прогон тестов, Release APK и синхронизация доков — [05-release-v0.3.5-verify-apk.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.5/05-release-v0.3.5-verify-apk.md)
 
 ---
 
