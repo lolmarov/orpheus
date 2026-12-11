@@ -1,6 +1,6 @@
 # Тикет 04: Укрепление `dev.mark.lossless` (v4.2.1), авто-апгрейд и тест 20+20 треков
 
-**Status:** pending
+**Status:** done
 **Ветка:** `orpheus-0.3.0-alpha`
 **Приоритет:** High
 
@@ -31,7 +31,18 @@
    - Запустить честный прогон в Node-песочнице с отключённым авто-редиректом (`curl` БЕЗ `-L`, повторяя `followRedirects(false)` из `SafeNet.kt`!) по **20 трекам Spotify Liked** (из `our-extensions/lossless/likes100-cd.json`) и **20 трекам YouTube Music** (`ytm:<videoId>` и реальные треки): замерить процент найденных потоков, распределение провайдеров, срабатывание cooldown и задержку.
 
 ## Критерии приёмки
-- [ ] `dev.mark.lossless` обновлён до `4.2.1` (`versionCode = 40`), корректно отрабатывает fast-fail на 308/401/502 и находит потоки через YouTube Music в песочнице без `-L`.
-- [ ] При обновлении приложения встроенное расширение автообновляется до `versionCode = 40`.
-- [ ] `dev.mark.lossless.zip` пересобран и принудительно добавлен в git; тесты `:extensions:test`, `:app:testDebugUnitTest` и Node-прогон 20+20 зелёные.
-- [ ] Сделан чистый коммит `fix(v0.3.5-t04): ...`.
+- [x] `dev.mark.lossless` обновлён до `4.2.1` (`versionCode = 40`), корректно отрабатывает fast-fail на 308/401/502 и находит потоки через YouTube Music в песочнице без `-L`.
+- [x] При обновлении приложения встроенное расширение автообновляется до `versionCode = 40`.
+- [x] `dev.mark.lossless.zip` пересобран и принудительно добавлен в git; тесты `:extensions:test`, `:app:testDebugUnitTest` и Node-прогон 20+20 зелёные.
+- [x] Сделан чистый коммит `fix(v0.3.5-t04): ...`.
+
+## Результаты прогонов (2026-12-11)
+- `python our-extensions/lossless/check-manifest.py our-extensions/lossless/manifest.json` — валиден (5 действий, 2 настройки).
+- `node our-extensions/lossless/test-title.js` — `21/21` OK (`0` ошибок).
+- `node our-extensions/lossless/test-audio-source.js` — `6/6` сценариев PASSED (включая fast-fail Monochrome `308`, Rhythmax `502`, `"Check the sources now"` и обновление `visitorData` при `LOGIN_REQUIRED`).
+- `node our-extensions/lossless/test-quality.js` и `test-source.js` — выполнены (с `-L` Monochrome 200; Rhythmax `token http 502` ушёл в cooldown `60 s` на первом запросе; YouTube Music `AAC 133 kbps`).
+- **Честный Node-прогон без `-L` (`followRedirects = false`, имитация `SafeNet.kt`):**
+  - `"Check the sources now"`: `Monochrome: auth/redirect (http 308) · Tidal: http 502 · YouTube: ok (6 rows) · Deezer: no answer`.
+  - **20 треков Spotify Liked (`likes100-cd.json[0..19]`, `quality: hi-res`):** найдено `19/20` (`95%`), провайдеры: `YouTube Music` (`19`), `MISS` (`1` — `OK — E`), медиана `2917 ms` (`min 1337 ms`, `max 8492 ms`), на 1-м треке сработали fast-fail cooldown (`monochrome: unavailable (http 308), skipped for 300 s`, `rhythmax: token http 502, skipped for 60 s`).
+  - **20 треков YouTube Music (`ytm:<videoId>`, `quality: hi-res`):** найдено `20/20` (`100%`), провайдеры: `YouTube Music` (`20`), медиана `540 ms` (`min 517 ms`, `max 8569 ms`), треки #2–#20 за `517–777 ms`.
+- `.\gradlew.bat :extensions:test :app:testDebugUnitTest` — `BUILD SUCCESSFUL` (включая `BundledLosslessTest` для апгрейда `39 -> 40` с сохранением `settings.json`, `storage.json` и состояния `enabled`).

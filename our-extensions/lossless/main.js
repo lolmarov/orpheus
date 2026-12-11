@@ -79,10 +79,53 @@ function noteReq(count) {
 var callQuotaHit = false;
 var callNetErrors = 0;
 var callAnswered = false;
+var lastHttpCode = 0;
+
+function isMonoTarget(what, url) {
+  return isMonoWhat(what) || (!!url && String(url).indexOf(MONO) === 0);
+}
+
+function isMonoUnavailableStatus(status) {
+  return status === 301 || status === 302 || status === 308 || status === 401 || status === 403;
+}
+
+function acceptResponse(spec, r) {
+  var what = spec.what;
+  var url = spec.url;
+  if (!r) {
+    callNetErrors++;
+    sourceFailed(what, url);
+    log(what + ': no answer');
+    return null;
+  }
+  if (typeof r.status === 'number') {
+    callAnswered = true;
+    lastHttpCode = r.status;
+  }
+  if (r.status === 429) {
+    throttled(what, url);
+    return null;
+  }
+  if (isMonoTarget(what, url) && isMonoUnavailableStatus(r.status)) {
+    monoUnavailable(r.status);
+    return null;
+  }
+  if (r.status >= 500) {
+    sourceFailed(what, url);
+    log(what + ': http ' + r.status);
+    return null;
+  }
+  if (r.status < 200 || r.status > 299) {
+    log(what + ': http ' + r.status);
+    return null;
+  }
+  sourceSucceeded(what, url);
+  return r;
+}
 
 /**
- * One request; null when it did not answer or answered an error. A 429 on a Monochrome call starts
- * that source's cooldown, because the next request inside it would only be refused again.
+ * One request; null when it did not answer or answered an error. A 429 or auth/redirect on a
+ * Monochrome call starts that source's cooldown immediately.
  */
 function get(spec) {
   if (left() < 3000) { log(spec.what + ': out of time'); return null; }
@@ -93,17 +136,11 @@ function get(spec) {
           { headers: spec.headers || {}, timeout: spec.timeout || 10000 })
       : myspoti.http.get(spec.url,
           { headers: spec.headers || {}, timeout: spec.timeout || 10000 });
-    if (!r) { callNetErrors++; sourceFailed(spec.what); log(spec.what + ': no answer'); return null; }
-    if (typeof r.status === 'number') callAnswered = true;
-    if (r.status === 429) { throttled(spec.what); return null; }
-    if (r.status >= 500) { sourceFailed(spec.what); log(spec.what + ': http ' + r.status); return null; }
-    if (r.status < 200 || r.status > 299) { log(spec.what + ': http ' + r.status); return null; }
-    sourceSucceeded(spec.what);
-    return r;
+    return acceptResponse(spec, r);
   } catch (e) {
     var msg = String(e || '');
     if (msg.indexOf('in a minute') >= 0 || msg.indexOf('quota') >= 0) callQuotaHit = true;
-    else { callNetErrors++; sourceFailed(spec.what); }
+    else { callNetErrors++; sourceFailed(spec.what, spec.url); }
     log(spec.what + ': ' + msg);
     return null;
   }
@@ -145,26 +182,12 @@ function getAll(specs) {
       if (a && a.error != null) {
         var err = String(a.error);
         if (err.indexOf('in a minute') >= 0 || err.indexOf('quota') >= 0) callQuotaHit = true;
-        else { callNetErrors++; sourceFailed(chunk[i].what); }
+        else { callNetErrors++; sourceFailed(chunk[i].what, chunk[i].url); }
         log(chunk[i].what + ': ' + err);
         out.push(null);
         continue;
       }
-      if (a && typeof a.status === 'number') callAnswered = true;
-      if (a && a.status === 429) { throttled(chunk[i].what); out.push(null); continue; }
-      if (a && a.status >= 200 && a.status <= 299) {
-        sourceSucceeded(chunk[i].what);
-        out.push(a);
-      } else {
-        if (chunk[i] && a) {
-          if (a.status >= 500) sourceFailed(chunk[i].what);
-          log(chunk[i].what + ': http ' + a.status);
-        } else if (chunk[i] && !a) {
-          callNetErrors++;
-          sourceFailed(chunk[i].what);
-        }
-        out.push(null);
-      }
+      out.push(acceptResponse(chunk[i], a));
     }
   }
   return out;
@@ -191,8 +214,8 @@ var deezerDownStreak = 0;
 function isMonoWhat(what) {
   return !!what && what.indexOf('mono') === 0;
 }
-function sourceFailed(what) {
-  if (isMonoWhat(what)) monoFailed(what);
+function sourceFailed(what, url) {
+  if (isMonoTarget(what, url)) monoFailed(what, url);
   else if (what === 'deezer.find') {
     deezerDownStreak++;
     var waitMs = deezerDownStreak >= 2 ? 300000 : 60000;
@@ -200,28 +223,34 @@ function sourceFailed(what) {
     log('deezer: unreachable/timeout, skipped for ' + Math.round(waitMs / 1000) + ' s');
   }
 }
-function sourceSucceeded(what) {
-  if (isMonoWhat(what)) monoSucceeded(what);
+function sourceSucceeded(what, url) {
+  if (isMonoTarget(what, url)) monoSucceeded(what, url);
   else if (what === 'deezer.find') {
     deezerDownStreak = 0;
     deezerDownUntil = 0;
   }
 }
-function monoFailed(what) {
-  if (!isMonoWhat(what)) return;
+function monoUnavailable(status) {
+  monoFailedThisCall = true;
+  monoDownStreak = Math.max(monoDownStreak, 2);
+  monoDownUntil = now() + 300000;
+  log('monochrome: unavailable (http ' + status + '), skipped for 300 s');
+}
+function monoFailed(what, url) {
+  if (!isMonoTarget(what, url)) return;
   monoFailedThisCall = true;
   monoDownStreak++;
   var waitMs = monoDownStreak >= 2 ? 180000 : 60000;
   monoDownUntil = now() + waitMs;
   log('monochrome: unreachable/timeout, skipped for ' + Math.round(waitMs / 1000) + ' s');
 }
-function monoSucceeded(what) {
-  if (!isMonoWhat(what)) return;
+function monoSucceeded(what, url) {
+  if (!isMonoTarget(what, url)) return;
   monoDownStreak = 0;
   monoDownUntil = 0;
 }
-function throttled(what) {
-  if (what && what.indexOf('mono') === 0) {
+function throttled(what, url) {
+  if (isMonoTarget(what, url)) {
     monoBlockedUntil = now() + 90000;
     log('monochrome: rate-limited (429), skipped for 90 s');
   } else {
@@ -455,9 +484,11 @@ var tidalCatTokenExp = 0;
 var tidalApiBlockedUntil = 0;
 
 function rhyMarkDown(waitOverrideMs, why) {
-  if (waitOverrideMs) {
-    rhyDownUntil = now() + waitOverrideMs;
-    log('rhythmax: ' + why + ', skipped for ' + Math.round(waitOverrideMs / 1000) + ' s');
+  var waitMs = waitOverrideMs;
+  if (!waitMs && /\b50[234]\b/.test(String(why || ''))) waitMs = 60000;
+  if (waitMs) {
+    rhyDownUntil = now() + waitMs;
+    log('rhythmax: ' + why + ', skipped for ' + Math.round(waitMs / 1000) + ' s');
   } else {
     rhyDownStreak++;
     if (rhyDownStreak < 3) {
@@ -707,7 +738,7 @@ function rhythmaxFetchFlac(tidalHit, track) {
   var r;
   try {
     r = runAsk();
-    if (r && r.status >= 500 && left() >= 5000) {
+    if (r && r.status >= 500 && r.status !== 502 && r.status !== 503 && r.status !== 504 && left() >= 5000) {
       if (myspoti.util && typeof myspoti.util.sleep === 'function') myspoti.util.sleep(500);
       r = runAsk();
     }
@@ -814,20 +845,29 @@ var YT_CLIENT = {
  * read from the search this call already makes — no extra request.
  */
 var visitor = null;
-function visitorFrom(text) {
-  if (visitor) return visitor;
+var visitorAt = 0;
+var visitorRefreshedThisCall = false;
+function visitorFrom(text, force) {
+  if (visitor && !force && (now() - visitorAt) < 1800000) return visitor;
   var s = String(text || '');
   var marker = '"visitorData":"';
   var at = s.indexOf(marker);
-  if (at < 0) return null;
+  if (at < 0) return visitor;
   var start = at + marker.length;
   var end = s.indexOf('"', start);
-  if (end > start) visitor = s.substring(start, end);
+  if (end > start) {
+    visitor = s.substring(start, end);
+    visitorAt = now();
+  }
   return visitor;
 }
 
-function visitorAsk() {
-  if (visitor) return visitor;
+function visitorAsk(force) {
+  if (visitor && !force) return visitor;
+  if (force) {
+    visitor = null;
+    visitorAt = 0;
+  }
   var r = get({
     what: 'youtube.visitor', method: 'POST',
     url: MUSIC + '/youtubei/v1/visitor_id?prettyPrint=false',
@@ -835,7 +875,7 @@ function visitorAsk() {
     body: { context: { client: YT_CLIENT } },
     timeout: 9000
   });
-  visitorFrom(textOf(r));
+  visitorFrom(textOf(r), true);
   if (!visitor) log('youtube: no visitor id, the player will refuse');
   return visitor;
 }
@@ -900,7 +940,7 @@ function ytIds(text, keepOrder) {
 }
 
 /** One player answer: { id, ms, format } or null. */
-function ytPlayer(id) {
+function ytPlayer(id, canRefreshVisitor) {
   var r = get({
     what: 'youtube.player', method: 'POST',
     url: MUSIC + '/youtubei/v1/player?prettyPrint=false&id=' + id,
@@ -913,6 +953,12 @@ function ytPlayer(id) {
   if (!j.streamingData) {
     var why = (j.playabilityStatus && j.playabilityStatus.status) || 'no streaming data';
     log('youtube: ' + id + ' ' + why);
+    if (canRefreshVisitor !== false && !visitorRefreshedThisCall &&
+        (why === 'LOGIN_REQUIRED' || why === 'ERROR') && left() >= 4500) {
+      visitorRefreshedThisCall = true;
+      log('youtube: refreshing visitorData and retrying ' + id);
+      if (visitorAsk(true)) return ytPlayer(id, false);
+    }
     return null;
   }
   var formats = j.streamingData.adaptiveFormats || [];
@@ -1104,6 +1150,7 @@ function files(track, opts) {
   callNetErrors = 0;
   callAnswered = false;
   monoFailedThisCall = false;
+  visitorRefreshedThisCall = false;
   pruneReqs();
   if (reqTimes.length >= 108) {
     var waitMs = Math.max(5000, 61000 - (now() - reqTimes[0]));
@@ -1114,11 +1161,8 @@ function files(track, opts) {
   var want = String((track && track.quality) || 'cd');
   var lossyWanted = (want === 'small' || want === 'lossy' || want === 'aac320');
   var monoAvail = !skipMono && now() >= monoBlockedUntil && now() >= monoDownUntil;
-  if (!lossyWanted && !monoAvail && now() < rhyDownUntil) {
-    var monoWait = Math.max(5000, Math.min(
-      now() < monoBlockedUntil ? monoBlockedUntil - now() : 60000,
-      rhyDownUntil - now()
-    ));
+  if (!isAudio && !lossyWanted && now() < monoBlockedUntil && now() >= monoDownUntil && now() < rhyDownUntil) {
+    var monoWait = Math.max(5000, Math.min(monoBlockedUntil - now(), rhyDownUntil - now()));
     log('monochrome: cooling down, waiting ' + Math.round(monoWait / 1000) + ' s before FLAC');
     return { outcome: 'rate-limited', retryAfterMs: monoWait, detail: 'Monochrome rate-limited (429)' };
   }
@@ -1128,17 +1172,19 @@ function files(track, opts) {
     ? String(track.artist)
     : ((track && Array.isArray(track.artists) && track.artists.length) ? track.artists.join(', ') : '');
   var normTrack = Object.assign({}, track || {}, { artist: artistStr });
+  var needIsrc = !isrc && now() >= deezerDownUntil && (monoAvail || (!lossyWanted && now() >= rhyDownUntil));
+  var needVisitor = !visitor || (now() - visitorAt) >= 1800000;
 
-  // One round, up to four at once: Deezer's ISRC (only when Spotify lacked one), YouTube search
-  // (or visitor_id for direct ytm:<videoId> fast-path), Monochrome search, and song.link (/y/ for
-  // YouTube Music tracks, /s/ for Spotify tracks) for Tidal ID resolution.
+  // One round, up to four at once: Deezer's ISRC (only when Spotify lacked one and a FLAC source
+  // can use it), YouTube search (or visitor_id for direct ytm:<videoId> fast-path), Monochrome
+  // search, and song.link (/y/ for YouTube Music tracks, /s/ for Spotify tracks) for Tidal ID.
   var round = [
-    (!isrc && now() >= deezerDownUntil) ? { what: 'deezer.find',
+    needIsrc ? { what: 'deezer.find',
       url: DEEZER_API + '/search?q=' +
         encodeURIComponent(coreTitle(normTrack.title || '') + ' ' + artistStr) + '&limit=25',
       timeout: 3500 } : null,
     ytmVideoId
-      ? (!visitor ? { what: 'youtube.visitor', method: 'POST',
+      ? (needVisitor ? { what: 'youtube.visitor', method: 'POST',
           url: MUSIC + '/youtubei/v1/visitor_id?prettyPrint=false',
           headers: ytHeaders(),
           body: { context: { client: YT_CLIENT } },
@@ -1225,12 +1271,14 @@ function files(track, opts) {
   var shouldTryTidal = !lossyWanted && now() >= rhyDownUntil && left() >= (isAudio ? 4000 : 5000) && (!isAudio || !mono);
   if (shouldTryTidal) {
     var tidalHit = tidalIdFromSongLink(answers[3]);
-    if (!tidalHit) tidalHit = tidalFindViaApi(normTrack, isrc);
+    if (!tidalHit && ((rhyToken && now() < rhyTokenExp) || rhyGetToken(false))) {
+      tidalHit = tidalFindViaApi(normTrack, isrc);
+    }
     var rhy = tidalHit ? rhythmaxFetchFlac(tidalHit, normTrack) : null;
     if (rhy) out.push(rhy);
   }
 
-  if (!lossyWanted && monoBlockedUntil >= startedAt && !out.length) {
+  if (!isAudio && !lossyWanted && monoBlockedUntil >= startedAt && !out.length) {
     var monoWait2 = Math.max(5000, monoBlockedUntil - now());
     return { outcome: 'rate-limited', retryAfterMs: monoWait2, detail: 'Monochrome rate-limited (429)' };
   }
@@ -1382,22 +1430,38 @@ myspoti.provide('download-source', function (track) {
 
 myspoti.on('setting', function (e) {
   if (!e || e.key !== 'check') return;
+  activeBudgetMs = BUDGET_MS;
   startedAt = now();
+  visitorRefreshedThisCall = false;
   var lines = [];
 
+  lastHttpCode = 0;
   var mr = get({ what: 'probe.mono',
     url: MONO + '/search/tracks?q=test&limit=1',
     headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 9000 });
+  var mCode = lastHttpCode;
   var mj = jsonOf(mr);
-  if (mj && mj.tracks) { monoDownUntil = 0; monoDownStreak = 0; }
-  lines.push('Monochrome: ' + (mj && mj.tracks ? 'ok' : (mr ? 'answers, not ready' : 'no answer')));
+  if (mj && mj.tracks) { monoDownUntil = 0; monoDownStreak = 0; monoBlockedUntil = 0; }
+  var mStatus = (mj && mj.tracks) ? 'ok'
+    : (mr ? 'answers, not ready'
+      : (isMonoUnavailableStatus(mCode) ? 'auth/redirect (http ' + mCode + ')'
+        : (mCode >= 300 ? 'http ' + mCode : 'no answer')));
+  lines.push('Monochrome: ' + mStatus);
 
+  lastHttpCode = 0;
   var hr = get({ what: 'probe.rhythmax',
     url: RHYTHMAX + '/health',
     headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 6000 });
+  var hCode = lastHttpCode;
   var hj = jsonOf(hr);
   if (hj && hj.active > 0) { rhyDownUntil = 0; rhyDownStreak = 0; }
-  lines.push('Tidal: ' + (hj && hj.active > 0 ? 'ok (' + hj.active + ' active)' : (hr ? 'answers, not ready' : 'no answer')));
+  else if (hCode === 429 || hCode === 502 || hCode === 503 || hCode === 504) {
+    rhyMarkDown(hCode === 429 ? 30000 : 60000, 'health http ' + hCode);
+  }
+  var hStatus = (hj && hj.active > 0) ? 'ok (' + hj.active + ' active)'
+    : (hr ? 'answers, not ready'
+      : (hCode >= 300 ? 'http ' + hCode : 'no answer'));
+  lines.push('Tidal: ' + hStatus);
 
   var ys = get({ what: 'probe.youtube', method: 'POST',
     url: MUSIC + '/youtubei/v1/search?prettyPrint=false',

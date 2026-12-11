@@ -9,7 +9,7 @@
 - [x] **Тикет 01:** Плеер (`Текст | Очередь` снизу, `🌙` в шапке), анти-дубль Очереди на миксах, `keepScreenOn` на клипах и баги Player/Queue/MusicVideo — [01-player-dock-sleeptimer-clip-awake.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.5/01-player-dock-sleeptimer-clip-awake.md)
 - [x] **Тикет 02:** Устранение скачков полок в Обзоре/Настроениях, фикс обложки «Радара новинок», кэш Главной и загрузка экранов — [02-feeds-explore-release-radar-loading.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.5/02-feeds-explore-release-radar-loading.md)
 - [x] **Тикет 03:** Системные фиксы стабильности, гонок, утечек, Поиска, ИИ DJ, звука, текстов и офлайна — [03-stability-search-aidj-audio-lyrics-offline.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.5/03-stability-search-aidj-audio-lyrics-offline.md)
-- [ ] **Тикет 04:** Укрепление `dev.mark.lossless` v4.2.1 (fast-fail на 308/401/502), авто-апгрейд assets и прогон 20+20 треков — [04-lossless-extension-hardening-and-test.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.5/04-lossless-extension-hardening-and-test.md)
+- [x] **Тикет 04:** Укрепление `dev.mark.lossless` v4.2.1 (fast-fail на 308/401/502), авто-апгрейд assets и прогон 20+20 треков — [04-lossless-extension-hardening-and-test.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.5/04-lossless-extension-hardening-and-test.md)
 - [ ] **Тикет 05:** Версия `0.3.5-alpha` (`versionCode = 207`), полный прогон тестов, Release APK и синхронизация доков — [05-release-v0.3.5-verify-apk.md](file:///e:/Work/Projects/orpheus/docs/tickets-v0.3.5/05-release-v0.3.5-verify-apk.md)
 
 ---

@@ -40,7 +40,7 @@
 
 ## 3. Поток аудио и метка качества (`ExtensionAudio` + `YtmAudioResolver`)
 
-1. **Встроенный источник Lossless (`dev.mark.lossless`):** пакет `manifest.json` + `main.js` упакован в `base/app/src/main/assets/extensions/dev.mark.lossless.zip` и автоматически устанавливается/включается в `Extensions.init` (`ensureBundledExtension`); экран «Источники звука (Lossless)» (`ExtensionsScreen.kt`) предоставляет тумблер, настройки модуля и обновление из локального `.zip` без магазина репозиториев, GitHub discovery, `blocked.json` и блокировки `minAppVersion` (`Catalog.Entry.compatible`).
+1. **Встроенный источник Lossless (`dev.mark.lossless` v4.2.1, `versionCode = 40`):** пакет `manifest.json` + `main.js` упакован в `base/app/src/main/assets/extensions/dev.mark.lossless.zip` и автоматически устанавливается/обновляется в `Extensions.init` (`ensureBundledExtension`) с сохранением `settings.json`, `storage.json` и состояния тумблера; fast-fail cooldowns изолируют Monochrome при `301/302/308/401/403` (`300 s`) и Rhythmax при `502/503/504` (`60 s`) с мгновенным фоллбэком на YouTube Music (`VISIONOS` AAC + автообновление `visitorData` при `LOGIN_REQUIRED`). Экран «Источники звука (Lossless)» (`ExtensionsScreen.kt`) предоставляет тумблер, настройки модуля и обновление из локального `.zip` без магазина репозиториев, GitHub discovery, `blocked.json` и блокировки `minAppVersion` (`Catalog.Entry.compatible`).
 2. Треки YouTube Music (`ytmusic://track/<videoId>`) проходят через `YtmAudioResolver`:
    - Если подключено расширение уровня lossless (например Monochrome), оно опрашивается первым (`YtmResolverEngine.askExtension`).
    - Иначе `YouTubeSource.info()` получает аудиопотоки через NewPipeExtractor и выбирает лучший `averageBitrate`.
