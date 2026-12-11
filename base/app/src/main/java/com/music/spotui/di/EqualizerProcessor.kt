@@ -213,45 +213,49 @@ class EqualizerProcessor(
         else -> 0
     }
 
-    private fun readSample(buf: ByteBuffer): Float = when (encoding) {
-        C.ENCODING_PCM_16BIT -> buf.short * (1f / 32768f)
-        C.ENCODING_PCM_24BIT -> {
-            val b0 = buf.get().toInt() and 0xFF
-            val b1 = buf.get().toInt() and 0xFF
-            val b2 = buf.get().toInt()
-            ((b2 shl 16) or (b1 shl 8) or b0) * (1f / 8388608f)
+    private fun readSample(buf: ByteBuffer): Float {
+        val sample = when (encoding) {
+            C.ENCODING_PCM_16BIT -> buf.short * (1f / 32768f)
+            C.ENCODING_PCM_24BIT -> {
+                val b0 = buf.get().toInt() and 0xFF
+                val b1 = buf.get().toInt() and 0xFF
+                val b2 = buf.get().toInt()
+                ((b2 shl 16) or (b1 shl 8) or b0) * (1f / 8388608f)
+            }
+            C.ENCODING_PCM_24BIT_BIG_ENDIAN -> {
+                val b0 = buf.get().toInt()
+                val b1 = buf.get().toInt() and 0xFF
+                val b2 = buf.get().toInt() and 0xFF
+                ((b0 shl 16) or (b1 shl 8) or b2) * (1f / 8388608f)
+            }
+            C.ENCODING_PCM_32BIT -> buf.int * (1f / 2147483648f)
+            C.ENCODING_PCM_FLOAT -> buf.float
+            else -> 0f
         }
-        C.ENCODING_PCM_24BIT_BIG_ENDIAN -> {
-            val b0 = buf.get().toInt()
-            val b1 = buf.get().toInt() and 0xFF
-            val b2 = buf.get().toInt() and 0xFF
-            ((b0 shl 16) or (b1 shl 8) or b2) * (1f / 8388608f)
-        }
-        C.ENCODING_PCM_32BIT -> buf.int * (1f / 2147483648f)
-        C.ENCODING_PCM_FLOAT -> buf.float
-        else -> 0f
+        return if (sample.isFinite()) sample else 0f
     }
 
     private fun writeSample(buf: ByteBuffer, s: Float) {
+        val safe = if (s.isFinite()) s else 0f
         when (encoding) {
-            C.ENCODING_PCM_16BIT -> buf.putShort((s * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
+            C.ENCODING_PCM_16BIT -> buf.putShort((safe * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
             C.ENCODING_PCM_24BIT -> {
-                val v = (s * 8388608f).roundToInt().coerceIn(-8388608, 8388607)
+                val v = (safe * 8388608f).roundToInt().coerceIn(-8388608, 8388607)
                 buf.put((v and 0xFF).toByte())
                 buf.put(((v ushr 8) and 0xFF).toByte())
                 buf.put(((v ushr 16) and 0xFF).toByte())
             }
             C.ENCODING_PCM_24BIT_BIG_ENDIAN -> {
-                val v = (s * 8388608f).roundToInt().coerceIn(-8388608, 8388607)
+                val v = (safe * 8388608f).roundToInt().coerceIn(-8388608, 8388607)
                 buf.put(((v ushr 16) and 0xFF).toByte())
                 buf.put(((v ushr 8) and 0xFF).toByte())
                 buf.put((v and 0xFF).toByte())
             }
             C.ENCODING_PCM_32BIT -> {
-                val v = (s.toDouble() * 2147483648.0).roundToLong().coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+                val v = (safe.toDouble() * 2147483648.0).roundToLong().coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
                 buf.putInt(v)
             }
-            C.ENCODING_PCM_FLOAT -> buf.putFloat(s)
+            C.ENCODING_PCM_FLOAT -> buf.putFloat(safe)
         }
     }
 

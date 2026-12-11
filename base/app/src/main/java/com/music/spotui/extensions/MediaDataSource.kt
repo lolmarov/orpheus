@@ -54,6 +54,7 @@ internal class MediaDataSource : BaseDataSource(true), HttpDataSource {
             val headers = r.headers.toMultimap()
             // At the very end of the file: nothing left to read, not an error.
             if (code == 416 && dataSpec.position == HttpUtil.getDocumentSize(r.header("Content-Range"))) {
+                closeResponse()
                 started = true
                 transferStarted(dataSpec)
                 return if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.length else 0

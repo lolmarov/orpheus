@@ -210,6 +210,24 @@ object YtmPlayback {
                 MediaKind.ALBUM -> navController.navigate(albumRoute(card.title, card.artist, card.id))
                 MediaKind.ARTIST -> navController.navigate(artistRoute(card.title, card.id))
                 MediaKind.COLLECTION -> navController.navigate(Routes.Liked.route)
+                MediaKind.TRACK -> {
+                    val cleanId = card.id.removePrefix("spotify:track:").trim()
+                    val uri = card.uri.ifBlank { "spotify:track:$cleanId" }
+                    val playUrl = card.playUrl.ifBlank {
+                        SongPlayer.buildSpotifyPlayQuery(cleanId, card.title, card.artist)
+                    }
+                    playDualTrack(
+                        DualTrackItem(
+                            id = cleanId,
+                            uri = uri,
+                            title = card.title,
+                            artist = card.artist,
+                            coverUri = card.coverUri,
+                            service = ServiceSource.SPOTIFY,
+                            playUrl = playUrl,
+                        ),
+                    )
+                }
                 else -> if (card.id.isNotBlank() && card.id != "liked-songs") {
                     navController.navigate(playlistRoute(card.id, card.title))
                 } else {
@@ -217,11 +235,11 @@ object YtmPlayback {
                 }
             }
             card.service == ServiceSource.YTM -> when (card.kind) {
-                MediaKind.ALBUM -> navController.navigate(albumRoute(card.title, card.artist, "ytmusic:album:${card.id}"))
+                MediaKind.ALBUM -> navController.navigate(albumRoute(card.title, card.artist, "ytmusic:album:${card.id.removePrefix("ytmusic:album:")}"))
                 MediaKind.ARTIST -> navController.navigate(artistRoute(card.title, "ytmusic:artist:${card.id.removePrefix("ytmusic:artist:")}"))
                 MediaKind.TRACK -> playDualTrack(
                     DualTrackItem(
-                        id = card.id,
+                        id = card.id.removePrefix("ytmusic:track:").substringBefore('|').trim(),
                         uri = card.uri,
                         title = card.title,
                         artist = card.artist,
@@ -231,7 +249,7 @@ object YtmPlayback {
                     ),
                 )
                 else -> {
-                    val cleanId = card.id.removePrefix("VL")
+                    val cleanId = card.id.removePrefix("ytmusic:playlist:").removePrefix("VL")
                     if (cleanId == "LM") navController.navigate(Routes.LikedYtm.route)
                     else navController.navigate(playlistRoute("ytmusic:playlist:$cleanId", card.title))
                 }

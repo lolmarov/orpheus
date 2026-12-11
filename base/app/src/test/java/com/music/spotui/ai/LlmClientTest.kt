@@ -1,6 +1,9 @@
 package com.music.spotui.ai
 
 import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -318,5 +321,49 @@ class LlmClientTest {
             LlmClient.extractJsonPayload("Result -> {\"b\":2} <- end"),
         )
         assertEquals(null, LlmClient.extractJsonPayload("no json here at all"))
+    }
+
+    @Test
+    fun `fetchModels and chatCompletionJson rethrow CancellationException instead of wrapping failure`() = runBlocking {
+        val server = startServer { exchange ->
+            Thread.sleep(500)
+            respondJson(exchange, 200, """{"data":[{"id":"m1"}]}""")
+        }
+        val http = OkHttpClient()
+        val client = LlmClient(http)
+        try {
+            val base = "http://127.0.0.1:${server.address.port}/v1"
+            val job1 = async { client.fetchModels(base, "sk-key") }
+            delay(40)
+            job1.cancel()
+            var fetchCancelled = false
+            try {
+                job1.await()
+            } catch (_: CancellationException) {
+                fetchCancelled = true
+            }
+            assertTrue(fetchCancelled)
+
+            val config = AiConfig(
+                provider = AiProvider.OPENAI,
+                baseUrl = base,
+                apiKey = "sk-key",
+                modelId = "gpt-4o-mini",
+            )
+            val job2 = async { client.chatCompletionJson(config, "sys", "usr") }
+            delay(40)
+            job2.cancel()
+            var chatCancelled = false
+            try {
+                job2.await()
+            } catch (_: CancellationException) {
+                chatCancelled = true
+            }
+            assertTrue(chatCancelled)
+        } finally {
+            server.stop(0)
+            http.dispatcher.executorService.shutdownNow()
+            http.connectionPool.evictAll()
+        }
     }
 }

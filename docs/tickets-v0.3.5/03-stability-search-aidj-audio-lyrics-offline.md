@@ -1,6 +1,6 @@
 # Тикет 03: Стабильность, краши, потокобезопасность, Поиск, ИИ DJ, Аудио, Тексты и Офлайн
 
-**Status:** pending
+**Status:** done
 **Ветка:** `orpheus-0.3.0-alpha`
 **Приоритет:** Critical
 
@@ -41,6 +41,6 @@
    - `MediaDataSource.kt` (`BUG-49`, L56–60): вызывать `closeResponse()` до `return` в ветке HTTP 416 при точном EOF.
 
 ## Критерии приёмки
-- [ ] Закрыты все перечисленные баги (`BUG-28..31`, `BUG-33..41`, `BUG-43..50`), написаны юнит-тесты на критические исправления (`SearchViewModel`, `AiDjSessionManager`, `CrossServiceFeatures`, `DualCatalogService`, `HumanLyricsTranslate`, `App` / URI-парсер и др.).
-- [ ] `./gradlew :api-spotify:test :extensions:test :app:testDebugUnitTest` полностью зелёные.
-- [ ] Сделан чистый коммит `fix(v0.3.5-t03): ...`.
+- [x] Закрыты все перечисленные баги (`BUG-28..31`, `BUG-33..41`, `BUG-43..50`), написаны юнит-тесты на критические исправления (`SearchViewModel`, `AiDjSessionManager`, `CrossServiceFeatures`, `DualCatalogService`, `HumanLyricsTranslate`, `App` / URI-парсер и др.).
+- [x] `./gradlew :api-spotify:test :extensions:test :app:testDebugUnitTest` полностью зелёные.
+- [x] Сделан чистый коммит `fix(v0.3.5-t03): ...`.

@@ -607,7 +607,6 @@ object HumanLyricsTranslate {
     internal fun decodeHtmlEntities(input: String): String {
         if ('&' !in input) return input
         var out = input
-            .replace("&amp;", "&")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&quot;", "\"")
@@ -629,7 +628,7 @@ object HumanLyricsTranslate {
             }
             if (code != null && code in 1..0x10FFFF) String(Character.toChars(code)) else m.value
         }
-        return out
+        return out.replace("&amp;", "&")
     }
 
     private fun extractBalancedDiv(html: String, openRegex: Regex): String? {

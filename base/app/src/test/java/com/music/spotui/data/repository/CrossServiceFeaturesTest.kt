@@ -1,5 +1,7 @@
 package com.music.spotui.data.repository
 
+import com.music.spotui.data.offline.OfflineStore
+import com.music.spotui.data.offline.OfflineTrack
 import com.music.spotui.di.SleepTimerAction
 import com.music.spotui.di.SleepTimerFormat
 import kotlinx.coroutines.runBlocking
@@ -112,5 +114,34 @@ class CrossServiceFeaturesTest {
             SleepTimerAction.Reschedule(fadeDelayMs = 20_000L, endDelayMs = 30_000L),
             SleepTimerFormat.evaluate(now + 30_000L, now, fadeWindow, fadeActive = false),
         )
+    }
+
+    @Test
+    fun offlineStoreSnapshotTracksReturnsDetachedListUnderLock() {
+        val previous = OfflineStore.tracks.toMap()
+        try {
+            OfflineStore.tracks.clear()
+            OfflineStore.tracks["sp1"] = OfflineTrack(
+                trackId = "sp1",
+                title = "Song 1",
+                artist = "Artist 1",
+                album = "",
+                albumId = "",
+                durationMs = 120_000L,
+                coverUrl = "",
+                file = "sp1.flac",
+                cover = "",
+                source = "Qobuz",
+                verified = true,
+                bytes = 1024L,
+                addedAt = 1L,
+            )
+            val snap = OfflineStore.snapshotTracks()
+            OfflineStore.tracks["sp2"] = OfflineStore.tracks["sp1"]!!.copy(trackId = "sp2", title = "Song 2")
+            assertEquals(listOf("sp1"), snap.map { it.trackId })
+        } finally {
+            OfflineStore.tracks.clear()
+            OfflineStore.tracks.putAll(previous)
+        }
     }
 }

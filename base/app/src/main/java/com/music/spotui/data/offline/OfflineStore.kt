@@ -414,6 +414,8 @@ object OfflineStore {
         return hasNetwork(context)
     }
 
+    fun snapshotTracks(): List<OfflineTrack> = synchronized(lock) { tracks.values.toList() }
+
     /** Downloaded songs, newest first. */
     fun list(): List<OfflineTrack> = tracks.values.sortedByDescending { it.addedAt }
 

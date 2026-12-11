@@ -2,6 +2,7 @@ package com.music.spotui.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.music.spotui.ai.AiConfigStore
 import com.music.spotui.data.api.LyricTranslate
 import com.music.spotui.data.api.LyricsApi
 import com.music.spotui.data.entity.Lyrics
@@ -9,6 +10,7 @@ import com.music.spotui.data.preferences.isLyricsAiTranslate
 import com.music.spotui.data.preferences.isLyricsHumanTranslate
 import com.music.spotui.di.Graph
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -59,6 +61,8 @@ class LyricsViewModel constructor() : ViewModel() {
 
     private var loadedKey: String? = null
     private var loadedTrack: LyricsApi.Track? = null
+    private var earlyJob: Job? = null
+    private var fetchJob: Job? = null
 
     init {
         // Romanizations an extension gave after the lyrics showed join the lines still shown.
@@ -146,6 +150,10 @@ class LyricsViewModel constructor() : ViewModel() {
         if (!force && loadedKey == key && _state.value !is State.NotFound) return
         loadedKey = key
         loadedTrack = track
+        earlyJob?.cancel()
+        earlyJob = null
+        fetchJob?.cancel()
+        fetchJob = null
         stopSelecting()
         _triedNothing.value = null
         if (force) LyricsApi.forget(track)
@@ -161,7 +169,7 @@ class LyricsViewModel constructor() : ViewModel() {
         }
         // The app's own lines shown as soon as they are there (another, better early answer replaces
         // them too); the final ones replace them. Read by song: the next song's prefetch publishes in between.
-        val earlyJob = viewModelScope.launch {
+        val currentEarlyJob = viewModelScope.launch {
             var shownEarly: Lyrics? = null
             LyricsApi.early.collect {
                 val e = LyricsApi.earlyFor(track) ?: return@collect
@@ -172,19 +180,24 @@ class LyricsViewModel constructor() : ViewModel() {
                 }
             }
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            // The cache holds the latest: romanizations that came while this answer was on its way.
-            val lyrics = LyricsApi.fetch(track)?.let { LyricsApi.cached(track) ?: it }
-            earlyJob.cancel()
-            withContext(Dispatchers.Main) {
-                // A skip during the fetch: don't show the previous song's lyrics.
-                if (loadedKey != key) return@withContext
-                val shown = (_state.value as? State.Loaded)?.lyrics
-                _state.value = when {
-                    lyrics == null || lyrics.isEmpty -> if (shown != null) _state.value else State.NotFound
-                    shown == lyrics -> _state.value
-                    else -> loadedState(lyrics)
+        earlyJob = currentEarlyJob
+        fetchJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                // The cache holds the latest: romanizations that came while this answer was on its way.
+                val lyrics = LyricsApi.fetch(track)?.let { LyricsApi.cached(track) ?: it }
+                currentEarlyJob.cancel()
+                withContext(Dispatchers.Main) {
+                    // A skip during the fetch: don't show the previous song's lyrics.
+                    if (loadedKey != key) return@withContext
+                    val shown = (_state.value as? State.Loaded)?.lyrics
+                    _state.value = when {
+                        lyrics == null || lyrics.isEmpty -> if (shown != null) _state.value else State.NotFound
+                        shown == lyrics -> _state.value
+                        else -> loadedState(lyrics)
+                    }
                 }
+            } finally {
+                currentEarlyJob.cancel()
             }
         }
     }
@@ -223,8 +236,17 @@ class LyricsViewModel constructor() : ViewModel() {
     private fun defaultAiEnabled(): Boolean =
         if (Graph.isInitialized) isLyricsAiTranslate(Graph.app) else true
 
-    private fun configKey(humanEnabled: Boolean, aiEnabled: Boolean): String =
-        "${if (humanEnabled) 1 else 0}|${if (aiEnabled) 1 else 0}"
+    internal fun configKey(
+        humanEnabled: Boolean,
+        aiEnabled: Boolean,
+        aiIdentity: String? = defaultAiIdentity(aiEnabled),
+    ): String = "${if (humanEnabled) 1 else 0}|${if (aiEnabled) aiIdentity.orEmpty().ifBlank { "on" } else "off"}"
+
+    private fun defaultAiIdentity(aiEnabled: Boolean): String? {
+        if (!aiEnabled || !Graph.isInitialized) return null
+        return runCatching { AiConfigStore.current() }.getOrNull()
+            ?.let { "${it.provider.id}:${it.modelId.trim()}" }
+    }
 
     private fun translate(
         cur: State.Loaded,
@@ -236,26 +258,25 @@ class LyricsViewModel constructor() : ViewModel() {
         val track = loadedTrack
         val lines = cur.lyrics.lines.map { it.text }
         val configKey = configKey(humanEnabled, aiEnabled)
-        val cachedDisk = LyricTranslate.readCachedTrackTranslation(
-            lines = lines,
-            targetLang = targetLang,
-            title = track?.title.orEmpty(),
-            artist = track?.artist.orEmpty(),
-            humanEnabled = humanEnabled,
-            aiEnabled = aiEnabled,
-        )
-        if (cachedDisk != null && cur.lyrics.translationsFor(targetLang) == null) {
-            applyTranslationResult(cur, cachedDisk, targetLang, showWhenDone, configKey)
-            return
-        }
-        if (com.music.spotui.data.DataSaver.active) {
-            _state.value = cur.copy(
-                translating = false,
-                translationRequested = false,
-                translationError = TranslationError.DATA_SAVER,
-                translationErrorSeq = cur.translationErrorSeq + 1,
-            )
-            return
+        val own = cur.lyrics.translationsFor(targetLang)
+        if (own != null) {
+            val missing = lines.indices.filter { own[it] == null && lines[it].isNotBlank() && lines[it].trim() != "♪" }
+            if (missing.isEmpty() || com.music.spotui.data.DataSaver.active) {
+                _state.value = cur.copy(
+                    translating = false,
+                    translationChecked = true,
+                    showTranslation = showWhenDone,
+                    translationRequested = false,
+                    translations = lines.indices.map { own[it].orEmpty() },
+                    translationLanguage = targetLang,
+                    translationBySource = true,
+                    translationProvider = cur.lyrics.provider,
+                    translationTier = LyricTranslate.TranslationTier.SOURCE,
+                    translationConfigKey = configKey,
+                    translationError = null,
+                )
+                return
+            }
         }
         _state.value = cur.copy(
             translating = true,
@@ -266,9 +287,9 @@ class LyricsViewModel constructor() : ViewModel() {
             val title = track?.title.orEmpty()
             val artist = track?.artist.orEmpty()
             // The lyrics' own translation (from the source, in this language) first; fallback translators fill what it lacks.
-            cur.lyrics.translationsFor(targetLang)?.let { own ->
+            if (own != null) {
                 val missing = lines.indices.filter { own[it] == null && lines[it].isNotBlank() && lines[it].trim() != "♪" }
-                val filledRes = if (missing.isEmpty()) null else LyricTranslate.translateTrackLyrics(
+                val filledRes = if (missing.isEmpty() || com.music.spotui.data.DataSaver.active) null else LyricTranslate.translateTrackLyrics(
                     lines = missing.map { lines[it] },
                     targetLang = targetLang,
                     title = title,
@@ -292,6 +313,35 @@ class LyricsViewModel constructor() : ViewModel() {
                         translationTier = LyricTranslate.TranslationTier.SOURCE,
                         translationConfigKey = configKey,
                         translationError = null,
+                    )
+                }
+                return@launch
+            }
+            val cachedDisk = LyricTranslate.readCachedTrackTranslation(
+                lines = lines,
+                targetLang = targetLang,
+                title = title,
+                artist = artist,
+                humanEnabled = humanEnabled,
+                aiEnabled = aiEnabled,
+            )
+            if (cachedDisk != null) {
+                withContext(Dispatchers.Main) {
+                    val latest = _state.value as? State.Loaded ?: return@withContext
+                    if (latest.lyrics != cur.lyrics) return@withContext
+                    applyTranslationResult(latest, cachedDisk, targetLang, latest.translationRequested, configKey)
+                }
+                return@launch
+            }
+            if (com.music.spotui.data.DataSaver.active) {
+                withContext(Dispatchers.Main) {
+                    val latest = _state.value as? State.Loaded ?: return@withContext
+                    if (latest.lyrics != cur.lyrics) return@withContext
+                    _state.value = latest.copy(
+                        translating = false,
+                        translationRequested = false,
+                        translationError = TranslationError.DATA_SAVER,
+                        translationErrorSeq = latest.translationErrorSeq + 1,
                     )
                 }
                 return@launch

@@ -172,7 +172,7 @@ object Extensions {
             else r.extensions.fold(r) { acc, e -> if (e.rawGrants.any { it.tooBroad }) acc.put(e.copy(rawGrants = e.rawGrants.filterNot { it.tooBroad })) else acc }
         }
         // A protected surface just went: what extensions draw is asked again.
-        CoroutineScope(SupervisorJob() + Dispatchers.Default).launch { guard.state.collect { if (it.isEmpty()) blocksTick.value++ } }
+        scope.launch { guard.state.collect { if (it.isEmpty()) blocksTick.value++ } }
         scope.launch {
             // Nothing is ever installed without the prompt: a folder the old debug inbox left is dropped.
             File(dir, "inbox").takeIf { it.exists() }?.deleteRecursively()
@@ -220,7 +220,7 @@ object Extensions {
             if (now == _provided.value) return
             if (now.audio != _provided.value.audio || now.download != _provided.value.download) misses.clear()
             _provided.value = now
-            providedState.value = now
+            main.post { providedState.value = _provided.value }
         }
     }
 
@@ -397,15 +397,17 @@ object Extensions {
     }
 
     suspend fun uninstall(id: String) = withContext(Dispatchers.IO) {
-        stop(id)
-        update { it.remove(id) }
-        packages.remove(id); stores.remove(id); settings.keys.removeAll { it.endsWith("\u0000$id") }; logs.remove(id)
-        clearError(id)
-        runningSha.remove(id)
-        ExtensionAudio.forgetAll()
-        ExtensionAuth.forget(id)
-        ExtensionAttestation.reset(id)
-        File(dir, id).deleteRecursively()
+        synchronized(startLocks.getOrPut(id) { Any() }) {
+            stop(id)
+            update { it.remove(id) }
+            packages.remove(id); stores.remove(id); settings.keys.removeAll { it.endsWith("\u0000$id") }; logs.remove(id)
+            clearError(id)
+            runningSha.remove(id)
+            ExtensionAudio.forgetAll()
+            ExtensionAuth.forget(id)
+            ExtensionAttestation.reset(id)
+            File(dir, id).deleteRecursively()
+        }
         Logbook.log("ext $id: uninstalled")
     }
 

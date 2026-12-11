@@ -195,7 +195,7 @@ object CrossServiceFeatures {
                 }.getOrDefault(emptyList())
             } else emptyList()
             onlineTracks.ifEmpty {
-                OfflineStore.tracks.values
+                OfflineStore.snapshotTracks()
                     .filter { !it.isEpisode && !isYtmKey(it.trackId) }
                     .take(60)
                     .map { dl ->
@@ -237,7 +237,7 @@ object CrossServiceFeatures {
                 }.getOrDefault(emptyList())
             } else emptyList()
             onlineTracks.ifEmpty {
-                OfflineStore.tracks.values
+                OfflineStore.snapshotTracks()
                     .filter { isYtmKey(it.trackId) }
                     .take(60)
                     .map { dl ->

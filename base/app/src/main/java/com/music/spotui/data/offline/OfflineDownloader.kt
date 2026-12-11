@@ -113,7 +113,7 @@ object OfflineDownloader {
     /** Requests not finished yet, in order (persisted: a restart resumes them). */
     private val pending = LinkedHashMap<String, Request>()
     private val running = ConcurrentHashMap<String, Job>()
-    private val recentNetworkFailures = ConcurrentHashMap<String, Long>()
+    private val recentNetworkFailures = ConcurrentHashMap<String, Pair<Long, Request>>()
     @Volatile private var started = false
 
     private fun hasNetworkNow(): Boolean = runCatching { OfflineStore.hasNetwork(Graph.app) }.getOrDefault(true)
@@ -171,14 +171,7 @@ object OfflineDownloader {
                 }.also { if (it.isNotEmpty()) scheduleSavePending() }
             }
             if (added.isEmpty()) return@launch
-            scope.launch(Dispatchers.Main) {
-                added.forEach {
-                    if (synchronized(pending) { pending.containsKey(it.trackId) }) {
-                        requests[it.trackId] = it
-                        OfflineStore.status[it.trackId] = OfflineStatus.Queued
-                    }
-                }
-            }
+            markQueuedOnMain(added)
             if (isOnlineNow()) {
                 start()
                 added.forEach { queue.trySend(it) }
@@ -250,17 +243,24 @@ object OfflineDownloader {
             }.also { if (it.isNotEmpty()) scheduleSavePending() }
         }
         if (added.isEmpty()) return
+        markQueuedOnMain(added)
+        start()
+        added.forEach { queue.trySend(it) }
+        syncService()
+    }
+
+    private fun markQueuedOnMain(added: List<Request>) {
         scope.launch(Dispatchers.Main) {
             added.forEach {
                 if (synchronized(pending) { pending.containsKey(it.trackId) }) {
                     requests[it.trackId] = it
-                    OfflineStore.status[it.trackId] = OfflineStatus.Queued
+                    val cur = OfflineStore.statusOf(it.trackId)
+                    if (cur !is OfflineStatus.Downloading && cur != OfflineStatus.Done) {
+                        OfflineStore.status[it.trackId] = OfflineStatus.Queued
+                    }
                 }
             }
         }
-        start()
-        added.forEach { queue.trySend(it) }
-        syncService()
     }
 
     /**
@@ -327,21 +327,19 @@ object OfflineDownloader {
      */
     fun pauseOnNetworkLoss() {
         val cutoff = (System.nanoTime() / 1_000_000L) - RECENT_NET_FAIL_WINDOW_MS
-        val recentIds = ArrayList<String>()
+        val recentRequests = ArrayList<Request>()
         val it = recentNetworkFailures.entries.iterator()
         while (it.hasNext()) {
             val e = it.next()
-            if (e.value >= cutoff) recentIds += e.key
+            if (e.value.first >= cutoff) recentRequests += e.value.second
             it.remove()
         }
         var requeued = false
         val pendingIds = synchronized(pending) {
-            recentIds.forEach { id ->
-                if (!OfflineStore.isDownloaded(id) && !pending.containsKey(id)) {
-                    requests[id]?.let { req ->
-                        pending[id] = req
-                        requeued = true
-                    }
+            recentRequests.forEach { req ->
+                if (!OfflineStore.isDownloaded(req.trackId) && !pending.containsKey(req.trackId)) {
+                    pending[req.trackId] = req
+                    requeued = true
                 }
             }
             if (requeued) scheduleSavePending()
@@ -390,7 +388,7 @@ object OfflineDownloader {
         val it = recentNetworkFailures.entries.iterator()
         while (it.hasNext()) {
             val e = it.next()
-            if (e.value >= cutoff) recentIds += e.key
+            if (e.value.first >= cutoff) recentIds += e.key
             it.remove()
         }
         val active = hasActiveDownloads()
@@ -445,12 +443,12 @@ object OfflineDownloader {
     }
 
     fun removeAll() {
-        val ids = synchronized(pending) { pending.keys.toList().also { pending.clear(); flushPending(emptyList()) } }
+        synchronized(pending) { pending.clear(); flushPending(emptyList()) }
         val jobs = running.values.toList()
         running.clear()
-        ids.forEach { OfflineStore.notAnswering.remove(it) }
         jobs.forEach { it.cancel() }
         scope.launch(Dispatchers.Main) {
+            OfflineStore.status.clear()
             OfflineStore.notAnswering.clear()
             requests.clear()
         }
@@ -588,7 +586,7 @@ object OfflineDownloader {
                             continue
                         }
                         if (waitMs == null) {
-                            recentNetworkFailures[r.trackId] = System.nanoTime() / 1_000_000L
+                            recentNetworkFailures[r.trackId] = (System.nanoTime() / 1_000_000L) to r
                             NetworkMonitor.probeSpotifyNow(force = true)
                         }
                         // Failed, not unavailable: a source could not answer or was not asked (inactive, still starting),
@@ -604,7 +602,7 @@ object OfflineDownloader {
                         null
                     } else {
                         if (t is IOException) {
-                            recentNetworkFailures[r.trackId] = System.nanoTime() / 1_000_000L
+                            recentNetworkFailures[r.trackId] = (System.nanoTime() / 1_000_000L) to r
                             NetworkMonitor.probeSpotifyNow(force = true)
                         }
                         Log.w(TAG, "${r.title} failed", t)

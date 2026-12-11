@@ -4,6 +4,7 @@ import app.myspoti.api.MediaKind
 import com.music.spotui.data.repository.DualCardItem
 import com.music.spotui.data.repository.DualTrackItem
 import com.music.spotui.data.repository.ServiceSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -329,5 +330,77 @@ class AiDjSessionManagerTest {
 
         assertTrue(controller.restoreEntry(removed))
         assertEquals(listOf("sp1", "sp3", "yt2"), controller.state.value.tracks.map { it.id })
+    }
+
+    @Test
+    fun `hasUpcomingTrack distinguishes static mix end from dynamic AI DJ wave`() = runBlocking {
+        val (controller, _, _) = buildFixture()
+        val t1 = DualTrackItem(id = "sp1", uri = "spotify:track:sp1", title = "One", artist = "A", service = ServiceSource.SPOTIFY, playUrl = "spotify:track:sp1")
+        val t2 = DualTrackItem(id = "yt2", uri = "ytmusic:track:yt2", title = "Two", artist = "B", service = ServiceSource.YTM, playUrl = "ytmusic:track:yt2")
+
+        assertTrue(controller.startStaticMixSession("Mix", listOf(t1, t2)))
+        assertTrue(controller.hasUpcomingTrack())
+        controller.playNext()
+        assertEquals(1, controller.state.value.currentIndex)
+        assertFalse(controller.hasUpcomingTrack())
+
+        controller.startOpenFlowSession().getOrThrow()
+        assertTrue(controller.hasUpcomingTrack())
+    }
+
+    @Test
+    fun `shiftWave resets shifting flag even when LLM throws CancellationException`() = runBlocking {
+        val memory = TasteMemory(clock = { 1_700_000_000_000L })
+        var cancelNext = false
+        val llm = FakeLlmClient { _, _, _ ->
+            if (cancelNext) throw CancellationException("cancelled mid-shift")
+            Result.success(
+                """
+                {
+                  "intentMode": "OPEN_FLOW",
+                  "tasteBlend": 0.5,
+                  "popularityTier": "MAINSTREAM_HITS",
+                  "energyArc": { "bpmMin": 90, "bpmMax": 165, "vocalPolicy": "ANY", "dynamicsCurve": "WAVE_PEAKS" },
+                  "retrievalQueries": ["flow wave 1"],
+                  "anchorPicks": [],
+                  "djLine": "Wave 1"
+                }
+                """.trimIndent(),
+            )
+        }
+        val tracks = (1..8).map { i -> cand("c_$i", "Artist $i", "Track $i", ServiceSource.SPOTIFY) }
+        val gateway = FakeCatalogGateway(
+            playlistsByQuery = mapOf(
+                "flow wave 1" to listOf(DualCardItem("p1", "spotify:playlist:p1", "Flow 1", "", "", ServiceSource.SPOTIFY, MediaKind.PLAYLIST)),
+            ),
+            tracksByPlaylist = mapOf("spotify:playlist:p1" to tracks),
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val engine = AiDjEngine(
+            llmClient = llm,
+            configProvider = { configuredAi },
+            catalogGateway = gateway,
+            tasteMemory = memory,
+            analysisLookup = { null },
+            clock = { 1_700_000_000_000L },
+            prefetchScope = scope,
+        )
+        val controller = AiDjSessionController(
+            engine = engine,
+            configProvider = { configuredAi },
+            playbackBridge = RecordingPlaybackBridge(),
+            scope = scope,
+            ioDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = Dispatchers.Unconfined,
+            waveSize = 8,
+        )
+        controller.startOpenFlowSession().getOrThrow()
+        cancelNext = true
+        try {
+            controller.shiftWave()
+        } catch (_: CancellationException) {
+        }
+        assertFalse(controller.state.value.shifting)
+        scope.cancel()
     }
 }

@@ -21,6 +21,7 @@ import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
@@ -95,6 +96,7 @@ class SpotifyHttp(
      * every launch, so Spotify saw a brand-new client every start (a new client token each time,
      * one more device). The host passes an id kept across restarts; null keeps the old behaviour.
      */
+    @Volatile
     private var deviceId: String = java.util.UUID.randomUUID().toString(),
     /** Keeps the client token across launches; null: minted once per launch, as before. */
     private val tokenStore: ClientTokenStore? = null,
@@ -104,14 +106,16 @@ class SpotifyHttp(
     private data class ClientToken(val value: String, val expiresAtMs: Long, val clientId: String = "")
 
     private val lock = Mutex()
+    private val deviceLock = Any()
     private var web: WebToken? = null
+    @Volatile
     private var client: ClientToken? = null
 
     /**
      * Another account's device id (each account kept here has its own, so Spotify is not shown
      * several accounts on one client): the client token minted for the last one is dropped.
      */
-    fun useDeviceId(id: String) {
+    fun useDeviceId(id: String) = synchronized(deviceLock) {
         if (id == deviceId) return
         deviceId = id
         client = null
@@ -184,12 +188,15 @@ class SpotifyHttp(
     }
 
     /** Runs the call on the IO pool; the coroutine cancelled, the call is cancelled too (it then fails at once). */
-    private suspend fun okhttp3.Call.executeCancellable(): Pair<Int, String> = coroutineScope {
-        val call = this@executeCancellable
+    private suspend fun okhttp3.Call.executeCancellable(): Pair<Int, String> =
+        executeCancellableWith { it.code to it.body.string() }
+
+    private suspend fun <T> okhttp3.Call.executeCancellableWith(block: (okhttp3.Response) -> T): T = coroutineScope {
+        val call = this@executeCancellableWith
         val done = java.util.concurrent.atomic.AtomicBoolean(false)
         val watch = launch(start = CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { if (!done.get()) call.cancel() } }
         try {
-            withContext(Dispatchers.IO) { call.execute().use { it.code to it.body.string() } }
+            withContext(Dispatchers.IO) { call.execute().use(block) }
         } finally {
             done.set(true)
             watch.cancel()
@@ -225,14 +232,22 @@ class SpotifyHttp(
         builder.header("accept", "application/json").header("accept-language", language)
             .header("user-agent", browserUserAgent ?: USER_AGENT)
         extra.forEach { (k, v) -> if (!k.equals("content-type", true)) builder.header(k, v) }
-        val payload = body?.toRequestBody(contentType.toMediaType())
+        val mediaType = contentType.toMediaTypeOrNull() ?: JSON_TYPE.toMediaType()
+        val payload = body?.toRequestBody(mediaType)
             ?: if (m == "GET" || m == "HEAD" || m == "DELETE") null else ByteArray(0).toRequestBody(null)
         builder.method(m, payload)
-        val result = withContext(Dispatchers.IO) {
-            http.newCall(builder.build()).execute().use { r ->
-                RawResponse(r.code, r.headers.names().associate { n -> n.lowercase() to r.headers.values(n).joinToString(", ") },
-                    if (m == "HEAD") "" else r.body.string())
-            }
+        val call = http.newCall(builder.build())
+        val parseRaw: (okhttp3.Response) -> RawResponse = { r ->
+            RawResponse(
+                r.code,
+                r.headers.names().associate { n -> n.lowercase() to r.headers.values(n).joinToString(", ") },
+                if (m == "HEAD") "" else r.body.string(),
+            )
+        }
+        val result = if (m == "GET" || m == "HEAD") {
+            call.executeCancellableWith(parseRaw)
+        } else {
+            withContext(Dispatchers.IO) { call.execute().use(parseRaw) }
         }
         if (result.status == 401 && kind == RawTarget.ACCOUNT) lock.withLock { web = null }
         return result
@@ -275,26 +290,32 @@ class SpotifyHttp(
     private suspend fun tokens(): Pair<WebToken, ClientToken> = lock.withLock {
         val now = System.currentTimeMillis()
         val w = webToken()
+        val devId = deviceId
         fun fresh(t: ClientToken) = t.expiresAtMs - now > 3_600_000 && (t.clientId.isEmpty() || t.clientId == w.clientId)
-        val c = client?.takeIf(::fresh)
-            ?: storedClientToken()?.takeIf(::fresh)?.also { client = it }
-            ?: mintClientToken(w).also { client = it; keepClientToken(it) }
+        val c = synchronized(deviceLock) { client?.takeIf { deviceId == devId && fresh(it) } }
+            ?: storedClientToken(devId)?.takeIf(::fresh)?.also { t ->
+                synchronized(deviceLock) { if (deviceId == devId) client = t }
+            }
+            ?: mintClientToken(w, devId).also { t ->
+                synchronized(deviceLock) { if (deviceId == devId) client = t }
+                keepClientToken(devId, t)
+            }
         w to c
     }
 
-    private fun storedClientToken(): ClientToken? = runCatching {
-        val o = Bridge.json.parseToJsonElement(tokenStore?.load(deviceId) ?: return null).jsonObject
+    private fun storedClientToken(devId: String): ClientToken? = runCatching {
+        val o = Bridge.json.parseToJsonElement(tokenStore?.load(devId) ?: return null).jsonObject
         ClientToken(o["token"]!!.jsonPrimitive.content, o["expiresAtMs"]!!.jsonPrimitive.long, o["clientId"]!!.jsonPrimitive.content)
     }.getOrNull()
 
-    private fun keepClientToken(t: ClientToken) {
+    private fun keepClientToken(devId: String, t: ClientToken) {
         val store = tokenStore ?: return
         runCatching {
-            store.save(deviceId, buildJsonObject { put("token", t.value); put("expiresAtMs", t.expiresAtMs); put("clientId", t.clientId) }.toString())
+            store.save(devId, buildJsonObject { put("token", t.value); put("expiresAtMs", t.expiresAtMs); put("clientId", t.clientId) }.toString())
         }
     }
 
-    private suspend fun mintClientToken(w: WebToken): ClientToken {
+    private suspend fun mintClientToken(w: WebToken, devId: String): ClientToken {
         val body = buildJsonObject {
             putJsonObject("client_data") {
                 put("client_version", w.appVersion)
@@ -304,7 +325,7 @@ class SpotifyHttp(
                     put("device_model", "unknown")
                     put("os", "linux")
                     put("os_version", "unknown")
-                    put("device_id", deviceId)
+                    put("device_id", devId)
                     put("device_type", "computer")
                 }
             }

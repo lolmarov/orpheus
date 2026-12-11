@@ -18,7 +18,10 @@ import com.music.spotui.di.Graph
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -197,11 +200,13 @@ object WaveformEnvelopeStore {
         return parsed?.takeIf { it.scheme in DIRECT_PLAYBACK_SCHEMES }
     }
 
-    private fun publish(trackKey: String, envelope: FloatArray) {
+    private suspend fun publish(trackKey: String, envelope: FloatArray) {
         synchronized(memoryLock) {
             memory[trackKey] = envelope
         }
-        revision++
+        withContext(Dispatchers.Main.immediate) {
+            revision++
+        }
     }
 
     internal fun readEnvelopeFromStream(input: InputStream): FloatArray? = runCatching {
@@ -242,7 +247,7 @@ object WaveformEnvelopeStore {
     /**
      * Decodes a full remote audio URL into a 96-bar loudness envelope without retaining full PCM in memory.
      */
-    private fun decodeRemoteAudioToEnvelope(url: String): FloatArray? {
+    private suspend fun decodeRemoteAudioToEnvelope(url: String): FloatArray? {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -253,11 +258,11 @@ object WaveformEnvelopeStore {
             extractor.selectTrack(trackIdx)
             val format = extractor.getTrackFormat(trackIdx)
             val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
-            var currentSampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44_100
+            var currentSampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000) else 44_100
             val channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 2
             val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else -1L
             val knownDuration = durationUs > 0L
-            val estFrames = if (knownDuration) {
+            var estFrames = if (knownDuration) {
                 ((durationUs / 1_000_000.0) * currentSampleRate).toLong().coerceAtLeast(BAR_COUNT.toLong())
             } else 0L
 
@@ -272,16 +277,25 @@ object WaveformEnvelopeStore {
             var chunkSamples = 0L
             var chunkTargetSamples = (currentSampleRate / 4).coerceAtLeast(1024).toLong()
             var seenFrames = 0L
-            var currentEncoding = AudioFormat.ENCODING_PCM_16BIT
+            var currentEncoding = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                format.getInteger(MediaFormat.KEY_PCM_ENCODING)
+            } else {
+                AudioFormat.ENCODING_PCM_16BIT
+            }
             var currentChannels = channels.coerceAtLeast(1)
             val info = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
+            var idleIterations = 0
+            val maxIdleIterations = 500
 
             while (!outputDone) {
+                currentCoroutineContext().ensureActive()
+                var madeProgress = false
                 if (!inputDone) {
                     val inIdx = codec.dequeueInputBuffer(10_000)
                     if (inIdx >= 0) {
+                        madeProgress = true
                         val buf = codec.getInputBuffer(inIdx)!!
                         val sampleSize = extractor.readSampleData(buf, 0)
                         if (sampleSize < 0) {
@@ -296,10 +310,14 @@ object WaveformEnvelopeStore {
                 val outIdx = codec.dequeueOutputBuffer(info, 10_000)
                 when {
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        madeProgress = true
                         val outFmt = codec.outputFormat
                         if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                             currentSampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
                             chunkTargetSamples = (currentSampleRate / 4).coerceAtLeast(1024).toLong()
+                            if (knownDuration) {
+                                estFrames = ((durationUs / 1_000_000.0) * currentSampleRate).toLong().coerceAtLeast(BAR_COUNT.toLong())
+                            }
                         }
                         if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                             currentChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
@@ -308,25 +326,49 @@ object WaveformEnvelopeStore {
                             currentEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
                         }
                     }
+                    outIdx == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED -> {
+                        madeProgress = true
+                    }
                     outIdx >= 0 -> {
+                        madeProgress = true
+                        val bytesPerSample = when (currentEncoding) {
+                            AudioFormat.ENCODING_PCM_8BIT -> 1
+                            AudioFormat.ENCODING_PCM_16BIT -> 2
+                            AudioFormat.ENCODING_PCM_24BIT_PACKED -> 3
+                            AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT -> 4
+                            else -> {
+                                codec.releaseOutputBuffer(outIdx, false)
+                                return null
+                            }
+                        }
                         val outBuf = codec.getOutputBuffer(outIdx)
                         if (outBuf != null && info.size > 0) {
                             outBuf.position(info.offset)
                             outBuf.limit(info.offset + info.size)
                             val slice = outBuf.slice().order(ByteOrder.LITTLE_ENDIAN)
-                            val isFloat = currentEncoding == AudioFormat.ENCODING_PCM_FLOAT
-                            val bytesPerSample = if (isFloat) 4 else 2
                             val totalSamples = slice.remaining() / bytesPerSample
                             val frames = totalSamples / currentChannels
                             for (f in 0 until frames) {
                                 var mono = 0.0
                                 for (c in 0 until currentChannels) {
-                                    val v = if (isFloat) slice.float.toDouble() else slice.short.toDouble() / 32768.0
+                                    val v = when (currentEncoding) {
+                                        AudioFormat.ENCODING_PCM_8BIT -> ((slice.get().toInt() and 0xFF) - 128) / 128.0
+                                        AudioFormat.ENCODING_PCM_16BIT -> slice.short.toDouble() / 32768.0
+                                        AudioFormat.ENCODING_PCM_24BIT_PACKED -> {
+                                            val b0 = slice.get().toInt() and 0xFF
+                                            val b1 = slice.get().toInt() and 0xFF
+                                            val b2 = slice.get().toInt()
+                                            ((b2 shl 16) or (b1 shl 8) or b0) / 8388608.0
+                                        }
+                                        AudioFormat.ENCODING_PCM_32BIT -> slice.int.toDouble() / 2147483648.0
+                                        AudioFormat.ENCODING_PCM_FLOAT -> slice.float.let { if (it.isFinite()) it.toDouble() else 0.0 }
+                                        else -> 0.0
+                                    }
                                     mono += v
                                 }
                                 mono /= currentChannels
                                 if (knownDuration) {
-                                    val b = (((seenFrames + f) * BAR_COUNT) / estFrames).toInt().coerceIn(0, BAR_COUNT - 1)
+                                    val b = (((seenFrames + f) * BAR_COUNT) / estFrames.coerceAtLeast(1L)).toInt().coerceIn(0, BAR_COUNT - 1)
                                     bucketSumSq[b] += mono * mono
                                     bucketCount[b] += 1L
                                 } else {
@@ -347,6 +389,11 @@ object WaveformEnvelopeStore {
                             outputDone = true
                         }
                     }
+                }
+                if (madeProgress) {
+                    idleIterations = 0
+                } else if (++idleIterations >= maxIdleIterations) {
+                    return null
                 }
             }
             if (seenFrames == 0L) return null

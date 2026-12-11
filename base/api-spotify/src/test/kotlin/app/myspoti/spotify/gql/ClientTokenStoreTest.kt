@@ -63,4 +63,25 @@ class ClientTokenStoreTest {
             assertEquals(3, mints)
         } finally { scope.cancel() }
     }
+
+    @Test fun sendRawFallsBackToJsonOnMalformedContentTypeAndUseDeviceIdRotatesToken() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val store = MemoryStore()
+            val client = launch(store, scope, device = "devA")
+            val raw = client.sendRaw(
+                method = "POST",
+                url = "https://open.spotifycdn.com/probe",
+                body = """{"ok":true}""".toByteArray(),
+                headers = mapOf("Content-Type" to "not a valid media type;;;"),
+            )
+            assertEquals(200, raw.status)
+
+            client.send("GET", "https://api-partner.spotify.com/a")
+            assertEquals(1, mints)
+            client.useDeviceId("devB")
+            client.send("GET", "https://api-partner.spotify.com/b")
+            assertEquals(2, mints)
+        } finally { scope.cancel() }
+    }
 }

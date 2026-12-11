@@ -298,4 +298,17 @@ class EqualizerProcessorTest {
         val quietOutRms = rms(quietOut, (quietOut.size * 2) / 3)
         assertTrue("Quiet signal ($quietInRms) must be boosted ($quietOutRms)", quietOutRms > quietInRms * 1.25)
     }
+
+    @Test fun floatPcmSanitizesNonFiniteSamples() {
+        val gains = FloatArray(10).also { it[5] = 6f }
+        val p = processor(EqTuning(gains, 0f), channels = 1, encoding = C.ENCODING_PCM_FLOAT)
+        val buf = ByteBuffer.allocateDirect(4 * 8).order(ByteOrder.nativeOrder())
+        val values = floatArrayOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, 0.25f, -0.25f, 0.1f, -0.1f, 0f)
+        values.forEach(buf::putFloat)
+        buf.flip()
+        p.queueInput(buf)
+        val o = p.output.order(ByteOrder.nativeOrder())
+        val out = FloatArray(8) { o.float }
+        assertTrue("All EQ output samples must remain finite", out.all { it.isFinite() })
+    }
 }

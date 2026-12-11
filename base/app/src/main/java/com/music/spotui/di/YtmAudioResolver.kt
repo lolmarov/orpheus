@@ -48,7 +48,7 @@ internal class YtmResolverEngine(
     }
 
     private val cache = ConcurrentHashMap<String, CachedStream>()
-    private val inFlightLocks = ConcurrentHashMap<String, Any>()
+    private val inFlightLocks = Array(32) { Any() }
 
     fun normalizeId(raw: String): String =
         raw.removePrefix("ytmusic:track:").substringBefore('|').trim()
@@ -90,7 +90,7 @@ internal class YtmResolverEngine(
             cache.remove(cleanId)
             onEvictCache(cleanId)
         }
-        val lock = inFlightLocks.computeIfAbsent(cleanId) { Any() }
+        val lock = inFlightLocks[(cleanId.hashCode() and 0x7fffffff) % inFlightLocks.size]
         return synchronized(lock) {
             if (!forceRefresh) {
                 cache[cleanId]?.takeIf { it.isFresh(clockMs()) }?.let { return@synchronized it.stream }

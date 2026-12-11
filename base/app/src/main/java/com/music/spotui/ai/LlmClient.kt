@@ -1,6 +1,7 @@
 package com.music.spotui.ai
 
 import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -139,7 +140,7 @@ open class LlmClient(
                     throw IllegalStateException("Сервер вернул пустой список моделей")
                 }
                 models
-            }
+            }.onFailure { if (it is CancellationException) throw it }
         }
 
     /**
@@ -199,7 +200,7 @@ open class LlmClient(
                 ?: throw IllegalStateException("Пустой ответ от модели")
             extractJsonPayload(rawContent)
                 ?: throw IllegalStateException("Ответ модели не содержит корректный JSON")
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     private suspend fun postChatCompletion(

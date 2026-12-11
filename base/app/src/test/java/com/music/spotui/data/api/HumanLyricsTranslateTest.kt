@@ -195,4 +195,10 @@ class HumanLyricsTranslateTest {
         assertFalse(HumanLyricsTranslate.isBlockedResponse(200, "<html>OK</html>"))
         assertTrue(HumanLyricsTranslate.isBlockedResponse(429, ""))
     }
+
+    @Test
+    fun decodeHtmlEntitiesDecodesAmpersandLastWithoutDoubleUnescaping() {
+        assertEquals("&lt;tag&gt; &amp; &quot;quoted&quot;", HumanLyricsTranslate.decodeHtmlEntities("&amp;lt;tag&amp;gt; &amp;amp; &amp;quot;quoted&amp;quot;"))
+        assertEquals("<b>You & I's \"test\"</b>", HumanLyricsTranslate.decodeHtmlEntities("&lt;b&gt;You &amp; I&#39;s &quot;test&quot;&lt;/b&gt;"))
+    }
 }

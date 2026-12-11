@@ -329,4 +329,25 @@ class DualCatalogServiceTest {
         assertNull(cache.get("HUB:true:true:ALL", "Phantom Liberty"))
         assertNotNull(cache.get("HUB:false:true:ALL", "Phantom Liberty"))
     }
+
+    @Test
+    fun `trackIdOf strips both ytmusic track and video prefixes and falls back to ytm id`() {
+        val trackSong = com.music.spotui.data.entity.SongsModel(
+            id = 1,
+            title = "Track",
+            album = "",
+            singer = "Artist",
+            coverUri = "",
+            url = "ytmusic:track:vidTrack123|extra",
+            spotifyTrackId = "ytm:fallback1",
+        )
+        val videoSong = trackSong.copy(url = "ytmusic:video:vidClip456|extra")
+        val fallbackSong = trackSong.copy(url = "ytmusic:track:", spotifyTrackId = "ytm:vidFallback789")
+        val spotifySong = trackSong.copy(url = "spotify:track:sp999", spotifyTrackId = "sp999")
+
+        assertEquals("vidTrack123", DualCatalogService.trackIdOf(trackSong))
+        assertEquals("vidClip456", DualCatalogService.trackIdOf(videoSong))
+        assertEquals("vidFallback789", DualCatalogService.trackIdOf(fallbackSong))
+        assertEquals("sp999", DualCatalogService.trackIdOf(spotifySong))
+    }
 }

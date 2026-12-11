@@ -17,6 +17,7 @@ import com.music.spotui.data.repository.DualCatalogService
 import com.music.spotui.data.repository.DualSearchResult
 import com.music.spotui.di.CurrentSongState
 import com.music.spotui.ui.repository.AppRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -201,7 +202,9 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
                     includeSpotify = includeSpotify,
                     includeYtm = includeYtm,
                 )
-            }.getOrDefault(emptyList())
+            }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrDefault(emptyList())
             _dualSuggestions.value = hits
         }
 
@@ -230,6 +233,7 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
                     RecentDualSearches.put(scopeKey, q, res)
                 }
                 .onFailure {
+                    if (it is CancellationException) throw it
                     _dualLoading.value = false
                     _dualError.value = true
                 }
@@ -242,6 +246,7 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
         fun get(scope: String, query: String): DualSearchResult? = store.get(scope, query)
         fun put(scope: String, query: String, results: DualSearchResult) = store.put(scope, query, results)
         fun remove(scope: String, query: String) = store.remove(scope, query)
+        fun clear() = store.clear()
     }
 
     /** The last searches by their text, for a few minutes; shared by every instance. */
@@ -259,7 +264,21 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
             if (results != SearchResults()) map[key(query)] = System.currentTimeMillis() to results
         }
 
+        @Synchronized fun clear() {
+            map.clear()
+        }
+
         private fun key(query: String) = query.trim().lowercase()
+    }
+
+    companion object {
+        fun clearCache() {
+            RecentDualSearches.clear()
+            RecentSearches.clear()
+        }
+
+        internal inline fun <T> runCancellable(block: () -> T): Result<T> =
+            runCatching(block).onFailure { if (it is CancellationException) throw it }
     }
 }
 

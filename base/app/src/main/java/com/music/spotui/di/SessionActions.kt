@@ -77,6 +77,10 @@ object SessionActions {
         PlaybackService.end()
         runCatching { MyspotiRuntime.scope.launch { runCatching { MyspotiRuntime.api.player.pause() } } }
         com.music.spotui.ui.screens.ContextViewModel.clearCache()
+        com.music.spotui.data.repository.DualHomeRepository.invalidate()
+        com.music.spotui.ai.AiDjSessionManager.deactivate()
+        OfflineSwitchController.clearSession()
+        com.music.spotui.ui.viewmodel.SearchViewModel.clearCache()
         com.music.spotui.data.api.Api.HomeCache.clear()
         com.music.spotui.data.api.Api.LikedCache.tracks = null
         com.music.spotui.data.api.TopStats.clear()

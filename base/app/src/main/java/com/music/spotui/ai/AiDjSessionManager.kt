@@ -1,6 +1,8 @@
 package com.music.spotui.ai
 
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.local.LocalTrack
@@ -18,6 +20,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -107,6 +110,12 @@ class AiDjSessionController(
         private set
 
     fun isActiveSession(): Boolean = mutableState.value.active
+
+    fun hasUpcomingTrack(): Boolean {
+        val cur = mutableState.value
+        if (!cur.active) return false
+        return cur.currentIndex + 1 in cur.entries.indices || (!cur.isStaticMix && !cur.shifting)
+    }
 
     fun startStaticMixSession(title: String, tracks: List<DualTrackItem>): Boolean {
         if (tracks.isEmpty()) return false
@@ -262,73 +271,80 @@ class AiDjSessionController(
             withContext(mainDispatcher) {
                 mutableState.value = snapshot.copy(shifting = true, lastError = null)
             }
+            try {
+                val ctx = AiDjSessionContext(
+                    prompt = snapshot.prompt,
+                    lastDirective = snapshot.lastDirective,
+                    lastWaveTracks = snapshot.tracks.takeLast(waveSize.coerceAtLeast(8)),
+                    islandRotationIndex = snapshot.islandRotationIndex,
+                    waveNumber = snapshot.waveNumber,
+                )
 
-            val ctx = AiDjSessionContext(
-                prompt = snapshot.prompt,
-                lastDirective = snapshot.lastDirective,
-                lastWaveTracks = snapshot.tracks.takeLast(waveSize.coerceAtLeast(8)),
-                islandRotationIndex = snapshot.islandRotationIndex,
-                waveNumber = snapshot.waveNumber,
-            )
-
-            val res = withContext(ioDispatcher) {
-                engine.shiftWave(ctx, waveSize = waveSize)
-            }
-
-            if (epoch != sessionEpoch) {
-                return@withLock Result.failure(CancellationException("Session superseded"))
-            }
-
-            val wave = res.getOrNull()
-            if (wave == null || wave.tracks.isEmpty()) {
-                val msg = res.exceptionOrNull()?.message ?: "Не удалось переключить волну"
-                withContext(mainDispatcher) {
-                    mutableState.value = mutableState.value.copy(shifting = false, lastError = msg)
-                    playbackBridge.showMessage(msg)
+                val res = withContext(ioDispatcher) {
+                    engine.shiftWave(ctx, waveSize = waveSize)
                 }
-                return@withLock res.takeIf { it.isFailure } ?: Result.failure(IllegalStateException(msg))
-            }
 
-            val nextWaveNum = snapshot.waveNumber + 1
-            val nextIslandIdx = snapshot.islandRotationIndex + 1
-            val title = deriveSessionTitle(snapshot.prompt, wave)
-            val newEntries = wave.tracks.map { track ->
-                AiDjQueueEntry(
-                    track = track,
-                    waveNumber = nextWaveNum,
-                    djLine = wave.djLine,
-                    sessionTitle = title,
-                )
-            }
+                if (epoch != sessionEpoch) {
+                    return@withLock Result.failure(CancellationException("Session superseded"))
+                }
 
-            val historyPrefix = if (snapshot.currentIndex >= 0) {
-                snapshot.entries.take(snapshot.currentIndex + 1).takeLast(MAX_HISTORY_TAIL)
-            } else {
-                emptyList()
-            }
-            val merged = historyPrefix + newEntries
-            val targetIdx = historyPrefix.size
+                val wave = res.getOrNull()
+                if (wave == null || wave.tracks.isEmpty()) {
+                    val msg = res.exceptionOrNull()?.message ?: "Не удалось переключить волну"
+                    withContext(mainDispatcher) {
+                        mutableState.value = mutableState.value.copy(shifting = false, lastError = msg)
+                        playbackBridge.showMessage(msg)
+                    }
+                    return@withLock res.takeIf { it.isFailure } ?: Result.failure(IllegalStateException(msg))
+                }
 
-            withContext(mainDispatcher) {
-                mutableState.value = mutableState.value.copy(
-                    active = true,
-                    loading = false,
-                    shifting = false,
-                    providerLabel = config.provider.displayName.uppercase(),
-                    sessionTitle = title,
-                    djLine = wave.djLine,
-                    waveNumber = nextWaveNum,
-                    islandRotationIndex = nextIslandIdx,
-                    currentIndex = targetIdx,
-                    entries = merged,
-                    lastDirective = wave.directive,
-                    lastError = null,
-                )
-                dispatchPlayAt(merged, targetIdx, title)
-                playbackBridge.showMessage("ИИ DJ переключил волну")
-                maybePrefetchNextWaveLocked(epoch)
+                val nextWaveNum = snapshot.waveNumber + 1
+                val nextIslandIdx = snapshot.islandRotationIndex + 1
+                val title = deriveSessionTitle(snapshot.prompt, wave)
+                val newEntries = wave.tracks.map { track ->
+                    AiDjQueueEntry(
+                        track = track,
+                        waveNumber = nextWaveNum,
+                        djLine = wave.djLine,
+                        sessionTitle = title,
+                    )
+                }
+
+                val historyPrefix = if (snapshot.currentIndex >= 0) {
+                    snapshot.entries.take(snapshot.currentIndex + 1).takeLast(MAX_HISTORY_TAIL)
+                } else {
+                    emptyList()
+                }
+                val merged = historyPrefix + newEntries
+                val targetIdx = historyPrefix.size
+
+                withContext(mainDispatcher) {
+                    mutableState.value = mutableState.value.copy(
+                        active = true,
+                        loading = false,
+                        shifting = false,
+                        providerLabel = config.provider.displayName.uppercase(),
+                        sessionTitle = title,
+                        djLine = wave.djLine,
+                        waveNumber = nextWaveNum,
+                        islandRotationIndex = nextIslandIdx,
+                        currentIndex = targetIdx,
+                        entries = merged,
+                        lastDirective = wave.directive,
+                        lastError = null,
+                    )
+                    dispatchPlayAt(merged, targetIdx, title)
+                    playbackBridge.showMessage("ИИ DJ переключил волну")
+                    maybePrefetchNextWaveLocked(epoch)
+                }
+                Result.success(wave)
+            } finally {
+                withContext(NonCancellable + mainDispatcher) {
+                    if (epoch == sessionEpoch) {
+                        mutableState.value = mutableState.value.copy(shifting = false)
+                    }
+                }
             }
-            Result.success(wave)
         }
     }
 
@@ -359,65 +375,72 @@ class AiDjSessionController(
             withContext(mainDispatcher) {
                 mutableState.value = snapshot.copy(shifting = true, lastError = null)
             }
-
-            val res = withContext(ioDispatcher) {
-                engine.startWave(prompt = cleanPrompt, waveSize = waveSize)
-            }
-
-            if (epoch != sessionEpoch) {
-                return@withLock Result.failure(CancellationException("Session superseded"))
-            }
-
-            val wave = res.getOrNull()
-            if (wave == null || wave.tracks.isEmpty()) {
-                val msg = res.exceptionOrNull()?.message ?: "Не удалось перестроить поток"
-                withContext(mainDispatcher) {
-                    mutableState.value = mutableState.value.copy(shifting = false, lastError = msg)
-                    playbackBridge.showMessage(msg)
+            try {
+                val res = withContext(ioDispatcher) {
+                    engine.startWave(prompt = cleanPrompt, waveSize = waveSize)
                 }
-                return@withLock res.takeIf { it.isFailure } ?: Result.failure(IllegalStateException(msg))
-            }
 
-            val nextWaveNum = snapshot.waveNumber + 1
-            val title = deriveSessionTitle(cleanPrompt, wave)
-            val newEntries = wave.tracks.map { track ->
-                AiDjQueueEntry(
-                    track = track,
-                    waveNumber = nextWaveNum,
-                    djLine = wave.djLine,
-                    sessionTitle = title,
-                )
-            }
+                if (epoch != sessionEpoch) {
+                    return@withLock Result.failure(CancellationException("Session superseded"))
+                }
 
-            val historyPrefix = if (snapshot.currentIndex >= 0) {
-                snapshot.entries.take(snapshot.currentIndex + 1).takeLast(MAX_HISTORY_TAIL)
-            } else {
-                emptyList()
-            }
-            val merged = historyPrefix + newEntries
-            val targetIdx = historyPrefix.size
+                val wave = res.getOrNull()
+                if (wave == null || wave.tracks.isEmpty()) {
+                    val msg = res.exceptionOrNull()?.message ?: "Не удалось перестроить поток"
+                    withContext(mainDispatcher) {
+                        mutableState.value = mutableState.value.copy(shifting = false, lastError = msg)
+                        playbackBridge.showMessage(msg)
+                    }
+                    return@withLock res.takeIf { it.isFailure } ?: Result.failure(IllegalStateException(msg))
+                }
 
-            withContext(mainDispatcher) {
-                mutableState.value = mutableState.value.copy(
-                    active = true,
-                    loading = false,
-                    shifting = false,
-                    prompt = cleanPrompt,
-                    providerLabel = config.provider.displayName.uppercase(),
-                    sessionTitle = title,
-                    djLine = wave.djLine,
-                    waveNumber = nextWaveNum,
-                    islandRotationIndex = 0,
-                    currentIndex = targetIdx,
-                    entries = merged,
-                    lastDirective = wave.directive,
-                    lastError = null,
-                )
-                dispatchPlayAt(merged, targetIdx, title)
-                playbackBridge.showMessage("ИИ DJ перестроил поток (Spotify + YT Music)")
-                maybePrefetchNextWaveLocked(epoch)
+                val nextWaveNum = snapshot.waveNumber + 1
+                val title = deriveSessionTitle(cleanPrompt, wave)
+                val newEntries = wave.tracks.map { track ->
+                    AiDjQueueEntry(
+                        track = track,
+                        waveNumber = nextWaveNum,
+                        djLine = wave.djLine,
+                        sessionTitle = title,
+                    )
+                }
+
+                val historyPrefix = if (snapshot.currentIndex >= 0) {
+                    snapshot.entries.take(snapshot.currentIndex + 1).takeLast(MAX_HISTORY_TAIL)
+                } else {
+                    emptyList()
+                }
+                val merged = historyPrefix + newEntries
+                val targetIdx = historyPrefix.size
+
+                withContext(mainDispatcher) {
+                    mutableState.value = mutableState.value.copy(
+                        active = true,
+                        loading = false,
+                        shifting = false,
+                        prompt = cleanPrompt,
+                        providerLabel = config.provider.displayName.uppercase(),
+                        sessionTitle = title,
+                        djLine = wave.djLine,
+                        waveNumber = nextWaveNum,
+                        islandRotationIndex = 0,
+                        currentIndex = targetIdx,
+                        entries = merged,
+                        lastDirective = wave.directive,
+                        lastError = null,
+                    )
+                    dispatchPlayAt(merged, targetIdx, title)
+                    playbackBridge.showMessage("ИИ DJ перестроил поток (Spotify + YT Music)")
+                    maybePrefetchNextWaveLocked(epoch)
+                }
+                Result.success(wave)
+            } finally {
+                withContext(NonCancellable + mainDispatcher) {
+                    if (epoch == sessionEpoch) {
+                        mutableState.value = mutableState.value.copy(shifting = false)
+                    }
+                }
             }
-            Result.success(wave)
         }
     }
 
@@ -684,61 +707,81 @@ class AiDjSessionController(
     }
 
     private suspend fun ensureAndAdvanceAtEnd(epoch: Long) {
-        val cur = mutableState.value
-        if (!cur.active || epoch != sessionEpoch) return
-        val curWave = cur.currentEntry?.waveNumber ?: cur.waveNumber
-        val targetWave = curWave + 1
-
-        withContext(mainDispatcher) {
-            mutableState.value = mutableState.value.copy(shifting = true)
-        }
-
-        val ctx = AiDjSessionContext(
-            prompt = cur.prompt,
-            lastDirective = cur.lastDirective,
-            lastWaveTracks = cur.tracks.takeLast(waveSize.coerceAtLeast(8)),
-            islandRotationIndex = cur.islandRotationIndex,
-            waveNumber = curWave,
-        )
-
-        val res = withContext(ioDispatcher) {
-            engine.prepareNextWave(ctx, remainingTracksInWave = 0, force = true, waveSize = waveSize)
-        }
-
-        if (epoch != sessionEpoch) return
-        val wave = engine.consumePrefetchedWave(expectedWaveNumber = targetWave)
-            ?: res?.getOrNull()
-
-        withContext(mainDispatcher) {
-            val latest = mutableState.value
-            if (!latest.active || epoch != sessionEpoch) return@withContext
-            if (wave == null || wave.tracks.isEmpty()) {
-                mutableState.value = latest.copy(shifting = false)
-                playbackBridge.showMessage("Не удалось загрузить следующую волну")
-                return@withContext
+        opMutex.withLock {
+            val cur = mutableState.value
+            if (!cur.active || cur.isStaticMix || epoch != sessionEpoch) return@withLock
+            val nextExisting = cur.currentIndex + 1
+            if (nextExisting in cur.entries.indices) {
+                withContext(mainDispatcher) {
+                    if (epoch == sessionEpoch && mutableState.value.active) {
+                        moveToIndex(nextExisting)
+                    }
+                }
+                return@withLock
             }
-            val title = deriveSessionTitle(latest.prompt, wave)
-            val appended = wave.tracks.map { track ->
-                AiDjQueueEntry(
-                    track = track,
-                    waveNumber = targetWave,
-                    djLine = wave.djLine,
-                    sessionTitle = title,
+            val curWave = cur.currentEntry?.waveNumber ?: cur.waveNumber
+            val targetWave = curWave + 1
+
+            withContext(mainDispatcher) {
+                if (epoch == sessionEpoch) {
+                    mutableState.value = mutableState.value.copy(shifting = true)
+                }
+            }
+            try {
+                val ctx = AiDjSessionContext(
+                    prompt = cur.prompt,
+                    lastDirective = cur.lastDirective,
+                    lastWaveTracks = cur.tracks.takeLast(waveSize.coerceAtLeast(8)),
+                    islandRotationIndex = cur.islandRotationIndex,
+                    waveNumber = curWave,
                 )
+
+                val res = withContext(ioDispatcher) {
+                    engine.prepareNextWave(ctx, remainingTracksInWave = 0, force = true, waveSize = waveSize)
+                }
+
+                if (epoch != sessionEpoch) return@withLock
+                val wave = engine.consumePrefetchedWave(expectedWaveNumber = targetWave)
+                    ?: res?.getOrNull()
+
+                withContext(mainDispatcher) {
+                    val latest = mutableState.value
+                    if (!latest.active || epoch != sessionEpoch) return@withContext
+                    if (wave == null || wave.tracks.isEmpty()) {
+                        mutableState.value = latest.copy(shifting = false)
+                        playbackBridge.showMessage("Не удалось загрузить следующую волну")
+                        return@withContext
+                    }
+                    val title = deriveSessionTitle(latest.prompt, wave)
+                    val appended = wave.tracks.map { track ->
+                        AiDjQueueEntry(
+                            track = track,
+                            waveNumber = targetWave,
+                            djLine = wave.djLine,
+                            sessionTitle = title,
+                        )
+                    }
+                    val merged = latest.entries + appended
+                    val nextIdx = latest.entries.size
+                    mutableState.value = latest.copy(
+                        shifting = false,
+                        waveNumber = targetWave,
+                        entries = merged,
+                        lastDirective = wave.directive,
+                        djLine = wave.djLine,
+                        sessionTitle = title,
+                        currentIndex = nextIdx,
+                    )
+                    dispatchPlayAt(merged, nextIdx, title)
+                    maybePrefetchNextWaveLocked(epoch)
+                }
+            } finally {
+                withContext(NonCancellable + mainDispatcher) {
+                    if (epoch == sessionEpoch) {
+                        mutableState.value = mutableState.value.copy(shifting = false)
+                    }
+                }
             }
-            val merged = latest.entries + appended
-            val nextIdx = latest.entries.size
-            mutableState.value = latest.copy(
-                shifting = false,
-                waveNumber = targetWave,
-                entries = merged,
-                lastDirective = wave.directive,
-                djLine = wave.djLine,
-                sessionTitle = title,
-                currentIndex = nextIdx,
-            )
-            dispatchPlayAt(merged, nextIdx, title)
-            maybePrefetchNextWaveLocked(epoch)
         }
     }
 
@@ -814,11 +857,15 @@ internal object AndroidAiDjPlaybackBridge : AiDjPlaybackBridge {
         PlayerSheet.show()
     }
 
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
     override fun showMessage(message: String) {
         if (message.isBlank()) return
-        runCatching {
-            Toast.makeText(Graph.app, message, Toast.LENGTH_SHORT).show()
+        val show = {
+            runCatching { Toast.makeText(Graph.app, message, Toast.LENGTH_SHORT).show() }
+            Unit
         }
+        if (Looper.myLooper() == Looper.getMainLooper()) show() else mainHandler.post(show)
     }
 
     internal fun DualTrackItem.toSongsModel(): SongsModel {
@@ -889,11 +936,7 @@ object AiDjSessionManager {
 
     fun isActiveSession(): Boolean = controller.isActiveSession()
 
-    fun hasUpcomingTrack(): Boolean {
-        val cur = state.value
-        if (!cur.active) return false
-        return cur.currentIndex + 1 in cur.entries.indices || !cur.shifting
-    }
+    fun hasUpcomingTrack(): Boolean = controller.hasUpcomingTrack()
 
     fun hasNextSpotifyTrack(): Boolean {
         val cur = state.value

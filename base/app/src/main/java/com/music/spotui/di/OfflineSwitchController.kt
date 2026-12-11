@@ -56,9 +56,14 @@ object OfflineSwitchController {
     private const val TAG = "offline-switch"
     private const val STALL_PROBE_MS = 3_500L
     private const val STALL_FALLBACK_MS = 5_000L
+    private const val MAX_CONTEXT_TRACKS_ENTRIES = 64
 
     private val main = Handler(Looper.getMainLooper())
-    private val contextTracksMap = ConcurrentHashMap<String, List<SongsModel>>()
+    private val contextTracksLock = Any()
+    private val contextTracksMap = object : LinkedHashMap<String, List<SongsModel>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<SongsModel>>?): Boolean =
+            size > MAX_CONTEXT_TRACKS_ENTRIES
+    }
 
     @Volatile private var hybridTracks: List<SongsModel> = emptyList()
     @Volatile private var hybridContextUri: String = ""
@@ -81,7 +86,9 @@ object OfflineSwitchController {
         if (trackId.isBlank()) return null
         OfflineStore.tracks[trackId]?.let { return it }
         val song = hybridTracks.firstOrNull { it.spotifyTrackId == trackId }
-            ?: contextTracksMap.values.asSequence().flatten().firstOrNull { it.spotifyTrackId == trackId }
+            ?: synchronized(contextTracksLock) {
+                contextTracksMap.values.asSequence().flatten().firstOrNull { it.spotifyTrackId == trackId }
+            }
             ?: SongPlayer.queueSongsSnapshot().firstOrNull { it.spotifyTrackId == trackId }
         return song?.let { OfflineStore.findDownloaded(it) }
     }
@@ -116,7 +123,16 @@ object OfflineSwitchController {
 
     fun registerContextTracks(contextUri: String, tracks: List<SongsModel>) {
         if (contextUri.isBlank() || tracks.isEmpty()) return
-        contextTracksMap[OfflineModePref.canonicalKey(contextUri)] = tracks
+        synchronized(contextTracksLock) {
+            contextTracksMap[OfflineModePref.canonicalKey(contextUri)] = tracks
+        }
+    }
+
+    fun clearSession() {
+        synchronized(contextTracksLock) {
+            contextTracksMap.clear()
+        }
+        clearHybridState()
     }
 
     fun clearHybridState() {
@@ -619,11 +635,12 @@ object OfflineSwitchController {
         val slice = list.subList(from, to + 1).mapNotNull { offlineTrackForSong(it) }.map(OfflineStore::toLocalTrack)
         if (slice.isEmpty()) return
         val at = (index - from).coerceIn(0, slice.lastIndex)
-        LocalPlayer.play(slice, at, shuffle = SongPlayer.isShuffleOn(), context = hybridContextName, contextUri = hybridContextUri, startMs = startMs, paused = paused)
+        LocalPlayer.play(slice, at, shuffle = false, context = hybridContextName, contextUri = hybridContextUri, startMs = startMs, paused = paused)
     }
 
     private fun findDownloadedTracksForContext(ctx: String): List<OfflineTrack> {
-        val ctxTracks = contextTracksMap[OfflineModePref.canonicalKey(ctx)].orEmpty()
+        val key = OfflineModePref.canonicalKey(ctx)
+        val ctxTracks = synchronized(contextTracksLock) { contextTracksMap[key] }.orEmpty()
         if (ctxTracks.isNotEmpty()) {
             val fromCtx = ctxTracks.mapNotNull { offlineTrackForSong(it) }
             if (fromCtx.isNotEmpty()) return fromCtx

@@ -103,18 +103,9 @@ fun App() {
     LaunchedEffect(pageLink) {
         val uri = pageLink ?: return@LaunchedEffect
         com.music.spotui.data.api.InviteLinks.page.value = null
-        val id = uri.substringAfterLast(':')
+        val route = resolvePageLinkRoute(uri) ?: return@LaunchedEffect
         com.music.spotui.ui.navigation.PlayerSheet.close()
-        val route = when (uri.split(':')[1]) {
-            "playlist" -> com.music.spotui.ui.navigation.playlistRoute(id)
-            "album" -> com.music.spotui.ui.navigation.albumRoute("", "", id)
-            "artist" -> com.music.spotui.ui.navigation.artistRoute("artist", id)
-            "show", "episode" -> if (com.music.spotui.data.api.Features.PODCASTS) com.music.spotui.ui.navigation.showRoute(id) else null
-            else -> null
-        }
-        if (route != null) {
-            runCatching { navController.navigateSingleTop(route) }
-        }
+        runCatching { navController.navigateSingleTop(route) }
     }
     val shareTarget by com.music.spotui.ui.components.SpotifyCode.request.collectAsState()
     shareTarget?.takeIf {
@@ -272,5 +263,22 @@ fun App() {
         // Floating Double Like capsule over all screens, LazyColumns, MiniPlayer, and Player.
         com.music.spotui.ui.components.DoubleLikeOverlayHost()
     }
+    }
+}
+
+internal fun resolvePageLinkRoute(
+    uri: String,
+    podcastsEnabled: Boolean = com.music.spotui.data.api.Features.PODCASTS,
+): String? {
+    val parts = uri.split(':')
+    if (parts.size < 3) return null
+    val type = parts.getOrNull(1) ?: return null
+    val id = uri.substringAfterLast(':').takeIf { it.isNotBlank() } ?: return null
+    return when (type) {
+        "playlist" -> com.music.spotui.ui.navigation.playlistRoute(id)
+        "album" -> com.music.spotui.ui.navigation.albumRoute("", "", id)
+        "artist" -> com.music.spotui.ui.navigation.artistRoute("artist", id)
+        "show", "episode" -> if (podcastsEnabled) com.music.spotui.ui.navigation.showRoute(id) else null
+        else -> null
     }
 }

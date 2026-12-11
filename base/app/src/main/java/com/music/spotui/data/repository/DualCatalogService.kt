@@ -313,8 +313,8 @@ data class ServicePlaylistItem(
  * - Explicit hold-to-Double-Like (`TrackMatcher` + `DoubleLikePref`)
  */
 object DualCatalogService {
-    private val scope = MyspotiRuntime.scope
-    private val main = Handler(Looper.getMainLooper())
+    private val scope get() = MyspotiRuntime.scope
+    private val main by lazy { Handler(Looper.getMainLooper()) }
 
     private val doubleLikeEngine = DoubleLikeEngine(
         likeSpotify = { trackId, liked ->
@@ -385,7 +385,10 @@ object DualCatalogService {
         else ServiceSource.SPOTIFY
 
     fun trackIdOf(song: SongsModel): String = when (serviceOf(song)) {
-        ServiceSource.YTM -> song.url.removePrefix("ytmusic:track:").substringBefore('|')
+        ServiceSource.YTM -> song.url
+            .removePrefix("ytmusic:track:")
+            .removePrefix("ytmusic:video:")
+            .substringBefore('|')
             .ifBlank { song.spotifyTrackId.removePrefix("ytm:") }
         ServiceSource.SPOTIFY -> song.spotifyTrackId
     }
