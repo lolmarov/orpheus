@@ -12,7 +12,7 @@ class SettingsBackupTest {
     @Test
     fun `toJson serializes non-secret settings and never exposes secrets`() {
         val snapshot = SettingsBackupSnapshot(
-            version = "0.3.5-alpha",
+            version = "0.3.6-alpha",
             doubleLike = true,
             canvasAndClips = true,
             downloadQuality = "FLAC",
@@ -38,7 +38,7 @@ class SettingsBackupTest {
 
         val parsed = Json.parseToJsonElement(raw).jsonObject
         assertEquals("Orpheus", parsed["app"]?.jsonPrimitive?.content)
-        assertEquals("0.3.5-alpha", parsed["version"]?.jsonPrimitive?.content)
+        assertEquals("0.3.6-alpha", parsed["version"]?.jsonPrimitive?.content)
         assertEquals("WAVE_96", parsed["scrubberStyle"]?.jsonPrimitive?.content)
         assertEquals("MOSAIC_5", parsed["collageStyle"]?.jsonPrimitive?.content)
         assertEquals("GLASS_STAGE", parsed["miniPlayerStyle"]?.jsonPrimitive?.content)

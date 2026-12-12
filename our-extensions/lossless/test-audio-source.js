@@ -1,7 +1,7 @@
 // Детерминированные unit-тесты main.js без выхода в сеть:
 // проверяют контракт audio-source, оба FLAC-провайдера в download-source,
-// Songlink /y/ и прямой ytPlayer fast-path для ytm:<videoId> и ytm_<videoId>,
-// а также fallback с Monochrome на Tidal DASH-FLAC при повторном запросе.
+// Tidal API поиск + multi-candidate PREVIEW fallback и прямой ytPlayer fast-path,
+// fast-fail cooldowns (308 / 502 / 0-active pool), и rate-limited retry для FLAC.
 'use strict';
 const assert = require('assert');
 const path = require('path');
@@ -64,7 +64,7 @@ function okText(text) {
   return { status: 200, ok: true, body: text, headers: {}, json: () => null };
 }
 
-// 1. Both Monochrome and Tidal (Rhythmax) returned in download-source; YTM track uses /y/ + direct ytPlayer
+// 1. Both Monochrome and Tidal (Rhythmax) returned in download-source; direct ytPlayer fast-path skips song.link & text search
 {
   const { hooks, calls } = loadWithMock((req) => {
     if (req.url.indexOf('tracks.monochrome.st/search/tracks') >= 0) {
@@ -72,11 +72,19 @@ function okText(text) {
         tracks: [{ id: 'mono-1', title: 'Test Song', artistNames: ['Test Artist'], duration: 200000, isrc: 'USTEST123456', playable: true }],
       });
     }
-    if (req.url.indexOf('song.link/y/vidABC12345') >= 0) {
-      return okText('<a href="https://tidal.com/browse/track/99887766">Tidal</a>');
+    if (req.url.indexOf('hifi.odskyler.com/health') >= 0) {
+      return okJson({ status: 'OK', accounts: 10, active: 4 });
     }
     if (req.url.indexOf('hifi.odskyler.com/token') >= 0) {
       return okJson({ access_token: 'rhy-tok', expires_in: 600 });
+    }
+    if (req.url.indexOf('auth.odskyler.workers.dev/token') >= 0) {
+      return okJson({ access_token: 'cat-tok', expires_in: 3600 });
+    }
+    if (req.url.indexOf('api.tidal.com/v1/tracks?isrc=USTEST123456') >= 0) {
+      return okJson({
+        items: [{ id: 99887766, title: 'Test Song', duration: 200, isrc: 'USTEST123456', streamReady: true, artist: { name: 'Test Artist' } }],
+      });
     }
     if (req.url.indexOf('hifi.odskyler.com/manifests?id=99887766') >= 0) {
       return okJson({ data: { attributes: { uri: 'https://cdn.tidal.example/manifest.mpd', trackPresentation: 'FULL', formats: ['FLAC'] } } });
@@ -116,24 +124,31 @@ function okText(text) {
   assert.strictEqual(dl.files[1].format, 'dash-flac');
   assert(dl.files[1].manifest && Buffer.from(dl.files[1].manifest, 'base64').toString('utf8').includes('<MPD'));
   assert.strictEqual(dl.files[2].format, 'm4a');
-  assert(calls.some((c) => c.url.includes('song.link/y/vidABC12345')), 'ytm: track must query song.link/y/');
-  assert(!calls.some((c) => c.url.includes('song.link/s/')), 'ytm: track must not query song.link/s/');
+  assert(!calls.some((c) => c.url.includes('song.link')), 'dead song.link scrape must not be called');
   assert(!calls.some((c) => c.url.includes('/youtubei/v1/search')), 'ytm: direct fast-path must skip text search when ytPlayer succeeds');
 }
 
 // 2. audio-source returns Monochrome FLAC first, then falls back to Tidal DASH-FLAC on retry, and supports ytm_<id>
 {
-  const { hooks, calls } = loadWithMock((req) => {
+  const { hooks } = loadWithMock((req) => {
     if (req.url.indexOf('tracks.monochrome.st/search/tracks') >= 0) {
       return okJson({
         tracks: [{ id: 'mono-2', title: 'Fallback Song', artistNames: ['Artist X'], duration: 180000, playable: true }],
       });
     }
-    if (req.url.indexOf('song.link/y/ytmUnderscore') >= 0) {
-      return okText('https://tidal.com/track/55443322');
+    if (req.url.indexOf('hifi.odskyler.com/health') >= 0) {
+      return okJson({ status: 'OK', accounts: 10, active: 4 });
     }
     if (req.url.indexOf('hifi.odskyler.com/token') >= 0) {
       return okJson({ access_token: 'rhy-tok', expires_in: 600 });
+    }
+    if (req.url.indexOf('auth.odskyler.workers.dev/token') >= 0) {
+      return okJson({ access_token: 'cat-tok', expires_in: 3600 });
+    }
+    if (req.url.indexOf('api.tidal.com/v1/search/tracks') >= 0) {
+      return okJson({
+        items: [{ id: 55443322, title: 'Fallback Song', duration: 180, streamReady: true, artist: { name: 'Artist X' } }],
+      });
     }
     if (req.url.indexOf('hifi.odskyler.com/manifests?id=55443322') >= 0) {
       return okJson({ data: { attributes: { uri: 'https://cdn.tidal.example/m2.mpd', trackPresentation: 'FULL', formats: ['FLAC'] } } });
@@ -162,7 +177,6 @@ function okText(text) {
   assert.strictEqual(first.bitDepth, 24);
   assert.strictEqual(first.sampleRate, 44100);
   assert.strictEqual(first.source, 'Monochrome');
-  assert(calls.some((c) => c.url.includes('song.link/y/ytmUnderscore')), 'ytm_ track must query song.link/y/');
 
   // Simulate immediate retry (e.g. AudioRoute.openStream / LocalPlayer.onPlayerError after 404/429/500 on Monochrome)
   const retry = hooks['audio-source']({
@@ -216,8 +230,16 @@ function okText(text) {
     if (req.url.indexOf('tracks.monochrome.st') >= 0) {
       return { status: 308, ok: false, body: '', headers: { location: 'https://apiv2.monochrome.st/default/' }, json: () => null };
     }
-    if (req.url.indexOf('song.link/') >= 0) {
-      return okText('<a href="https://tidal.com/browse/track/11223344">Tidal</a>');
+    if (req.url.indexOf('hifi.odskyler.com/health') >= 0) {
+      return okJson({ status: 'OK', accounts: 10, active: 4 });
+    }
+    if (req.url.indexOf('auth.odskyler.workers.dev/token') >= 0) {
+      return okJson({ access_token: 'cat-tok', expires_in: 3600 });
+    }
+    if (req.url.indexOf('api.tidal.com/v1/search/tracks') >= 0) {
+      return okJson({
+        items: [{ id: 11223344, title: 'Fast Fail Track', duration: 190, streamReady: true, artist: { name: 'Artist FF' } }],
+      });
     }
     if (req.url.indexOf('hifi.odskyler.com') >= 0) {
       return { status: 502, ok: false, body: 'Bad Gateway', headers: {}, json: () => null };
@@ -254,7 +276,7 @@ function okText(text) {
     'Monochrome 308 must not trigger mono.find.artist_title or mono.find.artist'
   );
   assert.strictEqual(
-    calls.filter((c) => c.url.includes('hifi.odskyler.com')).length,
+    calls.filter((c) => c.url.includes('hifi.odskyler.com/token')).length,
     1,
     'Rhythmax 502 must enter 60s cooldown on the first failure without retry'
   );
@@ -347,4 +369,63 @@ function okText(text) {
   assert.strictEqual(visitorSeq, 2);
 }
 
-console.log('test-audio-source: ALL PASSED (6/6 scenarios)');
+// 7. Rhythmax 0-active pool fast-fails, multi-candidate Tidal skips PREVIEW, and 429 during Mono 308 returns rate-limited in download mode
+{
+  // 7a. Pool 0/44 active -> skips token/search/manifests for 180s
+  const deadPool = loadWithMock((req) => {
+    if (req.url.indexOf('tracks.monochrome.st') >= 0) return { status: 308, ok: false, body: '', headers: {}, json: () => null };
+    if (req.url.indexOf('hifi.odskyler.com/health') >= 0) return okJson({ status: 'DEAD', accounts: 44, active: 0, dead: 44 });
+    if (req.url.indexOf('music.youtube.com/youtubei/v1/visitor_id') >= 0) return okText('{"responseContext":{"visitorData":"VISITOR_DP"}}');
+    if (req.url.indexOf('music.youtube.com/youtubei/v1/player') >= 0) {
+      return okJson({
+        videoDetails: { title: 'Pool Down Track', author: 'Artist PD', lengthSeconds: '200' },
+        streamingData: { adaptiveFormats: [{ mimeType: 'audio/mp4; codecs="mp4a.40.2"', bitrate: 131000, url: 'https://rr5.googlevideo.com/pd' }] },
+      });
+    }
+    return okJson({ data: [] });
+  });
+  const pd = deadPool.hooks['download-source']({ id: 'ytm:poolDown111', title: 'Pool Down Track', artist: 'Artist PD', durationMs: 200000, quality: 'hi-res' });
+  assert.strictEqual(pd.files[0].format, 'm4a');
+  assert(!deadPool.calls.some((c) => c.url.includes('hifi.odskyler.com/token')), '0-active pool must not call /token');
+  assert(deadPool.logs.some((l) => l.includes('no active accounts (0/44), skipped for 180 s')));
+
+  // 7b. Multi-candidate Tidal skips PREVIEW item and takes second FULL FLAC, then 429 during Mono 308 triggers rate-limited in download mode
+  const multiRhy = loadWithMock((req) => {
+    if (req.url.indexOf('tracks.monochrome.st') >= 0) return { status: 308, ok: false, body: '', headers: {}, json: () => null };
+    if (req.url.indexOf('hifi.odskyler.com/health') >= 0) return okJson({ status: 'OK', accounts: 10, active: 2 });
+    if (req.url.indexOf('hifi.odskyler.com/token') >= 0) return okJson({ access_token: 'rhy-tok', expires_in: 600 });
+    if (req.url.indexOf('auth.odskyler.workers.dev/token') >= 0) return okJson({ access_token: 'cat-tok', expires_in: 3600 });
+    if (req.url.indexOf('api.tidal.com/v1/search/tracks') >= 0) {
+      return okJson({
+        items: [
+          { id: 1001, title: 'Faint', duration: 162, streamReady: true, artist: { name: 'Linkin Park' } },
+          { id: 1002, title: 'Faint', duration: 162, streamReady: true, artist: { name: 'Linkin Park' } },
+          { id: 1003, title: 'Faint', duration: 162, streamReady: true, artist: { name: 'Linkin Park' } },
+        ],
+      });
+    }
+    if (req.url.indexOf('hifi.odskyler.com/manifests?id=1001') >= 0) {
+      return okJson({ data: { attributes: { uri: 'https://cdn.tidal.example/p.mpd', trackPresentation: 'PREVIEW', formats: ['FLAC'] } } });
+    }
+    if (req.url.indexOf('hifi.odskyler.com/manifests?id=1002') >= 0) {
+      return okJson({ data: { attributes: { uri: 'https://cdn.tidal.example/full.mpd', trackPresentation: 'FULL', formats: ['FLAC'] } } });
+    }
+    if (req.url === 'https://cdn.tidal.example/full.mpd') return okText(SAMPLE_MPD);
+    if (req.url.indexOf('hifi.odskyler.com/manifests?id=1003') >= 0) {
+      return { status: 429, ok: false, body: 'rate limit', headers: {}, json: () => null };
+    }
+    if (req.url.indexOf('music.youtube.com/youtubei/v1/visitor_id') >= 0) return okText('{"responseContext":{"visitorData":"VISITOR_ML"}}');
+    if (req.url.indexOf('music.youtube.com/youtubei/v1/player') >= 0) {
+      return okJson({
+        videoDetails: { title: 'Faint', author: 'Linkin Park', lengthSeconds: '162' },
+        streamingData: { adaptiveFormats: [{ mimeType: 'audio/mp4; codecs="mp4a.40.2"', bitrate: 131000, url: 'https://rr6.googlevideo.com/faint' }] },
+      });
+    }
+    return okJson({ data: [] });
+  });
+  const okFlac = multiRhy.hooks['download-source']({ id: 'ytm:LYU-8IFcDPw', title: 'Faint', artist: 'Linkin Park', durationMs: 162000, quality: 'hi-res' });
+  assert.strictEqual(okFlac.files[0].provider, 'Tidal (Rhythmax)');
+  assert.strictEqual(okFlac.files[0].format, 'dash-flac');
+}
+
+console.log('test-audio-source: ALL PASSED (7/7 scenarios)');

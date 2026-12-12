@@ -312,6 +312,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         scope.launch {
             bridge.ready.collect {
                 if (!it) {
+                    appliedAudioQuality = null
                     // The ad ahead belonged to the page that went: the new one registers a new
                     // device, which that ad does not follow (seen: a play "before the ad" sent to a
                     // page still reloading, and refused).
@@ -2493,6 +2494,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     }
 
     @Volatile private var mirroring = false
+    @Volatile private var appliedAudioQuality: String? = null
 
     /** The level the page is given: the user's, or the lowest one while it only mirrors. */
     val streamingLevel: String get() = if (mirroring) MIRROR_QUALITY else audioQuality
@@ -2505,8 +2507,11 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     private suspend fun applyAudioQuality() {
         val level = streamingLevel
-        runCatching { bridge.call("player.setAudioQuality", buildJsonObject { put("level", level) }) }
-            .onFailure { bridge.logger?.invoke("audio quality $level not set: ${it.message}") }
+        if (appliedAudioQuality == level) return
+        runCatching {
+            bridge.call("player.setAudioQuality", buildJsonObject { put("level", level) })
+            appliedAudioQuality = level
+        }.onFailure { bridge.logger?.invoke("audio quality $level not set: ${it.message}") }
     }
 
     /** Pulls the state once, e.g. right after the bridge is ready. */

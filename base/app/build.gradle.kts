@@ -35,7 +35,7 @@ android {
     // signed with the first key, as "Orpheus Beta"; releases are "app.myspoti.stable",
     // signed with their own key, as "Orpheus".
     // Local builds (no version given) are on the beta side, like the phone test builds.
-    val version = (findProperty("appVersionName") as String?) ?: "0.3.5-alpha"
+    val version = (findProperty("appVersionName") as String?) ?: "0.3.6-alpha"
     // "-beta" / "-alpha" predicate for the app id, the label and the log stripping.
     val beta = findProperty("appVersionName") == null || version.contains("-beta") || version.contains("-alpha")
     defaultConfig {
@@ -47,7 +47,7 @@ android {
         minSdk = 29
         targetSdk = 36
         // CI release builds pass the tag's version (-PappVersionName / -PappVersionCode).
-        versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 207
+        versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 208
         versionName = version
         // -Pabis=arm64-v8a: one APK for one phone (the test builds). Without it, the ABI splits below.
         (findProperty("abis") as String?)?.let { ndk { abiFilters += it.split(",") } }
@@ -231,7 +231,7 @@ dependencies {
  */
 tasks.register("collectApks") {
     mustRunAfter("assembleRelease")
-    val version = (findProperty("appVersionName") as String?) ?: "0.3.5-alpha"
+    val version = (findProperty("appVersionName") as String?) ?: "0.3.6-alpha"
     val beta = findProperty("appVersionName") == null || version.contains("-beta") || version.contains("-alpha")
     val app = when { findProperty("overDev") != null -> "Orpheus-dev"; else -> "Orpheus" }
     // Copies: the configuration cache cannot keep a reference to the script's own values.

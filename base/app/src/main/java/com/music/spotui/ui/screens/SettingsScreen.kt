@@ -157,7 +157,6 @@ import com.music.spotui.ui.components.AccountsList
 import com.music.spotui.ui.components.AutoMixIntro
 import com.music.spotui.ui.components.CrossfadeSlider
 import com.music.spotui.ui.components.DownloadQualityPicker
-import com.music.spotui.ui.components.DownloadSourcePicker
 import com.music.spotui.ui.components.ProxySection
 import com.music.spotui.ui.components.StreamingQualityPicker
 import com.music.spotui.ui.components.YtmSignInDialog
@@ -1215,15 +1214,7 @@ private fun SettingsSubPage(
                 Section(R.string.settings_section_downloads)
                 val ext = remember(registry) { Extensions.sectionPlacement(SettingSection.DOWNLOADS) }
                 if (ext?.hidesAppQuality != true) DownloadQualityPicker()
-                DownloadSourcePicker()
                 ext?.let { ExtensionSectionSettings(it) }
-                if (Extensions.sources(Action.AUDIO_SOURCE).isNotEmpty()) {
-                    SourcesBlock(Action.AUDIO_SOURCE, navController)
-                }
-                if (Extensions.sources(Action.DOWNLOAD_SOURCE).isNotEmpty()) {
-                    SourcesBlock(Action.DOWNLOAD_SOURCE, navController)
-                }
-                ProxySection()
             }
 
             SUB_STORAGE -> {
@@ -1371,6 +1362,10 @@ private fun SettingsSubPage(
                         )
                     }
                 }
+                Spacer(Modifier.height(8.dp))
+                TonalDivider()
+                Spacer(Modifier.height(6.dp))
+                ProxySection()
             }
 
             SUB_ABOUT -> {
@@ -2225,22 +2220,6 @@ private fun SingleCoverOptionRow(
             }
         }
     }
-}
-
-@Composable
-private fun SourcesBlock(action: Action, navController: NavController) {
-    val registry by Extensions.registry.collectAsStateWithLifecycle()
-    val audio = action == Action.AUDIO_SOURCE
-    if (remember(registry) { Extensions.sources(action).isEmpty() }) return
-    Section(if (audio) R.string.sources_audio_title else R.string.sources_download_title)
-    SourceOrderList(action, spotifyLast = audio, look = SourceLook.Classic, onOpen = { navController.navigate(installedRoute(it)) })
-    Text(
-        stringResource(if (audio) R.string.sources_audio_footer else R.string.sources_download_footer),
-        color = AppMuted,
-        fontSize = 12.sp,
-        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-    )
-    if (audio) HorizontalDivider(color = OrpheusColors.Divider, modifier = Modifier.padding(top = 8.dp))
 }
 
 @Composable

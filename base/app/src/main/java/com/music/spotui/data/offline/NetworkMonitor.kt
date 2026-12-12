@@ -28,11 +28,13 @@ internal class NetworkErrorBurst(
 ) {
     private val timestamps = ArrayDeque<Long>()
 
-    fun record(host: String, errorDesc: String, nowMs: Long): Boolean {
-        if ("ERR_INTERNET_DISCONNECTED" in errorDesc ||
+    fun isHardOfflineError(errorDesc: String): Boolean =
+        "ERR_INTERNET_DISCONNECTED" in errorDesc ||
             "ERR_ADDRESS_UNREACHABLE" in errorDesc ||
             "ERR_NAME_NOT_RESOLVED" in errorDesc
-        ) {
+
+    fun record(host: String, errorDesc: String, nowMs: Long): Boolean {
+        if (isHardOfflineError(errorDesc)) {
             return true
         }
         if (host.startsWith("audio-") && host.contains("spotifycdn.com")) {
@@ -209,18 +211,25 @@ object NetworkMonitor {
         }
     }
 
-    /** Called by WebView on network errors to trip offline immediately without waiting for timeouts. */
+    /** Called by WebView on network errors: hard errors trip offline at once; transient resets probe first. */
     fun onWebViewNetworkError(host: String, errorDesc: String) {
         if (!isInitialized || !onlineState.value) return
+        val hard = synchronized(burstLock) { errorBurst.isHardOfflineError(errorDesc) }
         val triggered = synchronized(burstLock) {
             errorBurst.record(host, errorDesc, SystemClock.elapsedRealtime())
         }
         if (!triggered) return
-        spotifyReachable = false
-        app.myspoti.host.android.Logbook.log("connectivity: WebView error ($host: $errorDesc) -> probing/offline")
-        main.post {
-            updateEffectiveOnline("webview error: $errorDesc")
-            if (osHasInternet) probeSpotifyNow(force = true)
+        if (hard) {
+            spotifyReachable = false
+            app.myspoti.host.android.Logbook.log("connectivity: WebView error ($host: $errorDesc) -> probing/offline")
+            main.post {
+                updateEffectiveOnline("webview error: $errorDesc")
+                if (osHasInternet) probeSpotifyNow(force = true)
+            }
+        } else {
+            // Transient resets (e.g. ERR_CONNECTION_RESET / ERR_CONNECTION_CLOSED) verify via probe
+            // first rather than immediately flapping OFFLINE <-> ONLINE on background WebView sockets.
+            if (osHasInternet) probeSpotifyNow(force = false)
         }
     }
 

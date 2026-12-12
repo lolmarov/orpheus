@@ -48,7 +48,7 @@ object SettingsBackup {
         val energy = EnergySettings.state.value
         val ai: AiConfig = AiConfigStore.current(context)
         return SettingsBackupSnapshot(
-            version = "0.3.5-alpha",
+            version = "0.3.6-alpha",
             doubleLike = DoubleLikePref.on,
             canvasAndClips = energy.canvasEnabled && MusicVideoPref.on,
             downloadQuality = getDownloadQuality(context).name,

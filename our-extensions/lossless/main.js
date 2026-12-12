@@ -479,6 +479,8 @@ var rhyToken = null;
 var rhyTokenExp = 0;
 var rhyDownUntil = 0;
 var rhyDownStreak = 0;
+var rhyRateLimitedUntil = 0;
+var rhyHealthCheckedAt = 0;
 var tidalCatToken = null;
 var tidalCatTokenExp = 0;
 var tidalApiBlockedUntil = 0;
@@ -498,6 +500,31 @@ function rhyMarkDown(waitOverrideMs, why) {
     var ms = rhyDownStreak >= 6 ? 60000 : 30000;
     rhyDownUntil = now() + ms;
     log('rhythmax: ' + why + ', skipped for ' + Math.round(ms / 1000) + ' s');
+  }
+}
+
+function rhyCheckPoolHealth() {
+  if (now() < rhyDownUntil) return false;
+  if (rhyHealthCheckedAt && (now() - rhyHealthCheckedAt) < 180000) return true;
+  if (left() < 3500) return true;
+  noteReq(1);
+  try {
+    var hr = myspoti.http.get(RHYTHMAX + '/health', {
+      headers: { 'User-Agent': UA, 'Accept': 'application/json' },
+      timeout: 4500
+    });
+    rhyHealthCheckedAt = now();
+    if (!hr) return true;
+    var hj = jsonOf(hr);
+    if (hj && typeof hj.active === 'number' && hj.active <= 0) {
+      var total = typeof hj.accounts === 'number' ? hj.accounts : 0;
+      rhyDownUntil = now() + 180000;
+      log('rhythmax: no active accounts (0/' + total + '), skipped for 180 s');
+      return false;
+    }
+    return true;
+  } catch (e) {
+    return true;
   }
 }
 
@@ -620,11 +647,25 @@ function tidalArtistNames(item) {
   return list.join(', ');
 }
 
-function pickTidalItem(items, track, wantIsrc) {
-  if (!items || !items.length) return null;
+function pickTidalItems(items, track, wantIsrc) {
+  if (!items || !items.length) return [];
   var i, it, ms;
   var wantU = wantIsrc ? String(wantIsrc).toUpperCase() : '';
   var mine = artists(track.artist || '');
+  var exactIsrc = [];
+  var strictMeta = [];
+  var wideHits = [];
+  var seen = {};
+
+  function pushHit(list, item, byIsrc, gap) {
+    var id = String(item.id);
+    if (seen[id]) return;
+    seen[id] = true;
+    list.push({
+      gap: gap,
+      hit: { id: id, byIsrc: !!byIsrc, via: byIsrc ? 'tidal ISRC' : 'tidal search' }
+    });
+  }
 
   if (wantU) {
     for (i = 0; i < items.length; i++) {
@@ -632,7 +673,7 @@ function pickTidalItem(items, track, wantIsrc) {
       if (!it || !it.id || it.streamReady === false) continue;
       ms = Number(it.duration || 0) * 1000;
       if (String(it.isrc || '').toUpperCase() === wantU && nearMs(ms, track.durationMs)) {
-        return { id: String(it.id), byIsrc: true, via: 'tidal ISRC' };
+        pushHit(exactIsrc, it, true, Math.abs(ms - (track.durationMs || 0)));
       }
     }
   }
@@ -643,10 +684,9 @@ function pickTidalItem(items, track, wantIsrc) {
     if (!sameArtist(mine, artists(tidalArtistNames(it)))) continue;
     ms = Number(it.duration || 0) * 1000;
     if (nearMs(ms, track.durationMs)) {
-      return { id: String(it.id), byIsrc: false, via: 'tidal search' };
+      pushHit(strictMeta, it, false, Math.abs(ms - (track.durationMs || 0)));
     }
   }
-  var best = null;
   for (i = 0; i < items.length; i++) {
     it = items[i];
     if (!it || !it.id || it.streamReady === false) continue;
@@ -657,29 +697,32 @@ function pickTidalItem(items, track, wantIsrc) {
       requiredModifierOk(it.title, track.title) &&
       sameArtist(mine, artists(tidalArtistNames(it)));
     if (!isrcOk && !metaOk) continue;
-    var gap = Math.abs(ms - (track.durationMs || 0));
-    if (!best || gap < best.gap) {
-      best = {
-        gap: gap,
-        hit: { id: String(it.id), byIsrc: !!isrcOk, via: isrcOk ? 'tidal ISRC' : 'tidal search' }
-      };
-    }
+    pushHit(wideHits, it, isrcOk, Math.abs(ms - (track.durationMs || 0)));
   }
-  return best ? best.hit : null;
+  wideHits.sort(function (a, b) { return a.gap - b.gap; });
+  var out = [];
+  var all = exactIsrc.concat(strictMeta, wideHits);
+  for (i = 0; i < all.length && out.length < 3; i++) out.push(all[i].hit);
+  return out;
 }
 
 function tidalFindViaApi(track, isrc) {
-  if (now() < tidalApiBlockedUntil || left() < 6000) return null;
+  if (now() < tidalApiBlockedUntil || left() < 6000) return [];
   var tok = tidalCatGetToken();
-  if (!tok) return null;
-  var r, j, hit;
+  if (!tok) return [];
+  var r, j, hits = [], seen = {}, k;
+  function appendHits(list) {
+    for (k = 0; k < list.length && hits.length < 3; k++) {
+      if (!seen[list[k].id]) { seen[list[k].id] = true; hits.push(list[k]); }
+    }
+  }
   if (isrc) {
     r = tidalRawGet('tidal.isrc',
       TIDAL_API + '/tracks?isrc=' + encodeURIComponent(isrc) + '&limit=5&offset=0&countryCode=US',
       tok, 6000);
     j = jsonOf(r);
-    hit = pickTidalItem((j && j.items) || [], track, isrc);
-    if (hit) return hit;
+    appendHits(pickTidalItems((j && j.items) || [], track, isrc));
+    if (hits.length >= 3) return hits;
   }
   if (now() >= tidalApiBlockedUntil && left() >= 6000) {
     var q = coreTitle(track.title || '') +
@@ -688,10 +731,9 @@ function tidalFindViaApi(track, isrc) {
       TIDAL_API + '/search/tracks?query=' + encodeURIComponent(q) + '&limit=10&offset=0&countryCode=US',
       tok, 6000);
     j = jsonOf(r);
-    hit = pickTidalItem((j && j.items) || [], track, isrc);
-    if (hit) return hit;
+    appendHits(pickTidalItems((j && j.items) || [], track, isrc));
   }
-  return null;
+  return hits;
 }
 
 function rhythmaxFetchFlac(tidalHit, track) {
@@ -754,8 +796,9 @@ function rhythmaxFetchFlac(tidalHit, track) {
   if (typeof r.status === 'number') callAnswered = true;
   var rText = textOf(r);
   if (r.status === 429 || (r.status >= 400 && rText.indexOf('429') >= 0)) {
+    rhyRateLimitedUntil = now() + 30000;
     rhyMarkDown(30000, 'rate-limited (429)');
-    return null;
+    return { _rateLimited: true };
   }
   if (r.status >= 500) {
     rhyMarkDown(0, 'http ' + r.status);
@@ -768,6 +811,7 @@ function rhythmaxFetchFlac(tidalHit, track) {
 
   rhyDownStreak = 0;
   rhyDownUntil = 0;
+  rhyRateLimitedUntil = 0;
 
   var j = jsonOf(r);
   var data = j && j.data;
@@ -1161,7 +1205,13 @@ function files(track, opts) {
   var want = String((track && track.quality) || 'cd');
   var lossyWanted = (want === 'small' || want === 'lossy' || want === 'aac320');
   var monoAvail = !skipMono && now() >= monoBlockedUntil && now() >= monoDownUntil;
-  if (!isAudio && !lossyWanted && now() < monoBlockedUntil && now() >= monoDownUntil && now() < rhyDownUntil) {
+  var monoCool = now() < monoBlockedUntil || now() < monoDownUntil;
+  if (!isAudio && !lossyWanted && now() < rhyRateLimitedUntil && monoCool) {
+    var rhyWait = Math.max(5000, rhyRateLimitedUntil - now());
+    log('tidal (rhythmax): cooling down, waiting ' + Math.round(rhyWait / 1000) + ' s before FLAC');
+    return { outcome: 'rate-limited', retryAfterMs: rhyWait, detail: 'Tidal (Rhythmax) rate-limited (429)' };
+  }
+  if (!isAudio && !lossyWanted && now() < monoBlockedUntil && now() < rhyDownUntil) {
     var monoWait = Math.max(5000, Math.min(monoBlockedUntil - now(), rhyDownUntil - now()));
     log('monochrome: cooling down, waiting ' + Math.round(monoWait / 1000) + ' s before FLAC');
     return { outcome: 'rate-limited', retryAfterMs: monoWait, detail: 'Monochrome rate-limited (429)' };
@@ -1175,9 +1225,9 @@ function files(track, opts) {
   var needIsrc = !isrc && now() >= deezerDownUntil && (monoAvail || (!lossyWanted && now() >= rhyDownUntil));
   var needVisitor = !visitor || (now() - visitorAt) >= 1800000;
 
-  // One round, up to four at once: Deezer's ISRC (only when Spotify lacked one and a FLAC source
-  // can use it), YouTube search (or visitor_id for direct ytm:<videoId> fast-path), Monochrome
-  // search, and song.link (/y/ for YouTube Music tracks, /s/ for Spotify tracks) for Tidal ID.
+  // One round: Deezer ISRC (only when Spotify lacked one and a FLAC source can use it),
+  // YouTube search (or visitor_id for direct ytm:<videoId>), and Monochrome search.
+  // Dead song.link HTML scraping removed: song.link no longer serves Tidal links in static HTML.
   var round = [
     needIsrc ? { what: 'deezer.find',
       url: DEEZER_API + '/search?q=' +
@@ -1206,11 +1256,7 @@ function files(track, opts) {
       url: MONO + '/search/tracks?q=' + encodeURIComponent(coreTitle(normTrack.title || '')) + '&limit=25',
       headers: { 'User-Agent': UA, 'Accept': 'application/json' },
       timeout: isAudio ? 5000 : 7000 } : null,
-    (!lossyWanted && (ytmVideoId || normTrack.id) && now() >= rhyDownUntil) ? {
-      what: 'songlink.find',
-      url: SONGLINK + (ytmVideoId ? '/y/' + encodeURIComponent(ytmVideoId) : '/s/' + encodeURIComponent(normTrack.id)),
-      headers: { 'User-Agent': UA, 'Accept': 'text/html' },
-      timeout: isAudio ? 5000 : 7000 } : null
+    null
   ];
   var answers = getAll(round);
 
@@ -1269,15 +1315,21 @@ function files(track, opts) {
   // In audio-source mode, if Monochrome succeeded on first try, return immediately for low latency;
   // if Monochrome missed or failed on open (skipMono), resolve Tidal FLAC here.
   var shouldTryTidal = !lossyWanted && now() >= rhyDownUntil && left() >= (isAudio ? 4000 : 5000) && (!isAudio || !mono);
-  if (shouldTryTidal) {
-    var tidalHit = tidalIdFromSongLink(answers[3]);
-    if (!tidalHit && ((rhyToken && now() < rhyTokenExp) || rhyGetToken(false))) {
-      tidalHit = tidalFindViaApi(normTrack, isrc);
+  if (shouldTryTidal && rhyCheckPoolHealth()) {
+    var tidalHits = ((rhyToken && now() < rhyTokenExp) || rhyGetToken(false))
+      ? tidalFindViaApi(normTrack, isrc)
+      : [];
+    for (var ti = 0; ti < tidalHits.length && left() >= 4500 && now() >= rhyDownUntil; ti++) {
+      var rhy = rhythmaxFetchFlac(tidalHits[ti], normTrack);
+      if (rhy && rhy._rateLimited) break;
+      if (rhy) { out.push(rhy); break; }
     }
-    var rhy = tidalHit ? rhythmaxFetchFlac(tidalHit, normTrack) : null;
-    if (rhy) out.push(rhy);
   }
 
+  if (!isAudio && !lossyWanted && !out.length && now() < rhyRateLimitedUntil) {
+    var rhyWait2 = Math.max(5000, rhyRateLimitedUntil - now());
+    return { outcome: 'rate-limited', retryAfterMs: rhyWait2, detail: 'Tidal (Rhythmax) rate-limited (429)' };
+  }
   if (!isAudio && !lossyWanted && monoBlockedUntil >= startedAt && !out.length) {
     var monoWait2 = Math.max(5000, monoBlockedUntil - now());
     return { outcome: 'rate-limited', retryAfterMs: monoWait2, detail: 'Monochrome rate-limited (429)' };
@@ -1454,13 +1506,17 @@ myspoti.on('setting', function (e) {
     headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 6000 });
   var hCode = lastHttpCode;
   var hj = jsonOf(hr);
-  if (hj && hj.active > 0) { rhyDownUntil = 0; rhyDownStreak = 0; }
-  else if (hCode === 429 || hCode === 502 || hCode === 503 || hCode === 504) {
+  if (hj && hj.active > 0) { rhyDownUntil = 0; rhyDownStreak = 0; rhyHealthCheckedAt = now(); }
+  else if (hj && typeof hj.active === 'number' && hj.active <= 0) {
+    rhyHealthCheckedAt = now();
+    rhyMarkDown(180000, 'no active accounts (0/' + (hj.accounts || 0) + ')');
+  } else if (hCode === 429 || hCode === 502 || hCode === 503 || hCode === 504) {
     rhyMarkDown(hCode === 429 ? 30000 : 60000, 'health http ' + hCode);
   }
   var hStatus = (hj && hj.active > 0) ? 'ok (' + hj.active + ' active)'
-    : (hr ? 'answers, not ready'
-      : (hCode >= 300 ? 'http ' + hCode : 'no answer'));
+    : (hj && typeof hj.active === 'number' ? '0/' + (hj.accounts || 0) + ' active (pool down)'
+      : (hr ? 'answers, not ready'
+        : (hCode >= 300 ? 'http ' + hCode : 'no answer')));
   lines.push('Tidal: ' + hStatus);
 
   var ys = get({ what: 'probe.youtube', method: 'POST',

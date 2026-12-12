@@ -936,7 +936,7 @@
     <string name="settings_refresh_rate_detail">Ограничение плавности интерфейса и анимаций</string>
     <string name="settings_refresh_60">60 Гц</string>
     <string name="settings_refresh_120">120 Гц</string>
-    <string name="settings_about_orpheus_version">Orpheus 0.3.5-alpha</string>
+    <string name="settings_about_orpheus_version">Orpheus 0.3.6-alpha</string>
     <string name="settings_backup_logs_title">Резервная копия и логи</string>
     <string name="settings_backup_logs_detail">Экспорт настроек и диагностика</string>
     <string name="settings_backup_export_title">Экспорт настроек (JSON)</string>

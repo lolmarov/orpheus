@@ -63,6 +63,17 @@ fun ProxySection() {
     // The password is never shown back, only replaced.
     var password by remember { mutableStateOf("") }
     var hasPassword by remember { mutableStateOf(cfg.password.isNotEmpty()) }
+    var savedEnabled by remember { mutableStateOf(cfg.enabled) }
+    var savedType by remember { mutableStateOf(cfg.type) }
+    var savedHost by remember { mutableStateOf(cfg.host) }
+    var savedPort by remember { mutableStateOf(cfg.port.toString()) }
+    var savedUser by remember { mutableStateOf(cfg.user) }
+    val dirty = enabled != savedEnabled ||
+        type != savedType ||
+        host != savedHost ||
+        port != savedPort ||
+        user != savedUser ||
+        password.isNotEmpty()
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedTextColor = AppText, unfocusedTextColor = AppText,
@@ -121,26 +132,33 @@ fun ProxySection() {
             )
         }
 
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = {
-                cfg.enabled = enabled
-                cfg.type = type
-                cfg.host = host
-                cfg.port = port.toIntOrNull() ?: if (type == ProxySettings.Type.SOCKS5) 1080 else 8080
-                cfg.user = user
-                if (password.isNotEmpty()) {
-                    cfg.password = password
-                    password = ""
-                }
-                ProxyGate.init(context)
-                ProxyGate.refresh(context)
-                val msg = when {
-                    !enabled -> R.string.proxy_saved_off
-                    !cfg.usable -> R.string.proxy_saved_incomplete
-                    else -> R.string.proxy_saved_on
-                }
-                Toast.makeText(context, context.getString(msg), Toast.LENGTH_SHORT).show()
-            }) { Text(stringResource(R.string.proxy_apply), color = AppAccent, fontWeight = FontWeight.Medium) }
+        if (enabled || dirty) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = {
+                    cfg.enabled = enabled
+                    cfg.type = type
+                    cfg.host = host
+                    cfg.port = port.toIntOrNull() ?: if (type == ProxySettings.Type.SOCKS5) 1080 else 8080
+                    cfg.user = user
+                    if (password.isNotEmpty()) {
+                        cfg.password = password
+                        password = ""
+                    }
+                    ProxyGate.init(context)
+                    ProxyGate.refresh(context)
+                    savedEnabled = enabled
+                    savedType = type
+                    savedHost = host
+                    savedPort = port
+                    savedUser = user
+                    val msg = when {
+                        !enabled -> R.string.proxy_saved_off
+                        !cfg.usable -> R.string.proxy_saved_incomplete
+                        else -> R.string.proxy_saved_on
+                    }
+                    Toast.makeText(context, context.getString(msg), Toast.LENGTH_SHORT).show()
+                }) { Text(stringResource(R.string.proxy_apply), color = AppAccent, fontWeight = FontWeight.Medium) }
+            }
         }
     }
 }

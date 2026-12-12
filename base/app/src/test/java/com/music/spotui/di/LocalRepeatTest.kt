@@ -80,6 +80,13 @@ class LocalRepeatTest {
         assertEquals(listOf(0, 1, 2, 3), listOf(LocalRepeat.OFF, LocalRepeat.ALL, LocalRepeat.ONE, LocalRepeat.ONCE))
     }
 
+    @Test fun nextCyclesThroughThreeStandardModes() {
+        assertEquals(LocalRepeat.ALL, LocalRepeat.next(LocalRepeat.OFF))
+        assertEquals(LocalRepeat.ONE, LocalRepeat.next(LocalRepeat.ALL))
+        assertEquals(LocalRepeat.OFF, LocalRepeat.next(LocalRepeat.ONE))
+        assertEquals(LocalRepeat.OFF, LocalRepeat.next(LocalRepeat.ONCE))
+    }
+
     @Test fun repeatAllOfOneSongLoopsForGood() {
         assertEquals(LocalRepeat.End.REPLAY, LocalRepeat.atEnd(LocalRepeat.ALL, 1, replayed = false))
         assertEquals(LocalRepeat.End.REPLAY, LocalRepeat.atEnd(LocalRepeat.ALL, 1, replayed = true))

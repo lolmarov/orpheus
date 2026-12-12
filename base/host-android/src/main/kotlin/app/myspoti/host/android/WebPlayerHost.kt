@@ -476,7 +476,8 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                 if (reqHost.contains("spotify") || isLoginActive())
                     Logbook.log("load error ${error.errorCode} $errDesc ${Logbook.noQuery(reqUrl).take(120)}")
                 val nonNetwork = "ERR_ABORTED" in errDesc || "ERR_CACHE_MISS" in errDesc || "ERR_BLOCKED_BY" in errDesc
-                if ((reqHost.contains("spotify.com") || reqHost.contains("spotifycdn.com")) && !nonNetwork) {
+                val isTelemetry = "gabo-receiver-service" in reqUrl
+                if ((reqHost.contains("spotify.com") || reqHost.contains("spotifycdn.com")) && !nonNetwork && !isTelemetry) {
                     onSpotifyNetworkError?.invoke(reqHost, errDesc)
                 }
                 // ERR_ABORTED: a load this app stopped itself (a timeout, a newer load) — not a failure.

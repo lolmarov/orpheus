@@ -19,6 +19,15 @@ class OfflineSwitchControllerTest {
         assertFalse(burst.record("open.spotify.com", "net::ERR_CONNECTION_RESET", 6_500L))
     }
 
+    @Test fun hardOfflineErrorsAreDistinguishedFromTransientResets() {
+        val burst = NetworkErrorBurst(windowMs = 4_000L, threshold = 2)
+        assertTrue(burst.isHardOfflineError("net::ERR_INTERNET_DISCONNECTED"))
+        assertTrue(burst.isHardOfflineError("net::ERR_ADDRESS_UNREACHABLE"))
+        assertTrue(burst.isHardOfflineError("net::ERR_NAME_NOT_RESOLVED"))
+        assertFalse(burst.isHardOfflineError("net::ERR_CONNECTION_RESET"))
+        assertFalse(burst.isHardOfflineError("net::ERR_CONNECTION_CLOSED"))
+    }
+
     @Test fun audioCdnOrDisconnectedErrorTripsImmediately() {
         val burst = NetworkErrorBurst(windowMs = 4_000L, threshold = 2)
         assertTrue(burst.record("audio-fa-tls13.spotifycdn.com", "net::ERR_CONNECTION_RESET", 1_000L))

@@ -2383,13 +2383,20 @@ object SongPlayer {
     fun setRepeat(on: Boolean) = setRepeatMode(if (on) 1 else 0)
 
     fun setRepeatMode(mode: Int) {
-        if (LocalPlayer.active.value) { _repeatMode.value = mode; boundState?.repeat?.value = mode != 0; LocalPlayer.setRepeatMode(mode); lastTrackPrefs().edit().putInt("repeat", mode.coerceIn(0, 3)).apply(); return }
+        if (LocalPlayer.active.value) {
+            Haptics.toggle(mode != 0)
+            _repeatMode.value = mode
+            boundState?.repeat?.value = mode != 0
+            LocalPlayer.setRepeatMode(mode)
+            lastTrackPrefs().edit().putInt("repeat", mode.coerceIn(0, 2)).apply()
+            return
+        }
         Haptics.toggle(mode != 0)
         _repeatMode.value = mode
         repeatWanted = LocalRepeat.pageMode(mode)
         repeatWantedUntil = SystemClock.elapsedRealtime() + SHUFFLE_HOLD_MS
         boundState?.repeat?.value = mode != 0
-        lastTrackPrefs().edit().putInt("repeat", mode.coerceIn(0, 3)).apply()
+        lastTrackPrefs().edit().putInt("repeat", mode.coerceIn(0, 2)).apply()
         command { api.player.setRepeat(Repeat.entries[LocalRepeat.pageMode(mode)]) }
     }
 
@@ -2401,14 +2408,15 @@ object SongPlayer {
     private fun restoreRepeat(state: CurrentSongState) {
         val p = lastTrackPrefs()
         if (!p.contains("repeat")) return
-        val mode = p.getInt("repeat", 0).coerceIn(0, 3)
+        val raw = p.getInt("repeat", 0)
+        val mode = if (raw == LocalRepeat.ONCE) LocalRepeat.ONE else raw.coerceIn(0, 2)
         _repeatMode.value = mode
         state.repeat.value = mode != 0
         MyspotiRuntime.spotify.player.restoreRepeat(Repeat.entries[LocalRepeat.pageMode(mode)])
     }
 
-    /** Off, the queue, the song for good, the song once, off. */
-    fun cycleRepeat() = setRepeatMode((_repeatMode.value + 1) % 4)
+    /** Off, the queue, the song, off. */
+    fun cycleRepeat() = setRepeatMode(LocalRepeat.next(_repeatMode.value))
 
     /** A manual move on a Spotify song cancels repeat once: it was for the song left. */
     private fun cancelRepeatOnce(why: String) {
@@ -3638,9 +3646,12 @@ object SongPlayer {
             trackListen("local:${t.id}", song, source, isPlaying)
             // An extension's stream or a download (it has a Spotify id): kept to come back to at launch.
             if (likeUri != null) {
-                val rest = LocalPlayer.upcoming().map { localSong(it.second) }.filter { it.spotifyTrackId.isNotBlank() }
-                saveLastTrack(song.copy(coverUri = cover), likeUri, liked, LocalPlayer.contextUri, LocalPlayer.contextName,
-                    com.music.spotui.data.preferences.LastSession.SOURCE_LOCAL, listOf(song) + rest)
+                val saveKey = "$likeUri|$isPlaying|$liked|${com.music.spotui.data.preferences.LastSession.SOURCE_LOCAL}|${LocalPlayer.contextUri}"
+                if (saveKey != savedLast) {
+                    val rest = LocalPlayer.upcoming().map { localSong(it.second) }.filter { it.spotifyTrackId.isNotBlank() }
+                    saveLastTrack(song.copy(coverUri = cover), likeUri, liked, LocalPlayer.contextUri, LocalPlayer.contextName,
+                        com.music.spotui.data.preferences.LastSession.SOURCE_LOCAL, listOf(song) + rest)
+                }
             }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) apply() else main.post { apply() }
@@ -3790,13 +3801,21 @@ object SongPlayer {
         )
     }
 
+    private var lastLocalQueueKey: String? = null
+
     /**
      * The local player's queue: [upcoming] are the songs after [current], with their list index as
      * uid; its first [queuedCount] are the ones the user queued ("Next in queue"), the rest the list's.
      */
     fun onLocalQueue(current: com.music.spotui.data.local.LocalTrack, upcoming: List<Pair<Int, com.music.spotui.data.local.LocalTrack>>, queuedCount: Int = 0) {
+        val key = buildString(128) {
+            append(current.id).append('|').append(queuedCount)
+            upcoming.forEach { (i, t) -> append('|').append(i).append(':').append(t.id) }
+        }
         main.post {
             if (!LocalPlayer.active.value || com.music.spotui.ai.AiDjSessionManager.isActiveSession()) return@post
+            if (key == lastLocalQueueKey) return@post
+            lastLocalQueueKey = key
             val items = upcoming.map { (i, t) -> QueueItem(localSong(t), "local:${t.id}", i.toString(), LOCAL) }
             _queue.value = EngineQueue(current = localSong(current), queued = items.take(queuedCount), nextUp = items.drop(queuedCount))
         }

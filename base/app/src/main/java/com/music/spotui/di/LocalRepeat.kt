@@ -19,6 +19,13 @@ object LocalRepeat {
     const val ONE = 2
     const val ONCE = 3
 
+    /** Standard 3-state repeat cycle: Off → Repeat queue/playlist → Repeat current song → Off. */
+    fun next(mode: Int): Int = when (mode) {
+        OFF -> ALL
+        ALL -> ONE
+        else -> OFF
+    }
+
     /**
      * The song pauses at its end for Orpheus to play it again from 0:00 (see the object's note), or,
      * after repeat once's replay, to go on to the next song ([atEnd]).

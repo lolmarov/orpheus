@@ -302,7 +302,6 @@ fun PlayerScreen(navController: NavController) {
     val outgoingBackdrop = remember(blend) { backdropColor }
 
     val shuffle = playerViewModel.shuffleState.value
-    val repeat = playerViewModel.repeatState.value
     val queueSongs = playerViewModel.queue.value
     val isYtm = np.uri.startsWith("ytmusic:track:")
     val service = if (isYtm) ServiceSource.YTM else ServiceSource.SPOTIFY
@@ -322,7 +321,11 @@ fun PlayerScreen(navController: NavController) {
         if (displayedTrackId.isNotBlank()) ArtistChooser.prefetch(displayedTrackId)
     }
 
-    val frame = rememberFrameClock(songPlayingState && !audioBuffering, fps = 60, allowHighFps = true)
+    val frame = rememberFrameClock(
+        running = songPlayingState && !audioBuffering && !showLyrics && !showQueue && !mediaState.fullscreen,
+        fps = 60,
+        allowHighFps = true,
+    )
 
     val artworkPagerState = rememberPagerState(initialPage = 1, pageCount = { 3 })
     LaunchedEffect(songId) {
@@ -833,7 +836,6 @@ fun PlayerScreen(navController: NavController) {
                     playerViewModel = playerViewModel,
                     context = context,
                     shuffle = shuffle,
-                    repeat = repeat,
                     queueSongs = queueSongs,
                     enabled = !mediaState.canvasClean,
                     overCanvas = overCanvas,
@@ -1381,12 +1383,13 @@ fun OrpheusWaveformScrubber(
         null
     }
     var widthPx by remember { mutableFloatStateOf(1f) }
+    val currentFraction by rememberUpdatedState(fraction)
     val currentOnDrag by rememberUpdatedState(onDrag)
     val currentOnRelease by rememberUpdatedState(onRelease)
     val seekDescription = stringResource(R.string.playback_seek_description)
-    val semanticProgress = remember(fraction) {
+    val semanticProgress = remember {
         derivedStateOf {
-            val value = fraction()
+            val value = currentFraction()
             if (value.isFinite()) (value.coerceIn(0f, 1f) * 100f).roundToInt() / 100f else 0f
         }
     }
@@ -1454,7 +1457,6 @@ private fun OrpheusTransportRow(
     playerViewModel: PlayerViewModel,
     context: Context,
     shuffle: Boolean,
-    repeat: Boolean,
     queueSongs: List<SongsModel>,
     enabled: Boolean,
     overCanvas: Boolean = false,
@@ -1609,19 +1611,20 @@ private fun OrpheusTransportRow(
                     },
             )
         } else {
+            val mode = SongPlayer.repeatMode.value
             Icon(
-                imageVector = when (SongPlayer.repeatMode.value) {
+                imageVector = when (mode) {
                     2 -> PlayerIcons.repeatOne
                     3 -> RepeatIcons.once
                     else -> PlayerIcons.repeat
                 },
-                contentDescription = when (SongPlayer.repeatMode.value) {
+                contentDescription = when (mode) {
                     1 -> stringResource(R.string.repeat_on)
                     2 -> stringResource(R.string.repeat_one)
                     3 -> stringResource(R.string.repeat_once)
                     else -> stringResource(R.string.repeat_off)
                 },
-                tint = if (repeat) OrpheusColors.AccentCoral else inactiveTint,
+                tint = if (mode != 0) OrpheusColors.AccentCoral else inactiveTint,
                 modifier = Modifier
                     .size(22.dp)
                     .pressable {

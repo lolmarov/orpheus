@@ -921,13 +921,14 @@ class PlayerMediaSession(
     }
 
     private fun handleOnAudioBuffering(buffering: Boolean, trackId: String) {
+        val wasBuffering = _state.value.audioBuffering
         _state.update { it.copy(audioBuffering = buffering) }
         if (!buffering) {
             val cur = _state.value
             val ready = (cur.clipState as? ClipState.Ready)?.takeIf { it.trackId == trackId }
             if (cur.playing && cur.appVisible && ready != null) {
                 if (cur.clipOn) {
-                    startIfEligible(ready)
+                    if (wasBuffering) startIfEligible(ready)
                 } else {
                     resumeWantedIfReady()
                     syncDerivedPlayback()

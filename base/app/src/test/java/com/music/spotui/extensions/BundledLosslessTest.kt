@@ -46,8 +46,8 @@ class BundledLosslessTest {
         val pkg = ExtensionPackage.read(bundledZip)
         assertEquals(Extensions.BUNDLED_LOSSLESS_ID, pkg.manifest.id)
         assertEquals("Lossless sources", pkg.manifest.name)
-        assertEquals("4.2.1", pkg.manifest.version)
-        assertEquals(40, pkg.manifest.versionCode)
+        assertEquals("4.2.2", pkg.manifest.version)
+        assertEquals(41, pkg.manifest.versionCode)
         assertEquals(emptyList<String>(), pkg.manifest.problems())
         val actions = pkg.manifest.actionSet()
         assertTrue(Action.AUDIO_SOURCE in actions)
@@ -68,7 +68,7 @@ class BundledLosslessTest {
             sha256 = "00",
             minAppVersion = "9.9.9",
         )
-        assertTrue(entry.compatible("0.3.5-alpha"))
+        assertTrue(entry.compatible("0.3.6-alpha"))
     }
 
     @Test
@@ -91,20 +91,20 @@ class BundledLosslessTest {
         assertFalse(Extensions.ensureBundledExtension(bundledZip, startImmediately = false))
         assertFalse(Extensions.registry.value.find(Extensions.BUNDLED_LOSSLESS_ID)!!.enabled)
 
-        // Older bundled version on disk (39) + saved user settings/storage -> upgrades to 40 preserving settings, storage and toggle.
+        // Older bundled version on disk (40) + saved user settings/storage -> upgrades to 41 preserving settings, storage and toggle.
         val extDir = File(Extensions.dir, Extensions.BUNDLED_LOSSLESS_ID).apply { mkdirs() }
         val settingsFile = File(extDir, "settings.json").apply { writeText("""{"strict_artist":"false"}""") }
         val storageFile = File(extDir, "storage.json").apply { writeText("""{"cached":"ok"}""") }
         Extensions.update { r ->
             r.put(
                 Extensions.registry.value.find(Extensions.BUNDLED_LOSSLESS_ID)!!
-                    .copy(versionCode = 39, version = "4.2.0"),
+                    .copy(versionCode = 40, version = "4.2.1"),
             )
         }
         assertTrue(Extensions.ensureBundledExtension(bundledZip, startImmediately = false))
         val upgraded = Extensions.registry.value.find(Extensions.BUNDLED_LOSSLESS_ID)!!
-        assertEquals(40, upgraded.versionCode)
-        assertEquals("4.2.1", upgraded.version)
+        assertEquals(41, upgraded.versionCode)
+        assertEquals("4.2.2", upgraded.version)
         assertFalse(upgraded.enabled)
         assertEquals("""{"strict_artist":"false"}""", settingsFile.readText())
         assertEquals("""{"cached":"ok"}""", storageFile.readText())

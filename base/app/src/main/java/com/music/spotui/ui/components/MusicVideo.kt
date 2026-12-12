@@ -132,9 +132,9 @@ fun VideoSurface(
 ) {
     val ratio = MusicVideoController.aspect.floatValue.coerceIn(0.4f, 3f)
     var view by remember { mutableStateOf<ClipTextureView?>(null) }
-    val player = MusicVideoController.player
     // In the picture-in-picture window only its own surface shows the clip; outside it, never that one.
     val mine = pip == MusicVideoController.inPip.value
+    val player = MusicVideoController.player ?: if (active && mine) MusicVideoController.ensurePlayerReady() else null
     val playing = Graph.currentSongState.playingState.value
     val keepAwake = shouldKeepClipScreenOn(active = active, mine = mine, pip = pip, playing = playing)
     val currentAttached by rememberUpdatedState(player != null && view != null && active && mine)

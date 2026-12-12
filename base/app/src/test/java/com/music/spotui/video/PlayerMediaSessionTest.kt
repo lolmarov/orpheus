@@ -587,6 +587,27 @@ class PlayerMediaSessionTest {
     }
 
     @Test
+    fun `repeated OnAudioBuffering false does not restart already playing clip`() = withSession(
+        initialPreferredMode = PreferredMediaMode.CLIP
+    ) { session, resolver, playback, _, _, _, _, _ ->
+        resolver.recent["t1"] = readyClip("t1")
+        session.setTrack("t1")
+        session.dispatch(MediaIntent.Prepare("t1", "T1", "A1", 180_000L))
+        session.dispatch(MediaIntent.SetSurfaces(1))
+        val startsBefore = playback.starts.size
+
+        // Repeated false buffering events (e.g. ExoPlayer onEvents on repeat tap) must not restart clip
+        session.dispatch(MediaIntent.OnAudioBuffering(false, "t1"))
+        session.dispatch(MediaIntent.OnAudioBuffering(false, "t1"))
+        assertEquals(startsBefore, playback.starts.size)
+
+        // Real transition true -> false DOES resume clip start
+        session.dispatch(MediaIntent.OnAudioBuffering(true, "t1"))
+        session.dispatch(MediaIntent.OnAudioBuffering(false, "t1"))
+        assertEquals(startsBefore + 1, playback.starts.size)
+    }
+
+    @Test
     fun `surface available intent is ignored when no surface or clip inactive`() = withSession(
         initialPreferredMode = PreferredMediaMode.CLIP
     ) { session, resolver, playback, _, _, _, _, _ ->

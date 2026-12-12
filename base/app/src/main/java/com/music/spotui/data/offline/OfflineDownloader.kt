@@ -64,7 +64,7 @@ internal fun downloadKeyOf(song: SongsModel): String =
  */
 object OfflineDownloader {
     private const val TAG = "Offline"
-    private const val WORKERS = 2
+    private const val WORKERS = 1
     private const val MAX_COOLDOWN_WAITS = 5
     private const val RECENT_NET_FAIL_WINDOW_MS = 6_000L
     /**

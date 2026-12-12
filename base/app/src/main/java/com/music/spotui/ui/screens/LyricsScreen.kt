@@ -463,11 +463,7 @@ private fun LyricLineText(
             )
         }
 
-        AnimatedVisibility(
-            visible = !line.background.isNullOrBlank(),
-            enter = expandVertically(tween(240)) + fadeIn(tween(240)),
-            exit = shrinkVertically(tween(240)) + fadeOut(tween(240)),
-        ) {
+        if (!line.background.isNullOrBlank()) {
             Text(
                 text = line.background.orEmpty(),
                 color = color.copy(alpha = 0.65f),
@@ -478,11 +474,7 @@ private fun LyricLineText(
             )
         }
 
-        AnimatedVisibility(
-            visible = !romanization.isNullOrBlank(),
-            enter = expandVertically(tween(240)) + fadeIn(tween(240)),
-            exit = shrinkVertically(tween(240)) + fadeOut(tween(240)),
-        ) {
+        if (!romanization.isNullOrBlank()) {
             val romColor = when (state) {
                 0 -> palette.upcomingText
                 -1 -> palette.translationPast
@@ -499,11 +491,7 @@ private fun LyricLineText(
             )
         }
 
-        AnimatedVisibility(
-            visible = !translation.isNullOrBlank(),
-            enter = expandVertically(tween(240)) + fadeIn(tween(240)),
-            exit = shrinkVertically(tween(240)) + fadeOut(tween(240)),
-        ) {
+        if (!translation.isNullOrBlank()) {
             val trColor = when (state) {
                 0 -> palette.translationActive
                 -1 -> palette.translationPast
@@ -771,7 +759,6 @@ fun LyricsScreen(
                 val l = state.lyrics
                 val m = meaning
                 noteOpen?.let { n -> if (m != null) NoteSheet(m, n, OrpheusColors.Background) { noteOpen = null } }
-                val active by remember(l) { derivedStateOf { activeIndexFor(l, position()) } }
 
                 Crossfade(
                     targetState = l,
