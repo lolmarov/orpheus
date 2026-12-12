@@ -224,9 +224,15 @@ function okText(text) {
   assert.strictEqual(stream.source, 'YouTube Music · 130 kbit/s');
 }
 
-// 4. Monochrome 308 fast-fail + Rhythmax 502 fast-fail -> immediate cooldown and YouTube AAC fallback
+// 4. Qobuz 502 + Monochrome 308 fast-fail + Rhythmax 502 fast-fail -> immediate cooldown and YouTube AAC fallback
 {
   const { hooks, calls, logs } = loadWithMock((req) => {
+    if (req.url.indexOf('qbz-api.fly.dev') >= 0) {
+      return { status: 502, ok: false, body: 'Bad Gateway', headers: {}, json: () => null };
+    }
+    if (req.url.indexOf('tidal-uptime.props-76styles.workers.dev') >= 0) {
+      return okJson({ api: [], streaming: [], down: [] });
+    }
     if (req.url.indexOf('tracks.monochrome.st') >= 0) {
       return { status: 308, ok: false, body: '', headers: { location: 'https://apiv2.monochrome.st/default/' }, json: () => null };
     }
@@ -283,7 +289,7 @@ function okText(text) {
   assert(logs.some((l) => l.includes('monochrome: unavailable (http 308), skipped for 300 s')));
   assert(logs.some((l) => l.includes('rhythmax: token http 502, skipped for 60 s')));
 
-  // Second track in both audio-source and download-source must skip Monochrome, Rhythmax, Songlink, Deezer
+  // Second track in both audio-source and download-source must skip Qobuz, Monochrome, Rhythmax, Songlink, Deezer
   calls.length = 0;
   const secondAudio = hooks['audio-source']({
     id: 'ytm:fastFail002',
@@ -302,15 +308,22 @@ function okText(text) {
   });
   assert(secondDl && Array.isArray(secondDl.files) && secondDl.files.length === 1 && secondDl.files[0].format === 'm4a',
     'download-source during 308/502 cooldown must still return YouTube AAC instead of rate-limited');
+  assert(!calls.some((c) => c.url.includes('qbz-api.fly.dev')), 'Qobuz must stay skipped during 60s cooldown');
   assert(!calls.some((c) => c.url.includes('tracks.monochrome.st')), 'Monochrome must stay skipped during 300s cooldown');
   assert(!calls.some((c) => c.url.includes('hifi.odskyler.com')), 'Rhythmax must stay skipped during 60s cooldown');
   assert(!calls.some((c) => c.url.includes('song.link')), 'Songlink must be skipped while Rhythmax is in cooldown');
-  assert(!calls.some((c) => c.url.includes('api.deezer.com')), 'Deezer ISRC lookup must be skipped while both FLAC sources are down');
+  assert(!calls.some((c) => c.url.includes('api.deezer.com')), 'Deezer ISRC lookup must be skipped while all FLAC sources are down');
 }
 
-// 5. "Check the sources now" accurately reports Monochrome 308/401/403 and Tidal 502
+// 5. "Check the sources now" accurately reports Qobuz, Tidal HiFi, Monochrome 308/401/403 and Tidal 502
 {
   const { events, notifications, logs } = loadWithMock((req) => {
+    if (req.url.indexOf('qbz-api.fly.dev') >= 0) {
+      return okJson({ tracks: { items: [{ id: 1 }] } });
+    }
+    if (req.url.indexOf('tidal-uptime.props-76styles.workers.dev') >= 0) {
+      return okJson({ api: [], streaming: ['https://wolf.qqdl.site'], down: [] });
+    }
     if (req.url.indexOf('tracks.monochrome.st') >= 0) {
       return { status: 308, ok: false, body: '', headers: {}, json: () => null };
     }
@@ -328,6 +341,8 @@ function okText(text) {
 
   events['setting']({ key: 'check' });
   assert.strictEqual(notifications.length, 1);
+  assert(notifications[0].includes('Qobuz: ok'), 'Got: ' + notifications[0]);
+  assert(notifications[0].includes('Tidal HiFi: 1 mirror(s)'), 'Got: ' + notifications[0]);
   assert(notifications[0].includes('Monochrome: auth/redirect (http 308)'), 'Got: ' + notifications[0]);
   assert(notifications[0].includes('Tidal: http 502'), 'Got: ' + notifications[0]);
   assert(notifications[0].includes('YouTube: ok'), 'Got: ' + notifications[0]);
@@ -428,4 +443,176 @@ function okText(text) {
   assert.strictEqual(okFlac.files[0].format, 'dash-flac');
 }
 
-console.log('test-audio-source: ALL PASSED (7/7 scenarios)');
+// 8. Qobuz Priority 1: ISRC miss -> search fallback, format 27->6 fallback, sampling_rate kHz->Hz conversion, audio-source skips Qobuz on 30s retry
+{
+  const { hooks, calls } = loadWithMock((req) => {
+    if (req.url.indexOf('qbz-api.fly.dev/qobuz/tracks/find-by-isrc/') >= 0) {
+      return { status: 404, ok: false, body: '', json: () => null };
+    }
+    if (req.url.indexOf('qbz-api.fly.dev/qobuz/search/tracks') >= 0) {
+      return okJson({
+        tracks: {
+          items: [
+            {
+              id: 6314860,
+              title: 'Make It Bun Dem',
+              duration: 214,
+              isrc: 'USAT21202262',
+              streamable: true,
+              performer: { name: 'Skrillex' },
+            },
+          ],
+        },
+      });
+    }
+    if (req.url.indexOf('qbz-api.fly.dev/qobuz/tracks/6314860/file-url?format_id=27') >= 0) {
+      return okJson({ mime_type: 'audio/flac', bit_depth: 16, sampling_rate: 44.1, duration: 214, url: '' });
+    }
+    if (req.url.indexOf('qbz-api.fly.dev/qobuz/tracks/6314860/file-url?format_id=6') >= 0) {
+      return okJson({
+        mime_type: 'audio/flac',
+        bit_depth: 16,
+        sampling_rate: 44.1,
+        duration: 214,
+        url: 'https://streaming-qobuz-std.akamaized.net/file?uid=1&eid=6314860&fmt=6',
+      });
+    }
+    if (req.url.indexOf('music.youtube.com/youtubei/v1/visitor_id') >= 0) {
+      return okText('{"responseContext":{"visitorData":"VISITOR_QBZ"}}');
+    }
+    if (req.url.indexOf('music.youtube.com/youtubei/v1/player') >= 0) {
+      return okJson({
+        videoDetails: { title: 'Make It Bun Dem', author: 'Skrillex', lengthSeconds: '214' },
+        streamingData: {
+          adaptiveFormats: [{ mimeType: 'audio/mp4; codecs="mp4a.40.2"', bitrate: 129000, url: 'https://rr7.googlevideo.com/yt-fallback' }],
+        },
+      });
+    }
+    return { status: 404, ok: false, body: '', json: () => null };
+  });
+
+  const stream = hooks['audio-source']({
+    id: 'ytm:BGpzGu9Yp6Y',
+    title: 'Make It Bun Dem',
+    artist: 'Skrillex, Damian Marley',
+    durationMs: 214000,
+    isrc: 'USAT21202262',
+    ahead: false,
+  });
+  assert(stream && stream.url === 'https://streaming-qobuz-std.akamaized.net/file?uid=1&eid=6314860&fmt=6');
+  assert.strictEqual(stream.codec, 'flac');
+  assert.strictEqual(stream.bitDepth, 16);
+  assert.strictEqual(stream.sampleRate, 44100);
+  assert.strictEqual(stream.source, 'Qobuz');
+  assert(!calls.some((c) => c.url.includes('tracks.monochrome.st')), 'audio-source must skip Monochrome when Qobuz succeeded');
+
+  // Immediate retry within 30s must skip Qobuz and fall back cleanly
+  const retry = hooks['audio-source']({
+    id: 'ytm:BGpzGu9Yp6Y',
+    title: 'Make It Bun Dem',
+    artist: 'Skrillex, Damian Marley',
+    durationMs: 214000,
+    isrc: 'USAT21202262',
+    ahead: false,
+  });
+  assert(retry && retry.codec === 'aac' && retry.url === 'https://rr7.googlevideo.com/yt-fallback');
+}
+
+// 9. Qobuz 429 rate-limit signals rate-limited in download mode when Monochrome & Rhythmax & Tidal Uptime are down
+{
+  const { hooks, calls } = loadWithMock((req) => {
+    if (req.url.indexOf('qbz-api.fly.dev') >= 0) {
+      return { status: 429, ok: false, body: 'too many requests', headers: {}, json: () => null };
+    }
+    if (req.url.indexOf('tracks.monochrome.st') >= 0) {
+      return { status: 308, ok: false, body: '', headers: {}, json: () => null };
+    }
+    if (req.url.indexOf('hifi.odskyler.com/health') >= 0) {
+      return okJson({ status: 'DEAD', accounts: 44, active: 0, dead: 44 });
+    }
+    if (req.url.indexOf('tidal-uptime.props-76styles.workers.dev') >= 0) {
+      return okJson({ api: [], streaming: [], down: [] });
+    }
+    if (req.url.indexOf('music.youtube.com/youtubei/v1/visitor_id') >= 0) {
+      return okText('{"responseContext":{"visitorData":"VISITOR_429"}}');
+    }
+    return { status: 404, ok: false, body: '', json: () => null };
+  });
+
+  const first = hooks['download-source']({
+    id: 'ytm:rateLim001',
+    title: 'Track One',
+    artist: 'Artist One',
+    durationMs: 200000,
+    quality: 'hi-res',
+  });
+  assert.strictEqual(first.outcome, 'rate-limited');
+  assert(first.detail.includes('Qobuz'));
+
+  calls.length = 0;
+  const second = hooks['download-source']({
+    id: 'ytm:rateLim002',
+    title: 'Track Two',
+    artist: 'Artist Two',
+    durationMs: 200000,
+    quality: 'hi-res',
+  });
+  assert.strictEqual(second.outcome, 'rate-limited');
+  assert(!calls.some((c) => c.url.includes('qbz-api.fly.dev')), 'Qobuz 429 cooldown must block repeated requests');
+}
+
+// 10. Auto-updating Tidal Uptime picks live mirror with BTS JSON manifest; empty streaming caches and skips mirror calls
+{
+  const btsManifest = Buffer.from(JSON.stringify({
+    mimeType: 'audio/flac',
+    urls: ['https://sp-ad-fa.audio.tidal.com/tracks/bts.flac?token=abc'],
+  }), 'utf8').toString('base64');
+
+  const liveUptime = loadWithMock((req) => {
+    if (req.url.indexOf('tidal-uptime.props-76styles.workers.dev') >= 0) {
+      return okJson({
+        api: ['https://wolf.qqdl.site'],
+        streaming: ['https://wolf.qqdl.site', 'https://untrusted.evil.example'],
+        down: [],
+      });
+    }
+    if (req.url.indexOf('wolf.qqdl.site/search/') >= 0) {
+      return okJson({
+        data: {
+          items: [{ id: 778899, title: 'Mirror Song', duration: 195, streamReady: true, artist: { name: 'Mirror Artist' } }],
+        },
+      });
+    }
+    if (req.url.indexOf('wolf.qqdl.site/track/') >= 0) {
+      return okJson({
+        data: {
+          bitDepth: 24,
+          sampleRate: 96000,
+          manifestMimeType: 'application/vnd.tidal.bts',
+          manifest: btsManifest,
+        },
+      });
+    }
+    if (req.url.indexOf('music.youtube.com/youtubei/v1/visitor_id') >= 0) {
+      return okText('{"responseContext":{"visitorData":"VISITOR_UP"}}');
+    }
+    return { status: 404, ok: false, body: '', json: () => null };
+  });
+
+  const dl = liveUptime.hooks['download-source']({
+    id: 'ytm:mirror001',
+    title: 'Mirror Song',
+    artist: 'Mirror Artist',
+    durationMs: 195000,
+    quality: 'hi-res',
+  });
+  assert.strictEqual(dl.files.length, 1);
+  assert.strictEqual(dl.files[0].provider, 'Tidal (HiFi)');
+  assert.strictEqual(dl.files[0].format, 'flac');
+  assert.strictEqual(dl.files[0].bitDepth, 24);
+  assert.strictEqual(dl.files[0].sampleRate, 96000);
+  assert.strictEqual(dl.files[0].url, 'https://sp-ad-fa.audio.tidal.com/tracks/bts.flac?token=abc');
+  assert(!liveUptime.calls.some((c) => c.url.includes('untrusted.evil.example')), 'Untrusted host outside allowlist must never be called');
+}
+
+console.log('test-audio-source: ALL PASSED (10/10 scenarios)');

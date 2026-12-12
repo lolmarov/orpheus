@@ -1,16 +1,17 @@
 {
   "id": "dev.mark.lossless",
   "name": "Lossless sources",
-  "version": "4.2.2",
-  "versionCode": 41,
+  "version": "4.3.0",
+  "versionCode": 42,
   "apiVersion": 1,
   "author": "Mark",
-  "description": "FLAC from Monochrome (24-bit) and Tidal via Rhythmax (16-bit DASH-FLAC), with YouTube Music AAC fallback — free, no account required. Streams live audio and downloads across Spotify and YouTube Music.",
+  "description": "FLAC from Qobuz (up to 24-bit/192 kHz), auto-updating Tidal HiFi mirrors, Monochrome and Rhythmax, with YouTube Music AAC fallback — free, no account required.",
   "main": "main.js",
   "category": "tools",
   "tags": [
-    "monochrome",
+    "qobuz",
     "tidal",
+    "monochrome",
     "youtube",
     "flac",
     "lossless",
@@ -20,7 +21,7 @@
   "actions": [
     {
       "name": "audio.source",
-      "why": "Streams FLAC from Monochrome/Tidal and AAC from YouTube Music"
+      "why": "Streams FLAC from Qobuz/Tidal/Monochrome and AAC from YouTube Music"
     },
     {
       "name": "download.source",
@@ -28,13 +29,27 @@
     },
     {
       "name": "network",
-      "why": "Search and fetch FLAC from Monochrome/Tidal (Rhythmax) and AAC from YouTube",
+      "why": "Search and fetch FLAC from Qobuz/Tidal/Monochrome and AAC from YouTube",
       "hosts": [
+        "qbz-api.fly.dev",
+        "*.akamaized.net",
+        "*.qobuz.com",
+        "tidal-uptime.props-76styles.workers.dev",
+        "*.samidy.com",
+        "*.squid.wtf",
+        "*.qqdl.site",
+        "*.spotisaver.net",
+        "*.geeked.wtf",
+        "*.dyamuh.dev",
+        "*.aluratech.org",
+        "*.studentsneed.help",
+        "*.binimum.org",
+        "*.monochrome.tf",
+        "*.p1nkhamster.xyz",
         "tracks.monochrome.st",
         "hifi.odskyler.com",
         "auth.odskyler.workers.dev",
         "*.tidal.com",
-        "song.link",
         "music.youtube.com",
         "youtubei.googleapis.com",
         "*.googlevideo.com",
@@ -62,8 +77,8 @@
       "key": "check",
       "type": "button",
       "label": "Check the sources now",
-      "description": "Asks Monochrome and YouTube Music for a test song and says which of them answer."
+      "description": "Asks Qobuz, Tidal, Monochrome and YouTube Music for a test song and says which of them answer."
     }
   ],
-  "changelog": "Fast-fail cooldowns on Monochrome redirects/auth (301/302/308/401/403 -> 300s), Rhythmax /health pool precheck (0 active -> 180s cooldown), multi-candidate Tidal matching to skip PREVIEW cuts, proper 429 rate-limited retry signaling, and removal of dead song.link lookups."
+  "changelog": "Added Qobuz FLAC (24-bit/16-bit via ISRC and title search) as Priority 1 lossless source and auto-updating Tidal HiFi mirror discovery via tidal-uptime, alongside Monochrome, Rhythmax and YouTube Music fallback."
 }

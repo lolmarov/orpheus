@@ -35,6 +35,13 @@ var startedAt = 0;
 function now() { return new Date().getTime(); }
 function left() { return activeBudgetMs - (now() - startedAt); }
 
+var QOBUZ_API = 'https://qbz-api.fly.dev';
+var TIDAL_UPTIME = 'https://tidal-uptime.props-76styles.workers.dev/';
+var ALLOWED_UPTIME_SUFFIXES = [
+  '.samidy.com', '.squid.wtf', '.qqdl.site', '.spotisaver.net',
+  '.geeked.wtf', '.dyamuh.dev', '.aluratech.org', '.studentsneed.help',
+  '.binimum.org', '.monochrome.tf', '.p1nkhamster.xyz', '.tidal.com'
+];
 var MONO = 'https://tracks.monochrome.st';
 var RHYTHMAX = 'https://hifi.odskyler.com';
 var TIDAL_AUTH = 'https://auth.odskyler.workers.dev/token';
@@ -209,13 +216,30 @@ var monoBlockedUntil = 0;
 var monoDownUntil = 0;
 var monoDownStreak = 0;
 var monoFailedThisCall = false;
+var qobuzDownUntil = 0;
+var qobuzDownStreak = 0;
+var qobuzRateLimitedUntil = 0;
 var deezerDownUntil = 0;
 var deezerDownStreak = 0;
 function isMonoWhat(what) {
   return !!what && what.indexOf('mono') === 0;
 }
+function isQobuzWhat(what) {
+  return !!what && what.indexOf('qobuz') === 0;
+}
+function qobuzFailed(what) {
+  qobuzDownStreak++;
+  var waitMs = qobuzDownStreak >= 2 ? 180000 : 60000;
+  qobuzDownUntil = now() + waitMs;
+  log(what + ': unreachable/error, skipped for ' + Math.round(waitMs / 1000) + ' s');
+}
+function qobuzSucceeded() {
+  qobuzDownStreak = 0;
+  qobuzDownUntil = 0;
+}
 function sourceFailed(what, url) {
   if (isMonoTarget(what, url)) monoFailed(what, url);
+  else if (isQobuzWhat(what)) qobuzFailed(what);
   else if (what === 'deezer.find') {
     deezerDownStreak++;
     var waitMs = deezerDownStreak >= 2 ? 300000 : 60000;
@@ -225,6 +249,7 @@ function sourceFailed(what, url) {
 }
 function sourceSucceeded(what, url) {
   if (isMonoTarget(what, url)) monoSucceeded(what, url);
+  else if (isQobuzWhat(what)) qobuzSucceeded();
   else if (what === 'deezer.find') {
     deezerDownStreak = 0;
     deezerDownUntil = 0;
@@ -253,6 +278,9 @@ function throttled(what, url) {
   if (isMonoTarget(what, url)) {
     monoBlockedUntil = now() + 90000;
     log('monochrome: rate-limited (429), skipped for 90 s');
+  } else if (isQobuzWhat(what)) {
+    qobuzRateLimitedUntil = now() + 60000;
+    log('qobuz: rate-limited (429), skipped for 60 s');
   } else {
     log(what + ': rate-limited (429)');
   }
@@ -875,6 +903,317 @@ function rhythmaxFetchFlac(tidalHit, track) {
   };
 }
 
+// ── Qobuz (qbz-api.fly.dev) ────────────────────────────────────────────────────────────
+
+function qobuzArtistNames(item) {
+  var list = [];
+  if (item && item.performer && item.performer.name) list.push(item.performer.name);
+  if (item && item.artist && item.artist.name) list.push(item.artist.name);
+  if (item && item.album && item.album.artist && item.album.artist.name) list.push(item.album.artist.name);
+  return list.join(', ');
+}
+
+function strictArtistEnabled() {
+  try {
+    return !(myspoti.settings && typeof myspoti.settings.get === 'function' && myspoti.settings.get('strict_artist') === false);
+  } catch (e) {
+    return true;
+  }
+}
+
+function pickQobuzItems(items, track, wantIsrc) {
+  if (!items || !items.length) return [];
+  var wantU = wantIsrc ? String(wantIsrc).toUpperCase() : '';
+  var mine = artists(track.artist || '');
+  var strict = strictArtistEnabled();
+  var exactIsrc = [];
+  var strictMeta = [];
+  var wideHits = [];
+  var seen = {};
+
+  function pushHit(list, item, byIsrc, gap) {
+    var id = String(item.id);
+    if (seen[id]) return;
+    seen[id] = true;
+    list.push({
+      gap: gap,
+      hit: {
+        id: id,
+        byIsrc: !!byIsrc,
+        duration: Number(item.duration || 0),
+        via: byIsrc ? 'qobuz ISRC' : 'qobuz search'
+      }
+    });
+  }
+
+  var i, it, ms;
+  if (wantU) {
+    for (i = 0; i < items.length; i++) {
+      it = items[i];
+      if (!it || !it.id || it.streamable === false) continue;
+      ms = Number(it.duration || 0) * 1000;
+      if (String(it.isrc || '').toUpperCase() === wantU && nearMs(ms, track.durationMs)) {
+        pushHit(exactIsrc, it, true, Math.abs(ms - (track.durationMs || 0)));
+      }
+    }
+  }
+  for (i = 0; i < items.length; i++) {
+    it = items[i];
+    if (!it || !it.id || it.streamable === false) continue;
+    if (!titleOk(it.title, track.title) || !requiredModifierOk(it.title, track.title)) continue;
+    if (strict && !sameArtist(mine, artists(qobuzArtistNames(it)))) continue;
+    ms = Number(it.duration || 0) * 1000;
+    if (nearMs(ms, track.durationMs)) {
+      pushHit(strictMeta, it, false, Math.abs(ms - (track.durationMs || 0)));
+    }
+  }
+  for (i = 0; i < items.length; i++) {
+    it = items[i];
+    if (!it || !it.id || it.streamable === false) continue;
+    ms = Number(it.duration || 0) * 1000;
+    if (!wideMs(ms, track.durationMs)) continue;
+    var isrcOk = wantU && String(it.isrc || '').toUpperCase() === wantU;
+    var metaOk = titleOk(it.title, track.title) &&
+      requiredModifierOk(it.title, track.title) &&
+      (!strict || sameArtist(mine, artists(qobuzArtistNames(it))));
+    if (!isrcOk && !metaOk) continue;
+    pushHit(wideHits, it, isrcOk, Math.abs(ms - (track.durationMs || 0)));
+  }
+  wideHits.sort(function (a, b) { return a.gap - b.gap; });
+  var out = [];
+  var all = exactIsrc.concat(strictMeta, wideHits);
+  for (i = 0; i < all.length && out.length < 3; i++) out.push(all[i].hit);
+  return out;
+}
+
+function qobuzParseSampleRate(body) {
+  var rawSr = Number((body && (body.sampling_rate || body.sample_rate)) || 0);
+  if (rawSr > 0) return rawSr < 1000 ? Math.round(rawSr * 1000) : Math.round(rawSr);
+  return 44100;
+}
+
+function qobuzFetchFlac(track, isrc, want) {
+  if (now() < qobuzDownUntil || now() < qobuzRateLimitedUntil || left() < 4500) return null;
+  var candidates = [];
+  var seen = {};
+  function appendCand(c) {
+    if (!c || !c.id || seen[String(c.id)]) return;
+    seen[String(c.id)] = true;
+    candidates.push(c);
+  }
+
+  if (isrc) {
+    var ir = get({
+      what: 'qobuz.isrc',
+      url: QOBUZ_API + '/qobuz/tracks/find-by-isrc/' + encodeURIComponent(isrc),
+      headers: { 'User-Agent': UA, 'Accept': 'application/json' },
+      timeout: 5000
+    });
+    var ij = jsonOf(ir);
+    var iTrack = (ij && ij.id) ? ij : (ij && ij.track && ij.track.id ? ij.track : null);
+    if (iTrack && iTrack.id && iTrack.streamable !== false) {
+      var ims = Number(iTrack.duration || 0) * 1000;
+      if (wideMs(ims, track.durationMs)) {
+        appendCand({ id: String(iTrack.id), byIsrc: true, duration: Number(iTrack.duration || 0), via: 'qobuz ISRC' });
+      }
+    }
+  }
+
+  if (!candidates.length && now() >= qobuzDownUntil && now() >= qobuzRateLimitedUntil && left() >= 4500) {
+    var leadArtist = track.artist ? String(track.artist).split(',')[0].trim() : '';
+    var q = coreTitle(track.title || '') + (leadArtist ? ' ' + leadArtist : '');
+    var sr = get({
+      what: 'qobuz.search',
+      url: QOBUZ_API + '/qobuz/search/tracks?q=' + encodeURIComponent(q) + '&limit=10',
+      headers: { 'User-Agent': UA, 'Accept': 'application/json' },
+      timeout: 6000
+    });
+    var sj = jsonOf(sr);
+    var items = (sj && sj.tracks && Array.isArray(sj.tracks.items)) ? sj.tracks.items : [];
+    var picked = pickQobuzItems(items, track, isrc);
+    for (var pi = 0; pi < picked.length; pi++) appendCand(picked[pi]);
+  }
+
+  if (!candidates.length) return null;
+
+  var primaryFmt = want === 'hi-res' ? '27' : '6';
+  for (var ci = 0; ci < candidates.length && ci < 2 && left() >= 4000 && now() >= qobuzDownUntil && now() >= qobuzRateLimitedUntil; ci++) {
+    var cand = candidates[ci];
+    var fr = get({
+      what: 'qobuz.file',
+      url: QOBUZ_API + '/qobuz/tracks/' + encodeURIComponent(cand.id) + '/file-url?format_id=' + primaryFmt,
+      headers: { 'User-Agent': UA, 'Accept': 'application/json' },
+      timeout: 7000
+    });
+    var body = jsonOf(fr);
+    if ((!body || !body.url) && primaryFmt === '27' && left() >= 4000 && now() >= qobuzDownUntil && now() >= qobuzRateLimitedUntil) {
+      fr = get({
+        what: 'qobuz.file',
+        url: QOBUZ_API + '/qobuz/tracks/' + encodeURIComponent(cand.id) + '/file-url?format_id=6',
+        headers: { 'User-Agent': UA, 'Accept': 'application/json' },
+        timeout: 7000
+      });
+      body = jsonOf(fr);
+    }
+    if (body && body.url && /^https:\/\/[a-z0-9.-]+(?:\/|$)/i.test(String(body.url))) {
+      var bitDepth = Number(body.bit_depth || 16);
+      var sampleRate = qobuzParseSampleRate(body);
+      var durMs = Math.round(Number(body.duration || cand.duration || 0) * 1000);
+      log('qobuz: FLAC ' + bitDepth + '-bit/' + sampleRate + ' Hz (id ' + cand.id + ', ' + cand.via + ')');
+      return {
+        url: String(body.url),
+        format: 'flac',
+        headers: { 'User-Agent': UA },
+        bitDepth: bitDepth,
+        sampleRate: sampleRate,
+        durationMs: durMs > 0 ? durMs : undefined,
+        provider: 'Qobuz',
+        isrcMatched: !!cand.byIsrc
+      };
+    }
+  }
+  return null;
+}
+
+// ── Auto-updating Tidal HiFi Mirrors (tidal-uptime) ───────────────────────────────────
+
+var uptimeCheckedAt = 0;
+var uptimeStreaming = [];
+var uptimeMirrorDown = {};
+
+function isAllowedUptimeHost(url) {
+  var m = /^https:\/\/([a-z0-9.-]+)(?:\/|$)/i.exec(String(url || '').trim());
+  if (!m) return false;
+  var host = m[1].toLowerCase();
+  for (var i = 0; i < ALLOWED_UPTIME_SUFFIXES.length; i++) {
+    var suf = ALLOWED_UPTIME_SUFFIXES[i];
+    if (host === suf.slice(1) || host.slice(-suf.length) === suf) return true;
+  }
+  return false;
+}
+
+function tidalUptimeList() {
+  if (uptimeCheckedAt && (now() - uptimeCheckedAt) < 900000) return uptimeStreaming;
+  if (left() < 4000) return uptimeStreaming;
+  var r = get({
+    what: 'tidal_uptime.list',
+    url: TIDAL_UPTIME,
+    headers: { 'User-Agent': UA, 'Accept': 'application/json' },
+    timeout: 4000
+  });
+  var j = jsonOf(r);
+  if (j) {
+    uptimeCheckedAt = now();
+    var raw = Array.isArray(j.streaming) ? j.streaming : [];
+    var filtered = [];
+    for (var i = 0; i < raw.length; i++) {
+      var u = typeof raw[i] === 'string' ? raw[i] : (raw[i] && raw[i].url ? String(raw[i].url) : '');
+      u = u.replace(/\/+$/, '');
+      if (isAllowedUptimeHost(u) && filtered.indexOf(u) < 0) filtered.push(u);
+    }
+    uptimeStreaming = filtered;
+    log('tidal-uptime: ' + uptimeStreaming.length + ' live mirror(s)');
+  }
+  return uptimeStreaming;
+}
+
+function tidalUptimeFetchFlac(track, isrc, want) {
+  if (left() < 5000) return null;
+  var list = tidalUptimeList();
+  var tNow = now();
+  var activeMirror = null;
+  for (var mi = 0; mi < list.length; mi++) {
+    var candidateMirror = list[mi];
+    if (tNow >= (uptimeMirrorDown[candidateMirror] || 0)) {
+      activeMirror = candidateMirror;
+      break;
+    }
+  }
+  if (!activeMirror || left() < 5000) return null;
+
+  var leadArtist = track.artist ? String(track.artist).split(',')[0].trim() : '';
+  var q = coreTitle(track.title || '') + (leadArtist ? ' ' + leadArtist : '');
+  var sr = get({
+    what: 'hifi.search',
+    url: activeMirror + '/search/?s=' + encodeURIComponent(q),
+    headers: { 'User-Agent': UA, 'Accept': 'application/json' },
+    timeout: 5000
+  });
+  var sj = jsonOf(sr);
+  if (!sj) {
+    uptimeMirrorDown[activeMirror] = now() + 60000;
+    return null;
+  }
+  var items = (sj.data && Array.isArray(sj.data.items)) ? sj.data.items : (Array.isArray(sj.items) ? sj.items : []);
+  var hits = pickTidalItems(items, track, isrc);
+  if (!hits.length) return null;
+
+  var qPref = want === 'hi-res' ? 'HI_RES_LOSSLESS' : 'LOSSLESS';
+  for (var hi = 0; hi < hits.length && hi < 2 && left() >= 4000; hi++) {
+    var hit = hits[hi];
+    var tr = get({
+      what: 'hifi.track',
+      url: activeMirror + '/track/?id=' + encodeURIComponent(hit.id) + '&quality=' + qPref,
+      headers: { 'User-Agent': UA, 'Accept': 'application/json' },
+      timeout: 5000
+    });
+    var tj = jsonOf(tr);
+    var d = (tj && tj.data) ? tj.data : tj;
+    if ((!d || !d.manifest) && qPref === 'HI_RES_LOSSLESS' && left() >= 4000) {
+      tr = get({
+        what: 'hifi.track',
+        url: activeMirror + '/track/?id=' + encodeURIComponent(hit.id) + '&quality=LOSSLESS',
+        headers: { 'User-Agent': UA, 'Accept': 'application/json' },
+        timeout: 5000
+      });
+      tj = jsonOf(tr);
+      d = (tj && tj.data) ? tj.data : tj;
+    }
+    if (!d || !d.manifest) {
+      if (!tr) { uptimeMirrorDown[activeMirror] = now() + 60000; break; }
+      continue;
+    }
+    var rawManifest = String(d.manifest || '');
+    var decoded = '';
+    if (myspoti.util && typeof myspoti.util.base64Decode === 'function') {
+      try { decoded = myspoti.util.base64Decode(rawManifest); } catch (e) { decoded = ''; }
+    }
+    var bitDepth = Number(d.bitDepth || 16);
+    var sampleRate = Number(d.sampleRate || 44100);
+    if (d.manifestMimeType === 'application/vnd.tidal.bts' || (decoded && decoded.charAt(0) === '{')) {
+      try {
+        var bts = JSON.parse(decoded);
+        if (bts && Array.isArray(bts.urls) && bts.urls[0] && /^https:\/\//i.test(String(bts.urls[0]))) {
+          log('tidal-hifi: FLAC ' + bitDepth + '-bit/' + sampleRate + ' Hz (' + activeMirror + ')');
+          return {
+            url: String(bts.urls[0]),
+            format: 'flac',
+            headers: { 'User-Agent': UA },
+            bitDepth: bitDepth,
+            sampleRate: sampleRate,
+            provider: 'Tidal (HiFi)',
+            isrcMatched: !!hit.byIsrc
+          };
+        }
+      } catch (e2) { /* ignore malformed bts json */ }
+    } else if (d.manifestMimeType === 'application/dash+xml' || decoded.indexOf('<MPD') >= 0) {
+      if (decoded.indexOf('<MPD') >= 0 && /codecs="flac"/i.test(decoded)) {
+        log('tidal-hifi: DASH-FLAC ' + bitDepth + '-bit/' + sampleRate + ' Hz (' + activeMirror + ')');
+        return {
+          format: 'dash-flac',
+          manifest: rawManifest,
+          headers: { 'User-Agent': UA },
+          bitDepth: bitDepth,
+          sampleRate: sampleRate,
+          provider: 'Tidal (HiFi)',
+          isrcMatched: !!hit.byIsrc
+        };
+      }
+    }
+  }
+  return null;
+}
+
 // ── YouTube Music ──────────────────────────────────────────────────────────────────────
 
 var YT_CLIENT = {
@@ -1188,6 +1527,7 @@ function files(track, opts) {
   opts = opts || {};
   var isAudio = opts.mode === 'audio';
   var skipMono = !!opts.skipMono;
+  var skipQobuz = !!opts.skipQobuz;
   activeBudgetMs = isAudio ? AUDIO_BUDGET_MS : BUDGET_MS;
   startedAt = now();
   callQuotaHit = false;
@@ -1204,17 +1544,24 @@ function files(track, opts) {
 
   var want = String((track && track.quality) || 'cd');
   var lossyWanted = (want === 'small' || want === 'lossy' || want === 'aac320');
+  var qobuzAvail = !skipQobuz && !lossyWanted && now() >= qobuzDownUntil && now() >= qobuzRateLimitedUntil;
+  var qobuzCool = now() < qobuzDownUntil || now() < qobuzRateLimitedUntil;
   var monoAvail = !skipMono && now() >= monoBlockedUntil && now() >= monoDownUntil;
   var monoCool = now() < monoBlockedUntil || now() < monoDownUntil;
-  if (!isAudio && !lossyWanted && now() < rhyRateLimitedUntil && monoCool) {
+  if (!isAudio && !lossyWanted && !qobuzAvail && now() < rhyRateLimitedUntil && monoCool) {
     var rhyWait = Math.max(5000, rhyRateLimitedUntil - now());
     log('tidal (rhythmax): cooling down, waiting ' + Math.round(rhyWait / 1000) + ' s before FLAC');
     return { outcome: 'rate-limited', retryAfterMs: rhyWait, detail: 'Tidal (Rhythmax) rate-limited (429)' };
   }
-  if (!isAudio && !lossyWanted && now() < monoBlockedUntil && now() < rhyDownUntil) {
+  if (!isAudio && !lossyWanted && !qobuzAvail && now() < monoBlockedUntil && now() < rhyDownUntil) {
     var monoWait = Math.max(5000, Math.min(monoBlockedUntil - now(), rhyDownUntil - now()));
     log('monochrome: cooling down, waiting ' + Math.round(monoWait / 1000) + ' s before FLAC');
     return { outcome: 'rate-limited', retryAfterMs: monoWait, detail: 'Monochrome rate-limited (429)' };
+  }
+  if (!isAudio && !lossyWanted && now() < qobuzRateLimitedUntil && monoCool && now() < rhyDownUntil && !tidalUptimeList().length) {
+    var qWait = Math.max(5000, qobuzRateLimitedUntil - now());
+    log('qobuz: cooling down, waiting ' + Math.round(qWait / 1000) + ' s before FLAC');
+    return { outcome: 'rate-limited', retryAfterMs: qWait, detail: 'Qobuz rate-limited (429)' };
   }
   var isrc = String((track && track.isrc) || '').trim();
   var ytmVideoId = parseYtmVideoId(track);
@@ -1222,7 +1569,7 @@ function files(track, opts) {
     ? String(track.artist)
     : ((track && Array.isArray(track.artists) && track.artists.length) ? track.artists.join(', ') : '');
   var normTrack = Object.assign({}, track || {}, { artist: artistStr });
-  var needIsrc = !isrc && now() >= deezerDownUntil && (monoAvail || (!lossyWanted && now() >= rhyDownUntil));
+  var needIsrc = !isrc && now() >= deezerDownUntil && (qobuzAvail || monoAvail || (!lossyWanted && now() >= rhyDownUntil));
   var needVisitor = !visitor || (now() - visitorAt) >= 1800000;
 
   // One round: Deezer ISRC (only when Spotify lacked one and a FLAC source can use it),
@@ -1251,7 +1598,7 @@ function files(track, opts) {
             params: 'EgWKAQIIAWoKEAkQChAFEAMQBA=='
           },
           timeout: isAudio ? 7000 : 12000 },
-    monoAvail ? {
+    (monoAvail && (!isAudio || !qobuzAvail)) ? {
       what: 'mono.find',
       url: MONO + '/search/tracks?q=' + encodeURIComponent(coreTitle(normTrack.title || '')) + '&limit=25',
       headers: { 'User-Agent': UA, 'Accept': 'application/json' },
@@ -1282,9 +1629,25 @@ function files(track, opts) {
   var titleQuery = coreTitle(normTrack.title || '');
   var leadArtist = artistStr ? artistStr.split(',')[0].trim() : '';
 
+  // Priority 1 FLAC: Qobuz (24-bit/16-bit FLAC via ISRC or title search)
+  if (qobuzAvail && left() >= 4500) {
+    var qobuzHit = qobuzFetchFlac(normTrack, isrc, want);
+    if (qobuzHit) out.push(qobuzHit);
+  }
+
+  // Priority 2 FLAC: Monochrome (skipped in audio-source mode if Qobuz already answered)
   var mono = null;
-  if (monoAvail) {
+  if (monoAvail && (!isAudio || !out.length)) {
     var monoBody = jsonOf(answers[2]);
+    if (!monoBody && answers[2] == null && now() >= monoBlockedUntil && now() >= monoDownUntil && !monoFailedThisCall && left() >= 5000) {
+      var directMono = get({
+        what: 'mono.find',
+        url: MONO + '/search/tracks?q=' + encodeURIComponent(titleQuery) + '&limit=25',
+        headers: { 'User-Agent': UA, 'Accept': 'application/json' },
+        timeout: isAudio ? 5000 : 7000
+      });
+      monoBody = jsonOf(directMono);
+    }
     mono = monoFromRows((monoBody && monoBody.tracks) || [], normTrack, isrc);
     if (!mono && now() >= monoBlockedUntil && now() >= monoDownUntil && !monoFailedThisCall && left() >= 4500 && leadArtist) {
       var fb1 = get({
@@ -1309,12 +1672,14 @@ function files(track, opts) {
     if (mono) out.push(mono);
   }
 
-  // Do not skip Tidal (Rhythmax) FLAC when Monochrome answered in download-source mode:
-  // both FLAC providers are returned in priority order so 429/500/404 from Monochrome falls back
-  // to Tidal FLAC instead of dropping directly to YouTube 128k AAC.
-  // In audio-source mode, if Monochrome succeeded on first try, return immediately for low latency;
-  // if Monochrome missed or failed on open (skipMono), resolve Tidal FLAC here.
-  var shouldTryTidal = !lossyWanted && now() >= rhyDownUntil && left() >= (isAudio ? 4000 : 5000) && (!isAudio || !mono);
+  // Priority 3 FLAC: Auto-updating Tidal HiFi mirrors via tidal-uptime (zero mirror calls when streaming=[])
+  if (!lossyWanted && left() >= (isAudio ? 4500 : 5000) && (!isAudio || !out.length)) {
+    var hifiHit = tidalUptimeFetchFlac(normTrack, isrc, want);
+    if (hifiHit) out.push(hifiHit);
+  }
+
+  // Priority 4 FLAC: Tidal via Rhythmax (DASH-FLAC)
+  var shouldTryTidal = !lossyWanted && now() >= rhyDownUntil && left() >= (isAudio ? 4000 : 5000) && (!isAudio || !out.length);
   if (shouldTryTidal && rhyCheckPoolHealth()) {
     var tidalHits = ((rhyToken && now() < rhyTokenExp) || rhyGetToken(false))
       ? tidalFindViaApi(normTrack, isrc)
@@ -1326,6 +1691,10 @@ function files(track, opts) {
     }
   }
 
+  if (!isAudio && !lossyWanted && !out.length && now() < qobuzRateLimitedUntil) {
+    var qWait2 = Math.max(5000, qobuzRateLimitedUntil - now());
+    return { outcome: 'rate-limited', retryAfterMs: qWait2, detail: 'Qobuz rate-limited (429)' };
+  }
   if (!isAudio && !lossyWanted && !out.length && now() < rhyRateLimitedUntil) {
     var rhyWait2 = Math.max(5000, rhyRateLimitedUntil - now());
     return { outcome: 'rate-limited', retryAfterMs: rhyWait2, detail: 'Tidal (Rhythmax) rate-limited (429)' };
@@ -1406,10 +1775,16 @@ function audioStreamFor(track) {
   var t = track || {};
   var trackKey = String(t.id || ((t.title || '') + '|' + (t.artist || '')));
   var rec = trackKey ? recentAudioPick[trackKey] : null;
-  var skipMono = !!(rec && !t.ahead && (now() - rec.at) < 30000 && rec.provider === 'Monochrome');
-  if (skipMono) delete recentAudioPick[trackKey];
+  var recent = !!(rec && !t.ahead && (now() - rec.at) < 30000);
+  var skipQobuz = recent && rec.provider === 'Qobuz';
+  var skipMono = recent && rec.provider === 'Monochrome';
+  if (skipQobuz || skipMono) delete recentAudioPick[trackKey];
 
-  var res = files(Object.assign({}, t, { quality: t.quality || 'hi-res' }), { mode: 'audio', skipMono: skipMono });
+  var res = files(Object.assign({}, t, { quality: t.quality || 'hi-res' }), {
+    mode: 'audio',
+    skipQobuz: skipQobuz,
+    skipMono: skipMono
+  });
   if (res && res.outcome) return res;
   var list = (res && res.files) || [];
   var best = list[0];
@@ -1486,6 +1861,22 @@ myspoti.on('setting', function (e) {
   startedAt = now();
   visitorRefreshedThisCall = false;
   var lines = [];
+
+  lastHttpCode = 0;
+  var qr = get({ what: 'probe.qobuz',
+    url: QOBUZ_API + '/qobuz/search/tracks?q=test&limit=1',
+    headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 8000 });
+  var qCode = lastHttpCode;
+  var qj = jsonOf(qr);
+  if (qj && qj.tracks && Array.isArray(qj.tracks.items)) { qobuzDownUntil = 0; qobuzDownStreak = 0; qobuzRateLimitedUntil = 0; }
+  var qStatus = (qj && qj.tracks && Array.isArray(qj.tracks.items)) ? 'ok'
+    : (qr ? 'answers, not ready' : (qCode >= 300 ? 'http ' + qCode : 'no answer'));
+  lines.push('Qobuz: ' + qStatus);
+
+  lastHttpCode = 0;
+  uptimeCheckedAt = 0;
+  var uList = tidalUptimeList();
+  lines.push('Tidal HiFi: ' + (uList.length ? uList.length + ' mirror(s)' : '0 live'));
 
   lastHttpCode = 0;
   var mr = get({ what: 'probe.mono',
