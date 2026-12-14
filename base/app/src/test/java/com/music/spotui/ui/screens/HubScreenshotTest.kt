@@ -256,7 +256,14 @@ class HubScreenshotTest {
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 10.dp),
             ) {
                 HubLibFacetPill("Скачанное", active = false, showCheckWhenActive = true, showDropdownArrow = false) {}
-                HubLibFacetPill("Spotify", active = true, showCheckWhenActive = false, showDropdownArrow = true) {}
+                HubLibFacetPill(
+                    label = "Spotify",
+                    active = true,
+                    showCheckWhenActive = false,
+                    showDropdownArrow = true,
+                    activeBg = OrpheusColors.SpotifyBrand,
+                    activeFg = Color(0xFF071A0E),
+                ) {}
                 HubLibFacetPill("Плейлисты", active = true, showCheckWhenActive = false, showDropdownArrow = true) {}
             }
             Row(

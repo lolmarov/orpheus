@@ -543,6 +543,16 @@ fun HubLibraryScreen(navController: NavController) {
                 active = serviceFilter != null,
                 showCheckWhenActive = false,
                 showDropdownArrow = true,
+                activeBg = when (serviceFilter) {
+                    ServiceSource.SPOTIFY -> OrpheusColors.SpotifyBrand
+                    ServiceSource.YTM -> Color(0xFFE11D48)
+                    null -> FACET_ACTIVE_BG
+                },
+                activeFg = when (serviceFilter) {
+                    ServiceSource.SPOTIFY -> Color(0xFF071A0E)
+                    ServiceSource.YTM -> Color.White
+                    null -> FACET_ACTIVE_FG
+                },
                 onClick = { serviceSheetOpen = true },
             )
             HubLibFacetPill(
@@ -875,10 +885,12 @@ internal fun HubLibFacetPill(
     active: Boolean,
     showCheckWhenActive: Boolean,
     showDropdownArrow: Boolean,
+    activeBg: Color = FACET_ACTIVE_BG,
+    activeFg: Color = FACET_ACTIVE_FG,
     onClick: () -> Unit,
 ) {
-    val bg = if (active) FACET_ACTIVE_BG else OrpheusColors.Surface
-    val fg = if (active) FACET_ACTIVE_FG else FACET_INACTIVE_FG
+    val bg = if (active) activeBg else OrpheusColors.Surface
+    val fg = if (active) activeFg else FACET_INACTIVE_FG
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
