@@ -595,7 +595,7 @@ fun HubHomeScreen(navController: NavController) {
 }
 
 @Composable
-private fun HubBentoBlock(
+internal fun HubBentoBlock(
     state: DualHomeState,
     spotifyConnected: Boolean,
     ytmConnected: Boolean,
@@ -904,7 +904,7 @@ internal fun SectionHeaderRow(
 }
 
 @Composable
-private fun HubHomeMoodChipsRow(
+internal fun HubHomeMoodChipsRow(
     selected: HubHomeMood,
     onSelect: (HubHomeMood) -> Unit,
 ) {

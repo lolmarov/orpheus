@@ -870,7 +870,7 @@ private fun HubSheetOptionRow(
 }
 
 @Composable
-private fun HubLibFacetPill(
+internal fun HubLibFacetPill(
     label: String,
     active: Boolean,
     showCheckWhenActive: Boolean,
@@ -917,7 +917,7 @@ private fun HubLibFacetPill(
 
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
-private fun HubLibraryRow(
+internal fun HubLibraryRow(
     item: HubLibraryItem,
     onClick: () -> Unit,
 ) {

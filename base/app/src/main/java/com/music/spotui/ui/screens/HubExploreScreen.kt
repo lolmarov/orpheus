@@ -599,7 +599,7 @@ private fun ExploreSamplesQuickCard(
 }
 
 @Composable
-private fun MoodGenreCard(
+internal fun MoodGenreCard(
     mood: MoodItem,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
@@ -663,7 +663,7 @@ internal fun MoodPillChip(mood: MoodItem, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ChartsServiceSwitch(
+internal fun ChartsServiceSwitch(
     selected: ServiceSource,
     onSelect: (ServiceSource) -> Unit,
 ) {
@@ -699,7 +699,7 @@ private fun ChartsServiceSwitch(
 
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
-private fun ChartsCardBox(
+internal fun ChartsCardBox(
     charts: List<ChartTrack>,
     service: ServiceSource,
     connected: Boolean,
