@@ -324,6 +324,41 @@ fun HubExploreScreen(navController: NavController) {
                 )
             }
 
+            if (state.moods.isNotEmpty()) {
+                item(key = "moods-hdr") {
+                    SectionHeaderRow(
+                        title = "Настроения и жанры",
+                        actionLabel = "Все ›",
+                        onAction = { navController.navigate(allRecsRoute("categories")) },
+                    )
+                }
+                item(key = "moods-flow") {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp),
+                    ) {
+                        state.moods.take(20).chunked(2).forEach { pair ->
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                pair.forEach { mood ->
+                                    MoodGenreCard(
+                                        mood = mood,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        navController.navigate(categoryRoute(mood))
+                                    }
+                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+
             val exploreVideos = state.videosAndLives.ifEmpty {
                 state.exploreShelves.flatMap { it.videos }.distinctBy { it.videoId }
             }
@@ -398,38 +433,6 @@ fun HubExploreScreen(navController: NavController) {
                 )
             }
 
-            item(key = "moods-hdr") {
-                SectionHeaderRow(
-                    title = "Настроения и жанры",
-                    actionLabel = if (state.moods.isNotEmpty()) "Все ›" else null,
-                    onAction = { navController.navigate(allRecsRoute("categories")) },
-                )
-            }
-            item(key = "moods-flow") {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp),
-                ) {
-                    state.moods.take(20).chunked(2).forEach { pair ->
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            pair.forEach { mood ->
-                                MoodGenreCard(
-                                    mood = mood,
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    navController.navigate(categoryRoute(mood))
-                                }
-                            }
-                            if (pair.size == 1) Spacer(Modifier.weight(1f))
-                        }
-                    }
-                }
-            }
             item(key = "explore-ai-dj-cta") {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

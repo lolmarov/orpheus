@@ -49,8 +49,10 @@ import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.ui.components.ContextHeaderActions
 import com.music.spotui.ui.components.ContextHeaderState
 import com.music.spotui.ui.components.HubCinemaPlaylistHeader
+import com.music.spotui.ui.theme.Montserrat
 import com.music.spotui.ui.theme.OrpheusColors
 import com.music.spotui.ui.theme.OrpheusLyreMark
+import com.music.spotui.ui.theme.Typography
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -79,7 +81,17 @@ class HubScreenshotTest {
 
     private fun shoot(name: String, content: @Composable () -> Unit) {
         rule.mainClock.autoAdvance = false
-        rule.setContent(content)
+        rule.setContent {
+            androidx.compose.material3.MaterialTheme(typography = Typography) {
+                androidx.compose.material3.ProvideTextStyle(
+                    value = androidx.compose.material3.LocalTextStyle.current.copy(
+                        fontFamily = Montserrat,
+                        letterSpacing = (-0.2).sp,
+                    ),
+                    content = content,
+                )
+            }
+        }
         rule.mainClock.advanceTimeBy(500)
         rule.onRoot().captureRoboImage("build/outputs/roborazzi/hub-$name.png")
     }
@@ -155,13 +167,16 @@ class HubScreenshotTest {
 
     @Test
     fun explore040() = shoot("explore-040") {
+        val releases = listOf(
+            DualRecCard("r1", "spotify:album:1", "HIT ME HARD", "Billie Eilish", "", ServiceSource.SPOTIFY, fallbackColorArgb = 0xFF1E3356),
+            DualRecCard("r2", "ytmusic:album:2", "GNX", "Kendrick Lamar", "", ServiceSource.YTM, fallbackColorArgb = 0xFF3A1D2E),
+            DualRecCard("r3", "spotify:album:3", "Hurry Up", "The Weeknd", "", ServiceSource.SPOTIFY, fallbackColorArgb = 0xFF3D2817),
+        )
         val moods = listOf(
             MoodItem("Электроника", 0xFF7C3AED, "electronic"),
             MoodItem("Инди-рок", 0xFF059669, "indie"),
             MoodItem("Лоу-фай", 0xFF2563EB, "lofi"),
             MoodItem("Синтвейв", 0xFFDB2777, "synthwave"),
-            MoodItem("В дорогу", 0xFFD97706, "commute"),
-            MoodItem("Ночной драйв", 0xFFDC2626, "night"),
         )
         val charts = listOf(
             ChartTrack(1, DualTrackItem("c1", "sp:1", "Midnight City", "M83", service = ServiceSource.SPOTIFY, playUrl = "")),
@@ -188,30 +203,35 @@ class HubScreenshotTest {
                     Text("M", color = OrpheusColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
-            Spacer(Modifier.height(6.dp))
-            SectionHeaderRow(title = "Настроения и жанры", actionLabel = null, onAction = {})
-            Spacer(Modifier.height(10.dp))
-            Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.padding(horizontal = 20.dp),
+            SectionHeaderRow(title = "Новые релизы", actionLabel = "Все ›", onAction = {})
+            Spacer(Modifier.height(8.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
             ) {
-                moods.chunked(2).forEach { pair ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        pair.forEach { mood ->
-                            MoodGenreCard(mood = mood, modifier = Modifier.weight(1f), onClick = {})
-                        }
+                releases.forEach { card ->
+                    Column(modifier = Modifier.weight(1f)) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(106.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(card.fallbackColorArgb)),
+                        )
+                        Spacer(Modifier.height(5.dp))
+                        Text(card.title, color = OrpheusColors.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text(card.subtitle, color = OrpheusColors.TextSecondary, fontSize = 11.sp, maxLines = 1)
                     }
                 }
             }
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(14.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
             ) {
-                Text("Чарт", color = OrpheusColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("Чарты сейчас", color = OrpheusColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 ChartsServiceSwitch(selected = ServiceSource.SPOTIFY, onSelect = {})
             }
-            Spacer(Modifier.height(6.dp))
             ChartsCardBox(
                 charts = charts,
                 service = ServiceSource.SPOTIFY,
@@ -222,6 +242,21 @@ class HubScreenshotTest {
                 onPlay = {},
                 onTrackMenu = {},
             )
+            Spacer(Modifier.height(12.dp))
+            SectionHeaderRow(title = "Настроения и жанры", actionLabel = "Все ›", onAction = {})
+            Spacer(Modifier.height(8.dp))
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = 20.dp),
+            ) {
+                moods.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        pair.forEach { mood ->
+                            MoodGenreCard(mood = mood, modifier = Modifier.weight(1f), onClick = {})
+                        }
+                    }
+                }
+            }
         }
     }
 
