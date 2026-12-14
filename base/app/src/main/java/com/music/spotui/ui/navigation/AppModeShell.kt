@@ -74,8 +74,9 @@ import com.music.spotui.ui.theme.SpotifyBadge
 import com.music.spotui.ui.theme.YouTubeMusicBadge
 
 /**
- * Optically centered circular Orpheus center button (`50×50 dp`, `26 dp` lyre inside) embedded
- * directly inside the 5-slot bottom bar with soft glow and border in the active mode's accent.
+ * Optically centered Orpheus center button (`50×50 dp`, `28 dp` lyre inside) embedded
+ * directly inside the 5-slot bottom bar. Floats cleanly in Hub mode when closed; shows
+ * a subtle tinted circle, border, and glow when [switcherOpen] is true or in non-Hub modes.
  * Tap or long-press toggles the floating 3-mode capsule above the dock.
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -101,7 +102,7 @@ internal fun CenterModeOrb(
             switcherOpen && mode == AppMode.YTM -> Color(0xFF2E171C)
             mode == AppMode.SPOTIFY -> Color(0xFF132219)
             mode == AppMode.YTM -> Color(0xFF241216)
-            else -> OrpheusColors.OrbBackground
+            else -> Color.Transparent
         },
         animationSpec = tween(200),
         label = "orbBg",
@@ -115,8 +116,21 @@ internal fun CenterModeOrb(
         animationSpec = tween(220),
         label = "orbAccent",
     )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            switcherOpen -> modeAccent.copy(alpha = 0.65f)
+            mode != AppMode.HUB -> modeAccent.copy(alpha = 0.42f)
+            else -> Color.Transparent
+        },
+        animationSpec = tween(200),
+        label = "orbBorder",
+    )
     val glowAlpha by animateFloatAsState(
-        targetValue = if (switcherOpen) 0.12f else 0.0f,
+        targetValue = when {
+            switcherOpen -> 0.14f
+            mode != AppMode.HUB -> 0.08f
+            else -> 0.0f
+        },
         animationSpec = tween(200),
         label = "orbGlowAlpha",
     )
@@ -147,8 +161,8 @@ internal fun CenterModeOrb(
             .clip(CircleShape)
             .background(bgColor)
             .border(
-                width = 1.25.dp,
-                color = modeAccent.copy(alpha = if (switcherOpen) 0.85f else 0.55f),
+                width = 1.dp,
+                color = borderColor,
                 shape = CircleShape,
             )
             .semantics { contentDescription = description }
@@ -167,7 +181,7 @@ internal fun CenterModeOrb(
             ),
     ) {
         OrpheusLyreMark(
-            modifier = Modifier.size(26.dp),
+            modifier = Modifier.size(28.dp),
             strokeWidth = 34f,
         )
     }

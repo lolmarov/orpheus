@@ -92,6 +92,7 @@ import com.music.spotui.ui.navigation.TabReselect
 import com.music.spotui.ui.navigation.allRecsRoute
 import com.music.spotui.ui.navigation.categoryRoute
 import com.music.spotui.ui.theme.OrpheusColors
+import com.music.spotui.ui.theme.OrpheusLyreMark
 import kotlinx.coroutines.launch
 
 /**
@@ -610,14 +611,6 @@ private fun HubBentoBlock(
             .fillMaxWidth()
             .padding(horizontal = 20.dp),
     ) {
-        Text(
-            text = "Главное",
-            color = OrpheusColors.TextPrimary,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.2).sp,
-        )
-        Spacer(Modifier.height(10.dp))
         Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth(),
@@ -692,24 +685,23 @@ private fun HubBentoBlock(
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
                         contentDescription = "ИИ DJ",
-                        tint = Color.White,
+                        tint = Color(0xFF200913),
                         modifier = Modifier.size(18.dp),
                     )
                 }
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(46.dp)
+                .height(44.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(OrpheusColors.Surface)
                 .pressable(0.985f, onClick = onHistory)
-                .padding(horizontal = 14.dp),
+                .padding(horizontal = 4.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -760,10 +752,10 @@ private fun HubBentoBlock(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(OrpheusColors.SpotifyBrand))
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(OrpheusColors.YouTubeMusicBrand))
-                    }
+                    OrpheusLyreMark(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 34f,
+                    )
                     Column {
                         Text(
                             text = "Общий микс любимых",
@@ -799,7 +791,7 @@ private fun HubBentoBlock(
                         Icon(
                             imageVector = Icons.Default.PlayArrow,
                             contentDescription = "Запустить общий микс любимых",
-                            tint = Color.White,
+                            tint = Color(0xFF200913),
                             modifier = Modifier.size(16.dp),
                         )
                     }
@@ -941,7 +933,7 @@ private fun HubHomeMoodChipsRow(
             ) {
                 Text(
                     text = mood.label,
-                    color = if (active) Color.White else OrpheusColors.TextPrimary,
+                    color = if (active) Color(0xFF200913) else OrpheusColors.TextPrimary,
                     fontSize = 12.5.sp,
                     fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,
@@ -1023,7 +1015,7 @@ private fun HubMoodFlowBanner(
                 Icon(
                     imageVector = Icons.Default.PlayArrow,
                     contentDescription = "Запустить ИИ DJ",
-                    tint = Color.White,
+                    tint = Color(0xFF200913),
                     modifier = Modifier.size(17.dp),
                 )
             }
@@ -1065,6 +1057,15 @@ internal fun HubRecCardTile(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        val serviceLabel = if (card.service == ServiceSource.SPOTIFY) "Spotify" else "YouTube Music"
+        val subtitleText = when {
+            card.subtitle.isBlank() || card.subtitle.trim().equals("Музыка для тебя", ignoreCase = true) -> serviceLabel
+            showSubtitleServiceIcon &&
+                !card.subtitle.contains("Spotify", ignoreCase = true) &&
+                !card.subtitle.contains("YouTube", ignoreCase = true) &&
+                !card.subtitle.contains("YT Music", ignoreCase = true) -> "$serviceLabel · ${card.subtitle}"
+            else -> card.subtitle
+        }
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -1073,7 +1074,7 @@ internal fun HubRecCardTile(
                 ServiceInlineIcon(service = card.service, size = 11.dp)
             }
             Text(
-                text = card.subtitle,
+                text = subtitleText,
                 color = OrpheusColors.TextSecondary,
                 fontSize = 11.sp,
                 maxLines = 1,

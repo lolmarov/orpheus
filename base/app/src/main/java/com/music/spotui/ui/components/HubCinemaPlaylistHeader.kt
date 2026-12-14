@@ -849,6 +849,9 @@ internal fun buildHubMetaLine(
     }
     if (trackCount > 0) {
         parts += formatRuTrackCount(trackCount)
+        if (downloadedCount > 0) {
+            parts += "скачано $downloadedCount"
+        }
         if (page.type == "album" &&
             page.metaLine.isNotBlank() &&
             page.metaLine != page.ownerName &&
@@ -856,11 +859,13 @@ internal fun buildHubMetaLine(
         ) {
             parts += page.metaLine
         }
-    } else if (page.metaLine.isNotBlank() && page.metaLine != page.ownerName) {
-        parts += page.metaLine
-    }
-    if (downloadedCount > 0) {
-        parts += "$downloadedCount офлайн"
+    } else {
+        if (page.metaLine.isNotBlank() && page.metaLine != page.ownerName) {
+            parts += page.metaLine
+        }
+        if (downloadedCount > 0) {
+            parts += "скачано $downloadedCount"
+        }
     }
     return parts.joinToString(" · ")
 }

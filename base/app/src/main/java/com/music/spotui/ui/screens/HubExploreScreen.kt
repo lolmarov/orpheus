@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -45,10 +47,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -402,16 +406,26 @@ fun HubExploreScreen(navController: NavController) {
                 )
             }
             item(key = "moods-flow") {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp),
                 ) {
-                    state.moods.take(20).forEach { mood ->
-                        MoodPillChip(mood = mood) {
-                            navController.navigate(categoryRoute(mood))
+                    state.moods.take(20).chunked(2).forEach { pair ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            pair.forEach { mood ->
+                                MoodGenreCard(
+                                    mood = mood,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    navController.navigate(categoryRoute(mood))
+                                }
+                            }
+                            if (pair.size == 1) Spacer(Modifier.weight(1f))
                         }
                     }
                 }
@@ -585,6 +599,43 @@ private fun ExploreSamplesQuickCard(
 }
 
 @Composable
+private fun MoodGenreCard(
+    mood: MoodItem,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val tint = Color(mood.colorArgb)
+    Box(
+        modifier = modifier
+            .height(64.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(OrpheusColors.Surface)
+            .background(Brush.horizontalGradient(listOf(tint.copy(alpha = 0.55f), tint.copy(alpha = 0.20f))))
+            .pressable(0.97f, onClick = onClick),
+    ) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .offset(x = 14.dp, y = 10.dp)
+                .size(46.dp)
+                .clip(CircleShape)
+                .background(tint.copy(alpha = 0.35f)),
+        )
+        Text(
+            text = mood.title,
+            color = Color.White,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 14.dp, end = 30.dp),
+        )
+    }
+}
+
+@Composable
 internal fun MoodPillChip(mood: MoodItem, onClick: () -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -625,14 +676,16 @@ private fun ChartsServiceSwitch(
     ) {
         listOf(ServiceSource.SPOTIFY to "Spotify", ServiceSource.YTM to "YT Music").forEach { (svc, label) ->
             val active = selected == svc
-            Box(
-                contentAlignment = Alignment.Center,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
                     .background(if (active) OrpheusColors.SurfaceMuted else Color.Transparent)
                     .clickable { onSelect(svc) }
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                    .padding(horizontal = 9.dp, vertical = 4.dp),
             ) {
+                ServiceInlineIcon(service = svc, size = 14.dp)
                 Text(
                     text = label,
                     color = if (active) OrpheusColors.TextPrimary else OrpheusColors.TextSecondary,
@@ -656,13 +709,22 @@ private fun ChartsCardBox(
     onPlay: (ChartTrack) -> Unit,
     onTrackMenu: (ChartTrack) -> Unit,
 ) {
+    var expanded by rememberSaveable(service) { mutableStateOf(false) }
+    val showingRows = connected && charts.isNotEmpty()
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(OrpheusColors.Surface)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .then(
+                if (showingRows) {
+                    Modifier
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(OrpheusColors.Surface)
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                },
+            ),
     ) {
         when {
             !connected -> {
@@ -731,13 +793,14 @@ private fun ChartsCardBox(
                 }
             }
             else -> {
-                val shown = charts.take(10)
+                val all = charts.take(10)
+                val shown = if (expanded || all.size <= 3) all else all.take(3)
                 shown.forEachIndexed { idx, row ->
                     val chartSong = remember(row.track) { DualCatalogService.toSongsModel(row.track) }
                     SwipeToQueue(
                         song = chartSong,
                         rightOnly = true,
-                        rowBackground = OrpheusColors.Surface,
+                        rowBackground = OrpheusColors.Background,
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -806,6 +869,23 @@ private fun ChartsCardBox(
                     }
                     if (idx < shown.lastIndex) {
                         HorizontalDivider(thickness = 0.5.dp, color = OrpheusColors.Divider)
+                    }
+                }
+                if (all.size > 3) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { expanded = !expanded },
+                    ) {
+                        Text(
+                            text = if (expanded) "Свернуть" else "Весь чарт · ${all.size} треков",
+                            color = OrpheusColors.AccentCoral,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 }
             }

@@ -29,9 +29,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -58,6 +58,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -69,7 +70,7 @@ import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.data.api.Api
 import com.music.spotui.data.api.ProfileCache
 import com.music.spotui.data.api.Response
-import com.music.spotui.data.local.HubLibraryFilter
+import com.music.spotui.data.local.HubLibraryFacets
 import com.music.spotui.data.local.HubLibraryItem
 import com.music.spotui.data.local.HubLibraryKind
 import com.music.spotui.data.local.HubLibrarySort
@@ -90,6 +91,7 @@ import com.music.spotui.ui.navigation.albumRoute
 import com.music.spotui.ui.navigation.artistRoute
 import com.music.spotui.ui.navigation.playlistRoute
 import com.music.spotui.ui.theme.OrpheusColors
+import com.music.spotui.ui.theme.OrpheusLyreMark
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -99,11 +101,11 @@ import kotlinx.coroutines.withContext
 
 /**
  * Screen 19: Orpheus Hub Library.
- * - Filters: `Все | Spotify | YT Music | Скачанные ↓`
+ * - 3 combinable facet pills: `Скачанное` · `Сервис ⌄` · `Тип ⌄`
  * - Pinned duo on top: `Любимые Spotify` + `Любимые YT Music`
  * - No local playlists
- * - 4-mode sort (`Недавние ⇅` by `lastOpenedAt` + interleaved unopened items, `По сервисам`,
- *   `А–Я`, `Сначала скачанные`), while `Spotify` / `YT Music` filter keeps native service order.
+ * - 4-mode sort (`Недавние ⌄` by `lastOpenedAt` + interleaved unopened items, `По сервисам`,
+ *   `А–Я`, `Сначала скачанные`), while service-only filter keeps native service order.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalGlideComposeApi::class)
 @Composable
@@ -112,10 +114,19 @@ fun HubLibraryScreen(navController: NavController) {
     val scope = rememberCoroutineScope()
     val account by AccountRepository.status.collectAsState()
 
-    var filter by rememberSaveable { mutableStateOf(HubLibraryFilter.ALL) }
+    var downloadedOnly by rememberSaveable { mutableStateOf(false) }
+    var serviceFilter by rememberSaveable { mutableStateOf<ServiceSource?>(null) }
+    var kindFilter by rememberSaveable { mutableStateOf<HubLibraryKind?>(null) }
+    val facets = HubLibraryFacets(
+        downloadedOnly = downloadedOnly,
+        service = serviceFilter,
+        kind = kindFilter,
+    )
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var sortSheetOpen by remember { mutableStateOf(false) }
+    var serviceSheetOpen by remember { mutableStateOf(false) }
+    var kindSheetOpen by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
     var combinedMixLoading by remember { mutableStateOf(false) }
@@ -309,16 +320,19 @@ fun HubLibraryScreen(navController: NavController) {
         loadItems()
     }
 
-    val shown by remember(rawItems, filter, sort, query, storeVersion) {
+    val shown by remember(rawItems, facets, sort, query, storeVersion) {
         derivedStateOf {
-            // Refresh lastOpenedAt & downloaded flags from stores reactively
+            // Refresh lastOpenedAt & downloaded flags/progress from stores reactively
             val updated = rawItems.map { item ->
+                val (dlCount, dlTotal) = OfflineCollections.downloadProgress(item.uri)
                 item.copy(
                     lastOpenedAt = HubRecentOpenedStore.lastOpenedAt(item.uri),
                     isDownloaded = OfflineCollections.isDownloaded(item.uri),
+                    downloadedCount = dlCount,
+                    totalCount = dlTotal,
                 )
             }
-            HubLibrarySortEngine.arrange(updated, filter, sort, query)
+            HubLibrarySortEngine.arrange(updated, facets, sort, query)
         }
     }
 
@@ -340,28 +354,106 @@ fun HubLibraryScreen(navController: NavController) {
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                 )
                 HubLibrarySort.entries.forEach { option ->
-                    val selected = sort == option
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                HubRecentOpenedStore.chooseSort(option)
-                                sortSheetOpen = false
-                            }
-                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                    HubSheetOptionRow(
+                        label = hubSortLabel(option),
+                        selected = sort == option,
                     ) {
-                        Text(
-                            text = hubSortLabel(option),
-                            color = if (selected) OrpheusColors.AccentCoral else OrpheusColors.TextPrimary,
-                            fontSize = 15.5.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (selected) {
-                            Icon(Icons.Default.Check, null, tint = OrpheusColors.AccentCoral, modifier = Modifier.size(20.dp))
-                        }
+                        HubRecentOpenedStore.chooseSort(option)
+                        sortSheetOpen = false
                     }
+                }
+            }
+        }
+    }
+
+    if (serviceSheetOpen) {
+        LookSheet(
+            onDismissRequest = { serviceSheetOpen = false },
+            containerColor = OrpheusColors.Surface,
+        ) {
+            Column(
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp),
+            ) {
+                Text(
+                    text = "Сервис",
+                    color = OrpheusColors.TextPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                )
+                HubSheetOptionRow(
+                    label = "Оба сервиса",
+                    selected = serviceFilter == null,
+                ) {
+                    serviceFilter = null
+                    serviceSheetOpen = false
+                }
+                HubSheetOptionRow(
+                    label = "Spotify",
+                    selected = serviceFilter == ServiceSource.SPOTIFY,
+                    dotColor = OrpheusColors.SpotifyBrand,
+                ) {
+                    serviceFilter = ServiceSource.SPOTIFY
+                    serviceSheetOpen = false
+                }
+                HubSheetOptionRow(
+                    label = "YT Music",
+                    selected = serviceFilter == ServiceSource.YTM,
+                    dotColor = OrpheusColors.YouTubeMusicBrand,
+                ) {
+                    serviceFilter = ServiceSource.YTM
+                    serviceSheetOpen = false
+                }
+            }
+        }
+    }
+
+    if (kindSheetOpen) {
+        LookSheet(
+            onDismissRequest = { kindSheetOpen = false },
+            containerColor = OrpheusColors.Surface,
+        ) {
+            Column(
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp),
+            ) {
+                Text(
+                    text = "Тип",
+                    color = OrpheusColors.TextPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                )
+                HubSheetOptionRow(
+                    label = "Все типы",
+                    selected = kindFilter == null,
+                ) {
+                    kindFilter = null
+                    kindSheetOpen = false
+                }
+                HubSheetOptionRow(
+                    label = "Плейлисты",
+                    selected = kindFilter == HubLibraryKind.PLAYLIST,
+                ) {
+                    kindFilter = HubLibraryKind.PLAYLIST
+                    kindSheetOpen = false
+                }
+                HubSheetOptionRow(
+                    label = "Альбомы",
+                    selected = kindFilter == HubLibraryKind.ALBUM,
+                ) {
+                    kindFilter = HubLibraryKind.ALBUM
+                    kindSheetOpen = false
+                }
+                HubSheetOptionRow(
+                    label = "Артисты",
+                    selected = kindFilter == HubLibraryKind.ARTIST,
+                ) {
+                    kindFilter = HubLibraryKind.ARTIST
+                    kindSheetOpen = false
                 }
             }
         }
@@ -426,7 +518,7 @@ fun HubLibraryScreen(navController: NavController) {
             }
         }
 
-        // Filter chips: Всё · Скачанное · Spotify · YT Music · Плейлисты · Альбомы · Артисты
+        // 3 combinable facet pills: Скачанное · Сервис ⌄ · Тип ⌄
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
@@ -435,48 +527,90 @@ fun HubLibraryScreen(navController: NavController) {
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 10.dp),
         ) {
-            HubLibChip("Всё", null, filter == HubLibraryFilter.ALL) { filter = HubLibraryFilter.ALL }
-            HubLibChip("Скачанное", null, filter == HubLibraryFilter.DOWNLOADED) {
-                filter = if (filter == HubLibraryFilter.DOWNLOADED) HubLibraryFilter.ALL else HubLibraryFilter.DOWNLOADED
-            }
-            HubLibChip("Spotify", OrpheusColors.SpotifyBrand, filter == HubLibraryFilter.SPOTIFY) {
-                filter = if (filter == HubLibraryFilter.SPOTIFY) HubLibraryFilter.ALL else HubLibraryFilter.SPOTIFY
-            }
-            HubLibChip("YT Music", OrpheusColors.YouTubeMusicBrand, filter == HubLibraryFilter.YTM) {
-                filter = if (filter == HubLibraryFilter.YTM) HubLibraryFilter.ALL else HubLibraryFilter.YTM
-            }
-            HubLibChip("Плейлисты", null, filter == HubLibraryFilter.PLAYLISTS) {
-                filter = if (filter == HubLibraryFilter.PLAYLISTS) HubLibraryFilter.ALL else HubLibraryFilter.PLAYLISTS
-            }
-            HubLibChip("Альбомы", null, filter == HubLibraryFilter.ALBUMS) {
-                filter = if (filter == HubLibraryFilter.ALBUMS) HubLibraryFilter.ALL else HubLibraryFilter.ALBUMS
-            }
-            HubLibChip("Артисты", null, filter == HubLibraryFilter.ARTISTS) {
-                filter = if (filter == HubLibraryFilter.ARTISTS) HubLibraryFilter.ALL else HubLibraryFilter.ARTISTS
-            }
+            HubLibFacetPill(
+                label = "Скачанное",
+                active = downloadedOnly,
+                showCheckWhenActive = true,
+                showDropdownArrow = false,
+                onClick = { downloadedOnly = !downloadedOnly },
+            )
+            HubLibFacetPill(
+                label = when (serviceFilter) {
+                    ServiceSource.SPOTIFY -> "Spotify"
+                    ServiceSource.YTM -> "YT Music"
+                    null -> "Сервис"
+                },
+                active = serviceFilter != null,
+                showCheckWhenActive = false,
+                showDropdownArrow = true,
+                onClick = { serviceSheetOpen = true },
+            )
+            HubLibFacetPill(
+                label = when (kindFilter) {
+                    HubLibraryKind.PLAYLIST -> "Плейлисты"
+                    HubLibraryKind.ALBUM -> "Альбомы"
+                    HubLibraryKind.ARTIST -> "Артисты"
+                    null -> "Тип"
+                },
+                active = kindFilter != null,
+                showCheckWhenActive = false,
+                showDropdownArrow = true,
+                onClick = { kindSheetOpen = true },
+            )
         }
 
-        // Sort bar (shows current sort in Все / Скачанные; native label in service tabs)
+        // Sort bar + Reset & Count summary
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 4.dp),
         ) {
-            val isServiceNative = filter == HubLibraryFilter.SPOTIFY || filter == HubLibraryFilter.YTM
+            val isServiceNative = facets.preservesServiceNativeOrder
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .then(if (isServiceNative) Modifier else Modifier.pressable(0.96f) { sortSheetOpen = true })
                     .padding(vertical = 4.dp),
             ) {
-                Icon(Icons.Default.SwapVert, null, tint = OrpheusColors.TextSecondary, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
                 Text(
-                    text = if (isServiceNative) "Порядок сервиса" else "${hubSortLabel(sort)} ⇅",
-                    color = OrpheusColors.TextPrimary,
+                    text = if (isServiceNative) "Порядок сервиса" else hubSortLabel(sort),
+                    color = if (isServiceNative) OrpheusColors.TextSecondary else OrpheusColors.TextPrimary,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
+                )
+                if (!isServiceNative) {
+                    Spacer(Modifier.width(2.dp))
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = OrpheusColors.TextSecondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            if (!facets.isDefault) {
+                Text(
+                    text = "Сбросить",
+                    color = OrpheusColors.AccentCoral,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .pressable(0.95f) {
+                            downloadedOnly = false
+                            serviceFilter = null
+                            kindFilter = null
+                        }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            if (!loading || rawItems.isNotEmpty()) {
+                Text(
+                    text = "Найдено ${shown.size}",
+                    color = OrpheusColors.TextSecondary,
+                    fontSize = 12.5.sp,
                 )
             }
         }
@@ -530,7 +664,7 @@ fun HubLibraryScreen(navController: NavController) {
                 contentPadding = PaddingValues(top = 6.dp, bottom = bottomBarsSpace() + 16.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                if (filter == HubLibraryFilter.ALL && query.isBlank() && (account.spotifyConnected || account.ytmConnected)) {
+                if (facets.isDefault && query.isBlank() && (account.spotifyConnected || account.ytmConnected)) {
                     item(key = "combined-liked-mix") {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -563,10 +697,7 @@ fun HubLibraryScreen(navController: NavController) {
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Box(Modifier.size(7.dp).clip(CircleShape).background(OrpheusColors.SpotifyBrand))
-                                    Box(Modifier.size(7.dp).clip(CircleShape).background(OrpheusColors.YouTubeMusicBrand))
-                                }
+                                OrpheusLyreMark(modifier = Modifier.size(18.dp), strokeWidth = 34f)
                                 Column {
                                     Text(
                                         text = "Общий микс любимых",
@@ -598,7 +729,7 @@ fun HubLibraryScreen(navController: NavController) {
                                     Icon(
                                         imageVector = Icons.Default.PlayArrow,
                                         contentDescription = "Запустить общий микс любимых",
-                                        tint = Color.White,
+                                        tint = Color(0xFF200913),
                                         modifier = Modifier.size(18.dp),
                                     )
                                 }
@@ -623,17 +754,53 @@ fun HubLibraryScreen(navController: NavController) {
                     }
                 } else if (shown.isEmpty()) {
                     item(key = "empty") {
-                        Text(
-                            text = when (filter) {
-                                HubLibraryFilter.DOWNLOADED -> "Нет скачанных плейлистов"
-                                HubLibraryFilter.ARTISTS -> "Нет сохранённых артистов"
-                                HubLibraryFilter.ALBUMS -> "Нет сохранённых альбомов"
-                                else -> "Медиатека пуста"
-                            },
-                            color = OrpheusColors.TextSecondary,
-                            fontSize = 14.sp,
-                            modifier = Modifier.padding(20.dp),
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 32.dp, vertical = 48.dp),
+                        ) {
+                            val hasFiltersOrQuery = !facets.isDefault || query.isNotBlank()
+                            Text(
+                                text = if (hasFiltersOrQuery) "Совпадений нет" else "Медиатека пуста",
+                                color = OrpheusColors.TextPrimary,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                            )
+                            if (hasFiltersOrQuery) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "Попробуйте изменить фильтры или запрос.",
+                                    color = OrpheusColors.TextSecondary,
+                                    fontSize = 13.5.sp,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Spacer(Modifier.height(16.dp))
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .height(38.dp)
+                                        .clip(RoundedCornerShape(19.dp))
+                                        .background(OrpheusColors.SurfaceRaised)
+                                        .border(1.dp, OrpheusColors.HairlineBorder, RoundedCornerShape(19.dp))
+                                        .pressable(0.95f) {
+                                            downloadedOnly = false
+                                            serviceFilter = null
+                                            kindFilter = null
+                                            query = ""
+                                        }
+                                        .padding(horizontal = 20.dp),
+                                ) {
+                                    Text(
+                                        text = "Очистить всё",
+                                        color = OrpheusColors.TextPrimary,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
                     }
                 } else {
                     items(shown, key = { "${it.service}:${it.kind}:${it.uri}" }) { item ->
@@ -661,37 +828,90 @@ fun HubLibraryScreen(navController: NavController) {
     }
 }
 
+private val FACET_ACTIVE_BG = Color(0xFFFFCAD4)
+private val FACET_ACTIVE_FG = Color(0xFF35121B)
+private val FACET_INACTIVE_FG = Color(0xFFE4DEEE)
+private val LIBRARY_DOWNLOADED_GREEN = Color(0xFF4ADE80)
+
 @Composable
-private fun HubLibChip(
+private fun HubSheetOptionRow(
     label: String,
-    dotColor: Color?,
-    active: Boolean,
+    selected: Boolean,
+    dotColor: Color? = null,
     onClick: () -> Unit,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier
-            .height(32.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (active) OrpheusColors.SurfaceMuted else OrpheusColors.Surface)
+            .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 13.dp),
+            .padding(horizontal = 20.dp, vertical = 14.dp),
     ) {
         if (dotColor != null) {
             Box(
                 modifier = Modifier
-                    .size(7.dp)
+                    .size(8.dp)
                     .clip(CircleShape)
                     .background(dotColor),
             )
         }
         Text(
             text = label,
-            color = if (active) OrpheusColors.TextPrimary else OrpheusColors.TextSecondary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
+            color = if (selected) OrpheusColors.AccentCoral else OrpheusColors.TextPrimary,
+            fontSize = 15.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            modifier = Modifier.weight(1f),
         )
+        if (selected) {
+            Icon(Icons.Default.Check, null, tint = OrpheusColors.AccentCoral, modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun HubLibFacetPill(
+    label: String,
+    active: Boolean,
+    showCheckWhenActive: Boolean,
+    showDropdownArrow: Boolean,
+    onClick: () -> Unit,
+) {
+    val bg = if (active) FACET_ACTIVE_BG else OrpheusColors.Surface
+    val fg = if (active) FACET_ACTIVE_FG else FACET_INACTIVE_FG
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+            .height(36.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 13.dp),
+    ) {
+        if (active && showCheckWhenActive) {
+            Icon(
+                imageVector = Icons.Default.Check,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+        Text(
+            text = label,
+            color = fg,
+            fontSize = 13.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+        )
+        if (showDropdownArrow) {
+            Icon(
+                imageVector = Icons.Default.KeyboardArrowDown,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size(16.dp),
+            )
+        }
     }
 }
 
@@ -703,6 +923,9 @@ private fun HubLibraryRow(
 ) {
     val dotColor = if (item.service == ServiceSource.SPOTIFY) OrpheusColors.SpotifyBrand else OrpheusColors.YouTubeMusicBrand
     val svcLabel = if (item.service == ServiceSource.SPOTIFY) "Spotify" else "YT Music"
+    val isPartiallyDownloaded = item.downloadedCount in 1 until item.totalCount
+    val isFullyDownloaded = (item.totalCount > 0 && item.downloadedCount >= item.totalCount) ||
+        (item.isDownloaded && item.totalCount == 0)
     val subText = buildString {
         append(svcLabel)
         if (!item.isPinnedLiked && item.subtitle.isNotBlank()) {
@@ -712,7 +935,9 @@ private fun HubLibraryRow(
                 append(clean)
             }
         }
-        if (item.isDownloaded) append(" · офлайн")
+        if (isPartiallyDownloaded) {
+            append(" · Скачано ${item.downloadedCount} из ${item.totalCount}")
+        }
     }
 
     Row(
@@ -779,6 +1004,22 @@ private fun HubLibraryRow(
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (isFullyDownloaded) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(LIBRARY_DOWNLOADED_GREEN.copy(alpha = 0.15f)),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = "Скачано",
+                    tint = LIBRARY_DOWNLOADED_GREEN,
+                    modifier = Modifier.size(13.dp),
                 )
             }
         }

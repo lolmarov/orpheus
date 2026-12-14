@@ -156,4 +156,72 @@ class HubLibrarySortTest {
             HubLibrarySortEngine.arrange(all, HubLibraryFilter.ARTISTS, HubLibrarySort.RECENT).map { it.id },
         )
     }
+
+    @Test
+    fun combinableFacetsFilterByServiceKindDownloadedAndReset() {
+        val spPl = item("spPl", "Spotify Playlist", ServiceSource.SPOTIFY, lastOpenedAt = 10L, isDownloaded = false)
+        val spPlDl = item("spPlDl", "Spotify Offline Playlist", ServiceSource.SPOTIFY, lastOpenedAt = 20L, isDownloaded = true)
+        val spAlb = item("spAlb", "Spotify Album", ServiceSource.SPOTIFY, isDownloaded = true)
+            .copy(isPlaylist = false, kind = HubLibraryKind.ALBUM)
+        val ytPlDl = item("ytPlDl", "YTM Offline Playlist", ServiceSource.YTM, isDownloaded = true)
+        val ytAlbDl = item("ytAlbDl", "YTM Partial Album", ServiceSource.YTM, isDownloaded = false)
+            .copy(isPlaylist = false, kind = HubLibraryKind.ALBUM, downloadedCount = 3, totalCount = 10)
+        val ytArt = item("ytArt", "YTM Artist", ServiceSource.YTM)
+            .copy(isPlaylist = false, kind = HubLibraryKind.ARTIST)
+        val all = listOf(likedSp(), likedYtm(), spPl, spPlDl, spAlb, ytPlDl, ytAlbDl, ytArt)
+
+        // SPOTIFY + PLAYLIST
+        assertEquals(
+            listOf("liked-songs", "spPlDl", "spPl"),
+            HubLibrarySortEngine.arrange(
+                all,
+                HubLibraryFacets(service = ServiceSource.SPOTIFY, kind = HubLibraryKind.PLAYLIST),
+                HubLibrarySort.RECENT,
+            ).map { it.id },
+        )
+
+        // YTM + DOWNLOADED (includes partial download with downloadedCount > 0)
+        assertEquals(
+            listOf("ytPlDl", "ytAlbDl"),
+            HubLibrarySortEngine.arrange(
+                all,
+                HubLibraryFacets(downloadedOnly = true, service = ServiceSource.YTM),
+                HubLibrarySort.RECENT,
+            ).map { it.id },
+        )
+
+        // downloadedOnly + kind = ALBUM
+        assertEquals(
+            listOf("spAlb", "ytAlbDl"),
+            HubLibrarySortEngine.arrange(
+                all,
+                HubLibraryFacets(downloadedOnly = true, kind = HubLibraryKind.ALBUM),
+                HubLibrarySort.RECENT,
+            ).map { it.id },
+        )
+
+        // Service-only preserves native order, while adding kind/downloadedOnly uses active sort
+        val spPinned = item("spPin", "Pinned SP", ServiceSource.SPOTIFY, lastOpenedAt = 1L, isPinned = true)
+        val spOpened = item("spOpen", "Opened SP", ServiceSource.SPOTIFY, lastOpenedAt = 500L, isPinned = false)
+        assertEquals(
+            listOf("spPin", "spOpen"),
+            HubLibrarySortEngine.arrange(
+                listOf(spOpened, spPinned),
+                HubLibraryFacets(service = ServiceSource.SPOTIFY),
+                HubLibrarySort.RECENT,
+            ).map { it.id },
+        )
+        assertEquals(
+            listOf("spOpen", "spPin"),
+            HubLibrarySortEngine.arrange(
+                listOf(spOpened, spPinned),
+                HubLibraryFacets(service = ServiceSource.SPOTIFY, kind = HubLibraryKind.PLAYLIST),
+                HubLibrarySort.RECENT,
+            ).map { it.id },
+        )
+
+        // Reset facets restores full list
+        val reset = HubLibrarySortEngine.arrange(all, HubLibraryFacets(), HubLibrarySort.RECENT)
+        assertEquals(all.size, reset.size)
+    }
 }

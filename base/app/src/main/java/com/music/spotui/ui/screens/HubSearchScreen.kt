@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -731,14 +732,34 @@ private fun GroupedDualSearchScreen(
         val showSpotifySection = !ytmOnlyNative && (account.spotifyConnected || !dual.spotify.isEmpty)
         val showYtmSection = account.ytmConnected || ytmOnlyNative || !dual.ytm.isEmpty || preferredService == ServiceSource.YTM
 
+        val spRows = buildSectionRows(dual.spotify, activeFilter)
+        val ytRows = buildSectionRows(dual.ytm, activeFilter)
+        val spPending = spRows.isEmpty() &&
+            ((loading && activeFilter != HubSearchFilter.VIDEOS) || dual.spotifyFailed)
+        val ytPending = ytRows.isEmpty() && (loading || dual.ytmFailed)
+        val bothServices = !ytmOnlyNative && showSpotifySection && showYtmSection
+        val spQuiet = bothServices && spRows.isEmpty() && !spPending && ytRows.isNotEmpty()
+        val ytQuiet = bothServices && ytRows.isEmpty() && !ytPending && spRows.isNotEmpty()
+        val allEmpty = bothServices && spRows.isEmpty() && ytRows.isEmpty() && !spPending && !ytPending
+
+        val renderQuietFooter: androidx.compose.foundation.lazy.LazyListScope.(String, String) -> Unit = { footerKey, label ->
+            item(key = footerKey) {
+                Text(
+                    text = label,
+                    color = OrpheusColors.TextMuted,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                )
+            }
+        }
+
         val renderSpotifySection: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {
             item(key = "sp-section-hdr") {
                 SearchServiceHeader(
                     service = ServiceSource.SPOTIFY,
-                    title = "Spotify",
+                    title = if (bothServices && spRows.isNotEmpty()) "Spotify · ${spRows.size}" else "Spotify",
                 )
             }
-            val spRows = buildSectionRows(dual.spotify, activeFilter)
             if (spRows.isEmpty()) {
                 item(key = "sp-empty") {
                     if (loading && activeFilter != HubSearchFilter.VIDEOS) {
@@ -810,11 +831,10 @@ private fun GroupedDualSearchScreen(
                 item(key = "ytm-section-hdr") {
                     SearchServiceHeader(
                         service = ServiceSource.YTM,
-                        title = "YouTube Music",
+                        title = if (bothServices && ytRows.isNotEmpty()) "YouTube Music · ${ytRows.size}" else "YouTube Music",
                     )
                 }
             }
-            val ytRows = buildSectionRows(dual.ytm, activeFilter)
             if (ytRows.isEmpty()) {
                 item(key = "ytm-empty") {
                     if (loading) {
@@ -900,7 +920,57 @@ private fun GroupedDualSearchScreen(
         }
 
         val ytmFirst = !ytmOnlyNative && preferredService == ServiceSource.YTM
-        if (ytmFirst) {
+        if (allEmpty) {
+            item(key = "search-empty-all") {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 32.dp, vertical = 48.dp),
+                ) {
+                    Text(
+                        text = "Совпадений нет",
+                        color = OrpheusColors.TextPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = if (activeFilter != HubSearchFilter.ALL) "Попробуйте искать во всех разделах."
+                        else "Проверьте название трека или имя артиста.",
+                        color = OrpheusColors.TextSecondary,
+                        fontSize = 13.sp,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                    if (activeFilter != HubSearchFilter.ALL) {
+                        Spacer(Modifier.height(16.dp))
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .heightIn(min = 44.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(OrpheusColors.AccentCoral)
+                                .clickable { searchViewModel.selectHubFilter(HubSearchFilter.ALL) }
+                                .padding(horizontal = 22.dp),
+                        ) {
+                            Text(
+                                text = "Искать везде",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (spQuiet) {
+            renderYtmSection()
+            renderQuietFooter("sp-quiet-footer", "Spotify · совпадений нет")
+        } else if (ytQuiet) {
+            renderSpotifySection()
+            renderQuietFooter("ytm-quiet-footer", "YouTube Music · совпадений нет")
+        } else if (ytmFirst) {
             if (showYtmSection) renderYtmSection()
             if (showYtmSection && showSpotifySection) {
                 item(key = "svc-divider") {

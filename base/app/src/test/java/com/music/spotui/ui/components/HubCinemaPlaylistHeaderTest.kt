@@ -186,7 +186,7 @@ class HubCinemaPlaylistHeaderTest {
             buildHubMetaLine(playlist, trackCount = 32, downloadedCount = 0),
         )
         assertEquals(
-            "@МаркГромов-ъ7к · 32 трека · 5 офлайн",
+            "@МаркГромов-ъ7к · 32 трека · скачано 5",
             buildHubMetaLine(playlist, trackCount = 32, downloadedCount = 5),
         )
 
@@ -210,6 +210,10 @@ class HubCinemaPlaylistHeaderTest {
         assertEquals(
             "Dawid Podsiadło · 12 треков · Альбом • 2023",
             buildHubMetaLine(album, trackCount = 12, downloadedCount = 0),
+        )
+        assertEquals(
+            "Dawid Podsiadło · 12 треков · скачано 4 · Альбом • 2023",
+            buildHubMetaLine(album, trackCount = 12, downloadedCount = 4),
         )
     }
 

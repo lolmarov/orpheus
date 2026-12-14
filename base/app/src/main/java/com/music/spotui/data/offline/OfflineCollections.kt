@@ -94,6 +94,19 @@ object OfflineCollections {
         return synchronized(lock) { collections.containsKey(key) }
     }
 
+    /**
+     * Returns `(downloadedCount, totalCount)` for [uri] from in-memory [collections] and [OfflineStore],
+     * or `0 to 0` if the collection is not tracked offline. Performs no disk or network I/O.
+     */
+    fun downloadProgress(uri: String): Pair<Int, Int> {
+        val key = canonicalUri(uri)
+        if (key.isBlank()) return 0 to 0
+        val trackIds = synchronized(lock) { collections[key]?.trackIds } ?: return 0 to 0
+        if (trackIds.isEmpty()) return 0 to 0
+        val downloaded = trackIds.count { OfflineStore.isDownloaded(it) }
+        return downloaded to trackIds.size
+    }
+
     /** A song still has a reason to stay on the phone. */
     fun isKept(trackId: String): Boolean = synchronized(lock) {
         trackId in singles || collections.values.any { trackId in it.trackIds }

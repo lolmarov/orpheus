@@ -14,6 +14,18 @@ enum class HubLibraryKind { PLAYLIST, ALBUM, ARTIST }
 
 enum class HubLibrarySort { RECENT, BY_SERVICE, ALPHABETICAL, DOWNLOADED_FIRST }
 
+data class HubLibraryFacets(
+    val downloadedOnly: Boolean = false,
+    val service: ServiceSource? = null,
+    val kind: HubLibraryKind? = null,
+) {
+    val isDefault: Boolean
+        get() = !downloadedOnly && service == null && kind == null
+
+    val preservesServiceNativeOrder: Boolean
+        get() = service != null && kind == null && !downloadedOnly
+}
+
 data class HubLibraryItem(
     val id: String,
     val uri: String,
@@ -28,6 +40,8 @@ data class HubLibraryItem(
     val lastOpenedAt: Long = 0L,
     val artists: String = "",
     val kind: HubLibraryKind = if (isPlaylist) HubLibraryKind.PLAYLIST else HubLibraryKind.ALBUM,
+    val downloadedCount: Int = 0,
+    val totalCount: Int = 0,
 )
 
 /**
@@ -36,15 +50,33 @@ data class HubLibraryItem(
  * Rules from DESIGN.md & Ticket 03:
  * - No local playlists or local files.
  * - Top pinned duo: Liked Spotify & Liked YT Music (when present/matching filter).
- * - Default sort [HubLibrarySort.RECENT] (`Недавние ⇅`): items with `lastOpenedAt > 0` come first
+ * - Default sort [HubLibrarySort.RECENT] (`Недавние ⌄`): items with `lastOpenedAt > 0` come first
  *   (newest opened/played first), followed by unopened Spotify & YT Music items softly interleaved.
- * - When filter is [HubLibraryFilter.SPOTIFY] or [HubLibraryFilter.YTM], preserves the service's
- *   native order (with pinned items on top for Spotify).
+ * - When [HubLibraryFacets.preservesServiceNativeOrder] is true (`service != null && kind == null && !downloadedOnly`),
+ *   preserves the service's native order (with pinned items on top for Spotify).
  */
 object HubLibrarySortEngine {
     fun arrange(
         items: List<HubLibraryItem>,
         filter: HubLibraryFilter,
+        sort: HubLibrarySort,
+        query: String = "",
+    ): List<HubLibraryItem> {
+        val facets = when (filter) {
+            HubLibraryFilter.ALL -> HubLibraryFacets()
+            HubLibraryFilter.DOWNLOADED -> HubLibraryFacets(downloadedOnly = true)
+            HubLibraryFilter.SPOTIFY -> HubLibraryFacets(service = ServiceSource.SPOTIFY)
+            HubLibraryFilter.YTM -> HubLibraryFacets(service = ServiceSource.YTM)
+            HubLibraryFilter.PLAYLISTS -> HubLibraryFacets(kind = HubLibraryKind.PLAYLIST)
+            HubLibraryFilter.ALBUMS -> HubLibraryFacets(kind = HubLibraryKind.ALBUM)
+            HubLibraryFilter.ARTISTS -> HubLibraryFacets(kind = HubLibraryKind.ARTIST)
+        }
+        return arrange(items = items, facets = facets, sort = sort, query = query)
+    }
+
+    fun arrange(
+        items: List<HubLibraryItem>,
+        facets: HubLibraryFacets,
         sort: HubLibrarySort,
         query: String = "",
     ): List<HubLibraryItem> {
@@ -55,27 +87,23 @@ object HubLibrarySortEngine {
                 it.id == "downloads"
         }
 
-        val filteredByChip = when (filter) {
-            HubLibraryFilter.ALL -> clean
-            HubLibraryFilter.DOWNLOADED -> clean.filter { it.isDownloaded }
-            HubLibraryFilter.SPOTIFY -> clean.filter { it.service == ServiceSource.SPOTIFY }
-            HubLibraryFilter.YTM -> clean.filter { it.service == ServiceSource.YTM }
-            HubLibraryFilter.PLAYLISTS -> clean.filter { it.kind == HubLibraryKind.PLAYLIST }
-            HubLibraryFilter.ALBUMS -> clean.filter { it.kind == HubLibraryKind.ALBUM }
-            HubLibraryFilter.ARTISTS -> clean.filter { it.kind == HubLibraryKind.ARTIST }
+        val filteredByFacets = clean.filter { item ->
+            (!facets.downloadedOnly || item.isDownloaded || item.downloadedCount > 0) &&
+                (facets.service == null || item.service == facets.service) &&
+                (facets.kind == null || item.kind == facets.kind)
         }
 
         val q = query.trim()
-        val matching = if (q.isEmpty()) filteredByChip else filteredByChip.filter {
+        val matching = if (q.isEmpty()) filteredByFacets else filteredByFacets.filter {
             it.name.contains(q, ignoreCase = true) || it.subtitle.contains(q, ignoreCase = true)
         }
 
         val pinnedLiked = matching.filter { it.isPinnedLiked }.sortedBy { it.service.ordinal }
         val rest = matching.filterNot { it.isPinnedLiked }
 
-        // Native order when viewing a specific service tab.
-        if (filter == HubLibraryFilter.SPOTIFY || filter == HubLibraryFilter.YTM) {
-            val nativeOrdered = if (filter == HubLibraryFilter.SPOTIFY) {
+        // Native order when viewing a specific service tab with no type/offline narrowing.
+        if (facets.preservesServiceNativeOrder) {
+            val nativeOrdered = if (facets.service == ServiceSource.SPOTIFY) {
                 rest.sortedBy { !it.isServicePinned }
             } else {
                 rest
@@ -93,8 +121,8 @@ object HubLibrarySortEngine {
             }
             HubLibrarySort.ALPHABETICAL -> rest.sortedWith { a, b -> collator.compare(a.name, b.name) }
             HubLibrarySort.DOWNLOADED_FIRST -> {
-                val downloaded = sortByRecentAndInterleave(rest.filter { it.isDownloaded })
-                val onlineOnly = sortByRecentAndInterleave(rest.filterNot { it.isDownloaded })
+                val downloaded = sortByRecentAndInterleave(rest.filter { it.isDownloaded || it.downloadedCount > 0 })
+                val onlineOnly = sortByRecentAndInterleave(rest.filterNot { it.isDownloaded || it.downloadedCount > 0 })
                 downloaded + onlineOnly
             }
         }

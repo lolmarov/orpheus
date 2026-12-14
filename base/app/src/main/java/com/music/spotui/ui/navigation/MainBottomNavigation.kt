@@ -21,6 +21,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -32,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -173,6 +177,8 @@ fun MainBottomNavigation(
                                             iconRes = tabSpec.iconRes,
                                             label = stringResource(tabSpec.labelRes),
                                             selected = tabSpec.route != null && tabs.selected == tabSpec.route,
+                                            selectedVector = tabSpec.selectedVector,
+                                            unselectedVector = tabSpec.unselectedVector,
                                             onClick = {
                                                 if (slot == NavSlotKind.CREATE) onCreatePlaylist()
                                                 else tabSpec.destination?.let { tabs.open(it) }
@@ -193,13 +199,21 @@ private data class NavTabSpec(
     val iconRes: Int,
     @androidx.annotation.StringRes val labelRes: Int,
     val destination: Routes?,
+    val selectedVector: ImageVector? = null,
+    val unselectedVector: ImageVector? = null,
 ) {
     val route: String? get() = destination?.route
 }
 
 private fun NavSlotKind.toTabSpec(mode: AppMode): NavTabSpec = when (this) {
     NavSlotKind.HOME -> NavTabSpec(Routes.Home.icon, Routes.Home.labelRes, Routes.Home)
-    NavSlotKind.EXPLORE -> NavTabSpec(Routes.Explore.icon, Routes.Explore.labelRes, Routes.Explore)
+    NavSlotKind.EXPLORE -> NavTabSpec(
+        iconRes = Routes.Explore.icon,
+        labelRes = Routes.Explore.labelRes,
+        destination = Routes.Explore,
+        selectedVector = Icons.Filled.Explore,
+        unselectedVector = Icons.Outlined.Explore,
+    )
     NavSlotKind.SEARCH -> NavTabSpec(Routes.Search.icon, Routes.Search.labelRes, Routes.Search)
     NavSlotKind.SAMPLES -> NavTabSpec(Routes.Samples.icon, Routes.Samples.labelRes, Routes.Samples)
     NavSlotKind.LIBRARY -> NavTabSpec(
@@ -290,6 +304,8 @@ fun MainNavigationRail(
                     iconRes = tabSpec.iconRes,
                     label = stringResource(tabSpec.labelRes),
                     selected = tabSpec.route != null && tabs.selected == tabSpec.route,
+                    selectedVector = tabSpec.selectedVector,
+                    unselectedVector = tabSpec.unselectedVector,
                     onClick = {
                         if (slot == NavSlotKind.CREATE) onCreatePlaylist()
                         else tabSpec.destination?.let { tabs.open(it) }
@@ -314,6 +330,8 @@ private fun RowScope.NavBarTab(
     iconRes: Int,
     label: String,
     selected: Boolean,
+    selectedVector: ImageVector? = null,
+    unselectedVector: ImageVector? = null,
     onClick: () -> Unit,
 ) {
     val mode = AppModePref.mode
@@ -337,12 +355,22 @@ private fun RowScope.NavBarTab(
             verticalArrangement = Arrangement.Center,
             modifier = Modifier.padding(horizontal = 2.dp),
         ) {
-            Icon(
-                painter = painterResource(id = iconRes),
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(NavIconSize),
-            )
+            val vectorIcon = if (selected) selectedVector else unselectedVector
+            if (vectorIcon != null) {
+                Icon(
+                    imageVector = vectorIcon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(NavIconSize),
+                )
+            } else {
+                Icon(
+                    painter = painterResource(id = iconRes),
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(NavIconSize),
+                )
+            }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = label,
