@@ -6,10 +6,12 @@ import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.AppMuted
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -44,8 +46,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -57,15 +57,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -817,7 +822,19 @@ private fun StatsPeriodSelector(
     val archiveLabel = if (selectedPeriod is StatsPeriod.PastYear) "${selectedPeriod.year} ⌄" else "Прошлые годы"
 
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val narrowGrid = hasPastYears && maxWidth <= 320.dp
+        val fontScale = LocalDensity.current.fontScale
+        val narrowGrid = hasPastYears && (maxWidth < 310.dp || fontScale >= 1.2f)
+        val compactRow = !narrowGrid && hasPastYears && maxWidth < 355.dp
+        val pillHorizontalPad = when {
+            narrowGrid -> 10.dp
+            compactRow -> 4.dp
+            else -> 8.dp
+        }
+        val pillFontSize = when {
+            narrowGrid -> 12.5.sp
+            compactRow -> 11.5.sp
+            else -> 12.sp
+        }
 
         @Composable
         fun PeriodPill(
@@ -833,14 +850,15 @@ private fun StatsPeriodSelector(
                     .clip(RoundedCornerShape(24.dp))
                     .background(if (selected) StatsChipActive else StatsChipInactive)
                     .selectable(selected = selected, role = Role.Tab, onClick = onClick)
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                    .padding(horizontal = pillHorizontalPad, vertical = 10.dp),
             ) {
                 Text(
                     text = label,
                     color = if (selected) StatsChipActiveInk else StatsTextPrimary,
-                    fontSize = 12.5.sp,
+                    fontSize = pillFontSize,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                     style = StatsTnumStyle,
                 )
@@ -940,29 +958,29 @@ private fun StatsPeriodSelector(
             }
         } else {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (compactRow) 4.dp else 5.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 PeriodPill(
                     label = "7 дней",
                     selected = selectedPeriod == StatsPeriod.Last7Days,
-                    modifier = Modifier.weight(0.85f),
+                    modifier = Modifier.weight(if (hasPastYears) 0.74f else 0.9f),
                     onClick = { archiveMenuOpen = false; onSelectPeriod(StatsPeriod.Last7Days) },
                 )
                 PeriodPill(
                     label = "28 дней",
                     selected = selectedPeriod == StatsPeriod.Last28Days,
-                    modifier = Modifier.weight(0.9f),
+                    modifier = Modifier.weight(if (hasPastYears) 0.84f else 1.0f),
                     onClick = { archiveMenuOpen = false; onSelectPeriod(StatsPeriod.Last28Days) },
                 )
                 PeriodPill(
                     label = "За этот год",
                     selected = selectedPeriod == StatsPeriod.YearToDate,
-                    modifier = Modifier.weight(1.1f),
+                    modifier = Modifier.weight(if (hasPastYears) 1.12f else 1.25f),
                     onClick = { archiveMenuOpen = false; onSelectPeriod(StatsPeriod.YearToDate) },
                 )
                 if (hasPastYears) {
-                    ArchiveButton(modifier = Modifier.weight(1.25f))
+                    ArchiveButton(modifier = Modifier.weight(1.36f))
                 }
             }
         }
@@ -1230,6 +1248,8 @@ private fun StatsGenresSection(
                 text = StatsFormatters.formatDurationRu(genre.minutes),
                 color = StatsTextSecondary,
                 fontSize = 12.sp,
+                maxLines = 1,
+                softWrap = false,
                 style = StatsTnumStyle,
             )
             Spacer(Modifier.width(10.dp))
@@ -1239,8 +1259,10 @@ private fun StatsGenresSection(
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.End,
+                maxLines = 1,
+                softWrap = false,
                 style = StatsTnumStyle,
-                modifier = Modifier.width(38.dp),
+                modifier = Modifier.widthIn(min = 38.dp),
             )
             Spacer(Modifier.width(6.dp))
             Text(
@@ -1249,7 +1271,9 @@ private fun StatsGenresSection(
                 fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.width(18.dp),
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.widthIn(min = 18.dp),
             )
         }
 
@@ -1724,23 +1748,15 @@ private fun StatsCalendarSection(
     val caption = "${StatsFormatters.formatShortDateRu(selectedDay.toString())} · ${StatsFormatters.formatDurationRu(selectedMins)}"
 
     if (days.size > 1) {
-        Spacer(Modifier.height(4.dp))
-        Slider(
-            value = selectedIndex.toFloat(),
-            onValueChange = { onSelectIndex(it.roundToInt().coerceIn(0, days.lastIndex)) },
-            valueRange = 0f..days.lastIndex.toFloat(),
-            colors = SliderDefaults.colors(
-                thumbColor = StatsCoral,
-                activeTrackColor = StatsCoral,
-                inactiveTrackColor = StatsBarTrack,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .semantics {
-                    contentDescription = "День прослушивания"
-                    stateDescription = caption
-                },
+        Spacer(Modifier.height(6.dp))
+        StatsDayScrubber(
+            valueIndex = selectedIndex,
+            maxIndex = days.lastIndex,
+            a11yLabel = "День прослушивания",
+            a11yValue = caption,
+            onSelectIndex = onSelectIndex,
         )
+        Spacer(Modifier.height(2.dp))
     } else {
         Spacer(Modifier.height(8.dp))
     }
@@ -1752,6 +1768,77 @@ private fun StatsCalendarSection(
         fontWeight = FontWeight.Medium,
         style = StatsTnumStyle,
     )
+}
+
+/** Sleek 4dp rounded track + 14dp circular coral thumb scrubber matching `docs/orpheus-plan/stats.png`. */
+@Composable
+private fun StatsDayScrubber(
+    valueIndex: Int,
+    maxIndex: Int,
+    a11yLabel: String,
+    a11yValue: String,
+    onSelectIndex: (Int) -> Unit,
+) {
+    val safeMax = maxIndex.coerceAtLeast(1)
+    val fraction = (valueIndex.toFloat() / safeMax.toFloat()).coerceIn(0f, 1f)
+
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(34.dp)
+            .testTag("stats_calendar_scrubber")
+            .pointerInput(safeMax) {
+                detectTapGestures { offset ->
+                    if (size.width > 0) {
+                        val idx = ((offset.x / size.width.toFloat()) * safeMax).roundToInt().coerceIn(0, safeMax)
+                        onSelectIndex(idx)
+                    }
+                }
+            }
+            .pointerInput(safeMax) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    if (size.width > 0) {
+                        val idx = ((change.position.x / size.width.toFloat()) * safeMax).roundToInt().coerceIn(0, safeMax)
+                        onSelectIndex(idx)
+                    }
+                }
+            }
+            .semantics {
+                contentDescription = a11yLabel
+                stateDescription = a11yValue
+                setProgress { target ->
+                    val idx = (target.coerceIn(0f, 1f) * safeMax).roundToInt().coerceIn(0, safeMax)
+                    onSelectIndex(idx)
+                    true
+                }
+            },
+    ) {
+        val thumbRadius = 7.dp.toPx()
+        val trackHeight = 4.dp.toPx()
+        val cy = size.height / 2f
+        val trackStart = thumbRadius
+        val trackWidth = (size.width - thumbRadius * 2f).coerceAtLeast(1f)
+        val thumbX = trackStart + trackWidth * fraction
+
+        drawRoundRect(
+            color = StatsBarTrack,
+            topLeft = Offset(trackStart, cy - trackHeight / 2f),
+            size = Size(trackWidth, trackHeight),
+            cornerRadius = CornerRadius(trackHeight / 2f, trackHeight / 2f),
+        )
+        drawRoundRect(
+            color = StatsCoral,
+            topLeft = Offset(trackStart, cy - trackHeight / 2f),
+            size = Size((thumbX - trackStart).coerceAtLeast(0f), trackHeight),
+            cornerRadius = CornerRadius(trackHeight / 2f, trackHeight / 2f),
+        )
+        drawCircle(
+            color = Color(0xFFFF8297),
+            radius = thumbRadius,
+            center = Offset(thumbX, cy),
+        )
+    }
 }
 
 @Composable
@@ -1787,6 +1874,15 @@ private fun StatsHoursSection(
                             .coerceIn(0, 23)
                         onSelectHour(h)
                     }
+                }
+            }
+            .semantics {
+                contentDescription = "Час суток"
+                stateDescription = hourReadout
+                setProgress { target ->
+                    val h = (target.coerceIn(0f, 1f) * 23f).roundToInt().coerceIn(0, 23)
+                    onSelectHour(h)
+                    true
                 }
             },
     ) {
@@ -1829,24 +1925,7 @@ private fun StatsHoursSection(
         }
     }
 
-    Slider(
-        value = selectedHour.toFloat(),
-        onValueChange = { onSelectHour(it.roundToInt().coerceIn(0, 23)) },
-        valueRange = 0f..23f,
-        steps = 22,
-        colors = SliderDefaults.colors(
-            thumbColor = StatsHourActive,
-            activeTrackColor = StatsHourActive,
-            inactiveTrackColor = StatsBarTrack,
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .semantics {
-                contentDescription = "Час суток"
-                stateDescription = hourReadout
-            },
-    )
-
+    Spacer(Modifier.height(8.dp))
     Text(
         text = hourReadout,
         color = StatsCaptionTint,
