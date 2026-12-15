@@ -374,7 +374,14 @@ class MainActivity : AppCompatActivity() {
         // The sign-in is only in memory until the WebView saves it: leaving the app (and being swiped away) must not lose it.
         MyspotiRuntime.host.flushCookies()
         app.myspoti.host.android.MainThreadWatch.stop()
-        com.music.spotui.di.SongPlayer.flushListenSession()
+        if (shouldFlushListenOnStop(
+                isChangingConfigurations = isChangingConfigurations,
+                serviceRunning = app.myspoti.host.android.PlaybackService.isRunning,
+                isPlaying = com.music.spotui.di.SongPlayer.isPlaying(),
+            )
+        ) {
+            com.music.spotui.di.SongPlayer.flushListenSession()
+        }
         if (!isChangingConfigurations) com.music.spotui.video.MusicVideoController.onBackground()
     }
 
@@ -882,6 +889,12 @@ private fun parseQueryParams(rawQuery: String?): Map<String, String> {
     }
     return out
 }
+
+internal fun shouldFlushListenOnStop(
+    isChangingConfigurations: Boolean,
+    serviceRunning: Boolean,
+    isPlaying: Boolean,
+): Boolean = !isChangingConfigurations && !serviceRunning && !isPlaying
 
 internal fun resolveDeepLinkAction(
     link: String,

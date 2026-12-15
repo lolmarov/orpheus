@@ -535,4 +535,109 @@ class OfflineCollectionsTwoSnapshotTest {
         assertTrue(OfflineCollections.isKept("shared_pending"))
         assertTrue(OfflineCollections.isKept("single_kept"))
     }
+
+    @Test
+    fun abortedEnqueueBatchTransitionsPendingOutOfInProgressOnInitialAndFollowUpBatch() {
+        val uri = "spotify:playlist:aborted_enqueue"
+        val oldIds = listOf("old_1", "old_2")
+        oldIds.forEach(::seedDownloaded)
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(uri = uri, type = "playlist", name = "Aborted", trackIds = oldIds.toSet(), syncedAt = 1L),
+        )
+
+        // Initial batch aborted by downloader -> must NOT stay wedged in IN_PROGRESS
+        OfflineCollections.syncWithHooks(
+            page = page(uri, listOf(song("new_1"), song("new_2")), complete = true),
+            allowNetwork = true,
+            hasStorageSpace = true,
+            enqueueBatch = { _, _ -> false },
+            removeFile = {},
+        )
+        val initialStatus = OfflineCollections.collections[uri]?.pendingSnapshot?.status
+        assertTrue(
+            "Aborted initial enqueue must transition out of IN_PROGRESS, got $initialStatus",
+            initialStatus == SnapshotUpdateStatus.CANCELLED || initialStatus == SnapshotUpdateStatus.PAUSED_NETWORK,
+        )
+
+        // Follow-up batch (25 tracks: first batch 20 succeeds, second batch 5 aborts) -> must NOT stay wedged in IN_PROGRESS
+        val uri2 = "spotify:playlist:aborted_batch2"
+        seedDownloaded("base_1")
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(uri = uri2, type = "playlist", name = "Aborted2", trackIds = setOf("base_1"), syncedAt = 1L),
+        )
+        val twentyFive = (1..25).map { song("b_$it") }
+        OfflineCollections.syncWithHooks(
+            page = page(uri2, twentyFive, complete = true),
+            allowNetwork = true,
+            hasStorageSpace = true,
+            enqueueBatch = { _, _ -> true },
+            removeFile = {},
+        )
+        for (i in 1..20) {
+            seedDownloaded("b_$i")
+            OfflineCollections.onTrackDownloadSettled(
+                trackId = "b_$i",
+                succeeded = true,
+                unavailable = false,
+                allowNetwork = true,
+                hasStorageSpace = true,
+                enqueueBatch = { _, _ -> false },
+                removeFile = {},
+            )
+        }
+        val batch2Status = OfflineCollections.collections[uri2]?.pendingSnapshot?.status
+        assertTrue(
+            "Aborted follow-up batch enqueue must transition out of IN_PROGRESS, got $batch2Status",
+            batch2Status == SnapshotUpdateStatus.CANCELLED || batch2Status == SnapshotUpdateStatus.PAUSED_NETWORK,
+        )
+    }
+
+    @Test
+    fun loadCompleteYtmCollectionPaginatesBeyond100AndMarksTruncatedCapIncomplete() = kotlinx.coroutines.runBlocking {
+        val uri = "ytmusic:collection:liked"
+        val col = OfflineCollection(uri = uri, type = "liked", name = "Liked", trackIds = emptySet(), syncedAt = 1L)
+        val allTracks = (1..250).map { i ->
+            app.myspoti.api.Track(
+                uri = "ytmusic:track:vid_$i",
+                name = "Track $i",
+                durationMs = 180_000L,
+                artists = listOf(app.myspoti.api.ArtistRef("ytmusic:artist:a_$i", "Artist $i")),
+                album = null,
+            )
+        }
+        var calls = 0
+        val fullPage = OfflineCollections.loadCompleteYtmCollection(col, maxTracks = 2_000, pageSize = 100) { offset, limit ->
+            calls++
+            val slice = allTracks.drop(offset).take(limit)
+            val next = if (offset + slice.size < allTracks.size) offset + slice.size else null
+            app.myspoti.api.Page(slice, offset, allTracks.size, next)
+        }
+        assertEquals(3, calls)
+        assertEquals(250, fullPage.tracks.size)
+        assertTrue("Exhausted multi-page YTM collection must be marked complete=true", fullPage.complete)
+
+        // When capped before nextOffset becomes null -> complete MUST be false so tracks beyond cap are NEVER deleted as orphans
+        val cappedPage = OfflineCollections.loadCompleteYtmCollection(col, maxTracks = 150, pageSize = 100) { offset, limit ->
+            val slice = allTracks.drop(offset).take(limit)
+            val next = if (offset + slice.size < allTracks.size) offset + slice.size else null
+            app.myspoti.api.Page(slice, offset, allTracks.size, next)
+        }
+        assertEquals(150, cappedPage.tracks.size)
+        assertFalse("Truncated/capped YTM collection must have complete=false", cappedPage.complete)
+
+        // Syncing a capped page must NOT delete downloaded tracks 151..250
+        val downloadedIds = (1..250).map { "ytm:vid_$it" }
+        downloadedIds.forEach(::seedDownloaded)
+        OfflineCollections.seedCollectionForTests(col.copy(trackIds = downloadedIds.toSet()))
+        val removed = mutableListOf<String>()
+        OfflineCollections.syncWithHooks(
+            page = cappedPage,
+            allowNetwork = true,
+            hasStorageSpace = true,
+            enqueueBatch = { _, _ -> true },
+            removeFile = { removed += it },
+        )
+        assertTrue("Incomplete capped YTM page must never delete orphans", removed.isEmpty())
+        assertEquals(250, OfflineCollections.collections[uri]?.trackIds?.size)
+    }
 }

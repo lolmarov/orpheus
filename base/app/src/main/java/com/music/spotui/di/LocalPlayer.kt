@@ -20,6 +20,9 @@ import com.music.spotui.automix.MixPreparation
  * playing anything from Spotify again hands back to the engine.
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun indicesToSwapForReplacement(uris: List<String>, currentIndex: Int, oldUri: String): List<Int> =
+    uris.indices.filter { i -> i != currentIndex && uris[i] == oldUri }
+
 object LocalPlayer {
     /** Local playback is the current source. */
     val active = mutableStateOf(false)
@@ -468,6 +471,26 @@ object LocalPlayer {
     /** The downloads deleted during this session, by file: the song each one is (see [downloadsDeleted]). */
     private val deletedDownloads = HashMap<String, com.music.spotui.data.entity.SongsModel>()
 
+    /** Replaced download files (e.g. compressed -> FLAC upgrade), keyed by old file URI. */
+    private val replacedDownloads = HashMap<String, LocalTrack>()
+
+    /**
+     * A downloaded file was replaced on disk (e.g., FLAC upgrade): updates queued items pointing at
+     * [oldUri] to [replacement] without interrupting the currently playing track's open descriptor.
+     * On the main thread.
+     */
+    fun downloadReplaced(oldUri: String, replacement: LocalTrack) {
+        val p = exo ?: return
+        if (!active.value || tracks.isEmpty()) return
+        replacedDownloads[oldUri] = replacement
+        val toSwap = indicesToSwapForReplacement(tracks.map { it.uri.toString() }, p.currentMediaItemIndex, oldUri)
+        if (toSwap.isEmpty()) return
+        for (i in toSwap) swap(p, i, replacement)
+        log("download replaced while playing: updated ${toSwap.size} queued item(s) to ${replacement.title}")
+        prefetchNext(p)
+        publish()
+    }
+
     /**
      * Downloads were deleted ([gone]: the song of each file, see OfflineStore.remove, removeAll): the
      * songs of the queue that played from those files play from their source, as the list's songs
@@ -520,6 +543,14 @@ object LocalPlayer {
     private fun fileGone(p: ExoPlayer, uri: android.net.Uri) {
         val i = p.currentMediaItemIndex
         val t = tracks.getOrNull(i) ?: return
+        val upgraded = replacedDownloads[uri.toString()]
+        if (upgraded != null) {
+            log("${t.title}: its download was upgraded, switching to new file")
+            val at = p.currentPosition
+            swap(p, i, upgraded)
+            p.seekTo(i, at); p.prepare(); p.play()
+            return
+        }
         val song = deletedDownloads[uri.toString()]
             ?.takeIf { com.music.spotui.data.offline.downloadKeyOf(it).isNotBlank() && com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app) }
         if (song != null) {

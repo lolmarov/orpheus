@@ -476,7 +476,6 @@ object OfflineCollections {
             hasStorageSpace = hasSufficientStorage(),
             enqueueBatch = { batch, quality ->
                 OfflineDownloader.enqueue(batch, quality, auto = true)
-                true
             },
             removeFile = { id -> OfflineDownloader.remove(id) },
         )
@@ -608,8 +607,7 @@ object OfflineCollections {
         val quality = com.music.spotui.data.preferences.DownloadQuality.saved(c.quality)
         val started = enqueueBatch(batch, quality)
         if (!started) {
-            syncing.remove(uri)
-            activeBatchIds.remove(uri)
+            markEnqueueAborted(uri, allowNetwork)
         }
     }
 
@@ -664,7 +662,6 @@ object OfflineCollections {
         hasStorageSpace: Boolean = hasSufficientStorage(),
         enqueueBatch: (List<SongsModel>, com.music.spotui.data.preferences.DownloadQuality?) -> Boolean = { batch, q ->
             OfflineDownloader.enqueue(batch, q, auto = true)
-            true
         },
         removeFile: (String) -> Unit = { id -> OfflineDownloader.remove(id) },
         refreshMissing: (String) -> Boolean = { uri ->
@@ -778,7 +775,10 @@ object OfflineCollections {
                     )
                 }
                 save()
-                enqueueBatch(nextBatch, com.music.spotui.data.preferences.DownloadQuality.saved(col.quality))
+                val started = enqueueBatch(nextBatch, com.music.spotui.data.preferences.DownloadQuality.saved(col.quality))
+                if (!started) {
+                    markEnqueueAborted(uri, allowNetwork)
+                }
             } else {
                 // Staged song metadata was lost (e.g., after a process restart): re-fetch the
                 // collection so >20-track batch rotation recovers instead of stalling IN_PROGRESS.
@@ -812,6 +812,27 @@ object OfflineCollections {
                 }
             }
         }
+    }
+
+    private fun markEnqueueAborted(uri: String, allowNetwork: Boolean) {
+        syncing.remove(uri)
+        activeBatchIds.remove(uri)
+        val offlineOrMetered = !allowNetwork || runCatching {
+            !OfflineStore.isOnline(Graph.app) || com.music.spotui.data.DataSaver.metered
+        }.getOrDefault(false)
+        val nextStatus = if (offlineOrMetered) SnapshotUpdateStatus.PAUSED_NETWORK else SnapshotUpdateStatus.CANCELLED
+        if (nextStatus == SnapshotUpdateStatus.PAUSED_NETWORK) waitForWifi()
+        synchronized(lock) {
+            val latest = collections[uri] ?: return@synchronized
+            val pending = latest.pendingSnapshot ?: return@synchronized
+            collections[uri] = latest.copy(
+                pendingSnapshot = pending.copy(
+                    status = nextStatus,
+                    updatedAt = System.currentTimeMillis(),
+                ),
+            )
+        }
+        save()
     }
 
     /** Marks a pending collection update as cancelled while keeping the old working copy playable. */
@@ -972,39 +993,80 @@ object OfflineCollections {
         }
     }
 
+    internal suspend fun loadCompleteYtmCollection(
+        c: OfflineCollection,
+        maxTracks: Int = 2_000,
+        pageSize: Int = 100,
+        fetchPage: suspend (offset: Int, limit: Int) -> app.myspoti.api.Page<app.myspoti.api.Track>,
+    ): ContextPageModel {
+        val tracks = ArrayList<app.myspoti.api.Track>()
+        val seenUris = LinkedHashSet<String>()
+        var offset = 0
+        var nextOffset: Int? = 0
+        var capped = false
+        var guard = 0
+        while (nextOffset != null && tracks.size < maxTracks && guard < 100) {
+            guard++
+            val limit = minOf(pageSize, maxTracks - tracks.size)
+            val page = fetchPage(offset, limit)
+            var added = 0
+            for (t in page.items) {
+                if (seenUris.add(t.uri)) {
+                    tracks += t
+                    added++
+                    if (tracks.size >= maxTracks) break
+                }
+            }
+            val candidateNext = page.nextOffset
+            if (candidateNext == null) {
+                nextOffset = null
+                break
+            }
+            if (tracks.size >= maxTracks || candidateNext <= offset || (page.items.isEmpty() && added == 0)) {
+                capped = true
+                nextOffset = candidateNext
+                break
+            }
+            offset = candidateNext
+            nextOffset = candidateNext
+        }
+        val songs = tracks.map { t ->
+            val vid = t.uri.substringAfterLast(':')
+            SongsModel(
+                id = "ytm:$vid".hashCode() and 0x7fffffff,
+                title = t.name,
+                album = t.album?.name.orEmpty(),
+                singer = t.artists.joinToString(", ") { it.name },
+                coverUri = t.bestCoverUrl(),
+                url = "ytmusic:track:$vid",
+                spotifyTrackId = "",
+                explicit = t.explicit,
+                durationMs = t.durationMs.toInt(),
+                playable = t.playable,
+                rowUid = t.uid.orEmpty(),
+            )
+        }
+        return ContextPageModel(
+            uri = c.uri,
+            type = c.type,
+            name = c.name,
+            coverUri = songs.firstOrNull()?.coverUri.orEmpty(),
+            tracks = songs,
+            complete = nextOffset == null && !capped,
+        )
+    }
+
     private suspend fun loadComplete(c: OfflineCollection): ContextPageModel? {
         if (c.uri.startsWith("ytmusic:")) {
             val lib = com.music.spotui.di.YtmSessionManager.library
             val meta = com.music.spotui.di.YtmSessionManager.metadata
-            val tracks = when {
-                c.uri == "ytmusic:collection:liked" -> lib.likedTracks(0, 100).items
-                c.uri.startsWith("ytmusic:album:") -> meta.albumTracks(c.uri, 0, 100).items
-                else -> lib.playlistTracks(c.uri, 0, 100).items
+            return loadCompleteYtmCollection(c) { offset, limit ->
+                when {
+                    c.uri == "ytmusic:collection:liked" -> lib.likedTracks(offset, limit)
+                    c.uri.startsWith("ytmusic:album:") -> meta.albumTracks(c.uri, offset, limit)
+                    else -> lib.playlistTracks(c.uri, offset, limit)
+                }
             }
-            val songs = tracks.map { t ->
-                val vid = t.uri.substringAfterLast(':')
-                SongsModel(
-                    id = "ytm:$vid".hashCode() and 0x7fffffff,
-                    title = t.name,
-                    album = t.album?.name.orEmpty(),
-                    singer = t.artists.joinToString(", ") { it.name },
-                    coverUri = t.bestCoverUrl(),
-                    url = "ytmusic:track:$vid",
-                    spotifyTrackId = "",
-                    explicit = t.explicit,
-                    durationMs = t.durationMs.toInt(),
-                    playable = t.playable,
-                    rowUid = t.uid.orEmpty(),
-                )
-            }
-            return ContextPageModel(
-                uri = c.uri,
-                type = c.type,
-                name = c.name,
-                coverUri = songs.firstOrNull()?.coverUri.orEmpty(),
-                tracks = songs,
-                complete = true,
-            )
         }
         val api = Graph.api
         val id = c.uri.substringAfterLast(":")

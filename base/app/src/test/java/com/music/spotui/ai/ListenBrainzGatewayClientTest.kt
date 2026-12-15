@@ -250,4 +250,98 @@ class ListenBrainzGatewayClientTest {
         assertTrue(ioClient.fetchPopularity(listOf(mbid)).isEmpty())
         assertNull(ioClient.lookupRecording("M83", "Midnight City"))
     }
+
+    @Test
+    fun `concurrent 401 retries reuse freshly rotated session token instead of minting duplicates`() = runBlocking {
+        kotlinx.coroutines.withTimeout(5_000L) {
+            val sessionCalls = AtomicInteger(0)
+            val bothSawTok1 = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val hitsOnTok1 = AtomicInteger(0)
+            val mbid = "11111111-2222-3333-4444-555555555555"
+
+            val transport = object : ListenBrainzHttpTransport {
+                override suspend fun execute(request: GatewayHttpRequest): GatewayHttpResponse {
+                    if (request.url.endsWith("/v1/session")) {
+                        val n = sessionCalls.incrementAndGet()
+                        return GatewayHttpResponse(200, """{"access_token":"tok_${n}_abcdefghijklmnopqrstuvwxyz012345","expires_in":3600}""")
+                    }
+                    val auth = request.headers["Authorization"].orEmpty()
+                    if (auth.contains("tok_1_")) {
+                        val count = hitsOnTok1.incrementAndGet()
+                        if (count == 2) bothSawTok1.complete(Unit)
+                        bothSawTok1.await()
+                        return GatewayHttpResponse(401, """{"error":"expired"}""")
+                    }
+                    return GatewayHttpResponse(
+                        200,
+                        """{"items":[{"recording_mbid":"$mbid","total_user_count":77,"total_listen_count":500}]}""",
+                    )
+                }
+            }
+
+            val client = ListenBrainzGatewayClient("https://dj.example.org:8443", transport = transport)
+            val d1 = async { client.fetchPopularity(listOf(mbid)) }
+            val d2 = async { client.fetchPopularity(listOf(mbid)) }
+            val results = listOf(d1, d2).awaitAll()
+
+            assertEquals(77, results[0][mbid]?.totalUserCount)
+            assertEquals(77, results[1][mbid]?.totalUserCount)
+            assertEquals("Concurrent 401 retries must share one refreshed session token (2 total session calls)", 2, sessionCalls.get())
+        }
+    }
+
+    @Test
+    fun `DjPopularity does not negatively cache transient 5xx or timeout failures for 10 minutes`() = runBlocking {
+        val mbid = "22222222-2222-2222-2222-222222222222"
+        var failNetwork = true
+        var now = 1_700_000_000_000L
+        val transport = FakeTransport { req ->
+            when {
+                req.url.endsWith("/v1/session") ->
+                    GatewayHttpResponse(200, """{"access_token":"tok_transient_abcdefghijklmnopqrstuvwxyz","expires_in":3600}""")
+                failNetwork -> GatewayHttpResponse(500, """{"error":"internal"}""")
+                req.url.endsWith("/v1/lookup") ->
+                    GatewayHttpResponse(200, """{"recording_mbid":"$mbid","recording_name":"DARE","artist_credit_name":"Gorillaz","release_name":"Demon Days"}""")
+                else ->
+                    GatewayHttpResponse(200, """{"items":[{"recording_mbid":"$mbid","total_user_count":88}]}""")
+            }
+        }
+        val client = ListenBrainzGatewayClient("https://dj.example.org", transport = transport, clock = { now })
+        val popularity = DjPopularity(scope = this, clock = { now }, currentClient = { client })
+        val tracks = listOf(
+            CandidateTrack(
+                id = "t_mbid",
+                uri = "spotify:track:t_mbid",
+                title = "Known",
+                artist = "Band",
+                album = "Alb",
+                service = com.music.spotui.data.repository.ServiceSource.SPOTIFY,
+                playUrl = "play:t_mbid",
+                recordingMbid = mbid,
+            ),
+            CandidateTrack(
+                id = "t_lookup",
+                uri = "spotify:track:t_lookup",
+                title = "DARE",
+                artist = "Gorillaz",
+                album = "Demon Days",
+                service = com.music.spotui.data.repository.ServiceSource.SPOTIFY,
+                playUrl = "play:t_lookup",
+            ),
+        )
+
+        // Pass 1: transient 500 error -> must NOT poison negative cache
+        popularity.enrich(tracks, client)
+        kotlinx.coroutines.yield()
+
+        // Only 1 second later (well inside 10 min NEGATIVE_TTL_MS), service recovers
+        now += 1_000L
+        failNetwork = false
+        popularity.enrich(tracks, client)
+        kotlinx.coroutines.yield()
+
+        val enriched = popularity.enrich(tracks, client)
+        assertNotNull("MBID track must be enriched after transient 500 recovery", enriched[0].popularitySignal)
+        assertNotNull("Lookup track must be enriched after transient 500 recovery", enriched[1].popularitySignal)
+    }
 }

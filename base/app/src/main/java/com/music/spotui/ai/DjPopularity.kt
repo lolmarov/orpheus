@@ -74,12 +74,18 @@ internal class DjPopularity(
             if (lookups >= MAX_LOOKUPS || key.artist.isEmpty() || key.title.isEmpty() || key.album.isEmpty()) continue
             if (currentClient() !== client) return
             lookups++
-            val match = client.lookupRecording(key.artist, key.title, key.album)
-            val mbid = validMbid(match?.takeIf { isAcceptedLookup(key, it) }?.recordingMbid)
-            if (mbid == null) put(client, key, null) else batch[key] = mbid
+            when (val outcome = client.lookupRecordingOutcome(key.artist, key.title, key.album)) {
+                is ListenBrainzGatewayClient.LookupOutcome.Hit -> {
+                    val mbid = validMbid(outcome.match.takeIf { isAcceptedLookup(key, it) }?.recordingMbid)
+                    if (mbid == null) put(client, key, null) else batch[key] = mbid
+                }
+                ListenBrainzGatewayClient.LookupOutcome.NotFound -> put(client, key, null)
+                ListenBrainzGatewayClient.LookupOutcome.TransientError -> Unit
+            }
         }
         if (batch.isEmpty() || currentClient() !== client) return
-        val stats = client.fetchPopularity(batch.values.distinct()).mapKeys { it.key.lowercase(Locale.ROOT) }
+        val statsRaw = client.fetchPopularityOrNull(batch.values.distinct()) ?: return
+        val stats = statsRaw.mapKeys { it.key.lowercase(Locale.ROOT) }
         for ((key, mbid) in batch) put(client, key, signalFor(stats[mbid]?.totalUserCount))
     }
 

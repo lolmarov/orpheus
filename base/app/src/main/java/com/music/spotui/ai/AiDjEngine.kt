@@ -2,8 +2,9 @@ package com.music.spotui.ai
 
 import com.music.spotui.data.repository.DualTrackItem
 import com.music.spotui.data.repository.ServiceSource
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -172,7 +173,7 @@ class AiDjEngine(
         val targetWaveNumber = session.waveNumber + 1
 
         val existingDeferred: Deferred<Result<AiDjWave>>?
-        val createdDeferred: CompletableDeferred<Result<AiDjWave>>?
+        val createdDeferred: Deferred<Result<AiDjWave>>?
         synchronized(prefetchLock) {
             if (prefetchedForWaveNumber == targetWaveNumber && prefetchedWave != null) {
                 return Result.success(prefetchedWave!!)
@@ -189,37 +190,46 @@ class AiDjEngine(
                     session.islandRotationIndex
                 }
                 val reuseStrictDirective = session.lastDirective?.takeIf { it.constraints.isStrictBoundary }
-                val deferred = CompletableDeferred<Result<AiDjWave>>()
+                lateinit var jobDeferred: Deferred<Result<AiDjWave>>
+                jobDeferred = prefetchScope.async(start = CoroutineStart.LAZY) {
+                    try {
+                        val res = generateWave(
+                            prompt = session.prompt,
+                            islandRotationIndex = nextIslandIndex,
+                            excludeTrackKeys = session.trackKeys(),
+                            rejectedTrackKeys = session.rejectedTrackKeys,
+                            previousWaveSummary = session.summary(),
+                            waveSize = waveSize,
+                            recordInAntiRepeat = false,
+                            cursorState = session.cursorState,
+                            characterMode = session.characterMode,
+                            lockedDirective = reuseStrictDirective,
+                            confirmedReleaseIds = session.confirmedReleaseIds,
+                        )
+                        synchronized(prefetchLock) {
+                            if (prefetchedForWaveNumber == targetWaveNumber && inFlightPrefetch === jobDeferred) {
+                                res.onSuccess { prefetchedWave = it }
+                                inFlightPrefetch = null
+                            }
+                        }
+                        res
+                    } catch (e: CancellationException) {
+                        synchronized(prefetchLock) {
+                            if (inFlightPrefetch === jobDeferred) {
+                                inFlightPrefetch = null
+                            }
+                        }
+                        throw e
+                    }
+                }
                 prefetchedForWaveNumber = targetWaveNumber
                 prefetchedWave = null
-                inFlightPrefetch = deferred
+                inFlightPrefetch = jobDeferred
                 existingDeferred = null
-                createdDeferred = deferred
-
-                prefetchScope.async {
-                    val res = generateWave(
-                        prompt = session.prompt,
-                        islandRotationIndex = nextIslandIndex,
-                        excludeTrackKeys = session.trackKeys(),
-                        rejectedTrackKeys = session.rejectedTrackKeys,
-                        previousWaveSummary = session.summary(),
-                        waveSize = waveSize,
-                        recordInAntiRepeat = false,
-                        cursorState = session.cursorState,
-                        characterMode = session.characterMode,
-                        lockedDirective = reuseStrictDirective,
-                        confirmedReleaseIds = session.confirmedReleaseIds,
-                    )
-                    synchronized(prefetchLock) {
-                        if (prefetchedForWaveNumber == targetWaveNumber && inFlightPrefetch === deferred) {
-                            res.onSuccess { prefetchedWave = it }
-                            inFlightPrefetch = null
-                        }
-                    }
-                    deferred.complete(res)
-                }
+                createdDeferred = jobDeferred
             }
         }
+        createdDeferred?.start()
         return existingDeferred?.await() ?: createdDeferred!!.await()
     }
 
@@ -269,7 +279,7 @@ class AiDjEngine(
         characterMode: DjCharacterMode = DjCharacterMode.BALANCE,
         lockedDirective: DjDirective? = null,
         confirmedReleaseIds: Set<String> = emptySet(),
-    ): Result<AiDjWave> = runCatching {
+    ): Result<AiDjWave> = try {
         val tasteMemory = activeTasteMemory()
         val startedMs = clock()
         val config = configProvider()
@@ -280,7 +290,13 @@ class AiDjEngine(
         if (!isOffline && syncLibraryIfNeeded &&
             (lastSyncedMemory !== tasteMemory || nowMs - lastLibrarySyncMs > LIBRARY_SYNC_TTL_MS)
         ) {
-            val snapshot = runCatching { catalogGateway.readLibrarySnapshot() }.getOrNull()
+            val snapshot = try {
+                catalogGateway.readLibrarySnapshot()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
             if (snapshot != null && (
                     snapshot.spotifyLikedTracks.isNotEmpty() ||
                         snapshot.ytmLikedTracks.isNotEmpty() ||
@@ -430,27 +446,33 @@ class AiDjEngine(
         val elapsed = (clock() - startedMs).coerceAtLeast(0L)
         val exhausted = selected.isEmpty() && !retrieval.hadTransientError
 
-        AiDjWave(
-            waveId = "wave-${waveCounter.incrementAndGet()}-${UUID.randomUUID().toString().take(8)}",
-            tracks = selected,
-            djLine = effectiveDirective.djLine,
-            directive = effectiveDirective.copy(
-                constraints = effectiveDirective.constraints.copy(confirmedReleaseIds = allConfirmedReleases),
+        Result.success(
+            AiDjWave(
+                waveId = "wave-${waveCounter.incrementAndGet()}-${UUID.randomUUID().toString().take(8)}",
+                tracks = selected,
+                djLine = effectiveDirective.djLine,
+                directive = effectiveDirective.copy(
+                    constraints = effectiveDirective.constraints.copy(confirmedReleaseIds = allConfirmedReleases),
+                ),
+                island = tasteContext.activeIsland,
+                usedFallback = effectiveFallback,
+                usedVerifier = usedVerifier,
+                createdAtMs = nowMs,
+                verificationResult = verificationResult,
+                rejectedTrackKeys = newlyRejected,
+                cursorState = retrieval.cursorState,
+                confirmedReleaseIds = allConfirmedReleases,
+                exhausted = exhausted,
+                hadTransientError = retrieval.hadTransientError,
+                failedServices = retrieval.failedServices,
+                usedKeylessLocal = isKeylessLocal,
+                latencyMs = elapsed,
             ),
-            island = tasteContext.activeIsland,
-            usedFallback = effectiveFallback,
-            usedVerifier = usedVerifier,
-            createdAtMs = nowMs,
-            verificationResult = verificationResult,
-            rejectedTrackKeys = newlyRejected,
-            cursorState = retrieval.cursorState,
-            confirmedReleaseIds = allConfirmedReleases,
-            exhausted = exhausted,
-            hadTransientError = retrieval.hadTransientError,
-            failedServices = retrieval.failedServices,
-            usedKeylessLocal = isKeylessLocal,
-            latencyMs = elapsed,
         )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Result.failure(t)
     }
 
     internal fun enrichWithListenBrainzIfEnabled(
