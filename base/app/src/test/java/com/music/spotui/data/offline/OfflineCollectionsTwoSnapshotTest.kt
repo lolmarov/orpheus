@@ -89,6 +89,22 @@ class OfflineCollectionsTwoSnapshotTest {
     )
 
     @Test
+    fun failedSnapshotPersistenceDoesNotDeletePreviousPlaylistFiles() {
+        val uri = "spotify:playlist:save_failure"
+        seedDownloaded("old")
+        seedDownloaded("new")
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(uri = uri, type = "playlist", name = "P", trackIds = setOf("old"), syncedAt = 1L),
+        )
+        OfflineCollections.snapshotSaveForTests = { false }
+        val removed = mutableListOf<String>()
+        OfflineCollections.syncWithHooks(page(uri, listOf(song("new"))), true, true,
+            enqueueBatch = { _, _ -> true }, removeFile = { removed += it })
+        assertTrue(removed.isEmpty())
+        assertTrue(File(tempRoot, "audio/old.flac").isFile)
+    }
+
+    @Test
     fun collectionSummaryDeduplicatesTracksExcludesEpisodesAndUnplayableAndRejectsPartialSnapshot() {
         val uri = "spotify:playlist:pl_summary"
         val songs = listOf(

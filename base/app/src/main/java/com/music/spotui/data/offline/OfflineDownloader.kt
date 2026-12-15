@@ -1108,6 +1108,18 @@ object OfflineDownloader {
         }
     }
 
+    internal fun installDownloadedFile(staged: File, out: File, previous: File?, accepted: Boolean): Boolean {
+        if (!accepted || out == previous || out.exists()) return false
+        return staged.renameTo(out)
+    }
+
+    private fun unusedAudioFile(name: String): File {
+        val original = File(OfflineStore.audioDir, name)
+        if (!original.exists()) return original
+        val ext = original.extension
+        return File(OfflineStore.audioDir, "${original.nameWithoutExtension}-${java.util.UUID.randomUUID()}.$ext")
+    }
+
     private suspend fun download(r: Request): OfflineTrack {
         if (!isDownloadsEnabled(Graph.app)) throw Unavailable("downloads are off", FlacMissReason.UNKNOWN)
         if (isYtmKey(r.trackId)) return downloadYtm(r)
@@ -1130,16 +1142,15 @@ object OfflineDownloader {
                 runInterruptible(Dispatchers.IO) { OfflineCrypto.encryptInPlace(Graph.app, audioTmp) }
                 val out = if (file.lossy != null) {
                     // A lossy file as the source served it (M4A, MP3, OPUS...): kept as it is, never fake FLAC.
-                    File(OfflineStore.audioDir, "${r.trackId}.${file.lossy}")
+                    unusedAudioFile("${r.trackId}.${file.lossy}")
                 } else {
-                    File(OfflineStore.audioDir, "${r.trackId}.flac")
+                    unusedAudioFile("${r.trackId}.flac")
                 }
-                val previousFile = OfflineStore.tracks[r.trackId]?.file
-                if (out.exists()) out.delete()
-                if (!audioTmp.renameTo(out)) throw IOException("could not move the file")
-                if (previousFile != null && previousFile != out.name) {
-                    File(OfflineStore.audioDir, previousFile).delete()
+                val previousFile = OfflineStore.tracks[r.trackId]?.file?.let { File(OfflineStore.audioDir, it) }
+                if (flacUpgradeTargets.containsKey(r.trackId) && file.lossy != null) {
+                    throw Unavailable("FLAC upgrade unavailable", file.flacMissReason.takeIf { it != FlacMissReason.NONE } ?: FlacMissReason.NO_OFFER)
                 }
+                if (!installDownloadedFile(audioTmp, out, previousFile, accepted = true)) throw IOException("could not move the file")
                 val cover = runCatching {
                     val c = File(OfflineStore.coverDir, "${r.trackId}.jpg")
                     httpGet(app.myspoti.host.android.Covers.large(meta.coverUrl), c); c.name
@@ -1336,13 +1347,12 @@ object OfflineDownloader {
         flacMissReason: FlacMissReason = FlacMissReason.NONE,
     ): OfflineTrack = withContext(NonCancellable) {
         runInterruptible(Dispatchers.IO) { OfflineCrypto.encryptInPlace(Graph.app, audioTmp) }
-        val out = File(OfflineStore.audioDir, outName)
-        val previousFile = OfflineStore.tracks[trackId]?.file
-        if (out.exists()) out.delete()
-        if (!audioTmp.renameTo(out)) throw IOException("could not move the file")
-        if (previousFile != null && previousFile != out.name) {
-            File(OfflineStore.audioDir, previousFile).delete()
+        val out = unusedAudioFile(outName)
+        val previousFile = OfflineStore.tracks[trackId]?.file?.let { File(OfflineStore.audioDir, it) }
+        if (flacUpgradeTargets.containsKey(trackId) && !outName.endsWith(".flac", ignoreCase = true)) {
+            throw Unavailable("FLAC upgrade unavailable", flacMissReason.takeIf { it != FlacMissReason.NONE } ?: FlacMissReason.NO_OFFER)
         }
+        if (!installDownloadedFile(audioTmp, out, previousFile, accepted = true)) throw IOException("could not move the file")
         val cover = runCatching {
             val c = File(OfflineStore.coverDir, "$fileBase.jpg")
             if (coverUrl.startsWith("http")) httpGet(app.myspoti.host.android.Covers.large(coverUrl), c)

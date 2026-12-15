@@ -104,6 +104,7 @@ object OfflineCollections {
     private const val MIN_FREE_STORAGE_BYTES = 50L * 1024L * 1024L
     /** Songs downloaded on their own, kept whatever the lists do. */
     private val singles = HashSet<String>()
+    internal var snapshotSaveForTests: (() -> Boolean)? = null
     /** Staged full page & song metadata for pending two-snapshot updates. */
     private val stagedPages = java.util.concurrent.ConcurrentHashMap<String, ContextPageModel>()
     private val stagedSongs = java.util.concurrent.ConcurrentHashMap<String, List<SongsModel>>()
@@ -132,6 +133,7 @@ object OfflineCollections {
     }
 
     internal fun resetForTests() {
+        snapshotSaveForTests = null
         synchronized(lock) {
             collections.clear()
             singles.clear()
@@ -619,9 +621,15 @@ object OfflineCollections {
         activeBatchIds.remove(uri)
         stagedPages.remove(uri)
         stagedSongs.remove(uri)
-        save()
         if (page != null) keepPage(page)
-        orphans.forEach(removeFile)
+        save {
+            val stillOrphaned = synchronized(lock) {
+                orphans.filterNot { id -> id in singles || collections.values.any {
+                    id in it.trackIds || id in (it.pendingSnapshot?.trackIds ?: emptySet())
+                } }
+            }
+            stillOrphaned.forEach(removeFile)
+        }
     }
 
     /**
@@ -948,42 +956,49 @@ object OfflineCollections {
         return (flow.firstOrNull { it is Response.Error || (it is Response.Success && it.data.complete) } as? Response.Success)?.data
     }
 
-    private fun save() {
-        if (!::file.isInitialized) return
-        val text = synchronized(lock) {
-            val lists = JSONArray()
-            collections.values.forEach { c ->
-                val obj = JSONObject()
-                    .put("uri", c.uri)
-                    .put("type", c.type)
-                    .put("name", c.name)
-                    .put("synced", c.syncedAt)
-                    .put("tracks", JSONArray(c.trackIds.toList()))
-                    .put("quality", c.quality)
-                    .put("complete", c.completeSnapshot)
-                c.pendingSnapshot?.let { p ->
-                    obj.put(
-                        "pending",
-                        JSONObject()
-                            .put("name", p.name)
-                            .put("tracks", JSONArray(p.trackIds.toList()))
-                            .put("complete", p.completeSnapshot)
-                            .put("status", p.status.name)
-                            .put("totalBatches", p.totalBatches)
-                            .put("queuedBatchEnd", p.queuedBatchEnd)
-                            .put("unavailable", JSONArray(p.unavailableTrackIds.toList()))
-                            .put("updatedAt", p.updatedAt),
-                    )
-                }
-                lists.put(obj)
-            }
-            JSONObject().put("version", 2).put("lists", lists).put("singles", JSONArray(singles.toList())).toString()
+    private fun save(onSaved: () -> Unit = {}) {
+        val testSave = snapshotSaveForTests
+        if (testSave != null) {
+            if (testSave()) onSaved()
+            return
         }
+        if (!::file.isInitialized) { onSaved(); return }
         scope.launch {
-            synchronized(saveWriteLock) {
+            val saved = synchronized(saveWriteLock) {
+                val text = synchronized(lock) {
+                    val lists = JSONArray()
+                    collections.values.forEach { c ->
+                        val obj = JSONObject()
+                            .put("uri", c.uri)
+                            .put("type", c.type)
+                            .put("name", c.name)
+                            .put("synced", c.syncedAt)
+                            .put("tracks", JSONArray(c.trackIds.toList()))
+                            .put("quality", c.quality)
+                            .put("complete", c.completeSnapshot)
+                        c.pendingSnapshot?.let { p ->
+                            obj.put(
+                                "pending",
+                                JSONObject()
+                                    .put("name", p.name)
+                                    .put("tracks", JSONArray(p.trackIds.toList()))
+                                    .put("complete", p.completeSnapshot)
+                                    .put("status", p.status.name)
+                                    .put("totalBatches", p.totalBatches)
+                                    .put("queuedBatchEnd", p.queuedBatchEnd)
+                                    .put("unavailable", JSONArray(p.unavailableTrackIds.toList()))
+                                    .put("updatedAt", p.updatedAt),
+                            )
+                        }
+                        lists.put(obj)
+                    }
+                    JSONObject().put("version", 2).put("lists", lists).put("singles", JSONArray(singles.toList())).toString()
+                }
                 runCatching { com.music.spotui.data.writeTextSafely(file, text) }
                     .onFailure { app.myspoti.host.android.Logbook.log("offline: downloaded lists not saved: ${it.message}") }
+                    .isSuccess
             }
+            if (saved) onSaved()
         }
     }
 
