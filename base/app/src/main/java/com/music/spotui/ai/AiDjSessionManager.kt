@@ -248,6 +248,8 @@ class AiDjSessionController(
     private var cachedCoversKey: String = ""
     private var cachedCovers: List<OrbitalAlbumArt> = emptyList()
     private var cachedIdeasKey: String = ""
+    private var ideaJob: Job? = null
+    private var generatedFor = ""
     private var dailyIdeaSetIndex: Int = 0
     private var dailyIdeaDateKey: String = ""
 
@@ -286,6 +288,32 @@ class AiDjSessionController(
             dailyOrbitalCovers = covers,
             personalIdeas = ideas,
         )
+        refineIdeas(ideas)
+    }
+
+    private fun refineIdeas(seeds: List<DjIdea>) {
+        val key = cachedIdeasKey
+        if (key.isEmpty() || generatedFor == key || seeds.isEmpty() || ListenHistory.privateSession) return
+        val config = configProvider()
+        if (!config.isConfigured) return
+        generatedFor = key
+        ideaJob?.cancel()
+        ideaJob = scope.launch {
+            val result = try {
+                withContext(ioDispatcher) {
+                    kotlinx.coroutines.withTimeoutOrNull(12_000L) { engine.writeIdeas(seeds, config) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (result.isNullOrEmpty() || key != cachedIdeasKey || ListenHistory.privateSession) return@launch
+            val current = mutableState.value
+            if (current.profileId != profileIdProvider() || current.personalIdeas != seeds) return@launch
+            val byId = result.associateBy { it.id }
+            mutableState.value = current.copy(personalIdeas = seeds.map { byId[it.id] ?: it })
+        }
     }
 
     /**
@@ -371,6 +399,18 @@ class AiDjSessionController(
 
     suspend fun startIdea(idea: DjIdea): Result<AiDjWave> {
         val prompt = idea.queryPrompt.trim()
+        if (idea.expiresAtMs <= clock()) {
+            val available = withContext(ioDispatcher) {
+                kotlinx.coroutines.withTimeoutOrNull(4000L) {
+                    engine.verifyIdeaAvailable(idea.planDirective?.retrievalQueries?.firstOrNull() ?: prompt)
+                } == true
+            }
+            if (!available) {
+                refreshIdeas()
+                playbackBridge.showMessage("Подборка недоступна. Обновил идеи DJ")
+                return Result.failure(IllegalStateException("Idea unavailable"))
+            }
+        }
         return if (prompt.isEmpty()) {
             switchToPersonalFlow()
         } else if (mutableState.value.active && !mutableState.value.isStaticMix) {
@@ -391,6 +431,7 @@ class AiDjSessionController(
     fun refreshIdeas() {
         val ideas = loadOrBuildDailyIdeas(clock(), forceNextSet = true)
         mutableState.value = mutableState.value.copy(personalIdeas = ideas)
+        refineIdeas(ideas)
     }
 
     /**
@@ -451,6 +492,8 @@ class AiDjSessionController(
         cachedCoversKey = ""
         cachedCovers = emptyList()
         cachedIdeasKey = ""
+        generatedFor = ""
+        ideaJob?.cancel()
         dailyIdeaSetIndex = 0
         dailyIdeaDateKey = ""
         mutableState.value = AiDjSessionState(

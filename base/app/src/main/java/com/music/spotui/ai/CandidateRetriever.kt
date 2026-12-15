@@ -1189,9 +1189,7 @@ class CandidateRetriever(
         islandSeedJob?.await()?.let { rawPool += it }
         rawPool += directTracks
 
-        val deduped = deduplicateAndEnrich(if (isStrictOfficialScore) rawPool.filter {
-            it.isConfirmedOfficialRelease || it.releaseId in confirmedReleaseIds
-        } else rawPool)
+        val deduped = deduplicateAndEnrich(rawPool)
         val merged = if (isStrictOfficialScore) {
             deduped.take(MAX_STRICT_OST_POOL)
         } else if (directive.intentMode == DjIntentMode.OPEN_FLOW) {
