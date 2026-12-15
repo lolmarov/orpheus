@@ -82,8 +82,10 @@ import com.music.spotui.data.local.HubLibrarySort
 import com.music.spotui.data.local.HubLibrarySortEngine
 import com.music.spotui.data.local.HubRecentOpenedStore
 import com.music.spotui.data.local.canonicalLibraryCollectionUri
+import com.music.spotui.data.offline.OfflineCollection
 import com.music.spotui.data.offline.OfflineCollections
 import com.music.spotui.data.offline.OfflineStore
+import com.music.spotui.data.offline.SnapshotUpdateStatus
 import com.music.spotui.data.offline.downloadKeyOf
 import com.music.spotui.data.repository.AccountRepository
 import com.music.spotui.data.repository.CrossServiceFeatures
@@ -386,13 +388,8 @@ fun HubLibraryScreen(navController: NavController) {
                 val mergedInputs = LinkedHashMap<String, CollectionCompositionInput>(cachedCompositions.size + tracked.size)
                 mergedInputs.putAll(cachedCompositions)
                 tracked.forEach { col ->
-                    val uri = canonicalLibraryCollectionUri(col.uri)
-                    mergedInputs[uri] = CollectionCompositionInput(
-                        canonicalUri = uri,
-                        trackIds = col.trackIds,
-                        isCompleteSnapshot = true,
-                        tracked = true,
-                    )
+                    val input = toCollectionCompositionInput(col)
+                    mergedInputs[input.canonicalUri] = input
                 }
                 summaryEngine.rebuild(
                     accountKey = accountKey,
@@ -1027,6 +1024,17 @@ internal fun HubLibFacetPill(
             )
         }
     }
+}
+
+internal fun toCollectionCompositionInput(col: OfflineCollection): CollectionCompositionInput {
+    val hasActivePending = col.pendingSnapshot != null &&
+        col.pendingSnapshot.status != SnapshotUpdateStatus.REJECTED_EMPTY
+    return CollectionCompositionInput(
+        canonicalUri = canonicalLibraryCollectionUri(col.uri),
+        trackIds = col.trackIds,
+        isCompleteSnapshot = col.completeSnapshot && !hasActivePending,
+        tracked = true,
+    )
 }
 
 @OptIn(ExperimentalGlideComposeApi::class)

@@ -16,8 +16,12 @@ import com.music.spotui.data.local.HubLibraryOfflineSummaryEngine
 import com.music.spotui.data.local.HubLibrarySort
 import com.music.spotui.data.local.HubLibrarySortEngine
 import com.music.spotui.data.local.computeCollectionOfflineSnapshot
+import com.music.spotui.data.offline.OfflineCollection
+import com.music.spotui.data.offline.PendingCollectionSnapshot
+import com.music.spotui.data.offline.SnapshotUpdateStatus
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.ui.screens.HubLibraryRow
+import com.music.spotui.ui.screens.toCollectionCompositionInput
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -313,5 +317,72 @@ class HubLibraryOrderTest {
         assertEquals(inspectionsBefore, engine1000.trackInspectionCount)
         assertTrue("1000-list typing took too long: $typing1000Ms ms", typing1000Ms < 1_000.0)
         println("HubLibrary perf: rebuild100=${rebuild100Ms}ms, rebuild1000=${rebuild1000Ms}ms, type10x1000=${typing1000Ms}ms")
+    }
+
+    @Test
+    fun offlineCollectionMappingDisablesFullCheckmarkWhenIncompleteOrPendingUpdateActive() {
+        val trackSet = setOf("t1", "t2")
+
+        // 1. Partial snapshot: completeSnapshot = false -> keeps working tracks for hasAnyFiles, never isFullyDownloaded
+        val partialCol = OfflineCollection(
+            uri = "spotify:playlist:partial1",
+            type = "playlist",
+            name = "Partial",
+            trackIds = trackSet,
+            syncedAt = 100L,
+            completeSnapshot = false,
+            pendingSnapshot = null,
+        )
+        val partialInput = toCollectionCompositionInput(partialCol)
+        assertFalse(partialInput.isCompleteSnapshot)
+        assertEquals(trackSet, partialInput.trackIds.toSet())
+        val partialSummary = computeCollectionOfflineSnapshot(partialInput, downloadedTrackIds = trackSet)
+        assertTrue(partialSummary.hasAnyFiles)
+        assertFalse(partialSummary.isFullyDownloaded)
+
+        // 2. Active pending update (IN_PROGRESS / PAUSED_NETWORK / INCOMPLETE_UNAVAILABLE) -> no green checkmark, keeps working tracks
+        for (status in listOf(SnapshotUpdateStatus.IN_PROGRESS, SnapshotUpdateStatus.PAUSED_NETWORK, SnapshotUpdateStatus.INCOMPLETE_UNAVAILABLE)) {
+            val pendingCol = OfflineCollection(
+                uri = "spotify:playlist:pending_${status.name}",
+                type = "playlist",
+                name = "Pending",
+                trackIds = trackSet,
+                syncedAt = 100L,
+                completeSnapshot = true,
+                pendingSnapshot = PendingCollectionSnapshot(
+                    name = "Pending",
+                    trackIds = setOf("t1", "t2", "t3"),
+                    completeSnapshot = true,
+                    status = status,
+                ),
+            )
+            val pendingInput = toCollectionCompositionInput(pendingCol)
+            assertFalse("Expected incomplete for $status", pendingInput.isCompleteSnapshot)
+            assertEquals(trackSet, pendingInput.trackIds.toSet())
+            val pendingSummary = computeCollectionOfflineSnapshot(pendingInput, downloadedTrackIds = trackSet)
+            assertTrue(pendingSummary.hasAnyFiles)
+            assertFalse(pendingSummary.isFullyDownloaded)
+        }
+
+        // 3. REJECTED_EMPTY pending snapshot with completeSnapshot = true preserves working full checkmark
+        val rejectedEmptyCol = OfflineCollection(
+            uri = "spotify:playlist:rejected_empty",
+            type = "playlist",
+            name = "Working",
+            trackIds = trackSet,
+            syncedAt = 100L,
+            completeSnapshot = true,
+            pendingSnapshot = PendingCollectionSnapshot(
+                name = "Working",
+                trackIds = emptySet(),
+                completeSnapshot = true,
+                status = SnapshotUpdateStatus.REJECTED_EMPTY,
+            ),
+        )
+        val rejectedInput = toCollectionCompositionInput(rejectedEmptyCol)
+        assertTrue(rejectedInput.isCompleteSnapshot)
+        val rejectedSummary = computeCollectionOfflineSnapshot(rejectedInput, downloadedTrackIds = trackSet)
+        assertTrue(rejectedSummary.hasAnyFiles)
+        assertTrue(rejectedSummary.isFullyDownloaded)
     }
 }
