@@ -95,6 +95,7 @@ import com.bumptech.glide.Glide
 import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
+import com.music.spotui.ai.AiDjSessionController
 import com.music.spotui.ai.AiDjSessionManager
 import com.music.spotui.ai.AiDjSessionState
 import com.music.spotui.ai.DjCharacterMode
@@ -214,8 +215,16 @@ data class AiDjUiState(
     val modeNote: String? = null,
     val errorMessage: String? = null,
     val initialInput: String = "",
+    val starting: Boolean = false,
+    val startupStage: String? = null,
+    val startElapsedMs: Long = 0L,
+    val canRetryStart: Boolean = false,
+    val startCancelled: Boolean = false,
 ) {
     val hasTrack: Boolean get() = active && currentTrackTitle.isNotBlank()
+    val isStarting: Boolean get() = starting || loading
+    val isSlowStart: Boolean get() = isStarting && startElapsedMs >= AiDjSessionController.SLOW_START_THRESHOLD_MS
+    val showRetryAfterStop: Boolean get() = !isStarting && (canRetryStart || startCancelled || !errorMessage.isNullOrBlank())
 }
 
 data class AiDjUiActions(
@@ -230,6 +239,8 @@ data class AiDjUiActions(
     val onShiftWave: () -> Unit = {},
     val onOpenPlayer: () -> Unit = {},
     val onReset: () -> Unit = {},
+    val onCancelStart: () -> Unit = {},
+    val onRetryStart: () -> Unit = {},
 )
 
 internal fun DjCharacterMode.toUiMode(): AiDjCharacterMode = when (this) {
@@ -273,10 +284,12 @@ internal fun AiDjSessionState.toUiState(initialInput: String = ""): AiDjUiState 
         phase != DjSessionPhase.PAUSED &&
         phase != DjSessionPhase.STOPPED
 
+    val isStartingNow = starting || loading || phase == DjSessionPhase.LOADING
+
     return AiDjUiState(
         active = isLiveAiDj,
         isPlaying = effectivelyPlaying,
-        loading = loading || phase == DjSessionPhase.LOADING,
+        loading = isStartingNow,
         shifting = shifting,
         characterMode = characterMode.toUiMode(),
         covers = mappedCovers,
@@ -291,6 +304,11 @@ internal fun AiDjSessionState.toUiState(initialInput: String = ""): AiDjUiState 
         modeNote = modeAppliesAfterCurrentNote,
         errorMessage = lastError,
         initialInput = initialInput,
+        starting = isStartingNow,
+        startupStage = startupStage,
+        startElapsedMs = startElapsedMs,
+        canRetryStart = canRetryStart,
+        startCancelled = startCancelled,
     )
 }
 
@@ -640,6 +658,8 @@ fun AiDjScreen(
             onSwitchToPersonalFlow = { AiDjSessionManager.launchSwitchToPersonalFlow() },
             onOpenPlayer = { PlayerSheet.show() },
             onReset = { AiDjSessionManager.resetSession() },
+            onCancelStart = { AiDjSessionManager.cancelStart() },
+            onRetryStart = { AiDjSessionManager.retryStart() },
         )
     }
 
@@ -763,11 +783,13 @@ fun AiDjScreenContent(
 
         Spacer(Modifier.height(7.dp))
 
-        // 3. Summary Row (Title + honest subtitle | Play/Pause 50dp + Skip 46dp)
+        // 3. Summary Row (Title + honest subtitle | Cancel/Retry + Play/Pause 50dp + Skip 46dp)
         AiDjSummaryRow(
             state = state,
             onPlayPause = actions.onPlayPause,
             onSkip = actions.onSkip,
+            onCancelStart = actions.onCancelStart,
+            onRetryStart = actions.onRetryStart,
         )
 
         Spacer(Modifier.height(14.dp))
@@ -796,7 +818,53 @@ fun AiDjScreenContent(
             Spacer(Modifier.height(18.dp))
         }
 
-        // 5. Status Banner + "Включить личный поток" when in strict mode
+        // 5. Status Banner + Slow-Start Recovery + "Включить личный поток" when in strict mode
+        if (state.isSlowStart) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 12.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(AiDjTokens.InputSurface)
+                    .border(1.dp, AiDjTokens.FocusCoral.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .testTag("ai_dj_slow_start_banner"),
+            ) {
+                Text(
+                    text = "Запуск занимает больше обычного · можно отменить или повторить",
+                    color = AiDjTokens.StatusBannerInk,
+                    fontFamily = AppSans,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(AiDjTokens.SkipSurface)
+                        .clickable(role = Role.Button, onClick = actions.onRetryStart)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .testTag("ai_dj_retry_start"),
+                ) {
+                    Text(
+                        text = "Повторить",
+                        color = AiDjTokens.AccentPink,
+                        fontFamily = AppSans,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+
         val statusText = buildStatusBannerText(state)
         if (!statusText.isNullOrBlank()) {
             Text(
@@ -844,12 +912,12 @@ fun AiDjScreenContent(
         AiDjPromptInput(
             value = inputText,
             focused = inputFocused,
-            enabled = !state.loading,
+            enabled = true,
             onValueChange = { if (it.length <= 120) inputText = it },
             onFocusChanged = { inputFocused = it },
             onSubmit = {
                 val trimmed = inputText.trim()
-                if (trimmed.isNotEmpty() && !state.loading) {
+                if (trimmed.isNotEmpty()) {
                     actions.onSubmitPrompt(trimmed)
                     inputText = ""
                 }
@@ -872,11 +940,11 @@ fun AiDjScreenContent(
             }
             Text(
                 text = "Новая волна",
-                color = if (state.loading) AiDjTokens.SendDisabled else AiDjTokens.SendEnabled,
+                color = if (state.shifting) AiDjTokens.SendDisabled else AiDjTokens.SendEnabled,
                 fontFamily = AppSans,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clickable(enabled = !state.loading, role = Role.Button, onClick = actions.onShiftWave)
+                modifier = Modifier.clickable(enabled = !state.shifting, role = Role.Button, onClick = actions.onShiftWave)
                     .padding(horizontal = 20.dp, vertical = 14.dp),
             )
         }
@@ -964,10 +1032,13 @@ private fun AiDjSummaryRow(
     state: AiDjUiState,
     onPlayPause: () -> Unit,
     onSkip: () -> Unit,
+    onCancelStart: () -> Unit,
+    onRetryStart: () -> Unit,
 ) {
     val heading = if (state.hasTrack) "В эфире" else "Ваш поток"
     val subtitle = when {
-        state.loading || state.shifting -> "Подбираем поток…"
+        state.isStarting -> state.startupStage?.takeIf { it.isNotBlank() } ?: "Подбираем поток…"
+        state.shifting -> "Подбираем поток…"
         state.hasTrack -> if (state.isPlaying) "Сейчас играет" else "На паузе"
         else -> state.characterMode.subtitle
     }
@@ -998,11 +1069,11 @@ private fun AiDjSummaryRow(
             Spacer(Modifier.height(3.dp))
             Text(
                 text = subtitle,
-                color = AiDjTokens.InkMuted,
+                color = if (state.isSlowStart) AiDjTokens.StatusBannerInk else AiDjTokens.InkMuted,
                 fontFamily = AppSans,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
-                maxLines = 1,
+                maxLines = if (state.isSlowStart) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
                 style = TextStyle(fontFeatureSettings = "tnum"),
             )
@@ -1012,6 +1083,63 @@ private fun AiDjSummaryRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            if (state.isStarting) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 44.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(
+                            if (state.isSlowStart) AiDjTokens.FocusCoral.copy(alpha = 0.22f)
+                            else AiDjTokens.SkipSurface,
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = if (state.isSlowStart) AiDjTokens.FocusCoral else AiDjTokens.CoverBorder,
+                            shape = RoundedCornerShape(22.dp),
+                        )
+                        .clickable(role = Role.Button, onClick = onCancelStart)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("ai_dj_cancel_start"),
+                ) {
+                    Text(
+                        text = "Отменить",
+                        color = if (state.isSlowStart) AiDjTokens.AccentPink else AiDjTokens.InkPrimary,
+                        fontFamily = AppSans,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            } else if (state.showRetryAfterStop) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 44.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(AiDjTokens.SkipSurface)
+                        .border(
+                            width = 1.dp,
+                            color = AiDjTokens.AccentPink.copy(alpha = 0.6f),
+                            shape = RoundedCornerShape(22.dp),
+                        )
+                        .clickable(role = Role.Button, onClick = onRetryStart)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("ai_dj_retry_start"),
+                ) {
+                    Text(
+                        text = "Повторить",
+                        color = AiDjTokens.AccentPink,
+                        fontFamily = AppSans,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -1022,9 +1150,9 @@ private fun AiDjSummaryRow(
                         contentDescription = playContentDescription
                         role = Role.Button
                     }
-                    .clickable(enabled = !state.loading, onClick = onPlayPause),
+                    .clickable(onClick = onPlayPause),
             ) {
-                if (state.loading) {
+                if (state.isStarting) {
                     CircularProgressIndicator(
                         color = AiDjTokens.PlayInk,
                         strokeWidth = 2.dp,
@@ -1050,7 +1178,7 @@ private fun AiDjSummaryRow(
                             contentDescription = "Дальше"
                             role = Role.Button
                         }
-                        .clickable(enabled = !state.loading && !state.shifting, onClick = onSkip),
+                        .clickable(enabled = !state.shifting, onClick = onSkip),
                 ) {
                     AiDjGlyph(
                         kind = AiDjGlyphKind.NEXT,

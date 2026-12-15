@@ -24,10 +24,12 @@ import com.music.spotui.ui.navigation.PlayerSheet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,6 +41,8 @@ import java.security.MessageDigest
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.absoluteValue
 
 /**
@@ -142,7 +146,14 @@ data class AiDjSessionState(
     val isStrictQuery: Boolean = false,
     val isFullOrderOst: Boolean = false,
     val profileId: String = "default",
+    val starting: Boolean = false,
+    val startupStage: String? = null,
+    val startElapsedMs: Long = 0L,
+    val canRetryStart: Boolean = false,
+    val startCancelled: Boolean = false,
 ) {
+    val isSlowStart: Boolean
+        get() = starting && startElapsedMs >= AiDjSessionController.SLOW_START_THRESHOLD_MS
     val tracks: List<DualTrackItem> get() = entries.map { it.track }
     val currentEntry: AiDjQueueEntry? get() = entries.getOrNull(currentIndex)
     val currentTrack: DualTrackItem? get() = currentEntry?.track
@@ -222,16 +233,27 @@ class AiDjSessionController(
     private val albumListeningProvider: () -> List<AlbumListeningStat> = { defaultAlbumListeningStats() },
     private val likedAlbumsProvider: () -> List<OrbitalAlbumArt> = { emptyList() },
     private val hiddenTrackIdsProvider: () -> Set<String> = { emptySet() },
+    private val startStageTickMs: Long = 1_000L,
 ) {
+    private data class StartRequestSpec(
+        val prompt: String,
+        val lockedDirective: DjDirective? = null,
+        val idea: DjIdea? = null,
+    )
+
     private val mutableState = MutableStateFlow(AiDjSessionState(profileId = profileIdProvider()))
     val state: StateFlow<AiDjSessionState> = mutableState.asStateFlow()
 
     private val opMutex = Mutex()
+    private val startLock = Any()
     private var activeOperationJob: Job? = null
+    private var startupTimerJob: Job? = null
+    private var inFlightStartSpec: StartRequestSpec? = null
+    private var lastStartSpec: StartRequestSpec? = null
     private var prefetchJob: Job? = null
     private var prefetchTargetWave: Int = -1
-    private var sessionEpoch: Long = 0L
-    private var queryRevision: Int = 0
+    private val sessionEpoch = AtomicLong(0L)
+    private val queryRevision = AtomicInteger(0)
 
     // Persistent session-scoped tracking (never cleared on exhaustion!)
     private val allSessionTrackKeys = LinkedHashSet<String>()
@@ -346,6 +368,7 @@ class AiDjSessionController(
     fun togglePlayPause() {
         val cur = mutableState.value
         if (!cur.active || cur.currentTrack == null) {
+            if (cur.starting || cur.loading || isStartInFlight()) return
             launchSwitchToPersonalFlow()
             return
         }
@@ -375,11 +398,124 @@ class AiDjSessionController(
         mutableState.value = cur.copy(isPlaying = playing, phase = nextPhase)
     }
 
+    private fun isStartInFlight(): Boolean = synchronized(startLock) {
+        activeOperationJob?.isActive == true && inFlightStartSpec != null
+    }
+
+    private fun launchStartOperation(
+        spec: StartRequestSpec,
+        allowSamePromptRestart: Boolean = false,
+        block: suspend () -> Unit,
+    ): Boolean {
+        val prevJob: Job?
+        val newJob: Job
+        synchronized(startLock) {
+            val currentJob = activeOperationJob
+            val currentSpec = inFlightStartSpec
+            if (!allowSamePromptRestart &&
+                currentJob != null &&
+                currentJob.isActive &&
+                currentSpec != null &&
+                currentSpec.prompt == spec.prompt &&
+                currentSpec.lockedDirective == spec.lockedDirective &&
+                currentSpec.idea?.id == spec.idea?.id
+            ) {
+                return false
+            }
+            prevJob = currentJob
+            if (prevJob != null && prevJob.isActive) {
+                sessionEpoch.incrementAndGet()
+                queryRevision.incrementAndGet()
+            }
+            startupTimerJob?.cancel()
+            startupTimerJob = null
+            inFlightStartSpec = spec
+            lastStartSpec = spec
+            newJob = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    block()
+                } finally {
+                    synchronized(startLock) {
+                        if (activeOperationJob === coroutineContext[Job]) {
+                            inFlightStartSpec = null
+                            activeOperationJob = null
+                        }
+                    }
+                }
+            }
+            activeOperationJob = newJob
+        }
+        prevJob?.cancel(CancellationException("Startup superseded"))
+        newJob.start()
+        return true
+    }
+
+    /**
+     * Cancels an in-flight DJ session startup without blocking user navigation or stopping
+     * unrelated playback. Increments epoch and revision so any late response from the
+     * cancelled startup can never mutate the queue or invoke [dispatchPlayAt].
+     */
+    fun cancelStart() {
+        val jobToCancel: Job?
+        synchronized(startLock) {
+            val cur = mutableState.value
+            val isStartingNow = cur.starting || cur.loading || cur.phase == DjSessionPhase.LOADING || inFlightStartSpec != null
+            if (!isStartingNow) return
+            sessionEpoch.incrementAndGet()
+            queryRevision.incrementAndGet()
+            jobToCancel = activeOperationJob
+            activeOperationJob = null
+            inFlightStartSpec = null
+            startupTimerJob?.cancel()
+            startupTimerJob = null
+        }
+        jobToCancel?.cancel(CancellationException("Startup cancelled by user"))
+        val cur = mutableState.value
+        val restoredPhase = when {
+            !cur.active -> DjSessionPhase.IDLE
+            cur.isPlaying -> if (cur.isStrictQuery) DjSessionPhase.STRICT_QUERY else DjSessionPhase.FREE_FLOW
+            else -> DjSessionPhase.PAUSED
+        }
+        mutableState.value = cur.copy(
+            loading = false,
+            starting = false,
+            shifting = false,
+            phase = restoredPhase,
+            startupStage = null,
+            startElapsedMs = 0L,
+            startCancelled = true,
+            canRetryStart = true,
+            lastError = null,
+            statusNotice = "Запуск отменён",
+        )
+    }
+
+    /**
+     * Retries the most recent DJ startup request (cancelling any hung in-flight start first).
+     */
+    fun retryStart() {
+        val spec = synchronized(startLock) {
+            lastStartSpec ?: StartRequestSpec(prompt = mutableState.value.prompt.trim())
+        }
+        val idea = spec.idea
+        if (idea != null) {
+            launchStartOperation(spec, allowSamePromptRestart = true) { startIdea(idea) }
+        } else {
+            launchStartOperation(spec, allowSamePromptRestart = true) {
+                if (spec.prompt.isEmpty()) {
+                    startOpenFlowSession()
+                } else {
+                    startPromptSession(spec.prompt, lockedDirective = spec.lockedDirective)
+                }
+            }
+        }
+    }
+
     suspend fun switchToPersonalFlow(): Result<AiDjWave> = startOpenFlowSession()
 
     fun launchSwitchToPersonalFlow() {
-        activeOperationJob?.cancel()
-        activeOperationJob = scope.launch { switchToPersonalFlow() }
+        val spec = StartRequestSpec(prompt = "")
+        launchStartOperation(spec) { switchToPersonalFlow() }
     }
 
     suspend fun submitPrompt(prompt: String): Result<AiDjWave> {
@@ -393,8 +529,18 @@ class AiDjSessionController(
     }
 
     fun launchSubmitPrompt(prompt: String) {
-        activeOperationJob?.cancel()
-        activeOperationJob = scope.launch { submitPrompt(prompt) }
+        val clean = prompt.trim()
+        val cur = mutableState.value
+        val isStartup = !cur.active || cur.isStaticMix || clean.isEmpty()
+        if (isStartup) {
+            val spec = StartRequestSpec(prompt = clean)
+            launchStartOperation(spec) {
+                if (clean.isEmpty()) switchToPersonalFlow() else startPromptSession(clean)
+            }
+        } else {
+            activeOperationJob?.cancel()
+            activeOperationJob = scope.launch { redirectSession(clean) }
+        }
     }
 
     suspend fun startIdea(idea: DjIdea): Result<AiDjWave> {
@@ -421,8 +567,16 @@ class AiDjSessionController(
     }
 
     fun launchStartIdea(idea: DjIdea) {
-        activeOperationJob?.cancel()
-        activeOperationJob = scope.launch { startIdea(idea) }
+        val clean = idea.queryPrompt.trim()
+        val cur = mutableState.value
+        val isStartup = !cur.active || cur.isStaticMix || clean.isEmpty()
+        if (isStartup) {
+            val spec = StartRequestSpec(prompt = clean, lockedDirective = idea.planDirective, idea = idea)
+            launchStartOperation(spec) { startIdea(idea) }
+        } else {
+            activeOperationJob?.cancel()
+            activeOperationJob = scope.launch { startIdea(idea) }
+        }
     }
 
     /**
@@ -454,10 +608,18 @@ class AiDjSessionController(
     fun resetSession() {
         val profileId = profileIdProvider()
         val mode = mutableState.value.characterMode
-        sessionEpoch++
-        queryRevision++
-        activeOperationJob?.cancel()
-        activeOperationJob = null
+        val jobToCancel: Job?
+        synchronized(startLock) {
+            sessionEpoch.incrementAndGet()
+            queryRevision.incrementAndGet()
+            jobToCancel = activeOperationJob
+            activeOperationJob = null
+            inFlightStartSpec = null
+            lastStartSpec = null
+            startupTimerJob?.cancel()
+            startupTimerJob = null
+        }
+        jobToCancel?.cancel()
         prefetchJob?.cancel()
         prefetchJob = null
         prefetchTargetWave = -1
@@ -480,10 +642,18 @@ class AiDjSessionController(
      */
     fun onProfileChanged(newProfileId: String) {
         val cleanProfile = newProfileId.trim().ifEmpty { "default" }
-        sessionEpoch++
-        queryRevision++
-        activeOperationJob?.cancel()
-        activeOperationJob = null
+        val jobToCancel: Job?
+        synchronized(startLock) {
+            sessionEpoch.incrementAndGet()
+            queryRevision.incrementAndGet()
+            jobToCancel = activeOperationJob
+            activeOperationJob = null
+            inFlightStartSpec = null
+            lastStartSpec = null
+            startupTimerJob?.cancel()
+            startupTimerJob = null
+        }
+        jobToCancel?.cancel()
         prefetchJob?.cancel()
         prefetchJob = null
         prefetchTargetWave = -1
@@ -599,10 +769,18 @@ class AiDjSessionController(
 
     fun startStaticMixSession(title: String, tracks: List<DualTrackItem>): Boolean {
         if (tracks.isEmpty()) return false
-        val epoch = ++sessionEpoch
-        queryRevision++
-        activeOperationJob?.cancel()
-        activeOperationJob = null
+        val epoch: Long
+        val jobToCancel: Job?
+        synchronized(startLock) {
+            epoch = sessionEpoch.incrementAndGet()
+            queryRevision.incrementAndGet()
+            jobToCancel = activeOperationJob
+            activeOperationJob = null
+            inFlightStartSpec = null
+            startupTimerJob?.cancel()
+            startupTimerJob = null
+        }
+        jobToCancel?.cancel()
         prefetchJob?.cancel()
         prefetchJob = null
         prefetchTargetWave = -1
@@ -617,11 +795,12 @@ class AiDjSessionController(
                 phase = DjSessionPhase.FREE_FLOW,
             )
         }
-        if (epoch != sessionEpoch) return false
+        if (epoch != sessionEpoch.get()) return false
         mutableState.value = mutableState.value.copy(
             active = true,
             isStaticMix = true,
             loading = false,
+            starting = false,
             shifting = false,
             sessionTitle = title,
             waveNumber = 1,
@@ -633,6 +812,10 @@ class AiDjSessionController(
             modeAppliesAfterCurrentNote = null,
             isStrictQuery = false,
             isFullOrderOst = false,
+            startupStage = null,
+            startElapsedMs = 0L,
+            canRetryStart = false,
+            startCancelled = false,
         )
         dispatchPlayAt(entries, 0, title)
         playbackBridge.openPlayerUi()
@@ -659,6 +842,22 @@ class AiDjSessionController(
 
     suspend fun startOpenFlowSession(): Result<AiDjWave> = startPromptSession("")
 
+    private fun startupStageText(prompt: String, aiConfigured: Boolean, elapsedMs: Long): String {
+        val elapsedSec = (elapsedMs / 1000L).coerceAtLeast(1L)
+        return when {
+            elapsedMs >= SLOW_START_THRESHOLD_MS -> {
+                if (aiConfigured) {
+                    "Ждём ответ модели и каталогов · $elapsedSec с"
+                } else {
+                    "Ждём ответ каталогов · $elapsedSec с"
+                }
+            }
+            prompt.isNotBlank() -> "Подбираем треки по запросу…"
+            aiConfigured -> "Готовим ваш поток…"
+            else -> "Подбираем поток…"
+        }
+    }
+
     suspend fun startPromptSession(
         prompt: String,
         lockedDirective: DjDirective? = null,
@@ -666,26 +865,42 @@ class AiDjSessionController(
         val cleanPrompt = prompt.trim()
         val config = configProvider()
         val profileId = profileIdProvider()
-        val epoch = ++sessionEpoch
-        val rev = ++queryRevision
+        val epoch = sessionEpoch.incrementAndGet()
+        val rev = queryRevision.incrementAndGet()
         prefetchJob?.cancel()
         prefetchJob = null
         prefetchTargetWave = -1
         clearSessionTracking()
+        synchronized(startLock) {
+            val currentLast = lastStartSpec
+            if (currentLast == null ||
+                currentLast.prompt != cleanPrompt ||
+                currentLast.lockedDirective != lockedDirective
+            ) {
+                lastStartSpec = StartRequestSpec(prompt = cleanPrompt, lockedDirective = lockedDirective)
+            }
+        }
 
         val providerLabel = if (config.isConfigured) config.provider.displayName.uppercase() else "ЛОКАЛЬНО"
         val pendingTitle = deriveSessionTitle(cleanPrompt, wave = null)
         val characterMode = mutableState.value.characterMode
+        val startedAtMs = clock()
+        val initialStage = startupStageText(cleanPrompt, config.isConfigured, elapsedMs = 0L)
 
         withContext(mainDispatcher) {
-            if (epoch == sessionEpoch && rev == queryRevision) {
+            if (epoch == sessionEpoch.get() && rev == queryRevision.get() && profileId == profileIdProvider()) {
                 mutableState.value = mutableState.value.copy(
                     loading = true,
+                    starting = true,
                     shifting = false,
                     phase = DjSessionPhase.LOADING,
                     prompt = cleanPrompt,
                     providerLabel = providerLabel,
                     sessionTitle = pendingTitle,
+                    startupStage = initialStage,
+                    startElapsedMs = 0L,
+                    canRetryStart = false,
+                    startCancelled = false,
                     lastError = null,
                     statusNotice = null,
                     modeAppliesAfterCurrentNote = null,
@@ -694,79 +909,163 @@ class AiDjSessionController(
             }
         }
 
-        val res = withContext(ioDispatcher) {
-            engine.startWave(
-                prompt = cleanPrompt,
-                waveSize = waveSize,
-                characterMode = characterMode,
-                lockedDirective = lockedDirective,
-            )
+        if (epoch != sessionEpoch.get() || rev != queryRevision.get() || profileId != profileIdProvider()) {
+            return Result.failure(CancellationException("Session superseded"))
         }
 
-        return opMutex.withLock {
-            if (epoch != sessionEpoch || rev != queryRevision || profileId != profileIdProvider()) {
-                return@withLock Result.failure(CancellationException("Session superseded"))
-            }
-
-            val wave = res.getOrNull()
-            if (wave == null || wave.tracks.isEmpty()) {
-                val msg = res.exceptionOrNull()?.message ?: noMatchMessageFor(cleanPrompt, wave?.directive)
-                withContext(mainDispatcher) {
-                    mutableState.value = mutableState.value.copy(
-                        loading = false,
-                        shifting = false,
-                        phase = if (mutableState.value.active) mutableState.value.phase else DjSessionPhase.IDLE,
-                        lastError = msg,
-                    )
-                    playbackBridge.showMessage(msg)
+        val timerJob = if (startStageTickMs > 0L) {
+            scope.launch {
+                while (true) {
+                    delay(startStageTickMs)
+                    if (epoch != sessionEpoch.get() || rev != queryRevision.get()) break
+                    val elapsed = (clock() - startedAtMs).coerceAtLeast(0L)
+                    val stage = startupStageText(cleanPrompt, config.isConfigured, elapsed)
+                    withContext(mainDispatcher) {
+                        val cur = mutableState.value
+                        if (cur.starting && epoch == sessionEpoch.get() && rev == queryRevision.get()) {
+                            mutableState.value = cur.copy(
+                                startElapsedMs = elapsed,
+                                startupStage = stage,
+                            )
+                        }
+                    }
                 }
-                return@withLock res.takeIf { it.isFailure } ?: Result.failure(IllegalStateException(msg))
             }
+        } else {
+            null
+        }
+        synchronized(startLock) {
+            startupTimerJob?.cancel()
+            startupTimerJob = timerJob
+        }
 
-            recordWaveSessionMetadata(wave)
-            val isStrict = wave.directive.constraints.isStrictBoundary
-            val phase = if (isStrict) DjSessionPhase.STRICT_QUERY else DjSessionPhase.FREE_FLOW
-            val title = deriveSessionTitle(cleanPrompt, wave)
-            val entries = wave.tracks.map { track ->
-                AiDjQueueEntry(
-                    track = track,
-                    waveNumber = 1,
-                    djLine = wave.djLine,
-                    sessionTitle = title,
-                    phase = phase,
-                )
-            }
-            val transientNotice = if (wave.hadTransientError) "Часть треков недоступна" else null
-
-            withContext(mainDispatcher) {
-                mutableState.value = mutableState.value.copy(
-                    active = true,
-                    isStaticMix = false,
-                    loading = false,
-                    shifting = false,
+        return try {
+            val res = withContext(ioDispatcher) {
+                engine.startWave(
                     prompt = cleanPrompt,
-                    providerLabel = providerLabel,
-                    sessionTitle = title,
-                    djLine = wave.djLine,
-                    waveNumber = 1,
-                    islandRotationIndex = 0,
-                    currentIndex = 0,
-                    entries = entries,
-                    lastDirective = wave.directive,
-                    lastError = null,
-                    phase = phase,
-                    isPlaying = true,
-                    statusNotice = transientNotice,
-                    modeAppliesAfterCurrentNote = null,
-                    isStrictQuery = isStrict,
-                    isFullOrderOst = wave.directive.constraints.fullOrder,
-                    profileId = profileId,
+                    waveSize = waveSize,
+                    characterMode = characterMode,
+                    lockedDirective = lockedDirective,
                 )
-                dispatchPlayAt(entries, 0, title)
-                playbackBridge.openPlayerUi()
-                maybePrefetchNextWaveLocked(currentEpochKey(phase, 1))
             }
-            Result.success(wave)
+
+            opMutex.withLock {
+                if (epoch != sessionEpoch.get() || rev != queryRevision.get() || profileId != profileIdProvider()) {
+                    return@withLock Result.failure(CancellationException("Session superseded"))
+                }
+
+                val wave = res.getOrNull()
+                if (wave == null || wave.tracks.isEmpty()) {
+                    val msg = res.exceptionOrNull()?.message ?: noMatchMessageFor(cleanPrompt, wave?.directive)
+                    var applied = false
+                    withContext(mainDispatcher) {
+                        if (epoch != sessionEpoch.get() || rev != queryRevision.get() || profileId != profileIdProvider()) {
+                            return@withContext
+                        }
+                        val cur = mutableState.value
+                        mutableState.value = cur.copy(
+                            loading = false,
+                            starting = false,
+                            shifting = false,
+                            phase = if (cur.active) cur.phase else DjSessionPhase.IDLE,
+                            startupStage = null,
+                            startElapsedMs = 0L,
+                            startCancelled = false,
+                            canRetryStart = true,
+                            lastError = msg,
+                        )
+                        playbackBridge.showMessage(msg)
+                        applied = true
+                    }
+                    if (!applied) return@withLock Result.failure(CancellationException("Session superseded"))
+                    return@withLock res.takeIf { it.isFailure } ?: Result.failure(IllegalStateException(msg))
+                }
+
+                recordWaveSessionMetadata(wave)
+                val isStrict = wave.directive.constraints.isStrictBoundary
+                val phase = if (isStrict) DjSessionPhase.STRICT_QUERY else DjSessionPhase.FREE_FLOW
+                val title = deriveSessionTitle(cleanPrompt, wave)
+                val entries = wave.tracks.map { track ->
+                    AiDjQueueEntry(
+                        track = track,
+                        waveNumber = 1,
+                        djLine = wave.djLine,
+                        sessionTitle = title,
+                        phase = phase,
+                    )
+                }
+                val transientNotice = if (wave.hadTransientError) "Часть треков недоступна" else null
+
+                var committed = false
+                withContext(mainDispatcher) {
+                    if (epoch != sessionEpoch.get() || rev != queryRevision.get() || profileId != profileIdProvider()) {
+                        return@withContext
+                    }
+                    mutableState.value = mutableState.value.copy(
+                        active = true,
+                        isStaticMix = false,
+                        loading = false,
+                        starting = false,
+                        shifting = false,
+                        prompt = cleanPrompt,
+                        providerLabel = providerLabel,
+                        sessionTitle = title,
+                        djLine = wave.djLine,
+                        waveNumber = 1,
+                        islandRotationIndex = 0,
+                        currentIndex = 0,
+                        entries = entries,
+                        lastDirective = wave.directive,
+                        lastError = null,
+                        phase = phase,
+                        isPlaying = true,
+                        statusNotice = transientNotice,
+                        modeAppliesAfterCurrentNote = null,
+                        isStrictQuery = isStrict,
+                        isFullOrderOst = wave.directive.constraints.fullOrder,
+                        profileId = profileId,
+                        startupStage = null,
+                        startElapsedMs = 0L,
+                        canRetryStart = false,
+                        startCancelled = false,
+                    )
+                    dispatchPlayAt(entries, 0, title)
+                    playbackBridge.openPlayerUi()
+                    maybePrefetchNextWaveLocked(currentEpochKey(phase, 1))
+                    committed = true
+                }
+                if (committed) Result.success(wave) else Result.failure(CancellationException("Session superseded"))
+            }
+        } finally {
+            timerJob?.cancel()
+            synchronized(startLock) {
+                if (startupTimerJob === timerJob) {
+                    startupTimerJob = null
+                }
+            }
+            withContext(NonCancellable + mainDispatcher) {
+                val cur = mutableState.value
+                if ((cur.loading || cur.starting) &&
+                    epoch == sessionEpoch.get() &&
+                    rev == queryRevision.get() &&
+                    profileId == profileIdProvider()
+                ) {
+                    val restoredPhase = when {
+                        !cur.active -> DjSessionPhase.IDLE
+                        cur.isPlaying -> if (cur.isStrictQuery) DjSessionPhase.STRICT_QUERY else DjSessionPhase.FREE_FLOW
+                        else -> DjSessionPhase.PAUSED
+                    }
+                    mutableState.value = cur.copy(
+                        loading = false,
+                        starting = false,
+                        shifting = false,
+                        phase = restoredPhase,
+                        startupStage = null,
+                        startElapsedMs = 0L,
+                        canRetryStart = !cur.active,
+                    )
+                }
+            }
         }
     }
 
@@ -775,15 +1074,15 @@ class AiDjSessionController(
         if (!cur.active) return startOpenFlowSession()
         val config = configProvider()
         val profileId = cur.profileId
-        val epoch = sessionEpoch
-        val rev = ++queryRevision
+        val epoch = sessionEpoch.get()
+        val rev = queryRevision.incrementAndGet()
         prefetchJob?.cancel()
         prefetchJob = null
         prefetchTargetWave = -1
 
         return opMutex.withLock {
             val snapshot = mutableState.value
-            if (!snapshot.active || epoch != sessionEpoch || profileId != profileIdProvider()) {
+            if (!snapshot.active || epoch != sessionEpoch.get() || profileId != profileIdProvider()) {
                 return@withLock Result.failure(CancellationException("Session ended"))
             }
 
@@ -796,7 +1095,7 @@ class AiDjSessionController(
                     engine.shiftWave(ctx, waveSize = waveSize)
                 }
 
-                if (epoch != sessionEpoch || rev != queryRevision || profileId != profileIdProvider()) {
+                if (epoch != sessionEpoch.get() || rev != queryRevision.get() || profileId != profileIdProvider()) {
                     return@withLock Result.failure(CancellationException("Session superseded"))
                 }
 
@@ -862,7 +1161,7 @@ class AiDjSessionController(
                 Result.success(wave)
             } finally {
                 withContext(NonCancellable + mainDispatcher) {
-                    if (epoch == sessionEpoch) {
+                    if (epoch == sessionEpoch.get()) {
                         mutableState.value = mutableState.value.copy(shifting = false)
                     }
                 }
@@ -885,19 +1184,19 @@ class AiDjSessionController(
         if (!cur.active) return startPromptSession(cleanPrompt, lockedDirective)
         val config = configProvider()
         val profileId = cur.profileId
-        val epoch = sessionEpoch
-        val rev = ++queryRevision
+        val epoch = sessionEpoch.get()
+        val rev = queryRevision.incrementAndGet()
         prefetchJob?.cancel()
         prefetchJob = null
         prefetchTargetWave = -1
 
         val snapshotBefore = mutableState.value
-        if (!snapshotBefore.active || epoch != sessionEpoch || profileId != profileIdProvider()) {
+        if (!snapshotBefore.active || epoch != sessionEpoch.get() || profileId != profileIdProvider()) {
             return Result.failure(CancellationException("Session ended"))
         }
 
         withContext(mainDispatcher) {
-            if (epoch == sessionEpoch && rev == queryRevision) {
+            if (epoch == sessionEpoch.get() && rev == queryRevision.get()) {
                 mutableState.value = mutableState.value.copy(shifting = true, lastError = null)
             }
         }
@@ -913,7 +1212,7 @@ class AiDjSessionController(
 
             return opMutex.withLock {
                 val snapshot = mutableState.value
-                if (!snapshot.active || epoch != sessionEpoch || rev != queryRevision || profileId != profileIdProvider()) {
+                if (!snapshot.active || epoch != sessionEpoch.get() || rev != queryRevision.get() || profileId != profileIdProvider()) {
                     return@withLock Result.failure(CancellationException("Session superseded"))
                 }
 
@@ -986,7 +1285,7 @@ class AiDjSessionController(
             }
         } finally {
             withContext(NonCancellable + mainDispatcher) {
-                if (epoch == sessionEpoch && rev == queryRevision) {
+                if (epoch == sessionEpoch.get() && rev == queryRevision.get()) {
                     mutableState.value = mutableState.value.copy(shifting = false)
                 }
             }
@@ -994,9 +1293,10 @@ class AiDjSessionController(
     }
 
     fun launchStartPrompt(prompt: String, onFinished: (Result<AiDjWave>) -> Unit = {}) {
-        activeOperationJob?.cancel()
-        activeOperationJob = scope.launch {
-            val res = startPromptSession(prompt)
+        val clean = prompt.trim()
+        val spec = StartRequestSpec(prompt = clean)
+        launchStartOperation(spec) {
+            val res = startPromptSession(clean)
             onFinished(res)
         }
     }
@@ -1027,7 +1327,7 @@ class AiDjSessionController(
         val stopFinite = cur.lastDirective?.constraints?.let { it.stopAfterLimit && it.finiteLimit != null } == true
         if (stopFinite) {
             // Finite limit + "потом выключи" reached end -> stop cleanly with ZERO auto-continuation!
-            sessionEpoch++
+            sessionEpoch.incrementAndGet()
             prefetchJob?.cancel()
             prefetchJob = null
             playbackBridge.stopPlayback()
@@ -1169,13 +1469,21 @@ class AiDjSessionController(
     }
 
     fun deactivate() {
-        if (!mutableState.value.active && !mutableState.value.loading) return
-        val profileId = mutableState.value.profileId
-        val mode = mutableState.value.characterMode
-        sessionEpoch++
-        queryRevision++
-        activeOperationJob?.cancel()
-        activeOperationJob = null
+        val cur = mutableState.value
+        if (!cur.active && !cur.loading && !cur.starting && !isStartInFlight()) return
+        val profileId = cur.profileId
+        val mode = cur.characterMode
+        val jobToCancel: Job?
+        synchronized(startLock) {
+            sessionEpoch.incrementAndGet()
+            queryRevision.incrementAndGet()
+            jobToCancel = activeOperationJob
+            activeOperationJob = null
+            inFlightStartSpec = null
+            startupTimerJob?.cancel()
+            startupTimerJob = null
+        }
+        jobToCancel?.cancel()
         prefetchJob?.cancel()
         prefetchJob = null
         prefetchTargetWave = -1
@@ -1413,7 +1721,7 @@ class AiDjSessionController(
                 }
             } finally {
                 withContext(NonCancellable + mainDispatcher) {
-                    if (key.epoch == sessionEpoch) {
+                    if (key.epoch == sessionEpoch.get()) {
                         mutableState.value = mutableState.value.copy(shifting = false)
                     }
                 }
@@ -1605,16 +1913,16 @@ class AiDjSessionController(
 
     private fun currentEpochKey(phase: DjSessionPhase, waveNumber: Int): SessionEpochKey =
         SessionEpochKey(
-            epoch = sessionEpoch,
+            epoch = sessionEpoch.get(),
             profileId = profileIdProvider(),
-            queryRevision = queryRevision,
+            queryRevision = queryRevision.get(),
             phase = phase,
             waveNumber = waveNumber,
         )
 
     private fun isEpochValid(key: SessionEpochKey): Boolean =
-        key.epoch == sessionEpoch &&
-            key.queryRevision == queryRevision &&
+        key.epoch == sessionEpoch.get() &&
+            key.queryRevision == queryRevision.get() &&
             key.profileId == profileIdProvider()
 
     private fun loadOrBuildDailyIdeas(nowMs: Long, forceNextSet: Boolean): List<DjIdea> {
@@ -1811,6 +2119,7 @@ class AiDjSessionController(
     }
 
     companion object {
+        const val SLOW_START_THRESHOLD_MS = 8_000L
         private const val MAX_HISTORY_TAIL = 6
         private const val MAX_TRANSIENT_RETRIES = 1
         private const val MAX_DAILY_IDEA_SETS = 3
@@ -2071,6 +2380,10 @@ object AiDjSessionManager {
     suspend fun startIdea(idea: DjIdea): Result<AiDjWave> = controller.startIdea(idea)
 
     fun launchStartIdea(idea: DjIdea) = controller.launchStartIdea(idea)
+
+    fun cancelStart() = controller.cancelStart()
+
+    fun retryStart() = controller.retryStart()
 
     fun refreshIdeas() = controller.refreshIdeas()
 
