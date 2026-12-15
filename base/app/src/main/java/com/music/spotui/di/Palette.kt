@@ -47,61 +47,37 @@ class Palette {
         private const val MAX_TINT_LUMINANCE = 0.14f
     }
 
-    fun extractFirstColorFromImageUrl(context: Context, imageUrl: String, onColorExtracted: (Color) -> Unit) {
-        val key = "1|$imageUrl"
-        colors[key]?.let { onColorExtracted(it); return }
-        Glide.with(context)
-            .asBitmap()
-            .load(imageUrl)
+    fun extractFirstColorFromImageUrl(context: Context, imageUrl: String, onColorExtracted: (Color) -> Unit) =
+        extractCoverColors(context, imageUrl) { first, _ -> onColorExtracted(first) }
+
+    fun extractSecondColorFromCoverUrl(context: Context, imageUrl: String, onColorExtracted: (Color) -> Unit) =
+        extractCoverColors(context, imageUrl) { _, second -> onColorExtracted(second) }
+
+    fun extractCoverColors(context: Context, imageUrl: String, ready: (Color, Color) -> Unit) {
+        val first = cachedFirst(imageUrl)
+        val second = cachedSecond(imageUrl)
+        if (first != null && second != null) {
+            ready(first, second)
+            return
+        }
+        Glide.with(context).asBitmap().load(imageUrl)
             .override(COVER_DECODE_PX, COVER_DECODE_PX)
             .disallowHardwareConfig()
             .into(object : CustomTarget<Bitmap>() {
                 override fun onResourceReady(resource: Bitmap, transition: Transition<in Bitmap>?) {
                     Palette.from(resource).generate { palette ->
-                        // Not every cover has a dark vibrant swatch: without one the colour of the song
-                        // before stayed (reported: the tint "doesn't change" between some songs).
-                        val dominantColor = palette?.let { it.darkVibrantSwatch ?: it.darkMutedSwatch ?: it.dominantSwatch ?: it.vibrantSwatch }?.rgb
-                        dominantColor?.let {
-                            val argbColor = readableUnderWhite(Color(it or (0xFF shl 24)))
-                            colors[key] = argbColor; onColorExtracted(argbColor)
-                        }
+                        val dark = palette?.let { it.darkVibrantSwatch ?: it.darkMutedSwatch ?: it.dominantSwatch ?: it.vibrantSwatch }
+                        val muted = palette?.let { it.mutedSwatch ?: it.darkMutedSwatch ?: it.dominantSwatch ?: it.vibrantSwatch }
+                        val tint = dark?.let { readableUnderWhite(Color(it.rgb)) } ?: NEUTRAL
+                        val glow = muted?.let { Color(it.rgb) } ?: NEUTRAL
+                        colors["1|$imageUrl"] = tint
+                        colors["2|$imageUrl"] = glow
+                        ready(tint, glow)
                     }
                 }
 
                 override fun onLoadCleared(placeholder: Drawable?) {}
-
-                // No cover (failed load): a neutral tint, never the song before's.
-                override fun onLoadFailed(errorDrawable: Drawable?) { onColorExtracted(NEUTRAL) }
-            })
-    }
-    fun extractSecondColorFromCoverUrl(context: Context, imageUrl: String, onColorExtracted: (Color) -> Unit) {
-        val key = "2|$imageUrl"
-        colors[key]?.let { onColorExtracted(it); return }
-        Glide.with(context)
-            .asBitmap()
-            .load(imageUrl)
-            .override(COVER_DECODE_PX, COVER_DECODE_PX)
-            .disallowHardwareConfig()
-            .into(object : CustomTarget<Bitmap>() {
-                override fun onResourceReady(resource: Bitmap, transition: Transition<in Bitmap>?) {
-                    // A palette needs no detail: 50 px keeps the scaling (and its allocation) small.
-                    val scaledBitmap = Bitmap.createScaledBitmap(resource, 50, 50, true)
-
-                    Palette
-                        .from(scaledBitmap)
-                        .generate { palette ->
-                        val lightVibrantColor = palette?.let { it.mutedSwatch ?: it.darkMutedSwatch ?: it.dominantSwatch ?: it.vibrantSwatch }?.rgb
-                        lightVibrantColor?.let {
-                            val argbColor = Color(it or (0xFF shl 24))
-                            colors[key] = argbColor; onColorExtracted(argbColor)
-                        }
-                    }
-                }
-
-                override fun onLoadCleared(placeholder: Drawable?) {}
-
-                // No cover (failed load): a neutral tint, never the song before's.
-                override fun onLoadFailed(errorDrawable: Drawable?) { onColorExtracted(NEUTRAL) }
+                override fun onLoadFailed(errorDrawable: Drawable?) { ready(NEUTRAL, NEUTRAL) }
             })
     }
 }

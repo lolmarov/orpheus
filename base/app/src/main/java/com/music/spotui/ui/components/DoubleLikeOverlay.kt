@@ -195,8 +195,8 @@ object DoubleLikeOverlayController {
             val outcome = runCatching {
                 DualCatalogService.performDoubleLike(request)
             }.getOrElse {
-                if (request.currentlyLiked) DoubleLikePhase.DualUnliked
-                else DoubleLikePhase.PartialNotFound(request.service, DoubleLikePolicy.partnerOf(request.service))
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                DoubleLikePhase.PartialNotFound(request.service, DoubleLikePolicy.partnerOf(request.service), writeFailed = true)
             }
             if (sessionId != lastChargingSessionId) return@launch
             _state.value = DoubleLikeOverlayState(
@@ -685,6 +685,10 @@ private fun DualLikedPillContent() {
 
 @Composable
 private fun PartialNotFoundPillContent(phase: DoubleLikePhase.PartialNotFound) {
+    if (phase.writeFailed) {
+        Text("Не удалось подтвердить изменение в обоих сервисах", color = Color(0xFFFBBF24), fontSize = 12.sp)
+        return
+    }
     val nativeLabel = serviceDisplayName(phase.nativeService)
     val partnerLabel = serviceDisplayName(phase.partnerService)
     Row(

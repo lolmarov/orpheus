@@ -365,18 +365,17 @@ internal class YouTubeClipResolver(
                     downloadAudioFile(reference.url, refFile)
                     runInterruptible { AudioAlign.features(AudioAlign.decode(refFile, 45)) }
                 }
-                val relaxed = spotifyHasVideo.await()
-                if (relaxed) Log.i(TAG, "$title: Spotify has a clip of it, ordinary uploads checked too")
+                // Start classification immediately and await the Spotify flag only when needed.
                 val result = firstVerifiedClip(
                     candidates,
-                    accepts = { it == "MUSIC_VIDEO_TYPE_OMV" || (relaxed && it == "MUSIC_VIDEO_TYPE_UGC") },
+                    accepts = { it == "MUSIC_VIDEO_TYPE_OMV" || (it == "MUSIC_VIDEO_TYPE_UGC" && spotifyHasVideo.await()) },
                     classify = { c -> withContext(Dispatchers.IO) { runInterruptible { YouTubeSource.musicVideoType(c.url) } } },
                     verify = { c ->
                         val candFile = File(appContext.cacheDir, "mv_cand_${trackId}_${candidateFiles.size}_$token")
                         candidateFiles.add(candFile)
                         try {
                             val info = withContext(Dispatchers.IO) { runInterruptible { YouTubeSource.info(c.url) } }
-                            val trusted = YouTubeSource.isTrustedClip(info, artist, relaxed)
+                            val trusted = YouTubeSource.isTrustedClip(info, artist, spotifyHasVideo.await())
                             if (!trusted) Log.i(TAG, "candidate ${info.name} (${info.uploaderName}, verified=${info.isUploaderVerified}): not the artist's clip")
                             val still = if (trusted) withContext(Dispatchers.IO) { runInterruptible { YouTubeSource.isStatic(info) } } else false
                             when {

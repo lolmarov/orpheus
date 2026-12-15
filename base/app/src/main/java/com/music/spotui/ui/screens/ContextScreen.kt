@@ -762,7 +762,10 @@ class ContextViewModel(
         val offline = !store.isOnline(app)
         val dataSaver = com.music.spotui.data.DataSaver.active
         val preferOffline = com.music.spotui.data.preferences.OfflineModePref.isPreferOffline(p.uri)
-        val dlBySong = ordered.associate { s -> s.spotifyTrackId to store.findDownloaded(s) }
+        // Online and hybrid routes resolve their own downloads off the selection path.
+        val dlBySong = if (offline || dataSaver) {
+            ordered.associate { s -> s.spotifyTrackId to store.forPlayback(s) }
+        } else emptyMap()
         when (val outcome = com.music.spotui.data.offline.LocalPlayPlan.planForToggle(
             ordered = ordered.map { it.spotifyTrackId },
             picked = song.spotifyTrackId,
@@ -777,8 +780,8 @@ class ContextViewModel(
             }
             is com.music.spotui.data.offline.LocalPlayPlan.ToggleOutcome.OfflineOnly -> {
                 val local = outcome.downloadedIds.mapNotNull { dlBySong[it] }
-                val pickedTrackId = dlBySong[song.spotifyTrackId]?.trackId ?: song.spotifyTrackId
-                val at = local.indexOfFirst { it.trackId == pickedTrackId }.coerceAtLeast(0)
+                val pickedTrackId = dlBySong[song.spotifyTrackId]?.playbackKey ?: song.spotifyTrackId
+                val at = local.indexOfFirst { it.playbackKey == pickedTrackId }.coerceAtLeast(0)
                 com.music.spotui.di.OfflineSwitchController.markAutoOffline()
                 com.music.spotui.di.LocalPlayer.play(local.map(store::toLocalTrack), at, shuffle = state.shuffle.value, context = p.name, contextUri = p.uri)
                 return

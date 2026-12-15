@@ -2802,7 +2802,18 @@ object SongPlayer {
     }
 
     /** Save / remove any item (album, playlist, track, artist, show, episode) in the user's library. */
-    fun setSaved(uri: String, on: Boolean) {
+    fun setSaved(uri: String, on: Boolean) = submitSaved(uri, on, null)
+
+    suspend fun setTrackSavedConfirmed(trackId: String, on: Boolean): Boolean {
+        if (trackId.isBlank()) return false
+        val ack = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        withContext(Dispatchers.Main.immediate) {
+            submitSaved(SPOTIFY_TRACK_PREFIX + trackId, on, ack)
+        }
+        return kotlinx.coroutines.withTimeoutOrNull(15_000L) { ack.await() } == true
+    }
+
+    private fun submitSaved(uri: String, on: Boolean, ack: kotlinx.coroutines.CompletableDeferred<Boolean>?) {
         intentUri = uri
         intentValue = on
         intentUntil = SystemClock.elapsedRealtime() + 3000
@@ -2823,6 +2834,7 @@ object SongPlayer {
         val write = libraryWrites.getOrPut(uri) { java.util.concurrent.atomic.AtomicInteger() }.incrementAndGet()
         // No connection: the change stays on screen and is sent when the network is back.
         if (!com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)) {
+            ack?.complete(false)
             com.music.spotui.data.LibraryOutbox.put(uri, on)
             app.myspoti.host.android.Logbook.log("library: $uri ${if (on) "saved" else "removed"} kept for later (offline${if (com.music.spotui.data.DataSaver.active) ", data saver" else ""})")
             // Sent as soon as Spotify answers (put asks for it), not only when Android reports a
@@ -2840,6 +2852,7 @@ object SongPlayer {
                 runCatching { writeLibrary(uri, on) }.onSuccess {
                     app.myspoti.host.android.Logbook.log("library: $uri ${if (on) "saved" else "removed"} on Spotify")
                     if (track) likedChanges.value++
+                    ack?.complete(write == libraryWrites[uri]?.get())
                     listEdit?.let(com.music.spotui.data.api.LibraryEdits::confirm)
                     // Followed or saved: the Library reads its list again once Spotify has it.
                     if (!track && on) com.music.spotui.data.api.LibraryEdits.reloadSoon()
@@ -2860,7 +2873,7 @@ object SongPlayer {
                     }
                 }
             }
-        }
+        }.invokeOnCompletion { ack?.complete(false) }
     }
     private val libraryLock = kotlinx.coroutines.sync.Mutex()
     private val libraryWrites = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
@@ -3827,11 +3840,7 @@ object SongPlayer {
 
     /** The Spotify id of a song an extension streams or a downloaded Spotify track, "" for device files/episodes/YTM. */
     private fun resolvedSpotifyTrackId(t: com.music.spotui.data.local.LocalTrack): String =
-        streamedTrackId(t).ifBlank {
-            com.music.spotui.data.offline.OfflineStore.byLocalId(t.id)
-                ?.takeUnless { it.isEpisode || com.music.spotui.data.offline.isYtmKey(it.trackId) }
-                ?.trackId.orEmpty()
-        }
+        LocalPlayer.spotifyIdOf(t)
 
     /** The Spotify id of a song an extension streams (audio-source), "" for files. */
     private fun streamedTrackId(t: com.music.spotui.data.local.LocalTrack) =

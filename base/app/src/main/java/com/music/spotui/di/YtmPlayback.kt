@@ -55,13 +55,13 @@ object YtmPlayback {
                     explicit = track.explicit,
                     durationMs = track.durationMs.toInt(),
                 )
-                val pickedDl = OfflineStore.findDownloaded(pickedSong)
+                val pickedDl = OfflineStore.forPlayback(pickedSong)
                 if (pickedDl == null) {
                     android.widget.Toast.makeText(Graph.app, Graph.app.getString(app.myspoti.engine.R.string.offline_track_not_downloaded), android.widget.Toast.LENGTH_SHORT).show()
                     return
                 }
-                val localTracks = songs.mapNotNull { OfflineStore.findDownloaded(it) }.ifEmpty { listOf(pickedDl) }
-                val idx = localTracks.indexOfFirst { it.trackId == pickedDl.trackId }.coerceAtLeast(0)
+                val localTracks = songs.mapNotNull { OfflineStore.forPlayback(it) }.ifEmpty { listOf(pickedDl) }
+                val idx = localTracks.indexOfFirst { it.playbackKey == pickedDl.playbackKey }.coerceAtLeast(0)
                 LocalPlayer.play(localTracks.map(OfflineStore::toLocalTrack), idx, shuffle = false, context = contextName, contextUri = contextUri)
                 return
             }
@@ -183,7 +183,7 @@ object YtmPlayback {
         val offlineKey = "$YTM_PREFIX$videoId"
         val downloaded = OfflineStore.findDownloaded(title, artist, durationMs, offlineKey)
             ?.takeIf { OfflineStore.audioFile(it).isFile }
-        if (downloaded != null) return OfflineStore.toLocalTrack(downloaded)
+        if (downloaded != null) return OfflineStore.toLocalTrack(downloaded.forPlayback(offlineKey))
         return LocalTrack(
             id = OfflineStore.localIdOf(offlineKey),
             uri = YtmAudioResolver.uri(

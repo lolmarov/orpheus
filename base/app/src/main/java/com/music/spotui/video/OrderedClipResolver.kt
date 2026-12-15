@@ -10,7 +10,7 @@ internal data class ClipResolution<T>(val value: T?, val failed: Boolean)
 internal suspend fun <C, T> firstVerifiedClip(
     candidates: List<C>,
     /** The YouTube Music types worth a check: official music videos only, unless told otherwise. */
-    accepts: (String) -> Boolean = { it == "MUSIC_VIDEO_TYPE_OMV" },
+    accepts: suspend (String) -> Boolean = { it == "MUSIC_VIDEO_TYPE_OMV" },
     classify: suspend (C) -> String?,
     verify: suspend (C) -> ClipVerification<T>,
 ): ClipResolution<T> = coroutineScope {

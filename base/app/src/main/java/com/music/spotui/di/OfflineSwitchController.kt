@@ -90,10 +90,10 @@ object OfflineSwitchController {
                 contextTracksMap.values.asSequence().flatten().firstOrNull { it.spotifyTrackId == trackId }
             }
             ?: SongPlayer.queueSongsSnapshot().firstOrNull { it.spotifyTrackId == trackId }
-        return song?.let { OfflineStore.findDownloaded(it) }
+        return song?.let { OfflineStore.forPlayback(it) }
     }
 
-    private fun offlineTrackForSong(song: SongsModel): OfflineTrack? = OfflineStore.findDownloaded(song)
+    private fun offlineTrackForSong(song: SongsModel): OfflineTrack? = OfflineStore.forPlayback(song)
     private fun isSongDownloaded(song: SongsModel): Boolean = OfflineStore.isDownloaded(song)
     private fun isTrackIdDownloaded(trackId: String): Boolean = trackIdForOfflineLookup(trackId) != null
 
@@ -232,7 +232,7 @@ object OfflineSwitchController {
         val candidate = findDownloadedTracksForContext(ctx).firstOrNull() ?: return
         autoOfflineFallback = true
         log("connectivity lost on undownloaded $curId -> next download ${candidate.trackId}")
-        startOfflinePlaylistAround(candidate.trackId, name, ctx, 0L, paused = false)
+        startOfflinePlaylistAround(candidate.playbackKey, name, ctx, 0L, paused = false)
     }
 
     private fun handleCameOnline() {
@@ -580,8 +580,8 @@ object OfflineSwitchController {
         val ctx = SongPlayer.currentContextUriValue().ifBlank { SongPlayer.nowPlaying.value.contextUri }
         val name = SongPlayer.nowPlaying.value.contextName.ifBlank { SongPlayer.knownContextName(ctx) }
         val startId = if (curId.isNotBlank() && isTrackIdDownloaded(curId)) curId
-            else findDownloadedTracksForContext(ctx).firstOrNull()?.trackId
-            ?: qSongs.firstOrNull { isSongDownloaded(it) }?.let { offlineTrackForSong(it)?.trackId ?: it.spotifyTrackId }
+            else findDownloadedTracksForContext(ctx).firstOrNull()?.playbackKey
+            ?: qSongs.firstOrNull { isSongDownloaded(it) }?.let { offlineTrackForSong(it)?.playbackKey ?: it.spotifyTrackId }
             ?: return false
         val startMs = if (startId == curId) SongPlayer.getCurrentPosition() else 0L
         autoOfflineFallback = true
@@ -652,10 +652,10 @@ object OfflineSwitchController {
     private fun startOfflinePlaylistAround(trackId: String, contextName: String?, contextUri: String, startMs: Long, paused: Boolean) {
         val base = findDownloadedTracksForContext(contextUri).toMutableList()
         val chosen = trackIdForOfflineLookup(trackId)
-        val chosenKey = chosen?.trackId ?: trackId
-        if (chosen != null && base.none { it.trackId == chosenKey }) base.add(0, chosen)
+        val chosenKey = chosen?.playbackKey ?: trackId
+        if (chosen != null && base.none { it.playbackKey == chosenKey }) base.add(0, chosen)
         if (base.isEmpty()) return
-        val at = base.indexOfFirst { it.trackId == chosenKey }.coerceAtLeast(0)
+        val at = base.indexOfFirst { it.playbackKey == chosenKey }.coerceAtLeast(0)
         LocalPlayer.play(base.map(OfflineStore::toLocalTrack), at, shuffle = SongPlayer.isShuffleOn(), context = contextName?.ifBlank { null }, contextUri = contextUri, startMs = startMs, paused = paused)
     }
 }

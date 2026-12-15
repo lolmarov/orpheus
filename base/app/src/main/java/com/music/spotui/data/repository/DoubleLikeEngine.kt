@@ -20,6 +20,7 @@ sealed interface DoubleLikePhase {
     data class PartialNotFound(
         val nativeService: ServiceSource,
         val partnerService: ServiceSource,
+        val writeFailed: Boolean = false,
     ) : DoubleLikePhase
 
     /** Already-liked track was unliked in both connected services. */
@@ -56,8 +57,8 @@ object DoubleLikePolicy {
     }
 
     fun cleanTrackId(service: ServiceSource, rawId: String): String = when (service) {
-        ServiceSource.SPOTIFY -> rawId.removePrefix("spotify:track:").trim()
-        ServiceSource.YTM -> rawId.removePrefix("ytmusic:track:").substringBefore('|').trim()
+        ServiceSource.SPOTIFY -> rawId.trim().removePrefix("spotify:track:").takeUnless { it.contains(':') || it.contains('|') }.orEmpty()
+        ServiceSource.YTM -> rawId.trim().removePrefix("ytmusic:track:").substringBefore('|').trim().takeUnless { it.contains(':') }.orEmpty()
     }
 }
 
@@ -105,15 +106,16 @@ class DoubleLikeEngine(
         val cleanId = DoubleLikePolicy.cleanTrackId(request.service, request.trackId)
         val partner = DoubleLikePolicy.partnerOf(request.service)
         if (cleanId.isBlank()) {
-            return if (request.currentlyLiked) DoubleLikePhase.DualUnliked
-            else DoubleLikePhase.PartialNotFound(request.service, partner)
+            return DoubleLikePhase.PartialNotFound(request.service, partner, writeFailed = true)
         }
 
         val targetLiked = !request.currentlyLiked
-        when (request.service) {
+        val nativeSaved = when (request.service) {
             ServiceSource.SPOTIFY -> likeSpotify(cleanId, targetLiked)
             ServiceSource.YTM -> likeYtm(cleanId, request.title, request.artist, request.durationMs, targetLiked)
         }
+
+        if (!nativeSaved) return DoubleLikePhase.PartialNotFound(request.service, partner, writeFailed = true)
 
         val cacheKey = "${request.service.name}:$cleanId"
         val partnerId = if (!targetLiked) {
@@ -124,10 +126,11 @@ class DoubleLikeEngine(
 
         if (!targetLiked) {
             if (!partnerId.isNullOrBlank()) {
-                when (partner) {
+                val removed = when (partner) {
                     ServiceSource.SPOTIFY -> likeSpotify(partnerId, false)
                     ServiceSource.YTM -> likeYtm(partnerId, request.title, request.artist, request.durationMs, false)
                 }
+                if (!removed) return DoubleLikePhase.PartialNotFound(request.service, partner, writeFailed = true)
                 matchedPartnerCache.remove(cacheKey)
                 matchedPartnerCache.remove("${partner.name}:$partnerId")
             }
@@ -147,7 +150,7 @@ class DoubleLikeEngine(
             matchedPartnerCache["${partner.name}:$partnerId"] = cleanId
             DoubleLikePhase.DualLiked
         } else {
-            DoubleLikePhase.PartialNotFound(request.service, partner)
+            DoubleLikePhase.PartialNotFound(request.service, partner, writeFailed = true)
         }
     }
 

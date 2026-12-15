@@ -92,6 +92,44 @@ class AiDjUiTest {
     // -------------------------------------------------------------------------
 
     @Test
+    fun orbitChangesDepthOnlyWithSeparatedFrontCoversAndHidesSwaps() {
+        fun halfWidth(frame: AiDjSleeveFrame, rotation: Double = 0.0): Double {
+            val angle = Math.toRadians(frame.rotationDeg - rotation)
+            return frame.scale * (kotlin.math.abs(kotlin.math.cos(angle)) + kotlin.math.abs(sin(angle))) / 2
+        }
+        var changes = 0
+        var swaps = 0
+        var previous = AiDjOrbitMath.evaluate(0.0, 9, false)
+        for (tick in 1..3240) {
+            val frames = AiDjOrbitMath.evaluate(tick * 2.0 * PI / 1080, 9, false)
+            val front = frames.maxBy { it.zIndex }
+            val old = previous.maxBy { it.zIndex }
+            if (old.sleeveIndex != front.sleeveIndex) {
+                changes++
+                for (pair in listOf(previous, frames)) {
+                    val left = pair[front.sleeveIndex]
+                    val right = pair[old.sleeveIndex]
+                    assertTrue(left.xFraction + halfWidth(left) < right.xFraction - halfWidth(right))
+                }
+            }
+            frames.filter { it.isOccludedForSwap }.forEach { rear ->
+                swaps++
+                val angle = Math.toRadians(front.rotationDeg)
+                val dx = rear.xFraction - front.xFraction
+                for (size in listOf(128.0, 164.0)) {
+                    val dy = (rear.yDp - front.yDp) / size
+                    val limit = front.scale / 2 - halfWidth(rear, front.rotationDeg)
+                    assertTrue(kotlin.math.abs(dx * kotlin.math.cos(angle) + dy * sin(angle)) < limit)
+                    assertTrue(kotlin.math.abs(dy * kotlin.math.cos(angle) - dx * sin(angle)) < limit)
+                }
+            }
+            previous = frames
+        }
+        assertEquals(9, changes)
+        assertTrue(swaps >= 9)
+    }
+
+    @Test
     fun orbitCyclesAllNineUniqueCoversContinuouslyAndRepeatsAtStepNine() {
         val coverCount = 9
         val frontSequence = mutableListOf<Int>()

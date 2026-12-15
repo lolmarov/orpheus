@@ -114,13 +114,12 @@ class WaveformEnvelopeStoreTest {
     }
 
     @Test
-    fun deterministicFallbackIsCalmLoadingProfileWithinBounds() {
-        val a = WaveformEnvelopeStore.deterministicFallback("spotify:track:abc123")
-        val b = WaveformEnvelopeStore.deterministicFallback("ytmusic:track:xyz789")
-        assertEquals(96, a.size)
-        assertEquals(96, b.size)
-        assertTrue(a.all { it in 0.26f..0.34f })
-        assertTrue(b.all { it in 0.26f..0.34f })
-        assertArrayEquals(a, b, 0.0001f)
+    fun onlyLocalSourcesMayBeDecodedForWaveform() {
+        for (scheme in listOf("https", "http", "HTTPS", "myspoti-ext", "ytmusic", null)) {
+            assertTrue(!WaveformEnvelopeStore.isLocalDecodableScheme(scheme))
+        }
+        for (scheme in listOf("file", "content")) {
+            assertTrue(WaveformEnvelopeStore.isLocalDecodableScheme(scheme))
+        }
     }
 }

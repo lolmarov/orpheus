@@ -72,7 +72,14 @@ data class OfflineTrack(
     val formatLabel: String? = null,
     /** Persisted reason why FLAC was not obtained for this track (NONE if saved as verified FLAC or lossy requested). */
     val flacMissReason: FlacMissReason = FlacMissReason.NONE,
+    /** Playback copy only. Never persisted or used to address the physical download. */
+    val catalogKey: String? = null,
 ) {
+    val playbackKey: String get() = catalogKey ?: trackId
+
+    fun forPlayback(key: String): OfflineTrack =
+        if (isEpisode || key.isBlank() || key == trackId) this else copy(catalogKey = key)
+
     val isEpisode: Boolean get() = kind == KIND_PODCAST
     val isFlac: Boolean get() = file.endsWith(".flac", ignoreCase = true) || formatLabel.equals("FLAC", ignoreCase = true)
     val actualCodecLabel: String
@@ -404,6 +411,9 @@ object OfflineStore {
         )
     }
 
+    fun forPlayback(song: SongsModel): OfflineTrack? =
+        findDownloaded(song)?.forPlayback(downloadKeyOf(song))
+
     fun isDownloaded(song: SongsModel): Boolean = findDownloaded(song) != null
 
     fun statusOf(song: SongsModel): OfflineStatus? {
@@ -584,6 +594,7 @@ object OfflineStore {
             durationMs = t.durationMs,
             artUri = Uri.parse(app.myspoti.host.android.Covers.large(resolvedCover)),
             speech = t.isEpisode,
+            catalogKey = t.catalogKey,
         )
     }
 

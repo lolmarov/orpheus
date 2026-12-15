@@ -318,8 +318,7 @@ object DualCatalogService {
 
     private val doubleLikeEngine = DoubleLikeEngine(
         likeSpotify = { trackId, liked ->
-            main.post { SongPlayer.setTrackSaved(trackId, liked) }
-            true
+            SongPlayer.setTrackSavedConfirmed(trackId, liked)
         },
         likeYtm = { videoId, title, artist, durationMs, liked ->
             setYtmTrackLikedAwait(videoId, title, artist, durationMs, liked)

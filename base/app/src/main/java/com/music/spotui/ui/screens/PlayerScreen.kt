@@ -278,22 +278,17 @@ fun PlayerScreen(navController: NavController) {
     }
 
     // Cover-matched matte glow colors
-    var coverColor by remember {
+    var coverColor by remember(songCoverUri) {
         mutableStateOf(Palette.cachedSecond(songCoverUri) ?: OrpheusColors.Background)
     }
+    var tintColor by remember(songCoverUri) { mutableStateOf(Palette.cachedFirst(songCoverUri)) }
     LaunchedEffect(songCoverUri) {
-        Palette.cachedSecond(songCoverUri)?.let { coverColor = it; return@LaunchedEffect }
-        if (songCoverUri.isNotBlank()) Palette().extractSecondColorFromCoverUrl(context = context, songCoverUri) { color ->
-            coverColor = color
+        if (songCoverUri.isNotBlank()) Palette().extractCoverColors(context, songCoverUri) { tint, glow ->
+            tintColor = tint
+            coverColor = glow
         }
     }
     val dominantColor by animateColorAsState(coverColor, tween(450), label = "cover")
-
-    var tintColor by remember { mutableStateOf(Palette.cachedFirst(songCoverUri)) }
-    LaunchedEffect(songCoverUri) {
-        Palette.cachedFirst(songCoverUri)?.let { tintColor = it; return@LaunchedEffect }
-        if (songCoverUri.isNotBlank()) Palette().extractFirstColorFromImageUrl(context, songCoverUri) { tintColor = it }
-    }
     val backdropColor by animateColorAsState(tintColor ?: coverColor, tween(450), label = "backdrop")
 
     val blend = rememberSongBlend()
@@ -655,6 +650,11 @@ fun PlayerScreen(navController: NavController) {
                                         GlideImage(
                                             transition = CrossFade,
                                             model = app.myspoti.host.android.Covers.large(cover),
+                                            requestBuilderTransform = { full ->
+                                                // Reuse cached artwork without a second network request.
+                                                full.thumbnail(com.bumptech.glide.Glide.with(context)
+                                                    .load(cover).override(128).onlyRetrieveFromCache(true))
+                                            },
                                             contentScale = ContentScale.Crop,
                                             contentDescription = songTitle,
                                             modifier = Modifier
@@ -759,6 +759,12 @@ fun PlayerScreen(navController: NavController) {
                     ) { a ->
                         if (chromeAlpha > 0.2f) navController.navigate(ArtistChooser.routeOf(a))
                     },
+                    qualityCaption = {
+                        PlayerQualitySourceCaption(
+                            overCanvas = overCanvas,
+                            modifier = Modifier.padding(top = 3.dp),
+                        )
+                    },
                 )
             }
 
@@ -768,14 +774,6 @@ fun PlayerScreen(navController: NavController) {
                     .fillMaxWidth()
                     .graphicsLayer { alpha = chromeAlpha },
             ) {
-                if (!adPlaying) {
-                    PlayerQualitySourcePill(
-                        overCanvas = overCanvas,
-                        enabled = !mediaState.canvasClean,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                }
-
                 val duration = outgoing?.durationMs ?: mv.duration()
                 val outgoingAt = blend?.takeIf { outgoing != null }
                 val scrubber = rememberClipScrubberState(
@@ -846,23 +844,13 @@ fun PlayerScreen(navController: NavController) {
 
                 Spacer(Modifier.height(18.dp))
 
-                if (aiDjState.active && !aiDjState.isStaticMix) {
-                    // Screen 07: Unified AI DJ bottom dock (djLine + ↻ Новая волна + Направить ИИ…)
-                    OrpheusAiDjDock(
-                        state = aiDjState,
-                        enabled = !mediaState.canvasClean,
-                        onShiftWave = { AiDjSessionManager.launchShiftWave() },
-                        onRedirect = { prompt -> AiDjSessionManager.launchRedirect(prompt) },
-                    )
-                } else {
-                    // Frosted glass dock: Текст | Очередь
-                    OrpheusUtilityDock(
-                        enabled = !mediaState.canvasClean,
-                        overCanvas = overCanvas,
-                        onLyricsClick = { showLyrics = true },
-                        onQueueClick = { showQueue = true },
-                    )
-                }
+                // Frosted glass dock: Текст | Очередь
+                OrpheusUtilityDock(
+                    enabled = !mediaState.canvasClean,
+                    overCanvas = overCanvas,
+                    onLyricsClick = { showLyrics = true },
+                    onQueueClick = { showQueue = true },
+                )
 
                 // Extension buttons if present
                 val extTrack = remember(songTitle, songSinger) { com.music.spotui.extensions.Extensions.currentTrack() }
@@ -1016,155 +1004,168 @@ private fun OrpheusPlayerHeader(
     val kickerColor = if (isAiDj) OrpheusColors.AccentCoral else if (overCanvas) Color.White.copy(alpha = 0.85f) else OrpheusColors.TextSecondary
     val iconTint = if (overCanvas) Color.White.copy(alpha = 0.90f) else OrpheusColors.TextPrimary
 
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-    ) {
-        HeaderIconButton(
-            enabled = enabled,
-            onClick = { PlayerSheet.close() },
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        // Symmetric side slots keep the center header centered relative to the whole screen.
+        val sideWidth = minOf(if (sleepLabel != null) 132.dp else 84.dp, maxWidth * 0.36f)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
         ) {
-            Icon(
-                imageVector = Icons.Default.KeyboardArrowDown,
-                tint = iconTint,
-                contentDescription = stringResource(R.string.a11y_close_player),
-                modifier = Modifier.size(24.dp),
-            )
-        }
-
-        if (showClipSwitch) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-                modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+            Box(
+                contentAlignment = Alignment.CenterStart,
+                modifier = Modifier.width(sideWidth),
             ) {
-                OrpheusMediaSwitchPill(
-                    isClip = isClip,
-                    onSelectAudio = onSelectAudio,
-                    onSelectClip = onSelectClip,
-                )
-                if (isAiDj) {
-                    Spacer(Modifier.width(8.dp))
+                HeaderIconButton(
+                    enabled = enabled,
+                    onClick = { PlayerSheet.close() },
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowDown,
+                        tint = iconTint,
+                        contentDescription = stringResource(R.string.a11y_close_player),
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
+
+            if (showClipSwitch) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+                ) {
+                    OrpheusMediaSwitchPill(
+                        isClip = isClip,
+                        onSelectAudio = onSelectAudio,
+                        onSelectClip = onSelectClip,
+                    )
+                    if (isAiDj) {
+                        PlayerAiDjReturnBadge(
+                            enabled = enabled,
+                            onClick = openAiDj,
+                        )
+                    }
+                }
+            } else if (isAiDj) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 4.dp),
+                ) {
                     PlayerAiDjReturnBadge(
                         enabled = enabled,
                         onClick = openAiDj,
                     )
                 }
-            }
-        } else if (isAiDj) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 12.dp),
-            ) {
-                PlayerAiDjReturnBadge(
-                    enabled = enabled,
-                    onClick = openAiDj,
-                )
-            }
-        } else {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 12.dp)
-                    .clickable(
-                        enabled = enabled && route != null,
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { route?.let { navController.navigate(it) } },
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+            } else {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 4.dp)
+                        .clickable(
+                            enabled = enabled && route != null,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { route?.let { navController.navigate(it) } },
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(dotColor),
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(dotColor),
+                        )
+                        Text(
+                            text = kicker,
+                            color = kickerColor,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
                     Text(
-                        text = kicker,
-                        color = kickerColor,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp,
+                        text = title,
+                        color = OrpheusColors.TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.titleMarquee(iterations = Int.MAX_VALUE),
                     )
                 }
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = title,
-                    color = OrpheusColors.TextPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.titleMarquee(iterations = Int.MAX_VALUE),
-                )
             }
-        }
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (sleepLabel != null) {
+            Box(
+                contentAlignment = Alignment.CenterEnd,
+                modifier = Modifier.width(sideWidth),
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier
-                        .height(30.dp)
-                        .clip(RoundedCornerShape(15.dp))
-                        .background(OrpheusColors.AccentCoral.copy(alpha = 0.16f))
-                        .border(1.dp, OrpheusColors.AccentCoral.copy(alpha = 0.45f), RoundedCornerShape(15.dp))
-                        .pressable(0.90f, enabled = enabled, onClick = onSleepClick)
-                        .padding(horizontal = 9.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Bedtime,
-                        contentDescription = stringResource(R.string.context_menu_sleep_timer),
-                        tint = OrpheusColors.AccentCoral,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text(
-                        text = sleepLabel,
-                        color = OrpheusColors.AccentCoral,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
-                }
-            } else {
-                HeaderIconButton(
-                    enabled = enabled,
-                    onClick = onSleepClick,
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Bedtime,
-                        contentDescription = stringResource(R.string.context_menu_sleep_timer),
-                        tint = iconTint,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
+                    if (sleepLabel != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(15.dp))
+                                .background(OrpheusColors.AccentCoral.copy(alpha = 0.16f))
+                                .border(1.dp, OrpheusColors.AccentCoral.copy(alpha = 0.45f), RoundedCornerShape(15.dp))
+                                .pressable(0.90f, enabled = enabled, onClick = onSleepClick)
+                                .padding(horizontal = 9.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Bedtime,
+                                contentDescription = stringResource(R.string.context_menu_sleep_timer),
+                                tint = OrpheusColors.AccentCoral,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = sleepLabel,
+                                color = OrpheusColors.AccentCoral,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
+                        HeaderIconButton(
+                            enabled = enabled,
+                            onClick = onSleepClick,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Bedtime,
+                                contentDescription = stringResource(R.string.context_menu_sleep_timer),
+                                tint = iconTint,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
 
-            HeaderIconButton(
-                enabled = enabled,
-                onClick = onAddClick,
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    tint = iconTint,
-                    contentDescription = stringResource(R.string.context_menu_add_to_another_playlist),
-                    modifier = Modifier.size(22.dp),
-                )
+                    HeaderIconButton(
+                        enabled = enabled,
+                        onClick = onAddClick,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            tint = iconTint,
+                            contentDescription = stringResource(R.string.context_menu_add_to_another_playlist),
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
             }
         }
     }
@@ -1179,8 +1180,10 @@ internal fun PlayerAiDjReturnBadge(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val badgeFg = Color(0xFFFF859A)
-    val badgeBg = Color(0x18FF7289)
+    val badgeFg = Color(0xFF280811)
+    val badgeBrush = Brush.horizontalGradient(
+        listOf(Color(0xFFFF4F6D), Color(0xFFFF7A8C)),
+    )
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
@@ -1188,7 +1191,8 @@ internal fun PlayerAiDjReturnBadge(
             .widthIn(min = 80.dp)
             .heightIn(min = 40.dp)
             .clip(RoundedCornerShape(20.dp))
-            .background(badgeBg)
+            .background(badgeBrush)
+            .border(1.dp, Color(0x66FFB3BF), RoundedCornerShape(20.dp))
             .semantics(mergeDescendants = true) {
                 contentDescription = "Открыть ИИ DJ"
                 role = androidx.compose.ui.semantics.Role.Button
@@ -1282,6 +1286,7 @@ private fun OrpheusTrackInfoRow(
     artistCredit: AnnotatedString?,
     onTitleClick: (() -> Unit)?,
     wordsAlpha: () -> Float = { 1f },
+    qualityCaption: @Composable () -> Unit = {},
 ) {
     val textAlpha = remember { Animatable(1f) }
     var shownTitle by remember { mutableStateOf(songTitle) }
@@ -1346,6 +1351,7 @@ private fun OrpheusTrackInfoRow(
                         ) { onArtistClick() } else Modifier).titleMarquee(iterations = Int.MAX_VALUE),
                     )
                 }
+                qualityCaption()
             }
         }
 
@@ -1365,51 +1371,32 @@ private fun OrpheusTrackInfoRow(
 }
 
 /**
- * Compact interactive pill showing source & audio quality (`SP · AAC`, `YM · OPUS`, `TD · FLAC 16/44.1`),
- * with a green download indicator when playing from offline storage.
- * Short tap opens [QualitySheet]; long press opens [StatsForNerdsSheet].
+ * Subtle, non-interactive source/quality caption shown under the artist
+ * (`SP · AAC`, `YM · OPUS`, `TD · FLAC 16/44.1`), with a small download dot
+ * when playing from offline storage.
  */
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun PlayerQualitySourcePill(
+private fun PlayerQualitySourceCaption(
     overCanvas: Boolean,
-    enabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val source = playingSourceLabel()
     val isDownloaded = isPlayingDownloaded()
-    val haptic = LocalHapticFeedback.current
-    var showQuality by remember { mutableStateOf(false) }
-    var showStats by remember { mutableStateOf(false) }
-
-    if (showQuality) QualitySheet { showQuality = false }
-    if (showStats) StatsForNerdsSheet { showStats = false }
 
     if (source.isBlank() || !com.music.spotui.data.preferences.PlayerSourceLinePref.shown) return
 
+    val textColor = if (overCanvas) Color.White.copy(alpha = 0.62f) else OrpheusColors.TextSecondary.copy(alpha = 0.72f)
+
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        modifier = modifier
-            .heightIn(min = 22.dp)
-            .clip(RoundedCornerShape(11.dp))
-            .background(Color.White.copy(alpha = if (overCanvas) 0.12f else 0.08f))
-            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(11.dp))
-            .combinedClickable(
-                enabled = enabled,
-                onLongClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    showStats = true
-                },
-                onClick = { showQuality = true },
-            )
-            .padding(horizontal = 8.dp, vertical = 3.5.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = modifier.semantics(mergeDescendants = true) {},
     ) {
         if (isDownloaded) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(12.dp)
+                    .size(10.dp)
                     .clip(CircleShape)
                     .background(Color(0xFF1E9150)),
             ) {
@@ -1417,16 +1404,16 @@ private fun PlayerQualitySourcePill(
                     imageVector = Icons.Default.ArrowDownward,
                     contentDescription = stringResource(R.string.download_badge_downloaded_content_description),
                     tint = Color.White,
-                    modifier = Modifier.size(8.dp),
+                    modifier = Modifier.size(7.dp),
                 )
             }
         }
         Text(
             text = source,
-            color = Color(0xFFE2E8F4),
+            color = textColor,
             fontSize = 10.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = 0.3.sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 0.2.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -1515,7 +1502,7 @@ fun OrpheusWaveformScrubber(
         val f = fraction().coerceIn(0f, 1f)
         val zone = mixZone()
         when {
-            isHub && style == ScrubberStyle.WAVE_96 -> drawWave64Scrubber(
+            isHub && style == ScrubberStyle.WAVE_96 && adaptiveEnvelope != null -> drawWave64Scrubber(
                 fraction = f,
                 barCount = barCount,
                 playedColor = playedColor,
@@ -1715,190 +1702,6 @@ private fun OrpheusTransportRow(
                         if (enabled) SongPlayer.cycleRepeat()
                     },
             )
-        }
-    }
-}
-
-/**
- * Screen 07: Unified AI DJ bottom dock combining the 4-bar coral badge + live `djLine`,
- * divider, `↻ Новая волна` button, and `Направить ИИ…` prompt steer box with coral `↑` send button.
- */
-@Composable
-private fun OrpheusAiDjDock(
-    state: AiDjSessionState,
-    enabled: Boolean,
-    onShiftWave: () -> Unit,
-    onRedirect: (String) -> Unit,
-) {
-    var steerText by rememberSaveable { mutableStateOf("") }
-    fun submitSteer() {
-        val clean = steerText.trim()
-        if (!enabled || state.shifting || clean.isEmpty()) return
-        steerText = ""
-        onRedirect(clean)
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .background(OrpheusColors.Surface)
-            .border(1.dp, Color(0xFF262D42), RoundedCornerShape(22.dp))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {},
-            )
-            .padding(14.dp),
-    ) {
-        Row(
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(26.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xFF261622)),
-            ) {
-                Canvas(modifier = Modifier.size(13.dp)) {
-                    val heights = floatArrayOf(0.45f, 0.92f, 0.62f, 0.35f)
-                    val xs = floatArrayOf(0.10f, 0.37f, 0.63f, 0.90f)
-                    val w = 2.dp.toPx()
-                    heights.forEachIndexed { idx, frac ->
-                        val x = size.width * xs[idx]
-                        val top = size.height * (1f - frac) / 2f
-                        drawLine(
-                            color = OrpheusColors.AccentCoral,
-                            start = Offset(x, top),
-                            end = Offset(x, size.height - top),
-                            strokeWidth = w,
-                            cap = StrokeCap.Round,
-                        )
-                    }
-                }
-            }
-            Text(
-                text = state.djLine.ifBlank { "ИИ DJ собирает живую волну…" },
-                color = Color(0xFFDCE2F0),
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        }
-
-        Spacer(Modifier.height(12.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(Color(0xFF20273B)),
-        )
-        Spacer(Modifier.height(12.dp))
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                modifier = Modifier
-                    .height(46.dp)
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(Color(0xFF1D2336))
-                    .border(1.dp, Color(0xFF313B57), RoundedCornerShape(15.dp))
-                    .pressable(0.95f) {
-                        if (enabled && !state.shifting) onShiftWave()
-                    }
-                    .padding(horizontal = 14.dp),
-            ) {
-                if (state.shifting) {
-                    CircularProgressIndicator(
-                        color = OrpheusColors.AccentCoral,
-                        strokeWidth = 1.8.dp,
-                        modifier = Modifier.size(13.dp),
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "Новая волна",
-                        tint = OrpheusColors.AccentCoral,
-                        modifier = Modifier.size(15.dp),
-                    )
-                }
-                Text(
-                    text = "Новая волна",
-                    color = OrpheusColors.TextPrimary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                )
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(46.dp)
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(Color(0xFF0B0D14))
-                    .border(1.dp, Color(0xFF232A3D), RoundedCornerShape(15.dp))
-                    .padding(start = 12.dp, end = 7.dp),
-            ) {
-                BasicTextField(
-                    value = steerText,
-                    onValueChange = { steerText = it },
-                    enabled = enabled && !state.shifting,
-                    singleLine = true,
-                    textStyle = TextStyle(
-                        color = OrpheusColors.TextPrimary,
-                        fontSize = 12.sp,
-                    ),
-                    cursorBrush = SolidColor(OrpheusColors.AccentCoral),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { submitSteer() }),
-                    decorationBox = { innerTextField ->
-                        Box(contentAlignment = Alignment.CenterStart) {
-                            if (steerText.isEmpty()) {
-                                Text(
-                                    text = "Направить ИИ…",
-                                    color = OrpheusColors.TextSecondary,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            innerTextField()
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(
-                            if (steerText.isNotBlank() && !state.shifting) OrpheusColors.AccentCoral
-                            else OrpheusColors.AccentCoral.copy(alpha = 0.72f),
-                        )
-                        .pressable(0.92f) { submitSteer() },
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.ArrowUpward,
-                        contentDescription = "Отправить",
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
         }
     }
 }

@@ -2258,7 +2258,8 @@ object LocalPlayer {
 
     /** The Spotify id of [t]: a downloaded song's, or the song an extension streams; "" for episodes, YTM & phone's own files. */
     fun spotifyIdOf(t: LocalTrack): String =
-        com.music.spotui.data.offline.OfflineStore.byLocalId(t.id)
+        t.catalogKey?.let { if (com.music.spotui.data.offline.isYtmKey(it)) "" else it }
+            ?: com.music.spotui.data.offline.OfflineStore.byLocalId(t.id)
             ?.takeUnless { it.isEpisode || com.music.spotui.data.offline.isYtmKey(it.trackId) }
             ?.trackId
             ?: t.uri.takeIf { it.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME }?.lastPathSegment.orEmpty()
@@ -2266,6 +2267,10 @@ object LocalPlayer {
     /** The YouTube Music videoId if [t] is a streamed or downloaded YTM track, or null. */
     fun ytmVideoIdOf(t: LocalTrack?): String? {
         t ?: return null
+        t.catalogKey?.let { key ->
+            return key.takeIf { com.music.spotui.data.offline.isYtmKey(it) }
+                ?.removePrefix(com.music.spotui.data.offline.YTM_PREFIX)
+        }
         if (t.uri.scheme == YtmAudioResolver.SCHEME) {
             return YtmAudioResolver.videoIdFromUri(t.uri).takeIf { it.isNotBlank() }
         }

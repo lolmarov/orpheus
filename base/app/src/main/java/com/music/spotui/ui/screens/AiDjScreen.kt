@@ -106,8 +106,6 @@ import com.music.spotui.ui.components.spotifyImageUrl
 import com.music.spotui.ui.look.rememberReduceMotion
 import com.music.spotui.ui.navigation.PlayerSheet
 import com.music.spotui.ui.theme.AppSans
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
@@ -209,6 +207,7 @@ data class AiDjUiState(
     val currentTrackTitle: String = "",
     val currentTrackArtist: String = "",
     val prompt: String = "",
+    val djLine: String = "",
     val isStrictQuery: Boolean = false,
     val isFullOrderOst: Boolean = false,
     val statusNotice: String? = null,
@@ -228,6 +227,7 @@ data class AiDjUiActions(
     val onDismissIdea: (String) -> Unit = {},
     val onRefreshIdeas: () -> Unit = {},
     val onSwitchToPersonalFlow: () -> Unit = {},
+    val onShiftWave: () -> Unit = {},
     val onOpenPlayer: () -> Unit = {},
     val onReset: () -> Unit = {},
 )
@@ -284,6 +284,7 @@ internal fun AiDjSessionState.toUiState(initialInput: String = ""): AiDjUiState 
         currentTrackTitle = if (isLiveAiDj) currentTrack?.title.orEmpty() else "",
         currentTrackArtist = if (isLiveAiDj) currentTrack?.artist.orEmpty() else "",
         prompt = if (isLiveAiDj) prompt else "",
+        djLine = if (isLiveAiDj) djLine else "",
         isStrictQuery = isLiveAiDj && isStrictQuery,
         isFullOrderOst = isLiveAiDj && isFullOrderOst,
         statusNotice = statusNotice,
@@ -317,7 +318,7 @@ object AiDjOrbitMath {
     const val PLAYING_PERIOD_MS = 6500.0
     const val STEP_SECONDS = 3.0
     const val SWAP_PROGRESS_THRESHOLD = 0.25
-    private const val OCCLUSION_WINDOW_END = 0.32
+    private const val OCCLUSION_WINDOW_END = 0.285
 
     fun evaluate(
         phaseRad: Double,
@@ -347,10 +348,14 @@ object AiDjOrbitMath {
             val a = (slot + roundedP) * 2.0 * PI / 3.0
             val side = sin(a)
             val depth = cos(a)
-            val xFraction = 0.48 * side
-            val rotationDeg = 15.0 * side
-            val scale = 0.87 + 0.13 * depth
-            val yDp = 4.3 - 7.3 * depth
+            // The two front sleeves must be apart when their draw order reverses.
+            // Keep the rear path and the fully covered swap at p=0.25 unchanged.
+            val clearance = if (slot == 1) 0.0 else
+                (-cos(2.0 * PI * roundedP)).coerceAtLeast(0.0).pow(2)
+            val xFraction = (0.48 + 0.05 * clearance) * side
+            val rotationDeg = (15.0 - 11.0 * clearance) * side
+            val scale = 0.87 + 0.13 * depth - 0.135 * clearance
+            val yDp = 4.3 - (7.3 - 3.5 * sin(PI * roundedP).pow(2)) * depth
             val zIndex = 1000 + (900.0 * depth).roundToInt()
             val brightness = (scale * 0.78 + 0.22).coerceIn(0.0, 1.0)
             val occluded = !effectiveStill && slot == 1 && p >= SWAP_PROGRESS_THRESHOLD - 1e-12 && p <= OCCLUSION_WINDOW_END
@@ -618,6 +623,7 @@ fun AiDjScreen(
     val actions = remember(session.personalIdeas, navController) {
         AiDjUiActions(
             onPlayPause = { AiDjSessionManager.togglePlayPause() },
+            onShiftWave = { AiDjSessionManager.launchShiftWave() },
             onSkip = { AiDjSessionManager.playNext() },
             onSelectMode = { mode -> AiDjSessionManager.setCharacterMode(mode.toEngineMode()) },
             onSubmitPrompt = { prompt -> AiDjSessionManager.launchSubmitPrompt(prompt) },
@@ -852,6 +858,28 @@ fun AiDjScreenContent(
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp),
         )
+
+        if (state.hasTrack) {
+            if (state.djLine.isNotBlank()) {
+                Text(
+                    text = state.djLine,
+                    color = AiDjTokens.StatusBannerInk,
+                    fontFamily = AppSans,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 12.dp),
+                )
+            }
+            Text(
+                text = "Новая волна",
+                color = if (state.loading) AiDjTokens.SendDisabled else AiDjTokens.SendEnabled,
+                fontFamily = AppSans,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clickable(enabled = !state.loading, role = Role.Button, onClick = actions.onShiftWave)
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+            )
+        }
 
         // 7. Bottom "Идеи DJ" (exactly 2 personal ideas, refreshable)
         if (state.ideas.isNotEmpty()) {
@@ -1330,28 +1358,30 @@ private fun AiDjCoverDeck(
         val coverSizeDp = min(164.dp, maxWidth * 0.54f)
         val coverSizePx = with(density) { coverSizeDp.roundToPx().coerceAtLeast(128) }
 
-        // Preload bitmaps off the main thread; sleeves read preloadedBitmaps ONLY when occluded.
-        LaunchedEffect(covers, coverSizePx) {
-            withContext(Dispatchers.IO) {
-                for (cover in covers) {
-                    if (cover.coverUri.isBlank() || preloadedBitmaps.containsKey(cover.key)) continue
-                    val resolved = spotifyImageUrl(cover.coverUri) ?: cover.coverUri
-                    if (resolved.isBlank()) continue
-                    val bmp: Bitmap? = runCatching {
-                        Glide.with(context)
-                            .asBitmap()
-                            .load(resolved)
-                            .submit(coverSizePx, coverSizePx)
-                            .get()
-                    }.getOrNull()
-                    if (bmp != null) {
-                        val imageBitmap = bmp.asImageBitmap()
-                        withContext(Dispatchers.Main.immediate) {
-                            preloadedBitmaps[cover.key] = imageBitmap
-                        }
+        // A slow cover must not hold up the whole deck. Glide bounds concurrent loads.
+        DisposableEffect(covers, coverSizePx, context) {
+            val requests = Glide.with(context)
+            val targets = covers.mapIndexedNotNull { index, cover ->
+                if (cover.coverUri.isBlank()) return@mapIndexedNotNull null
+                val url = spotifyImageUrl(cover.coverUri) ?: cover.coverUri
+                val target = object : com.bumptech.glide.request.target.CustomTarget<Bitmap>(coverSizePx, coverSizePx) {
+                    override fun onResourceReady(
+                        resource: Bitmap,
+                        transition: com.bumptech.glide.request.transition.Transition<in Bitmap>?,
+                    ) {
+                        preloadedBitmaps[cover.key] = resource.asImageBitmap()
+                    }
+
+                    override fun onLoadCleared(placeholder: android.graphics.drawable.Drawable?) {
+                        preloadedBitmaps.remove(cover.key)
                     }
                 }
+                val priority = if (index < 2 || index == covers.lastIndex) com.bumptech.glide.Priority.NORMAL
+                    else com.bumptech.glide.Priority.LOW
+                requests.asBitmap().load(url).priority(priority).into(target)
+                target
             }
+            onDispose { targets.forEach { requests.clear(it) } }
         }
 
         val frames = AiDjOrbitMath.evaluate(

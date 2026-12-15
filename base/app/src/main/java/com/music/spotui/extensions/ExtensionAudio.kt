@@ -510,7 +510,7 @@ object ExtensionAudio {
 
     /** The local player's item for [s]: its file when downloaded, else asked to the extensions when it plays. */
     fun localTrack(s: SongsModel): LocalTrack {
-        OfflineStore.findDownloaded(s)?.let { return OfflineStore.toLocalTrack(it) }
+        OfflineStore.forPlayback(s)?.let { return OfflineStore.toLocalTrack(it) }
         val ytmId = com.music.spotui.data.offline.ytmKeyOf(s)?.removePrefix(com.music.spotui.data.offline.YTM_PREFIX)
         if (!ytmId.isNullOrBlank()) {
             return LocalTrack(
@@ -602,7 +602,7 @@ object ExtensionAudio {
      * else the extension's stream; null when neither has it, Spotify's queue takes it then.
      */
     fun queueTrack(s: SongsModel): LocalTrack? =
-        OfflineStore.findDownloaded(s)?.let(OfflineStore::toLocalTrack)
+        OfflineStore.forPlayback(s)?.let(OfflineStore::toLocalTrack)
             ?: if (com.music.spotui.data.offline.ytmKeyOf(s) != null || Extensions.hasAudioSource()) localTrack(s) else null
 
     /** The song's title, artists, album and length from Spotify, for a play that knows only its uri. */
