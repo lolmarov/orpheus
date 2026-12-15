@@ -7,6 +7,40 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class YtmAudioResolverTest {
+    @Test(timeout = 5000)
+    fun slowExtensionDoesNotHoldANativeStreamOrReplaceItsCache() {
+        val release = java.util.concurrent.CountDownLatch(1)
+        val native = stream("https://example.org/native", "youtube")
+        val engine = YtmResolverEngine(
+            hasAudioExtension = { true },
+            askExtension = { _, _ ->
+                release.await()
+                stream("https://example.org/slow", "extension")
+            },
+            fetchYoutube = { _, _, _ -> native },
+            extensionLeadMs = 30,
+        )
+        try {
+            assertEquals(native, engine.resolveBlocking(YtmTrackRequest("id", "title")))
+        } finally {
+            release.countDown()
+        }
+        assertEquals(native, engine.streamOf("id"))
+    }
+
+    @Test(timeout = 5000)
+    fun unavailableFallbackDoesNotDiscardLateExtension() {
+        val started = java.util.concurrent.CountDownLatch(1)
+        val expected = stream("https://example.org/ext", "extension")
+        val engine = YtmResolverEngine(
+            hasAudioExtension = { true },
+            askExtension = { _, _ -> started.await(); expected },
+            fetchYoutube = { _, _, _ -> started.countDown(); null },
+            extensionLeadMs = 30,
+        )
+        assertEquals(expected, engine.resolveBlocking(YtmTrackRequest("id", "title")))
+    }
+
     private fun stream(url: String, provider: String) = AudioStream(
         url = url,
         headers = emptyMap(),

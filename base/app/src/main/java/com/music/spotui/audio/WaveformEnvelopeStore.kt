@@ -15,6 +15,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.withContext
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -102,8 +104,17 @@ object WaveformEnvelopeStore {
         LaunchedEffect(normalizedKey, playbackUri, spotifyTrackId) {
             // requestAsync re-reads the disk on the IO dispatcher and de-dupes in-flight work.
             // A late playbackUri update is queued and retried, never silently dropped.
-            if (memoryEnvelope(normalizedKey) == null) {
+            if (memoryEnvelope(normalizedKey) != null) return@LaunchedEffect
+            if (playbackUri == null || isLocalDecodableScheme(playbackUri.scheme)) {
                 requestAsync(normalizedKey, trackUri, playbackUri, spotifyTrackId)
+            } else {
+                // Subscribe before the first cache check. Ignore analysis of prefetched neighbours.
+                AutoMix.analysisReady.onSubscription {
+                    requestAsync(normalizedKey, trackUri, playbackUri, spotifyTrackId)
+                }.first { it == playbackUri }
+                if (memoryEnvelope(normalizedKey) == null) {
+                    requestAsync(normalizedKey, trackUri, playbackUri, spotifyTrackId)
+                }
             }
         }
         return cached

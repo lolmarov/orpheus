@@ -476,11 +476,13 @@ object ExtensionAudio {
                 Extensions.audio(info, timeoutMs = Extensions.AUDIO_MS)
                     ?: if (wasStarting && Extensions.awaitStarted(START_WAIT_MS)) Extensions.audio(info, timeoutMs = Extensions.AUDIO_MS) else null
             }
+            val pickBudget = if (app.myspoti.host.android.MyspotiRuntime.api.ready.value) 2_500L
+                else Extensions.PICK_AUDIO_MS + 1_000
             val first = try {
-                cached ?: withTimeoutOrNull(Extensions.PICK_AUDIO_MS + 1_000) { ask!!.await() }
+                cached ?: withTimeoutOrNull(pickBudget) { ask!!.await() }
             } finally { picking.decrementAndGet() } ?: run {
                 if (ask != null && !ask.isCompleted) {
-                    app.myspoti.host.android.Logbook.log("audio: no extension audio for ${picked.title} within ${(Extensions.PICK_AUDIO_MS + 1_000) / 1000} s: Spotify plays it, the extension's answer is still awaited")
+                    app.myspoti.host.android.Logbook.log("audio: no extension audio within $pickBudget ms: Spotify plays it, the extension's answer is still awaited")
                     awaited.add(pickedKey)
                     late.launch {
                         val s = try { runCatching { ask.await() }.getOrNull() } finally { awaited.remove(pickedKey) } ?: return@launch

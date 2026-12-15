@@ -234,13 +234,17 @@ internal class YouTubeClipResolver(
         requestId: Long,
     ): ClipState? {
         readCache(trackId)?.let { return it }
-        val resolved = if (trackId.startsWith("ytm:")) {
-            resolveYtm(trackId.removePrefix("ytm:"), trackId, title, artist, durationMs, requestId)
-        } else {
-            resolveSpotify(trackId, title, artist, durationMs, requestId)
+        return resolveLock.withLock {
+            // A prefetch may have completed while a tap waited for the same match.
+            recentAnswer(trackId)?.let { return@withLock it }
+            val resolved = if (trackId.startsWith("ytm:")) {
+                resolveYtm(trackId.removePrefix("ytm:"), trackId, title, artist, durationMs, requestId)
+            } else {
+                resolveSpotify(trackId, title, artist, durationMs, requestId)
+            }
+            if (resolved != null) writeCache(trackId, resolved)
+            resolved
         }
-        if (resolved != null) writeCache(trackId, resolved)
-        return resolved
     }
 
     private suspend fun resolveYtm(
@@ -250,15 +254,20 @@ internal class YouTubeClipResolver(
         artist: String,
         durationMs: Long,
         requestId: Long,
-    ): ClipState? = resolveLock.withLock {
+    ): ClipState? = coroutineScope {
         val t0 = SystemClock.elapsedRealtime()
         val ytmUrl = "https://www.youtube.com/watch?v=$videoId"
         val token = UUID.randomUUID().toString()
         val refFile = File(appContext.cacheDir, "mv_ref_${trackKey.replace(':', '_')}_$token")
         val candidateFiles = mutableListOf<File>()
         try {
-            val type = withContext(Dispatchers.IO) { runInterruptible { YouTubeSource.musicVideoType(ytmUrl) } }
-            val info = withContext(Dispatchers.IO) { runCatching { runInterruptible { YouTubeSource.info(ytmUrl) } }.getOrNull() }
+            val (type, info) = coroutineScope {
+                val metadata = async(Dispatchers.IO) {
+                    runCatching { runInterruptible { YouTubeSource.info(ytmUrl) } }.getOrNull()
+                }
+                val kind = runInterruptible(Dispatchers.IO) { YouTubeSource.musicVideoType(ytmUrl) }
+                kind to metadata.await()
+            }
             val effectiveDurationMs = durationMs.takeIf { it > 0L } ?: ((info?.duration ?: 0L) * 1000L)
             if (type != "MUSIC_VIDEO_TYPE_ATV" && info != null && info.videoOnlyStreams.isNotEmpty()) {
                 val still = withContext(Dispatchers.IO) { runInterruptible { YouTubeSource.isStatic(info) } }
@@ -266,10 +275,10 @@ internal class YouTubeClipResolver(
                 if (isDirectClip) {
                     val map = AudioAlign.TimeMap(listOf(AudioAlign.Segment(0L, Long.MAX_VALUE, 0L)), 1.0)
                     Log.i(TAG, "$title (YTM $videoId): direct video clip in ${SystemClock.elapsedRealtime() - t0} ms ($type)")
-                    return@withLock ClipState.Ready(trackKey, ytmUrl, map, mapComplete = true)
+                    return@coroutineScope ClipState.Ready(trackKey, ytmUrl, map, mapComplete = true)
                 }
             }
-            if (title.isBlank()) return@withLock ClipState.Unavailable
+            if (title.isBlank()) return@coroutineScope ClipState.Unavailable
             coroutineScope {
                 val candidates = withContext(Dispatchers.IO) {
                     YouTubeSource.videoCandidates(title, artist, effectiveDurationMs)
@@ -342,7 +351,7 @@ internal class YouTubeClipResolver(
         artist: String,
         durationMs: Long,
         requestId: Long,
-    ): ClipState? = resolveLock.withLock {
+    ): ClipState? = coroutineScope {
         val t0 = SystemClock.elapsedRealtime()
         val token = UUID.randomUUID().toString()
         val refFile = File(appContext.cacheDir, "mv_ref_${trackId}_$token")

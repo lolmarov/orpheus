@@ -217,6 +217,12 @@ object AutoMix {
     private val refused = HashMap<String, Reason>()
     @Volatile private var wanted: Set<String> = emptySet()
 
+    private val completed = kotlinx.coroutines.flow.MutableSharedFlow<Uri>(
+        extraBufferCapacity = 8,
+        onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
+    )
+    internal val analysisReady: kotlinx.coroutines.flow.SharedFlow<Uri> get() = completed
+
     /** The analysis of [uri] if it is ready (memory or cache), else null. */
     fun analysis(uri: Uri): TrackAnalysis? {
         val key = key(uri)
@@ -248,7 +254,7 @@ object AutoMix {
                     val k = key(uri)
                     if (synchronized(memory) { memory.containsKey(k) }) continue
                     val cached = if (uri.scheme != ExtensionAudio.SCHEME || ExtensionAudio.streamOf(uri.lastPathSegment.orEmpty()) != null) load(k) else null
-                    if (cached != null) { synchronized(memory) { memory[k] = cached; refused -= requestId(uri) }; ready() }
+                    if (cached != null) { synchronized(memory) { memory[k] = cached; refused -= requestId(uri) }; completed.tryEmit(uri); ready() }
                     else pending += uri
                 }
                 if (pending.isNotEmpty()) waitForThePage()
@@ -258,6 +264,7 @@ object AutoMix {
                     val result = analyse(uri, epoch)
                     if (result != null && epoch == cacheEpoch && id in wanted && result.first == key(uri)) {
                         synchronized(memory) { memory[result.first] = result.second; refused -= id; retry.succeeded(result.first) }
+                        completed.tryEmit(uri)
                         ready()
                     }
                 }

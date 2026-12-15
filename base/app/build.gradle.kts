@@ -47,7 +47,7 @@ android {
         minSdk = 29
         targetSdk = 36
         // CI release builds pass the tag's version (-PappVersionName / -PappVersionCode).
-        versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 212
+        versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 214
         versionName = version
         // Public origin only. Never put credentials or a user-specific endpoint in the APK.
         val djOrigin = providers.gradleProperty("djGatewayUrl").orNull.orEmpty().trim().trimEnd('/')

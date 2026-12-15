@@ -1,5 +1,6 @@
 package com.music.spotui.ui.components
 
+import android.graphics.drawable.Drawable
 import android.os.Build
 import androidx.compose.ui.draw.alpha
 import com.music.spotui.ui.theme.tone
@@ -38,6 +39,8 @@ import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,7 +68,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.bumptech.glide.Priority
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
+import com.bumptech.glide.request.target.CustomTarget
+import com.bumptech.glide.request.transition.Transition
 import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.GlideImage
 import com.bumptech.glide.integration.compose.placeholder
@@ -74,6 +80,7 @@ import com.music.spotui.data.preferences.AppMode
 import com.music.spotui.data.preferences.AppModePref
 import com.music.spotui.data.preferences.MiniPlayerStyle
 import com.music.spotui.data.preferences.MiniPlayerStylePref
+import com.music.spotui.di.COVER_DECODE_PX
 import com.music.spotui.di.Palette
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.look.rememberArtworkColors
@@ -81,6 +88,7 @@ import com.music.spotui.ui.theme.AppBackground
 import com.music.spotui.ui.theme.OrpheusColors
 import com.music.spotui.ui.viewmodel.PlayerViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Loading placeholder, as in the official app: static grey shapes of the page to
@@ -404,19 +412,19 @@ fun MiniPlayer() {
     }
 
     // Card tint from the cover — extracted once per cover, not on every recomposition.
-    var tint by remember { mutableStateOf(Palette.cachedFirst(songCoverUri) ?: Color(0xFF2A2A2A)) }
+    var tint by remember(songCoverUri) { mutableStateOf(Palette.cachedFirst(songCoverUri) ?: Color(0xFF2A2A2A)) }
     LaunchedEffect(songCoverUri) {
         if (songCoverUri.isNotBlank()) {
-            Palette().extractFirstColorFromImageUrl(context, songCoverUri) { tint = it }
-            // Warm the full player's background colour: it opens already tinted.
-            Palette().extractSecondColorFromCoverUrl(context, songCoverUri) { }
+            Palette().extractCoverColors(context, songCoverUri) { first, _ -> tint = first }
         }
     }
 
-    // The big cover the player will open on, loaded now: it is then read from Glide's caches.
+    // Bounded 128 px current cue, so the player's cache-only thumbnail hits it.
     LaunchedEffect(songCoverUri) {
         if (songCoverUri.isBlank()) return@LaunchedEffect
-        com.bumptech.glide.Glide.with(context).load(songCoverUri).preload()
+        com.bumptech.glide.Glide.with(context).load(songCoverUri)
+            .override(COVER_DECODE_PX, COVER_DECODE_PX)
+            .preload()
     }
 
     // A new song cross-fades the card's colour instead of snapping to it.
@@ -439,18 +447,50 @@ fun MiniPlayer() {
         CanvasPlayer.preload(context, url)
     }
 
-    // The next song, made ready while this one plays, so a skip shows it whole at once: its big
-    // cover (on storage, not in memory), its colour, and its Canvas (the address always, the clip
-    // itself on storage over Wi-Fi only). After the current song's own loads.
-    LaunchedEffect(np.next?.spotifyTrackId, energy.policy.allowCanvas, com.music.spotui.data.DataSaver.active) {
-        val next = np.next ?: return@LaunchedEffect
-        kotlinx.coroutines.delay(2_500)
-        val nextCover = app.myspoti.api.resolveYtmCoverUri(next.coverUri, next.url.ifBlank { next.spotifyTrackId })
-        if (nextCover.isNotBlank()) {
-            com.bumptech.glide.Glide.with(context).downloadOnly().load(nextCover).submit()
-            Palette().extractFirstColorFromImageUrl(context, nextCover) { }
-            Palette().extractSecondColorFromCoverUrl(context, nextCover) { }
+    // Warm only the next cover. Never spend mobile data on speculative artwork.
+    val nextSong = np.next
+    val nextCover = remember(nextSong?.coverUri, nextSong?.url, nextSong?.spotifyTrackId) {
+        if (nextSong == null) "" else app.myspoti.api.resolveYtmCoverUri(nextSong.coverUri, nextSong.url.ifBlank { nextSong.spotifyTrackId })
+    }
+    val warmScope = rememberCoroutineScope()
+    DisposableEffect(nextCover, com.music.spotui.data.DataSaver.active, com.music.spotui.data.DataSaver.metered) {
+        if (nextCover.isBlank() || com.music.spotui.data.DataSaver.active ||
+            com.music.spotui.data.DataSaver.metered) return@DisposableEffect onDispose {}
+        val targets = mutableListOf<com.bumptech.glide.request.target.Target<*>>()
+        val job = warmScope.launch {
+            delay(1_200)
+            if (com.music.spotui.data.DataSaver.active || com.music.spotui.data.DataSaver.metered) return@launch
+            val thumb = com.bumptech.glide.Glide.with(context).load(nextCover)
+                .override(COVER_DECODE_PX, COVER_DECODE_PX)
+                .priority(Priority.LOW)
+                .into(object : CustomTarget<Drawable>() {
+                    override fun onResourceReady(resource: Drawable, transition: Transition<in Drawable>?) {
+                        // One call extracts both colours and reuses the 128 px cover just cached.
+                        Palette().extractCoverColors(context, nextCover) { _, _ -> }
+                    }
+                    override fun onLoadCleared(placeholder: Drawable?) {}
+                    override fun onLoadFailed(errorDrawable: Drawable?) {}
+                })
+            targets += thumb
+            val large = app.myspoti.host.android.Covers.large(nextCover)
+            if (large != nextCover) {
+                val largeTarget = com.bumptech.glide.Glide.with(context).downloadOnly().load(large)
+                    .priority(Priority.LOW)
+                    .submit()
+                targets += largeTarget
+            }
         }
+        onDispose {
+            job.cancel()
+            val glide = com.bumptech.glide.Glide.with(context)
+            targets.forEach { runCatching { glide.clear(it) } }
+            targets.clear()
+        }
+    }
+
+    LaunchedEffect(nextSong?.spotifyTrackId, energy.policy.allowCanvas, com.music.spotui.data.DataSaver.active) {
+        val next = nextSong ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(2_500)
         if (next.spotifyTrackId.isBlank() || !energy.policy.allowCanvas || com.music.spotui.data.DataSaver.active) return@LaunchedEffect
         val url = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             runCatching { com.music.spotui.di.Graph.api.getCanvasUrl(next.spotifyTrackId) }.getOrNull()

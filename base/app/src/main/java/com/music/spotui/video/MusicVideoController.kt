@@ -51,8 +51,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.stream.VideoStream
-import java.util.Collections
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 /**
@@ -65,7 +63,7 @@ import kotlin.math.abs
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 object MusicVideoController {
     private const val TAG = "MusicVideo"
-    private const val SOUND_KEY = "#sound"
+    private data class WarmKey(val source: SourceKey, val sound: Boolean)
 
     private val app: Context get() = Graph.app
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -123,9 +121,14 @@ object MusicVideoController {
         val heights: List<Int> = emptyList(),
     )
 
-    private val sources = ConcurrentHashMap<String, VideoSource>()
-    private val resolving = Collections.synchronizedSet(HashSet<String>())
-    private val waiting = HashMap<String, MutableList<() -> Unit>>()
+    // Accessed on Main. The same video may be resolving for two different quality choices.
+    private data class SourceKey(val url: String, val quality: ClipQuality, val cap: Int)
+    private fun sourceKey(url: String, quality: ClipQuality) =
+        SourceKey(url, quality, EnergySettings.state.value.policy.videoMaxHeight)
+    private val sources = object : LinkedHashMap<SourceKey, VideoSource>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<SourceKey, VideoSource>?) = size > 8
+    }
+    private val waiting = HashMap<SourceKey, MutableList<() -> Unit>>()
     private val hwDecoders = HashMap<String, Boolean>()
     private val hushLock = Mutex()
     private var syncJob: Job? = null
@@ -134,7 +137,7 @@ object MusicVideoController {
     @Volatile private var renderedFirstFrame = false
     private var boundSurfaceReady = false
     @Volatile private var recoveryUsedForSurface = false
-    @Volatile private var warmedFor: String? = null
+    @Volatile private var warmedFor: WarmKey? = null
     private var activeStartTrackId: String? = null
 
     private val playbackPort = object : ClipPlaybackPort {
@@ -146,7 +149,8 @@ object MusicVideoController {
             preloadStream(ready.videoUrl, quality) {
                 val s = session.state.value
                 if (!s.appVisible || !s.allowBackgroundLookups || s.hasRemoteDevice ||
-                    warmedFor == ready.videoUrl || s.clipOn || ready.trackId != s.trackKey
+                    quality != s.selectedQuality || warmedFor == WarmKey(sourceKey(ready.videoUrl, quality), false) ||
+                    s.clipOn || ready.trackId != s.trackKey
                 ) {
                     return@preloadStream
                 }
@@ -156,7 +160,7 @@ object MusicVideoController {
                 p.prepare()
                 p.seekTo(ready.map.toVideo(songPositionMs + 400 - outputLagMs()))
                 p.playWhenReady = false
-                warmedFor = ready.videoUrl
+                warmedFor = WarmKey(sourceKey(ready.videoUrl, quality), false)
                 session.dispatch(
                     MediaIntent.VideoMetricsChanged(
                         videoDurationMs = vs.durationMs,
@@ -198,7 +202,7 @@ object MusicVideoController {
             val p = ensurePlayer()
             val audioSource = vs.audio
             val withSound = clipSound && audioSource != null && !LocalPlayer.active.value
-            val key = ready.videoUrl + if (withSound) SOUND_KEY else ""
+            val key = WarmKey(sourceKey(ready.videoUrl, quality), withSound)
             val target = ready.map.toVideo((SongPlayer.getCurrentPosition() - outputLagMs()).coerceAtLeast(0))
             p.setSeekParameters(SeekParameters.EXACT)
             if (warmedFor != key || p.playbackState == Player.STATE_IDLE) {
@@ -245,7 +249,8 @@ object MusicVideoController {
         }
 
         override fun invalidateStreams(videoUrl: String?) {
-            if (videoUrl == null) sources.clear() else sources.remove(videoUrl)
+            sources.keys.removeAll { videoUrl == null || it.url == videoUrl }
+            waiting.keys.removeAll { videoUrl == null || it.url == videoUrl }
             warmedFor = null
         }
 
@@ -476,7 +481,7 @@ object MusicVideoController {
     }
 
     private fun freshSource(url: String, quality: ClipQuality): VideoSource? =
-        sources[url]?.takeIf {
+        sources[sourceKey(url, quality)]?.takeIf {
             SystemClock.elapsedRealtime() - it.at < 4 * 3_600_000L &&
                 it.maxHeight == EnergySettings.state.value.policy.videoMaxHeight &&
                 it.selectedMaxHeight == quality.maxHeight
@@ -487,21 +492,28 @@ object MusicVideoController {
             then?.invoke()
             return
         }
-        then?.let { waiting.getOrPut(url) { mutableListOf() }.add(it) }
-        if (!resolving.add(url)) return
+        val key = sourceKey(url, quality)
+        val existing = waiting[key]
+        if (existing != null && !fresh) {
+            if (then != null) existing.add(then)
+            return
+        }
+        val callbacks = existing?.toMutableList() ?: mutableListOf()
+        if (then != null) callbacks.add(then)
+        waiting[key] = callbacks
         scope.launch {
             val t0 = SystemClock.elapsedRealtime()
             val vs = withContext(Dispatchers.IO) {
-                runCatching { buildSource(url, quality, fresh) }
+                runCatching { buildSource(url, quality, fresh, key.cap) }
                     .onFailure { Log.w(TAG, "video stream failed: ${it.message}") }
                     .getOrNull()
             }
-            resolving.remove(url)
-            val cbs = waiting.remove(url).orEmpty()
+            if (waiting[key] !== callbacks) return@launch
+            waiting.remove(key)
             if (vs != null) {
-                sources[url] = vs
+                sources[key] = vs
                 Log.i(TAG, "stream ready in ${SystemClock.elapsedRealtime() - t0} ms")
-                cbs.forEach { it() }
+                callbacks.forEach { it() }
             }
         }
     }
@@ -548,11 +560,10 @@ object MusicVideoController {
         }
     }
 
-    private fun buildSource(url: String, quality: ClipQuality, fresh: Boolean = false): VideoSource {
+    private fun buildSource(url: String, quality: ClipQuality, fresh: Boolean, maxHeight: Int): VideoSource {
         val t0 = SystemClock.elapsedRealtime()
         val info = YouTubeSource.info(url, fresh = fresh)
         Log.i(TAG, "stream info in ${SystemClock.elapsedRealtime() - t0} ms")
-        val maxHeight = EnergySettings.state.value.policy.videoMaxHeight
         val allStreams = info.videoOnlyStreams.filter { it.height in 1..1080 }
         val streams = allStreams.filter { it.height <= maxHeight }.ifEmpty {
             val lowestHeight = allStreams.minOfOrNull { it.height }
@@ -652,7 +663,7 @@ object MusicVideoController {
                 val shown = playing && !SongPlayer.isBuffering && s.appVisible && s.surfaces > 0 && boundSurfaceReady && SongPlayer.activeDevice.value == null
                 if (p.playWhenReady != shown) p.playWhenReady = shown
                 val activeKey = activeMediaTrackKey()
-                val sounding = shown && s.clipSound && warmedFor?.endsWith(SOUND_KEY) == true &&
+                val sounding = shown && s.clipSound && warmedFor?.sound == true &&
                     p.isPlaying && activeKey == s.trackKey && !SongPlayer.adPlaying && !LocalPlayer.active.value
                 session.dispatch(MediaIntent.SetHush(sounding))
                 p.volume = if (session.state.value.hushed) 1f else 0f
@@ -681,7 +692,7 @@ object MusicVideoController {
                                 Log.w(TAG, "watchdog: no rendered frame within 1200 ms, rebuilding codec on live surface")
                                 val audioSource = vs.audio
                                 val withSound = s.clipSound && audioSource != null && !LocalPlayer.active.value
-                                val key = ready.videoUrl + if (withSound) SOUND_KEY else ""
+                                val key = WarmKey(sourceKey(ready.videoUrl, s.selectedQuality), withSound)
                                 p.stop()
                                 boundTextureView?.let { p.setVideoTextureView(it) }
                                 p.setMediaSource(if (withSound) MergingMediaSource(true, vs.source, audioSource) else vs.source)

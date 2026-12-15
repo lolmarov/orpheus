@@ -370,62 +370,54 @@ object LocalPlayer {
         val i = p.nextMediaItemIndex
         if (i == C.INDEX_UNSET) return
         val uri = p.getMediaItemAt(i).localConfiguration?.uri ?: return
-        if (uri.scheme == YtmAudioResolver.SCHEME) {
-            val videoId = YtmAudioResolver.videoIdFromUri(uri)
-            if (videoId.isBlank()) return
-            ahead = prefetch.launch {
-                kotlinx.coroutines.delay(AHEAD_DELAY_MS)
-                runCatching {
-                    val s = YtmAudioResolver.resolveStream(uri, forceRefresh = false, ahead = true) ?: return@launch
-                    val cheap = !com.music.spotui.data.DataSaver.metered
-                    if (s.manifest != null) {
-                        val live = com.music.spotui.data.offline.DashLive.open(
-                            s.manifest!!,
-                            s.headers,
-                            com.music.spotui.data.offline.OfflineDownloader.DownloadUa,
-                        )
-                        if (cheap && isActive) live.warm()
-                    } else if (cheap && isActive) {
-                        com.music.spotui.data.offline.StreamHead.fetch(
-                            videoId,
-                            s.url,
-                            s.headers,
-                            System.currentTimeMillis() + s.keepMs(HEAD_KEEP_MS),
-                        ) { isActive }
-                    }
-                    if (cheap && isActive && !com.music.spotui.data.DataSaver.active) {
-                        com.music.spotui.data.offline.ExtStreamCache.cacheAhead(Graph.app, uri) { isActive }
-                    }
-                }
-            }
-            return
-        }
-        if (uri.scheme != com.music.spotui.extensions.ExtensionAudio.SCHEME) return
+        val ytm = uri.scheme == YtmAudioResolver.SCHEME
+        if (!ytm && uri.scheme != com.music.spotui.extensions.ExtensionAudio.SCHEME) return
+        val key = if (ytm) YtmAudioResolver.videoIdFromUri(uri) else uri.lastPathSegment.orEmpty()
+        if (key.isBlank()) return
+        val delayMs = streamWarmupDelayMs(
+            com.music.spotui.data.DataSaver.metered,
+            com.music.spotui.data.DataSaver.active,
+            p.playbackParameters.speed,
+        ) ?: return
         ahead = prefetch.launch {
-            // Not at once: a song skipped in its first seconds would have cost its source an ask
-            // for nothing, and sources limit how often they are asked (the song is asked anyway
-            // when it starts).
-            kotlinx.coroutines.delay(AHEAD_DELAY_MS)
+            // Wait for actual playback rather than racing the selected track during buffering.
+            val start = android.os.SystemClock.elapsedRealtime()
+            suspend fun stillPlaying(): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                if (exo !== p || !p.isPlaying || com.music.spotui.data.DataSaver.active) return@withContext false
+                val next = p.nextMediaItemIndex
+                next != C.INDEX_UNSET && p.getMediaItemAt(next).localConfiguration?.uri == uri
+            }
+            kotlinx.coroutines.delay(delayMs)
+            while (!stillPlaying()) {
+                if (android.os.SystemClock.elapsedRealtime() - start > 30_000L) return@launch
+                kotlinx.coroutines.delay(750L)
+            }
+            fun canReadAhead() = isActive && canWarmStreamHead(
+                com.music.spotui.data.DataSaver.metered, com.music.spotui.data.DataSaver.active,
+            )
             runCatching {
-                val s = com.music.spotui.extensions.ExtensionAudio.resolve(uri, ahead = true) ?: return@launch
-                val cheap = !com.music.spotui.data.DataSaver.metered
-                if (s.manifest != null) {
-                    val live = com.music.spotui.data.offline.DashLive.open(s.manifest!!, s.headers, com.music.spotui.data.offline.OfflineDownloader.DownloadUa)
-                    if (cheap && isActive) live.warm()
-                } else if (cheap && isActive) {
-                    com.music.spotui.data.offline.StreamHead.fetch(uri.lastPathSegment.orEmpty(), s.url, s.headers,
-                        System.currentTimeMillis() + s.keepMs(HEAD_KEEP_MS)) { isActive }
+                val stream = kotlinx.coroutines.runInterruptible {
+                    if (ytm) YtmAudioResolver.resolveStreamBlocking(uri, forceRefresh = false, ahead = true)
+                    else com.music.spotui.extensions.ExtensionAudio.resolve(uri, ahead = true)
+                } ?: return@launch
+                if (!canReadAhead() || !stillPlaying()) return@launch
+                val manifest = stream.manifest
+                if (manifest != null) {
+                    com.music.spotui.data.offline.DashLive.open(
+                        manifest, stream.headers, com.music.spotui.data.offline.OfflineDownloader.DownloadUa,
+                    ).warm()
+                } else {
+                    com.music.spotui.data.offline.StreamHead.fetch(
+                        key, stream.url, stream.headers, System.currentTimeMillis() + stream.keepMs(HEAD_KEEP_MS),
+                    ) { canReadAhead() }
                 }
-                // The whole next song (or its start, a long one) into the cache: it plays on if
-                // the network drops meanwhile, airplane mode included (reported: the song after
-                // skipped a few seconds into a flight).
-                if (cheap && isActive && !com.music.spotui.data.DataSaver.active)
-                    com.music.spotui.data.offline.ExtStreamCache.cacheAhead(Graph.app, uri) { isActive }
+                // Preserve the original delay for the much heavier full stream cache.
+                kotlinx.coroutines.delay((10_000L - (android.os.SystemClock.elapsedRealtime() - start)).coerceAtLeast(0))
+                if (canReadAhead() && stillPlaying())
+                    com.music.spotui.data.offline.ExtStreamCache.cacheAhead(Graph.app, uri) { canReadAhead() }
             }
         }
     }
-
-    private const val AHEAD_DELAY_MS = 10_000L
 
     /**
      * The audio-source extensions changed (see SongPlayer.audioSourcesChanged): the next song is
@@ -2474,3 +2466,11 @@ object LocalPlayer {
         updateCue()
     }
 }
+
+internal fun streamWarmupDelayMs(metered: Boolean, dataSaver: Boolean, speed: Float): Long? = when {
+    dataSaver -> null
+    metered -> 10_000L
+    else -> (1500L / (speed.takeIf { it.isFinite() && it > 0 } ?: 1f).coerceIn(0.5f, 2f)).toLong()
+}
+
+internal fun canWarmStreamHead(metered: Boolean, dataSaver: Boolean) = !metered && !dataSaver

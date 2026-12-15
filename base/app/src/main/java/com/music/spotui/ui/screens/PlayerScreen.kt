@@ -651,9 +651,13 @@ fun PlayerScreen(navController: NavController) {
                                             transition = CrossFade,
                                             model = app.myspoti.host.android.Covers.large(cover),
                                             requestBuilderTransform = { full ->
-                                                // Reuse cached artwork without a second network request.
-                                                full.thumbnail(com.bumptech.glide.Glide.with(context)
-                                                    .load(cover).override(128).onlyRetrieveFromCache(true))
+                                                // The visible page wins over speculative neighbours.
+                                                val activePage = page == 1
+                                                val priority = if (activePage) com.bumptech.glide.Priority.HIGH
+                                                    else com.bumptech.glide.Priority.LOW
+                                                full.priority(priority).thumbnail(com.bumptech.glide.Glide.with(context)
+                                                    .load(cover).override(128).priority(priority)
+                                                    .onlyRetrieveFromCache(true))
                                             },
                                             contentScale = ContentScale.Crop,
                                             contentDescription = songTitle,

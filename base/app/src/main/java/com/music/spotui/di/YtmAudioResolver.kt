@@ -7,6 +7,11 @@ import com.music.spotui.data.offline.YTM_PREFIX
 import com.music.spotui.extensions.Extensions
 import com.music.spotui.video.YouTubeSource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
@@ -33,6 +38,7 @@ internal class YtmResolverEngine(
     private val onEvictCache: (cleanId: String) -> Unit = {},
     private val onEvictAllExcept: (keepCleanId: String?) -> Unit = {},
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val extensionLeadMs: Long = 1_500L,
 ) {
     private companion object {
         const val TTL_MS = 20 * 60_000L
@@ -95,24 +101,46 @@ internal class YtmResolverEngine(
             if (!forceRefresh) {
                 cache[cleanId]?.takeIf { it.isFresh(clockMs()) }?.let { return@synchronized it.stream }
             }
-            if (hasAudioExtension() && request.title.isNotBlank()) {
-                val extStream = runCatching {
-                    askExtension(request.copy(videoId = cleanId), ahead)
-                }.getOrNull()?.takeIf { it.url.isNotBlank() || !it.manifest.isNullOrBlank() }
-                if (extStream != null) {
-                    cache[cleanId] = CachedStream(extStream, fromExtension = true, atMs = clockMs())
-                    return@synchronized extStream
-                }
-            }
-
-            val ytStream = runCatching {
+            fun nativeStream() = runCatching {
                 fetchYoutube(cleanId, request.durationMs, forceRefresh)
             }.getOrNull()?.takeIf { it.url.isNotBlank() }
+            fun preferredStream() = runCatching {
+                    askExtension(request.copy(videoId = cleanId), ahead)
+                }.getOrNull()?.takeIf { it.url.isNotBlank() || !it.manifest.isNullOrBlank() }
+            val result = if (hasAudioExtension() && request.title.isNotBlank()) {
+                resolvePreferred(::preferredStream, ::nativeStream)
+            } else nativeStream() to false
+            result.first?.also { cache[cleanId] = CachedStream(it, result.second, clockMs()) }
+        }
+    }
 
-            if (ytStream != null) {
-                cache[cleanId] = CachedStream(ytStream, fromExtension = false, atMs = clockMs())
+    private val lookups = kotlinx.coroutines.CoroutineScope(Dispatchers.IO + kotlinx.coroutines.SupervisorJob())
+
+    // Race only address resolution. A failed lookup must not discard a valid slower source.
+    private fun resolvePreferred(
+        preferred: () -> AudioStream?,
+        fallback: () -> AudioStream?,
+    ): Pair<AudioStream?, Boolean> = runBlocking {
+        val ext = lookups.async { runInterruptible { preferred() } }
+        try {
+            val early = withTimeoutOrNull(extensionLeadMs) { ext.await() to true }
+            if (early != null) return@runBlocking if (early.first != null) early else fallback() to false
+            val yt = lookups.async { runInterruptible { fallback() } }
+            try {
+                val first = select<Pair<AudioStream?, Boolean>> {
+                    ext.onAwait { it to true }
+                    yt.onAwait { it to false }
+                }
+                when {
+                    first.first != null -> first
+                    first.second -> yt.await() to false
+                    else -> ext.await() to true
+                }
+            } finally {
+                yt.cancel()
             }
-            ytStream
+        } finally {
+            ext.cancel()
         }
     }
 }
