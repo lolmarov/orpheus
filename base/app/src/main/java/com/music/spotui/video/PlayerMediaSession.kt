@@ -165,6 +165,21 @@ data class MediaSessionState(
     val showFullscreenOverlay: Boolean
         get() = effectiveIsClip && clipOn && fullscreen
 
+    /**
+     * True iff an official music video clip is actively visible (portrait or fullscreen) while
+     * playing (excluding Canvas, previews, pauses, buffering, remote playback, and backgrounded UI).
+     */
+    val isVisibleOfficialClipPlaying: Boolean
+        get() = effectiveIsClip &&
+            clipOn &&
+            playing &&
+            !audioBuffering &&
+            !adPlaying &&
+            !hasRemoteDevice &&
+            appVisible &&
+            surfaces > 0 &&
+            (showFullscreenOverlay || showPortraitVideoSurface)
+
     val qualityLabel: String
         get() {
             val h = activeHeight.takeIf { it > 0 }
@@ -280,6 +295,7 @@ class PlayerMediaSession(
     private val onSeekSong: (Long) -> Unit = {},
     private val onHapticClick: () -> Unit = {},
     private val onLogWarning: (String, Throwable?) -> Unit = { _, _ -> },
+    private val onVisibleClipStateChanged: (trackKey: String, visibleOfficialClipPlaying: Boolean) -> Unit = { _, _ -> },
     initialPreferredMode: PreferredMediaMode = PreferredMediaMode.AUDIO,
     initialClipQuality: ClipQuality = ClipQuality.AUTO,
     initialClipSound: Boolean = false,
@@ -316,6 +332,8 @@ class PlayerMediaSession(
 
     @Volatile private var settledId = ""
     @Volatile private var settledUntil = 0L
+    private var lastReportedClipTrackKey: String = ""
+    private var lastReportedClipVisible: Boolean = false
 
     fun dispatch(intent: MediaIntent) {
         when (intent) {
@@ -356,6 +374,17 @@ class PlayerMediaSession(
             is MediaIntent.VideoPlaybackError -> handleVideoPlaybackError(intent.trackId, intent.videoUrl)
             is MediaIntent.SeekClip -> handleSeekClip(intent.videoMs)
             MediaIntent.OnEnergyPolicyChanged -> handleEnergyPolicyChanged()
+        }
+        reportVisibleClipTransition()
+    }
+
+    private fun reportVisibleClipTransition() {
+        val cur = _state.value
+        val visible = cur.isVisibleOfficialClipPlaying
+        if (cur.trackKey != lastReportedClipTrackKey || visible != lastReportedClipVisible) {
+            lastReportedClipTrackKey = cur.trackKey
+            lastReportedClipVisible = visible
+            onVisibleClipStateChanged(cur.trackKey, visible)
         }
     }
 

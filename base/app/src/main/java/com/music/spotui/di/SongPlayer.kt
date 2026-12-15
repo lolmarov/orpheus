@@ -598,6 +598,7 @@ object SongPlayer {
 
     /** Call on the main thread before navigating to logout. */
     fun clearSession() {
+        flushListenSession()
         main.removeCallbacksAndMessages(null)
         main.postDelayed(savePosition, POSITION_SAVE_MS)
         // A play, pause or skip still waiting (a slow page, a page still loading) belongs to the
@@ -917,7 +918,19 @@ object SongPlayer {
         )
         pushNotification(song, liked)
         saveLastTrack(song, uri, liked, s.contextUri.orEmpty(), s.contextName.orEmpty(), queue = spotifyQueueOf(id))
-        trackListen(uri, song, com.music.spotui.data.local.ListenHistory.Source.SPOTIFY, playing)
+        trackListen(
+            key = uri,
+            song = song,
+            catalog = com.music.spotui.data.local.ListeningCatalog.SPOTIFY,
+            delivery = com.music.spotui.data.local.PlaybackDelivery.ONLINE,
+            isPlaying = playing,
+            isBuffering = s.isBuffering,
+            positionMs = getCurrentPosition(),
+            durationMs = durationMs,
+            liked = liked,
+            contextUri = s.contextUri.orEmpty(),
+            contextName = s.contextName.orEmpty(),
+        )
         // A song never asked about (the one restored at launch is not a change): its state is asked
         // once, not read as "not liked" until the next song. A failed ask is not repeated by every state.
         if (!trackChanged && library[uri] == null) refreshCurrentLiked(fromState = true)
@@ -1076,41 +1089,92 @@ object SongPlayer {
         )
     }
 
-    // ── Listen history (in-app recap) ──
-    private var listenKey = ""
-    private var listenSong: SongsModel? = null
-    private var listenSource = com.music.spotui.data.local.ListenHistory.Source.SPOTIFY
-    private var listenPlayedMs = 0L
-    private var listenTickAt = 0L
-    private var listenWasPlaying = false
+    // ── Listen history (in-app recap + v2 event ledger) ──
+    @Volatile
+    private var activeEntryContext = com.music.spotui.data.local.EntryContext.UNKNOWN
 
-    /** Adds the time played since the last call; a new [key] closes the previous listen. */
-    private fun trackListen(key: String, song: SongsModel?, source: com.music.spotui.data.local.ListenHistory.Source, isPlaying: Boolean) {
-        val now = SystemClock.elapsedRealtime()
-        if (listenWasPlaying && listenTickAt > 0) listenPlayedMs += now - listenTickAt
-        if (key != listenKey) {
-            listenSong?.let { s ->
-                com.music.spotui.data.local.ListenHistory.record(com.music.spotui.data.local.ListenHistory.Listen(
-                    System.currentTimeMillis(), listenKey, s.title, s.singer, s.album, s.coverUri, listenPlayedMs, listenSource,
-                    com.music.spotui.data.local.ListenHistory.artistsOf(s.singer, s.artistIds),
-                ))
-            }
-            listenKey = key; listenSong = song; listenSource = source; listenPlayedMs = 0
+    /** Marks the primary screen where the current playback queue was created. */
+    fun setEntryContext(entry: com.music.spotui.data.local.EntryContext) {
+        activeEntryContext = entry
+    }
+
+    private val listenTracker = com.music.spotui.data.local.ListeningSessionTracker(
+        onRecord = { event -> com.music.spotui.data.local.ListenHistory.recordEvent(event) },
+    )
+
+    /** Closes and flushes the active listening event (call on app exit, background stop, or profile switch). */
+    fun flushListenSession() {
+        listenTracker.privateSession = com.music.spotui.data.local.ListenHistory.privateSession
+        listenTracker.flush(SystemClock.elapsedRealtime(), System.currentTimeMillis())
+        com.music.spotui.ai.PlaybackTelemetry.flush()
+    }
+
+    /** Records playback progress, position intervals, and visible official clip intersections into the v2 ledger. */
+    private fun trackListen(
+        key: String,
+        song: SongsModel?,
+        catalog: com.music.spotui.data.local.ListeningCatalog,
+        delivery: com.music.spotui.data.local.PlaybackDelivery,
+        isPlaying: Boolean,
+        isBuffering: Boolean = false,
+        positionMs: Long = getCurrentPosition(),
+        durationMs: Long = this.durationMs,
+        liked: Boolean = false,
+        contextUri: String = "",
+        contextName: String = "",
+    ) {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val nowWall = System.currentTimeMillis()
+        listenTracker.privateSession = com.music.spotui.data.local.ListenHistory.privateSession
+        if (song == null) {
+            listenTracker.flush(nowElapsed, nowWall)
+            return
         }
-        listenTickAt = now
-        listenWasPlaying = isPlaying
-        if (song != null) {
-            val telemetryId = song.spotifyTrackId.ifBlank { song.url }.ifBlank { key }
-            val telemetryDuration = song.durationMs.toLong().takeIf { it > 0L } ?: durationMs
+        val isEpisode = song.isEpisode || key.startsWith("spotify:episode:")
+        val effectiveDuration = song.durationMs.toLong().takeIf { it > 0L } ?: durationMs
+        val clipState = runCatching { com.music.spotui.video.MusicVideoController.session.state.value }.getOrNull()
+        val visibleClip = clipState?.isVisibleOfficialClipPlaying == true && !isEpisode
+        val entry = com.music.spotui.data.local.EntryContext.resolve(
+            isAiDj = com.music.spotui.ai.AiDjSessionManager.isActiveSession(),
+            contextUri = contextUri,
+            contextName = contextName,
+            provider = _nowPlaying.value.provider,
+            screenHint = activeEntryContext,
+        )
+        listenTracker.onTick(
+            profileId = com.music.spotui.data.local.ListenHistory.currentProfileId(),
+            trackKey = key,
+            artistId = song.artistIds.firstOrNull().orEmpty(),
+            title = song.title,
+            artist = song.singer,
+            artists = com.music.spotui.data.local.ListenHistory.artistsOf(song.singer, song.artistIds),
+            album = song.album,
+            cover = song.coverUri,
+            catalog = catalog,
+            delivery = delivery,
+            durationMs = effectiveDuration,
+            positionMs = positionMs,
+            isPlaying = isPlaying,
+            isBuffering = isBuffering,
+            visibleOfficialClip = visibleClip,
+            clipVideoType = if (visibleClip) com.music.spotui.data.local.ClipVideoType.OFFICIAL else com.music.spotui.data.local.ClipVideoType.NONE,
+            entryContext = entry,
+            liked = liked,
+            isEpisode = isEpisode,
+            elapsedNowMs = nowElapsed,
+            wallNowMs = nowWall,
+        )
+        val telemetryId = song.spotifyTrackId.ifBlank { song.url }.ifBlank { key }
+        if (!com.music.spotui.data.local.ListenHistory.privateSession) {
             com.music.spotui.ai.PlaybackTelemetry.onPlaybackTick(
                 trackKey = key,
                 trackId = telemetryId,
                 artist = song.singer,
                 title = song.title,
-                durationMs = telemetryDuration,
+                durationMs = effectiveDuration,
                 isPlaying = isPlaying,
-                positionMs = getCurrentPosition(),
-                isEpisode = song.isEpisode || key.startsWith("spotify:episode:"),
+                positionMs = positionMs,
+                isEpisode = isEpisode,
             )
         }
     }
@@ -2593,6 +2657,7 @@ object SongPlayer {
     private fun seekHeld(uri: String) = uri == seekUri && SystemClock.elapsedRealtime() < seekUntil
 
     fun seekTo(ms: Long) {
+        listenTracker.onSeek(ms, SystemClock.elapsedRealtime(), System.currentTimeMillis())
         com.music.spotui.ai.PlaybackTelemetry.onSeek(fromPositionMs = getCurrentPosition(), toPositionMs = ms)
         if (LocalPlayer.active.value) { LocalPlayer.seekTo(ms); return }
         if (OfflineSwitchController.onSeekAttempt(ms)) return
@@ -2707,6 +2772,7 @@ object SongPlayer {
         onLibraryItem(uri, on)
         val track = uri.startsWith(SPOTIFY_TRACK_PREFIX)
         if (track) likedTaps.tryEmit(trackIdOf(uri) to on)
+        listenTracker.onLikedChanged(uri, on, System.currentTimeMillis())
         if (track) {
             val st = boundState
             val curId = trackIdOf(uri)
@@ -3641,9 +3707,26 @@ object SongPlayer {
             }
             com.music.spotui.extensions.Extensions.mirrorTick(isPlaying, uri)
             ConnectMirror.onLocal(t, isPlaying, pos, dur)
-            val source = if (t.uri.scheme == "file") com.music.spotui.data.local.ListenHistory.Source.DOWNLOAD
-                else com.music.spotui.data.local.ListenHistory.Source.LOCAL
-            trackListen("local:${t.id}", song, source, isPlaying)
+            val isOfflineFile = t.uri.scheme == "file" || com.music.spotui.data.offline.OfflineStore.byLocalId(t.id) != null
+            val (catalog, delivery) = com.music.spotui.data.local.classifyLocalPlayback(
+                ytmVid = ytmVid,
+                spotifyTrackId = trackId,
+                uriScheme = t.uri.scheme,
+                isOfflineFile = isOfflineFile,
+            )
+            trackListen(
+                key = uri,
+                song = song,
+                catalog = catalog,
+                delivery = delivery,
+                isPlaying = isPlaying,
+                isBuffering = LocalPlayer.isBuffering(),
+                positionMs = pos,
+                durationMs = dur,
+                liked = liked,
+                contextUri = LocalPlayer.contextUri,
+                contextName = LocalPlayer.contextName,
+            )
             // An extension's stream or a download (it has a Spotify id): kept to come back to at launch.
             if (likeUri != null) {
                 val saveKey = "$likeUri|$isPlaying|$liked|${com.music.spotui.data.preferences.LastSession.SOURCE_LOCAL}|${LocalPlayer.contextUri}"
