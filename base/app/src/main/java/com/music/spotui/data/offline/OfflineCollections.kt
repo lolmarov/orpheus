@@ -102,9 +102,16 @@ object OfflineCollections {
     /** A catch-up pass queues at most this many new songs per batch; larger rotations continue in subsequent batches. */
     internal const val NEW_SONGS_MAX = 20
     private const val MIN_FREE_STORAGE_BYTES = 50L * 1024L * 1024L
+    private val ACCEPTABLE_INCOMPLETE_STATUSES = setOf(
+        SnapshotUpdateStatus.INCOMPLETE_UNAVAILABLE,
+        SnapshotUpdateStatus.PAUSED_NETWORK,
+        SnapshotUpdateStatus.PAUSED_STORAGE,
+        SnapshotUpdateStatus.IN_PROGRESS,
+    )
     /** Songs downloaded on their own, kept whatever the lists do. */
     private val singles = HashSet<String>()
     internal var snapshotSaveForTests: (() -> Boolean)? = null
+    internal var beforeAcceptCommitForTests: (() -> Unit)? = null
     /** Staged full page & song metadata for pending two-snapshot updates. */
     private val stagedPages = java.util.concurrent.ConcurrentHashMap<String, ContextPageModel>()
     private val stagedSongs = java.util.concurrent.ConcurrentHashMap<String, List<SongsModel>>()
@@ -134,6 +141,7 @@ object OfflineCollections {
 
     internal fun resetForTests() {
         snapshotSaveForTests = null
+        beforeAcceptCommitForTests = null
         synchronized(lock) {
             collections.clear()
             singles.clear()
@@ -507,8 +515,13 @@ object OfflineCollections {
 
         // Never treat an empty response for a non-empty working snapshot as full deletion!
         if (c.trackIds.isNotEmpty() && newIds.isEmpty()) {
+            syncing.remove(uri)
+            activeBatchIds.remove(uri)
+            stagedPages.remove(uri)
+            stagedSongs.remove(uri)
             synchronized(lock) {
-                collections[uri] = c.copy(
+                val cur = collections[uri] ?: return@synchronized
+                collections[uri] = cur.copy(
                     pendingSnapshot = PendingCollectionSnapshot(
                         name = canonicalPage.name,
                         trackIds = emptySet(),
@@ -616,16 +629,28 @@ object OfflineCollections {
         page: ContextPageModel?,
         newIds: Set<String>,
         removeFile: (String) -> Unit,
+        expectedPending: PendingCollectionSnapshot? = null,
+        completeSnapshot: Boolean = true,
     ) {
         val orphans: List<String>
         synchronized(lock) {
             val cur = collections[uri] ?: return
+            if (expectedPending != null) {
+                val curPending = cur.pendingSnapshot ?: return
+                if (
+                    curPending !== expectedPending ||
+                    !curPending.completeSnapshot ||
+                    curPending.status !in ACCEPTABLE_INCOMPLETE_STATUSES
+                ) {
+                    return
+                }
+            }
             val oldIds = cur.trackIds
             collections[uri] = cur.copy(
                 name = page?.name ?: cur.pendingSnapshot?.name ?: cur.name,
                 trackIds = newIds,
                 syncedAt = System.currentTimeMillis(),
-                completeSnapshot = true,
+                completeSnapshot = completeSnapshot,
                 pendingSnapshot = null,
             )
             orphans = (oldIds - newIds).filterNot { id ->
@@ -893,9 +918,21 @@ object OfflineCollections {
         val canonical = canonicalUri(uri)
         val c = synchronized(lock) { collections[canonical] } ?: return
         val p = c.pendingSnapshot ?: return
-        val availableIds = p.trackIds.filter { OfflineStore.isDownloaded(it) }.toSet()
+        if (!p.completeSnapshot || p.status !in ACCEPTABLE_INCOMPLETE_STATUSES) return
+        val targetKeys = p.trackIds.filter { it.isNotBlank() && !isEpisodeKey(it) }
+        val availableIds = targetKeys.filter { OfflineStore.isDownloaded(it) }.toSet()
         if (availableIds.isEmpty()) return
-        commitSnapshotSwitchLockedOrSafe(canonical, stagedPages[canonical], availableIds, removeFile)
+        val allTracksAvailable = targetKeys.all { it in availableIds }
+        val stagedPage = stagedPages[canonical]
+        beforeAcceptCommitForTests?.invoke()
+        commitSnapshotSwitchLockedOrSafe(
+            uri = canonical,
+            page = stagedPage,
+            newIds = availableIds,
+            removeFile = removeFile,
+            expectedPending = p,
+            completeSnapshot = allTracksAvailable,
+        )
     }
 
     /** Retries a paused, cancelled, or incomplete snapshot update for [uri]. */

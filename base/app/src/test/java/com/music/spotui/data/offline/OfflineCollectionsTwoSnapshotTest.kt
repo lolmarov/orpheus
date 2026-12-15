@@ -640,4 +640,246 @@ class OfflineCollectionsTwoSnapshotTest {
         assertTrue("Incomplete capped YTM page must never delete orphans", removed.isEmpty())
         assertEquals(250, OfflineCollections.collections[uri]?.trackIds?.size)
     }
+
+    @Test
+    fun acceptIncompleteUpdateRejectsCancelledRejectedEmptyIdleAndIncompletePendingSnapshots() {
+        val oldIds = setOf("old_1", "old_2")
+        oldIds.forEach(::seedDownloaded)
+        seedDownloaded("new_1")
+
+        val disallowedCases = listOf(
+            Triple("spotify:playlist:acc_cancelled", SnapshotUpdateStatus.CANCELLED, true),
+            Triple("spotify:playlist:acc_rejected_empty", SnapshotUpdateStatus.REJECTED_EMPTY, true),
+            Triple("spotify:playlist:acc_idle", SnapshotUpdateStatus.IDLE, true),
+            Triple("spotify:playlist:acc_incomplete_page", SnapshotUpdateStatus.INCOMPLETE_UNAVAILABLE, false),
+        )
+
+        for ((uri, status, pendingComplete) in disallowedCases) {
+            OfflineCollections.seedCollectionForTests(
+                OfflineCollection(
+                    uri = uri,
+                    type = "playlist",
+                    name = "Guarded",
+                    trackIds = oldIds,
+                    syncedAt = 1L,
+                    completeSnapshot = true,
+                    pendingSnapshot = PendingCollectionSnapshot(
+                        name = "Guarded New",
+                        trackIds = setOf("new_1", "unavail_2"),
+                        completeSnapshot = pendingComplete,
+                        status = status,
+                        unavailableTrackIds = setOf("unavail_2"),
+                    ),
+                ),
+            )
+            val removed = mutableListOf<String>()
+            OfflineCollections.acceptIncompleteUpdate(uri) { removed += it }
+
+            val after = OfflineCollections.collections[uri]!!
+            assertEquals("Working snapshot must remain intact for $status (complete=$pendingComplete)", oldIds, after.trackIds)
+            assertTrue("Working snapshot must remain complete for $status", after.completeSnapshot)
+            assertNotNull("Pending state must not be cleared on rejected accept for $status", after.pendingSnapshot)
+            assertEquals(status, after.pendingSnapshot?.status)
+            assertTrue("No files may be removed when acceptIncompleteUpdate is rejected for $status", removed.isEmpty())
+        }
+    }
+
+    @Test
+    fun acceptIncompleteUpdateWithOnlyUnavailableTracksIsNoOpAndPreservesWorkingSnapshot() {
+        val uri = "spotify:playlist:only_unavailable"
+        val oldIds = setOf("old_1", "old_2")
+        oldIds.forEach(::seedDownloaded)
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(uri = uri, type = "playlist", name = "Only Unavail", trackIds = oldIds, syncedAt = 1L),
+        )
+
+        OfflineCollections.syncWithHooks(
+            page = page(uri, listOf(song("unavail_1"), song("unavail_2")), complete = true),
+            allowNetwork = true,
+            hasStorageSpace = true,
+            enqueueBatch = { _, _ -> true },
+            removeFile = {},
+        )
+        val removed = mutableListOf<String>()
+        OfflineCollections.onTrackDownloadSettled("unavail_1", succeeded = false, unavailable = true, removeFile = { removed += it })
+        OfflineCollections.onTrackDownloadSettled("unavail_2", succeeded = false, unavailable = true, removeFile = { removed += it })
+
+        assertEquals(SnapshotUpdateStatus.INCOMPLETE_UNAVAILABLE, OfflineCollections.collections[uri]?.pendingSnapshot?.status)
+        assertEquals(oldIds, OfflineCollections.collections[uri]?.trackIds)
+
+        OfflineCollections.acceptIncompleteUpdate(uri) { removed += it }
+
+        val after = OfflineCollections.collections[uri]!!
+        assertEquals(oldIds, after.trackIds)
+        assertTrue(after.completeSnapshot)
+        assertEquals(SnapshotUpdateStatus.INCOMPLETE_UNAVAILABLE, after.pendingSnapshot?.status)
+        assertTrue(removed.isEmpty())
+    }
+
+    @Test
+    fun emptyAndPartialRefreshPreserveValidCompleteSnapshotWithoutConsent() {
+        val uri = "spotify:playlist:empty_partial_safe"
+        val oldIds = setOf("old_1", "old_2")
+        oldIds.forEach(::seedDownloaded)
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(uri = uri, type = "playlist", name = "Stable", trackIds = oldIds, syncedAt = 1L, completeSnapshot = true),
+        )
+
+        val removed = mutableListOf<String>()
+        // 1. Partial pagination (complete = false) must never overwrite or clear valid downloaded entries.
+        OfflineCollections.syncWithHooks(
+            page = page(uri, listOf(song("old_1")), complete = false),
+            allowNetwork = true,
+            hasStorageSpace = true,
+            enqueueBatch = { _, _ -> true },
+            removeFile = { removed += it },
+        )
+        assertEquals(oldIds, OfflineCollections.collections[uri]?.trackIds)
+        assertTrue(OfflineCollections.collections[uri]!!.completeSnapshot)
+        assertNull(OfflineCollections.collections[uri]?.pendingSnapshot)
+        assertTrue(removed.isEmpty())
+
+        // 2. Response with only unplayable/episode rows (empty playable trackIds) must be REJECTED_EMPTY and preserve working snapshot.
+        OfflineCollections.syncWithHooks(
+            page = page(uri, listOf(song("unplayable", playable = false), song("ep", episode = true)), complete = true),
+            allowNetwork = true,
+            hasStorageSpace = true,
+            enqueueBatch = { _, _ -> true },
+            removeFile = { removed += it },
+        )
+        assertEquals(oldIds, OfflineCollections.collections[uri]?.trackIds)
+        assertTrue(OfflineCollections.collections[uri]!!.completeSnapshot)
+        assertEquals(SnapshotUpdateStatus.REJECTED_EMPTY, OfflineCollections.collections[uri]?.pendingSnapshot?.status)
+        assertTrue(removed.isEmpty())
+
+        // Calling acceptIncompleteUpdate on REJECTED_EMPTY must remain a no-op.
+        OfflineCollections.acceptIncompleteUpdate(uri) { removed += it }
+        assertEquals(oldIds, OfflineCollections.collections[uri]?.trackIds)
+        assertTrue(removed.isEmpty())
+    }
+
+    @Test
+    fun explicitConsentAndCancelFlowsHandleOrphansAndCompletenessSafely() {
+        // Cancel flow: cancelling an update (directly or via download cancellation) blocks acceptIncompleteUpdate.
+        val cancelUri = "spotify:playlist:flow_cancel"
+        listOf("c_old_1", "c_old_2", "c_new_1").forEach(::seedDownloaded)
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(uri = cancelUri, type = "playlist", name = "Cancel Flow", trackIds = setOf("c_old_1", "c_old_2"), syncedAt = 1L),
+        )
+        OfflineCollections.syncWithHooks(
+            page = page(cancelUri, listOf(song("c_new_1"), song("c_unavail_2")), complete = true),
+            allowNetwork = true,
+            hasStorageSpace = true,
+            enqueueBatch = { _, _ -> true },
+            removeFile = {},
+        )
+        OfflineCollections.onDownloadsCancelled(listOf("c_unavail_2"))
+        assertEquals(SnapshotUpdateStatus.CANCELLED, OfflineCollections.collections[cancelUri]?.pendingSnapshot?.status)
+
+        val cancelRemoved = mutableListOf<String>()
+        OfflineCollections.acceptIncompleteUpdate(cancelUri) { cancelRemoved += it }
+        assertEquals(setOf("c_old_1", "c_old_2"), OfflineCollections.collections[cancelUri]?.trackIds)
+        assertEquals(SnapshotUpdateStatus.CANCELLED, OfflineCollections.collections[cancelUri]?.pendingSnapshot?.status)
+        assertTrue(cancelRemoved.isEmpty())
+
+        // Explicit consent flow: INCOMPLETE_UNAVAILABLE with available track(s) switches only on explicit consent,
+        // marks completeSnapshot = false because tracks are missing, and preserves singles/shared tracks.
+        val consentUri = "spotify:playlist:flow_consent"
+        listOf("old_only", "shared_single", "new_ok").forEach(::seedDownloaded)
+        OfflineCollections.seedSingleForTests("shared_single")
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(uri = consentUri, type = "playlist", name = "Consent Flow", trackIds = setOf("old_only", "shared_single"), syncedAt = 1L),
+        )
+        OfflineCollections.syncWithHooks(
+            page = page(consentUri, listOf(song("new_ok"), song("new_unavail")), complete = true),
+            allowNetwork = true,
+            hasStorageSpace = true,
+            enqueueBatch = { _, _ -> true },
+            removeFile = {},
+        )
+        val consentRemoved = mutableListOf<String>()
+        OfflineCollections.onTrackDownloadSettled("new_unavail", succeeded = false, unavailable = true, removeFile = { consentRemoved += it })
+        assertEquals(SnapshotUpdateStatus.INCOMPLETE_UNAVAILABLE, OfflineCollections.collections[consentUri]?.pendingSnapshot?.status)
+        assertEquals(setOf("old_only", "shared_single"), OfflineCollections.collections[consentUri]?.trackIds)
+        assertTrue(consentRemoved.isEmpty())
+
+        OfflineCollections.acceptIncompleteUpdate(consentUri) { consentRemoved += it }
+        val accepted = OfflineCollections.collections[consentUri]!!
+        assertEquals(setOf("new_ok"), accepted.trackIds)
+        assertNull(accepted.pendingSnapshot)
+        assertFalse("Accepted incomplete update must not claim completeSnapshot=true when tracks were unavailable", accepted.completeSnapshot)
+        assertEquals(setOf("old_only"), consentRemoved.toSet())
+        assertTrue(OfflineCollections.isKept("shared_single"))
+        val summary = OfflineCollections.summary(consentUri)
+        assertTrue(summary.hasAnyFiles)
+        assertFalse(summary.isFullyDownloaded)
+    }
+
+    @Test
+    fun acceptIncompleteUpdateAbortsWhenPendingSnapshotIsReplacedOrCancelledMidFlight() {
+        val uri = "spotify:playlist:stale_pending_race"
+        listOf("old_1", "new_1").forEach(::seedDownloaded)
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(
+                uri = uri,
+                type = "playlist",
+                name = "Race",
+                trackIds = setOf("old_1"),
+                syncedAt = 1L,
+                pendingSnapshot = PendingCollectionSnapshot(
+                    name = "Race V1",
+                    trackIds = setOf("new_1", "unavail_2"),
+                    completeSnapshot = true,
+                    status = SnapshotUpdateStatus.INCOMPLETE_UNAVAILABLE,
+                    unavailableTrackIds = setOf("unavail_2"),
+                ),
+            ),
+        )
+
+        // Case 1: pending becomes CANCELLED after acceptIncompleteUpdate reads it, before commit lock.
+        val removedOnCancelRace = mutableListOf<String>()
+        OfflineCollections.beforeAcceptCommitForTests = {
+            OfflineCollections.beforeAcceptCommitForTests = null
+            OfflineCollections.markPendingCancelled(uri)
+        }
+        OfflineCollections.acceptIncompleteUpdate(uri) { removedOnCancelRace += it }
+        assertEquals(setOf("old_1"), OfflineCollections.collections[uri]?.trackIds)
+        assertEquals(SnapshotUpdateStatus.CANCELLED, OfflineCollections.collections[uri]?.pendingSnapshot?.status)
+        assertTrue(removedOnCancelRace.isEmpty())
+
+        // Case 2: pending is replaced by a newer syncWithHooks update mid-flight.
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(
+                uri = uri,
+                type = "playlist",
+                name = "Race",
+                trackIds = setOf("old_1"),
+                syncedAt = 1L,
+                pendingSnapshot = PendingCollectionSnapshot(
+                    name = "Race V1",
+                    trackIds = setOf("new_1", "unavail_2"),
+                    completeSnapshot = true,
+                    status = SnapshotUpdateStatus.INCOMPLETE_UNAVAILABLE,
+                    unavailableTrackIds = setOf("unavail_2"),
+                ),
+            ),
+        )
+        val removedOnReplaceRace = mutableListOf<String>()
+        OfflineCollections.beforeAcceptCommitForTests = {
+            OfflineCollections.beforeAcceptCommitForTests = null
+            OfflineCollections.syncWithHooks(
+                page = page(uri, listOf(song("newer_1"), song("newer_2")), complete = true),
+                allowNetwork = true,
+                hasStorageSpace = true,
+                enqueueBatch = { _, _ -> true },
+                removeFile = {},
+            )
+        }
+        OfflineCollections.acceptIncompleteUpdate(uri) { removedOnReplaceRace += it }
+        val afterReplace = OfflineCollections.collections[uri]!!
+        assertEquals(setOf("old_1"), afterReplace.trackIds)
+        assertEquals(setOf("newer_1", "newer_2"), afterReplace.pendingSnapshot?.trackIds)
+        assertEquals(SnapshotUpdateStatus.IN_PROGRESS, afterReplace.pendingSnapshot?.status)
+        assertTrue(removedOnReplaceRace.isEmpty())
+    }
 }
