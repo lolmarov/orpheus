@@ -57,7 +57,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -581,23 +581,28 @@ private fun ProfileSheet(onOpen: (route: String) -> Unit = {}, onDismiss: () -> 
                 Text(stringResource(R.string.recents_title), color = AppText, fontSize = 16.sp)
                 Text(stringResource(R.string.recents_detail), color = AppMuted, fontSize = 12.sp)
             }
-            // Third-party extensions (lyrics, audio, scripts): installed, enabled, repositories.
-            val extRegistry by com.music.spotui.extensions.Extensions.registry.collectAsState()
+            // Downloads settings shortcut (quality, fallback, source diagnostics, cache).
+            val homeCtx = androidx.compose.ui.platform.LocalContext.current
+            val dlQualityLabel = when (com.music.spotui.data.preferences.getDownloadQuality(homeCtx)) {
+                com.music.spotui.data.preferences.DownloadQuality.FLAC -> stringResource(R.string.quality_download_flac)
+                com.music.spotui.data.preferences.DownloadQuality.LOSSY -> stringResource(R.string.quality_download_lossy)
+                com.music.spotui.data.preferences.DownloadQuality.OFF -> stringResource(R.string.quality_download_off)
+            }
             Row(
-                Modifier.fillMaxWidth().clickable { onOpen(com.music.spotui.ui.navigation.Routes.Extensions.route) }
+                Modifier.fillMaxWidth().clickable {
+                    onOpen("${com.music.spotui.ui.navigation.Routes.Settings.route}?sub=${SettingsSearch.SUB_DOWNLOADS}")
+                }
                     .padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.extensions_title), color = AppText, fontSize = 16.sp)
-                    val installed = extRegistry.extensions
+                    Text(stringResource(R.string.settings_group_downloads_sources), color = AppText, fontSize = 16.sp)
                     Text(
-                        if (installed.isEmpty()) stringResource(R.string.extensions_row_detail)
-                        else stringResource(R.string.extensions_row_count, installed.size, installed.count { it.enabled }),
+                        "$dlQualityLabel · ${stringResource(R.string.settings_downloads_sources_detail)}",
                         color = AppMuted, fontSize = 12.sp,
                     )
                 }
-                androidx.compose.material3.Icon(Icons.Filled.Extension, null, tint = AppMuted,
+                androidx.compose.material3.Icon(Icons.Outlined.Download, null, tint = AppMuted,
                     modifier = Modifier.padding(start = 12.dp).size(22.dp))
             }
             // The Spotify account page (plan, privacy, devices), in the app's signed-in browser.

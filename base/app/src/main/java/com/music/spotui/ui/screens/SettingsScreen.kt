@@ -72,6 +72,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -188,8 +189,13 @@ import com.music.spotui.ui.theme.AppMuted
 import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.OrpheusColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 
 private val SUB_ACCOUNTS get() = SettingsSearch.SUB_ACCOUNTS
@@ -226,6 +232,10 @@ internal object HubStatsPrefs {
 private val TONAL_SURFACE = Color(0xFF16141D)
 private val TONAL_SURFACE_ELEVATED = OrpheusColors.SurfaceElevated
 private val TONAL_SURFACE_SELECTED = Color(0xFF251E33)
+private val DOWNLOADS_CARD_BG = Color(0xFF14121B)
+private val DOWNLOADS_INNER_BG = Color(0xFF211E28)
+private val DOWNLOADS_CORAL = Color(0xFFFF657E)
+private val DOWNLOADS_CORAL_INK = Color(0xFF280910)
 private val TONAL_OUTER_RADIUS = 20.dp
 private val TONAL_INNER_RADIUS = 6.dp
 private val TONAL_GAP = 3.dp
@@ -254,13 +264,16 @@ private fun segmentedShape(index: Int, count: Int): RoundedCornerShape = when {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(navController: NavController) {
+fun SettingsScreen(
+    navController: NavController,
+    initialSub: String? = null,
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val accountStatus by AccountRepository.status.collectAsStateWithLifecycle()
     val aiConfig by AiConfigStore.config.collectAsStateWithLifecycle()
 
-    var sub by rememberSaveable { mutableStateOf<String?>(null) }
+    var sub by rememberSaveable(initialSub) { mutableStateOf(initialSub) }
     var subFromDownloads by rememberSaveable { mutableStateOf(false) }
     var transferFromData by rememberSaveable { mutableStateOf(false) }
 
@@ -405,8 +418,7 @@ fun SettingsScreen(navController: NavController) {
             SUB_AUDIO -> stringResource(R.string.settings_group_playback_video)
             SUB_TRANSITIONS -> stringResource(R.string.settings_transitions_title)
             SUB_APPEARANCE -> stringResource(R.string.settings_group_appearance)
-            SUB_DOWNLOADS -> stringResource(R.string.settings_group_downloads_sources)
-            SUB_DOWNLOAD_QUALITY -> stringResource(R.string.settings_download_quality_row_title)
+            SUB_DOWNLOADS, SUB_DOWNLOAD_QUALITY -> stringResource(R.string.settings_group_downloads_sources)
             SUB_STORAGE -> stringResource(R.string.settings_offline_cache_title)
             SUB_LYRICS -> stringResource(R.string.settings_lyrics_row_title)
             SUB_DATA -> "Данные"
@@ -584,17 +596,15 @@ fun SettingsScreen(navController: NavController) {
                 TonalGroupHeader(stringResource(R.string.settings_section_library_system))
 
                 val dlQualityLabel = when (getDownloadQuality(ctx)) {
-                    DownloadQuality.FLAC -> "FLAC"
-                    DownloadQuality.LOSSY -> "AAC 96–320"
+                    DownloadQuality.FLAC -> stringResource(R.string.quality_download_flac)
+                    DownloadQuality.LOSSY -> stringResource(R.string.quality_download_lossy)
                     DownloadQuality.OFF -> stringResource(R.string.quality_download_off)
                 }
                 val registry by Extensions.registry.collectAsStateWithLifecycle()
-                val enabledExtensions = registry.extensions.filter { it.enabled }
-                val dlSubtitle = if (enabledExtensions.isNotEmpty()) {
-                    "$dlQualityLabel · ${enabledExtensions.joinToString(", ") { it.name }}"
-                } else {
-                    "$dlQualityLabel · ${stringResource(R.string.settings_downloads_sources_detail)}"
-                }
+                val statuses by Extensions.statuses.collectAsStateWithLifecycle()
+                val errors by Extensions.errors.collectAsStateWithLifecycle()
+                val dlReadiness = stringResource(downloadSourcesStatusRes(registry, statuses, errors))
+                val dlSubtitle = "$dlQualityLabel · $dlReadiness"
 
                 val langTag = remember { AppLanguage.current(ctx) }
                 val langLabel = if (langTag == AppLanguage.SYSTEM) stringResource(R.string.language_auto) else AppLanguage.nativeName(langTag)
@@ -947,6 +957,7 @@ private fun TonalSwitchRow(
     subtitle: String,
     checked: Boolean,
     shape: Shape,
+    subtitleMaxLines: Int = 2,
     onChecked: (Boolean) -> Unit,
 ) {
     Row(
@@ -975,7 +986,7 @@ private fun TonalSwitchRow(
                     text = subtitle,
                     color = OrpheusColors.TextSecondary,
                     fontSize = 12.sp,
-                    maxLines = 2,
+                    maxLines = subtitleMaxLines,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -1226,71 +1237,12 @@ private fun SettingsSubPage(
                 }
             }
 
-            SUB_DOWNLOADS -> {
-                val dlQualityLabel = when (getDownloadQuality(ctx)) {
-                    DownloadQuality.FLAC -> "FLAC"
-                    DownloadQuality.LOSSY -> "AAC 96–320"
-                    DownloadQuality.OFF -> stringResource(R.string.quality_download_off)
-                }
-                val enabledExtensions = registry.extensions.filter { it.enabled }
-                val extSubtitle = if (enabledExtensions.isNotEmpty()) {
-                    enabledExtensions.joinToString(" · ") { it.name }
-                } else {
-                    stringResource(R.string.extensions_row_detail)
-                }
-                val cacheText = storageUsage?.let {
-                    val cacheFmt = Formatter.formatShortFileSize(ctx, it.caches)
-                    val dlFmt = Formatter.formatShortFileSize(ctx, OfflineStore.totalBytes())
-                    "$cacheFmt · $dlFmt"
-                } ?: stringResource(R.string.settings_storage_clear_cache)
-
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(TONAL_GAP),
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
-                ) {
-                    TonalListRow(
-                        title = stringResource(R.string.settings_download_quality_row_title),
-                        subtitle = dlQualityLabel,
-                        shape = segmentedShape(0, 3),
-                        onClick = { onOpenSub(SUB_DOWNLOAD_QUALITY) },
-                    )
-                    TonalListRow(
-                        title = stringResource(R.string.settings_extensions_sources_title),
-                        subtitle = extSubtitle,
-                        shape = segmentedShape(1, 3),
-                        onClick = { navController.navigate(Routes.Extensions.route) },
-                    )
-                    TonalListRow(
-                        title = stringResource(R.string.settings_offline_cache_title),
-                        subtitle = cacheText,
-                        shape = segmentedShape(2, 3),
-                        onClick = { onOpenSub(SUB_STORAGE) },
-                    )
-                }
-            }
-
-            SUB_DOWNLOAD_QUALITY -> {
-                Section(R.string.settings_section_downloads)
-                val ext = remember(registry) { Extensions.sectionPlacement(SettingSection.DOWNLOADS) }
-                if (ext?.hidesAppQuality != true) {
-                    DownloadQualityPicker()
-                    var fallbackMode by remember { mutableStateOf(getFlacFallbackMode(ctx)) }
-                    var wifiUpgrade by remember { mutableStateOf(isWifiFlacUpgradeEnabled(ctx)) }
-                    FlacFallbackSettingsSection(
-                        fallbackMode = fallbackMode,
-                        onSelectFallbackMode = {
-                            fallbackMode = it
-                            setFlacFallbackMode(ctx, it)
-                        },
-                        wifiFlacUpgrade = wifiUpgrade,
-                        onWifiFlacUpgradeChange = {
-                            wifiUpgrade = it
-                            setWifiFlacUpgradeEnabled(ctx, it)
-                        },
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                    )
-                }
-                ext?.let { ExtensionSectionSettings(it) }
+            SUB_DOWNLOADS, SUB_DOWNLOAD_QUALITY -> {
+                DownloadsSettingsContent(
+                    navController = navController,
+                    storageUsage = storageUsage,
+                    onOpenSub = onOpenSub,
+                )
             }
 
             SUB_STORAGE -> {
@@ -3183,10 +3135,431 @@ private fun ListenBrainzGatewaySettingsCard(
     }
 }
 
+private fun downloadSourcesStatusRes(
+    registry: com.music.spotui.extensions.Registry,
+    statuses: Map<String, app.myspoti.extensions.ExtensionStatus>,
+    errors: Map<String, String>,
+): Int {
+    val lossless = registry.find(Extensions.BUNDLED_LOSSLESS_ID)
+    return when {
+        lossless == null || !lossless.enabled -> R.string.downloads_sources_off
+        errors[Extensions.BUNDLED_LOSSLESS_ID] != null -> R.string.downloads_sources_error
+        statuses[Extensions.BUNDLED_LOSSLESS_ID] != null -> R.string.downloads_sources_limited
+        Extensions.isRunning(Extensions.BUNDLED_LOSSLESS_ID) -> R.string.downloads_sources_ready
+        else -> R.string.downloads_sources_starting
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun DownloadsSettingsContent(
+    navController: NavController,
+    storageUsage: AppStorage.Usage?,
+    onOpenSub: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val registry by Extensions.registry.collectAsStateWithLifecycle()
+    val statuses by Extensions.statuses.collectAsStateWithLifecycle()
+    val errors by Extensions.errors.collectAsStateWithLifecycle()
+    val logTick by Extensions.logTick.collectAsStateWithLifecycle()
+    val ext = remember(registry) { Extensions.sectionPlacement(SettingSection.DOWNLOADS) }
+    val pickPackage = rememberPackagePicker()
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+    ) {
+        if (ext?.hidesAppQuality != true) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(TONAL_OUTER_RADIUS))
+                    .background(DOWNLOADS_CARD_BG)
+                    .padding(vertical = 12.dp),
+            ) {
+                DownloadQualityPicker()
+            }
+
+            var fallbackMode by remember { mutableStateOf(getFlacFallbackMode(ctx)) }
+            var wifiUpgrade by remember { mutableStateOf(isWifiFlacUpgradeEnabled(ctx)) }
+            FlacFallbackSettingsSection(
+                fallbackMode = fallbackMode,
+                onSelectFallbackMode = {
+                    fallbackMode = it
+                    setFlacFallbackMode(ctx, it)
+                },
+                wifiFlacUpgrade = wifiUpgrade,
+                onWifiFlacUpgradeChange = {
+                    wifiUpgrade = it
+                    setWifiFlacUpgradeEnabled(ctx, it)
+                },
+            )
+        }
+
+        DownloadSourcesCard(
+            lossless = registry.find(Extensions.BUNDLED_LOSSLESS_ID),
+            extStatus = statuses[Extensions.BUNDLED_LOSSLESS_ID],
+            extError = errors[Extensions.BUNDLED_LOSSLESS_ID],
+            logTick = logTick,
+            onUpdateZip = pickPackage,
+            onRestore = {
+                scope.launch {
+                    if (Extensions.isReady) {
+                        Extensions.restoreBundledLossless()
+                    }
+                }
+            },
+        )
+
+        Column(verticalArrangement = Arrangement.spacedBy(TONAL_GAP)) {
+            Text(
+                text = "Память и загрузки",
+                color = OrpheusColors.TextSecondary,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 4.dp),
+            )
+
+            val dlBytes = OfflineStore.totalBytes()
+            val dlFmt = Formatter.formatShortFileSize(ctx, dlBytes)
+            val cacheText = storageUsage?.let {
+                "${Formatter.formatShortFileSize(ctx, it.caches)} · $dlFmt"
+            } ?: stringResource(R.string.settings_storage_clear_cache)
+            val lyricsNote = if (LyricsOfflinePref.on) " · тексты офлайн" else ""
+            val downloadsSubtitle = if (OfflineStore.tracks.isEmpty()) {
+                "Скачанные треки и плейлисты"
+            } else {
+                "${OfflineStore.tracks.size} треков · $dlFmt"
+            }
+
+            TonalListRow(
+                title = stringResource(R.string.settings_offline_cache_title),
+                subtitle = "$cacheText$lyricsNote",
+                shape = segmentedShape(0, 2),
+                onClick = { onOpenSub(SUB_STORAGE) },
+            )
+            TonalListRow(
+                title = stringResource(R.string.download_channel_name),
+                subtitle = downloadsSubtitle,
+                shape = segmentedShape(1, 2),
+                onClick = { navController.navigate(Routes.Downloads.route) },
+            )
+        }
+
+        ext?.let { ExtensionSectionSettings(it) }
+    }
+
+    InstallPrompt()
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DownloadSourcesCard(
+    lossless: com.music.spotui.extensions.InstalledExtension?,
+    extStatus: app.myspoti.extensions.ExtensionStatus?,
+    extError: String?,
+    logTick: Long,
+    onUpdateZip: () -> Unit,
+    onRestore: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val isRunning = remember(lossless, logTick, extStatus, extError) {
+        Extensions.isRunning(Extensions.BUNDLED_LOSSLESS_ID)
+    }
+    val logLines = remember(lossless, logTick) {
+        if (Extensions.isReady) Extensions.logLines(Extensions.BUNDLED_LOSSLESS_ID) else emptyList()
+    }
+    val storedStrict = remember(lossless, logTick) {
+        if (!Extensions.isReady) null
+        else Extensions.settingValues(Extensions.BUNDLED_LOSSLESS_ID)["strict_artist"]
+    }
+    var strictArtist by remember(storedStrict) {
+        mutableStateOf(
+            storedStrict?.let {
+                runCatching {
+                    Json.parseToJsonElement(it).jsonPrimitive.contentOrNull?.toBooleanStrictOrNull()
+                }.getOrNull()
+            } ?: true,
+        )
+    }
+
+    val lastPressedIdx = logLines.indexOfLast { it.contains("setting check pressed") }
+    val lastResultIdx = logLines.indexOfLast { it.contains("sources:") }
+    val lastSourcesSummary = logLines.getOrNull(lastResultIdx)
+        ?.substringAfter("sources: ")
+        ?.replace(" | ", " · ")
+        ?.takeIf { it.isNotBlank() }
+
+    var checkInProgress by remember { mutableStateOf(false) }
+    var checkBaselineResultIdx by remember { mutableIntStateOf(-1) }
+
+    LaunchedEffect(lastResultIdx, extError, checkInProgress) {
+        if (checkInProgress && (lastResultIdx > checkBaselineResultIdx || extError != null)) {
+            checkInProgress = false
+        }
+    }
+    LaunchedEffect(checkInProgress) {
+        if (checkInProgress) {
+            delay(25_000L)
+            checkInProgress = false
+        }
+    }
+
+    val (statusDotColor, statusText) = when {
+        lossless == null -> DOWNLOADS_CORAL to "Источники не установлены"
+        lossless.disabledReason != null -> Color(0xFFE5534B) to "Отключено: ${lossless.disabledReason}"
+        !lossless.enabled -> Color(0xFFFFA42B) to "Источники отключены"
+        extError != null -> Color(0xFFE5534B) to "Ошибка: $extError"
+        extStatus != null -> Color(0xFFFFA42B) to (extStatus.detail?.let { "Частично недоступно: $it" } ?: "Источники временно не отвечают")
+        isRunning -> Color(0xFF4ADE80) to "Активны · FLAC и AAC готовы к загрузке"
+        else -> OrpheusColors.TextSecondary to "Подготовка источников…"
+    }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(TONAL_OUTER_RADIUS))
+            .background(DOWNLOADS_CARD_BG)
+            .padding(16.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = "Источники и проверка",
+                color = OrpheusColors.TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            if (lossless != null) {
+                val versionLabel = if (lossless.version.startsWith("v")) lossless.version else "v${lossless.version}"
+                Text(
+                    text = versionLabel,
+                    color = OrpheusColors.TextSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(DOWNLOADS_INNER_BG)
+                        .padding(horizontal = 9.dp, vertical = 3.dp),
+                )
+            }
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(statusDotColor),
+            )
+            Text(
+                text = statusText,
+                color = if (lossless?.enabled == true && extError == null && extStatus == null) {
+                    OrpheusColors.TextSecondary
+                } else {
+                    statusDotColor
+                },
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(DOWNLOADS_INNER_BG)
+                .toggleable(
+                    value = strictArtist,
+                    role = Role.Switch,
+                    onValueChange = { next ->
+                        strictArtist = next
+                        if (Extensions.isReady) {
+                            Extensions.setSetting(
+                                Extensions.BUNDLED_LOSSLESS_ID,
+                                "strict_artist",
+                                JsonPrimitive(next).toString(),
+                            )
+                        }
+                    },
+                )
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 10.dp),
+            ) {
+                Text(
+                    text = "Точное совпадение артиста",
+                    color = OrpheusColors.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "Искать только этого исполнителя. Если выкл., может подобрать кавер или другую запись.",
+                    color = OrpheusColors.TextSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                )
+            }
+            Switch(
+                checked = strictArtist,
+                onCheckedChange = null,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = DOWNLOADS_CORAL,
+                    uncheckedThumbColor = OrpheusColors.TextSecondary,
+                    uncheckedTrackColor = Color(0xFF2D283A),
+                    uncheckedBorderColor = Color.Transparent,
+                ),
+            )
+        }
+
+        val showProgress = checkInProgress || (lastPressedIdx > lastResultIdx && isRunning)
+        if (showProgress || lastSourcesSummary != null) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(DOWNLOADS_INNER_BG)
+                    .padding(12.dp),
+            ) {
+                if (showProgress) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            color = DOWNLOADS_CORAL,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "Проверяем источники…",
+                            color = OrpheusColors.TextPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+                if (lastSourcesSummary != null) {
+                    Text(
+                        text = "Последняя проверка",
+                        color = OrpheusColors.TextSecondary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = lastSourcesSummary,
+                        color = OrpheusColors.TextPrimary,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                    )
+                }
+            }
+        }
+
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(DOWNLOADS_CORAL)
+                    .clickable(enabled = !checkInProgress) {
+                        checkBaselineResultIdx = lastResultIdx
+                        checkInProgress = true
+                        if (Extensions.isReady) {
+                            if (lossless == null || !lossless.enabled) {
+                                scope.launch {
+                                    Extensions.restoreBundledLossless()
+                                    Extensions.pressSetting(Extensions.BUNDLED_LOSSLESS_ID, "check")
+                                }
+                            } else {
+                                Extensions.pressSetting(Extensions.BUNDLED_LOSSLESS_ID, "check")
+                            }
+                        }
+                    }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = "Тест источников",
+                    color = DOWNLOADS_CORAL_INK,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(DOWNLOADS_INNER_BG)
+                    .clickable(onClick = onUpdateZip)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = "Обновить скачивание",
+                    color = OrpheusColors.TextPrimary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            if (lossless == null || !lossless.enabled) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(DOWNLOADS_CORAL.copy(alpha = 0.16f))
+                        .clickable(onClick = onRestore)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = "Восстановить источники",
+                        color = DOWNLOADS_CORAL,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    }
+}
+
 /**
  * Download FLAC fallback policy (`PLAN.MD` §5):
- * - "Если нет FLAC": Сохранить сжатую копию (default) / Пропустить (strict mode)
- * - Opt-in Wi-Fi upgrade of compressed copies to FLAC (default off)
+ * - "Если нет FLAC": Скачать в AAC (default) / Пропустить (strict mode)
+ * - Opt-in Wi-Fi upgrade of AAC copies to FLAC (default off)
  */
 @Composable
 internal fun FlacFallbackSettingsSection(
@@ -3204,7 +3577,7 @@ internal fun FlacFallbackSettingsSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(TONAL_OUTER_RADIUS))
-                .background(TONAL_SURFACE)
+                .background(DOWNLOADS_CARD_BG)
                 .padding(16.dp),
         ) {
             Text(
@@ -3222,8 +3595,8 @@ internal fun FlacFallbackSettingsSection(
             )
             Spacer(Modifier.height(12.dp))
             FlacPolicyOptionRow(
-                title = "Сохранить сжатую копию",
-                subtitle = "Автоматически сохранять лучший доступный сжатый формат без вопросов.",
+                title = "Скачать в AAC",
+                subtitle = "Если трек не найден во FLAC, скачать его в AAC (низкое качество).",
                 selected = fallbackMode == FlacFallbackMode.COMPRESS_FALLBACK,
                 onClick = { onSelectFallbackMode(FlacFallbackMode.COMPRESS_FALLBACK) },
             )
@@ -3237,10 +3610,11 @@ internal fun FlacFallbackSettingsSection(
         }
 
         TonalSwitchRow(
-            title = "Улучшать сжатые копии до FLAC по Wi-Fi",
-            subtitle = "По вашему согласию: обновлять сжатые файлы по безлимитному Wi-Fi. Старая копия сохраняется до проверки новой.",
+            title = "Улучшать AAC до FLAC по Wi-Fi",
+            subtitle = "По вашему согласию: обновлять AAC-копии до FLAC по безлимитному Wi-Fi. Старая копия сохраняется до проверки новой.",
             checked = wifiFlacUpgrade,
             shape = RoundedCornerShape(TONAL_OUTER_RADIUS),
+            subtitleMaxLines = 4,
             onChecked = onWifiFlacUpgradeChange,
         )
     }
@@ -3260,7 +3634,7 @@ private fun FlacPolicyOptionRow(
             .fillMaxWidth()
             .heightIn(min = 52.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) TONAL_SURFACE_SELECTED else TONAL_SURFACE_ELEVATED)
+            .background(if (selected) TONAL_SURFACE_SELECTED else DOWNLOADS_INNER_BG)
             .clickable(onClick = onClick)
             .padding(12.dp),
     ) {

@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -42,6 +43,7 @@ import com.music.spotui.data.preferences.getFlacFallbackMode
 import com.music.spotui.data.preferences.isWifiFlacUpgradeEnabled
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.ui.theme.Typography
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -434,12 +436,14 @@ class StatsAndTransferUiTest {
         }
 
         rule.onNodeWithText("Если нет FLAC").assertIsDisplayed()
-        rule.onNodeWithText("Сохранить сжатую копию").assertIsDisplayed()
+        rule.onNodeWithText("Скачать в AAC").assertIsDisplayed()
+        rule.onNodeWithText("Если трек не найден во FLAC, скачать его в AAC (низкое качество).").assertIsDisplayed()
+        rule.onAllNodesWithText("Сохранить сжатую копию").assertCountEquals(0)
         rule.onNodeWithText("Пропустить").assertIsDisplayed().performClick()
         rule.waitForIdle()
         assertEquals(FlacFallbackMode.SKIP_STRICT, getFlacFallbackMode(ctx))
 
-        rule.onNodeWithText("Улучшать сжатые копии до FLAC по Wi-Fi").assertIsDisplayed().performClick()
+        rule.onNodeWithText("Улучшать AAC до FLAC по Wi-Fi").assertIsDisplayed().performClick()
         rule.waitForIdle()
         assertTrue(isWifiFlacUpgradeEnabled(ctx))
     }
@@ -722,5 +726,165 @@ class StatsAndTransferUiTest {
         val top7d320 = rule.onNodeWithText("7 дней").getUnclippedBoundsInRoot().top
         val topPast320 = rule.onNodeWithText("Прошлые годы").getUnclippedBoundsInRoot().top
         assertTrue("At 320dp Прошлые годы must wrap to second row", topPast320 > top7d320)
+    }
+
+    @Test
+    @Config(qualifiers = "ru-w390dp-h844dp-port-xxhdpi")
+    fun unifiedDownloadsSettingsTabShowsQualityFallbackSourcesAndHidesExtensions() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val tempDir = java.nio.file.Files.createTempDirectory("settings-dl-test").toFile()
+        com.music.spotui.extensions.Extensions.dir = java.io.File(tempDir, "extensions")
+        com.music.spotui.extensions.Extensions.packages.clear()
+        com.music.spotui.extensions.Extensions.update { com.music.spotui.extensions.Registry() }
+        val bundledZip = ctx.assets.open("extensions/dev.mark.lossless.zip").use { it.readBytes() }
+        com.music.spotui.extensions.Extensions.ensureBundledExtension(bundledZip, startImmediately = false)
+
+        try {
+            com.music.spotui.data.preferences.setDownloadQuality(ctx, com.music.spotui.data.preferences.DownloadQuality.LOSSY)
+
+            rule.setContent {
+                MaterialTheme(typography = Typography) {
+                    SettingsScreen(navController = androidx.navigation.compose.rememberNavController())
+                }
+            }
+            rule.waitForIdle()
+
+            // Main Settings row shows "Скачивание" + "AAC (низкое качество)" with zero extension branding
+            rule.onNodeWithText("Скачивание").assertIsDisplayed()
+            rule.onNodeWithText("AAC (низкое качество)", substring = true).assertIsDisplayed()
+            rule.onAllNodesWithText("Расширения", substring = true).assertCountEquals(0)
+            rule.onAllNodesWithText("Lossless sources", substring = true).assertCountEquals(0)
+
+            // Open unified Скачивание tab
+            rule.onNodeWithText("Скачивание").performClick()
+            rule.waitForIdle()
+
+            // Verify no separate Расширения / Источники звука button exists
+            rule.onAllNodesWithText("Расширения", substring = true).assertCountEquals(0)
+            rule.onAllNodesWithText("Источники звука (Lossless)", substring = true).assertCountEquals(0)
+
+            // Download quality picker
+            rule.onNodeWithText("FLAC").assertIsDisplayed()
+            rule.onNodeWithText("AAC (низкое качество)").assertIsDisplayed()
+            rule.onNodeWithText("Экономия места и трафика", substring = true).assertIsDisplayed()
+
+            // FLAC fallback controls
+            rule.onNode(hasScrollAction()).performScrollToNode(hasText("Скачать в AAC"))
+            rule.onNodeWithText("Скачать в AAC").assertIsDisplayed()
+            rule.onNodeWithText("Улучшать AAC до FLAC по Wi-Fi").assertIsDisplayed()
+
+            // Sources & check card
+            rule.onNode(hasScrollAction()).performScrollToNode(hasText("Тест источников"))
+            rule.onNodeWithText("Источники и проверка").assertIsDisplayed()
+            rule.onNodeWithText("Точное совпадение артиста").assertIsDisplayed().performClick()
+            rule.waitForIdle()
+            assertEquals(
+                "false",
+                com.music.spotui.extensions.Extensions.settingValues(
+                    com.music.spotui.extensions.Extensions.BUNDLED_LOSSLESS_ID,
+                )["strict_artist"],
+            )
+
+            rule.onNodeWithText("Тест источников").assertIsDisplayed().performClick()
+            rule.waitForIdle()
+            assertTrue(
+                com.music.spotui.extensions.Extensions.logLines(
+                    com.music.spotui.extensions.Extensions.BUNDLED_LOSSLESS_ID,
+                ).any { it.contains("setting check pressed") },
+            )
+            com.music.spotui.extensions.Extensions.log(
+                com.music.spotui.extensions.Extensions.BUNDLED_LOSSLESS_ID,
+                "sources: Qobuz: ok | YouTube: ok",
+            )
+            rule.waitForIdle()
+            rule.onNodeWithText("Qobuz: ok", substring = true).assertIsDisplayed()
+
+            rule.onNode(hasScrollAction()).performScrollToNode(hasText("Обновить скачивание"))
+            rule.onNodeWithText("Обновить скачивание").assertIsDisplayed()
+
+            // Storage & Downloads shortcuts
+            rule.onNode(hasScrollAction()).performScrollToNode(hasText("Загрузки"))
+            rule.onNodeWithText("Офлайн и кэш").assertIsDisplayed()
+            rule.onNodeWithText("Загрузки").assertIsDisplayed()
+        } finally {
+            com.music.spotui.extensions.Extensions.setSetting(
+                com.music.spotui.extensions.Extensions.BUNDLED_LOSSLESS_ID,
+                "strict_artist",
+                null,
+            )
+            com.music.spotui.extensions.Extensions.clearLog(
+                com.music.spotui.extensions.Extensions.BUNDLED_LOSSLESS_ID,
+            )
+            com.music.spotui.extensions.Extensions.packages.clear()
+            com.music.spotui.extensions.Extensions.update { com.music.spotui.extensions.Registry() }
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "ru-w390dp-h844dp-port-xxhdpi")
+    fun unifiedDownloadsTabShowsRestoreButtonWhenModuleDisabled() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val tempDir = java.nio.file.Files.createTempDirectory("settings-dl-disabled-test").toFile()
+        com.music.spotui.extensions.Extensions.dir = java.io.File(tempDir, "extensions")
+        com.music.spotui.extensions.Extensions.packages.clear()
+        com.music.spotui.extensions.Extensions.update { com.music.spotui.extensions.Registry() }
+        val bundledZip = ctx.assets.open("extensions/dev.mark.lossless.zip").use { it.readBytes() }
+        com.music.spotui.extensions.Extensions.ensureBundledExtension(bundledZip, startImmediately = false)
+        val installed = com.music.spotui.extensions.Extensions.registry.value
+            .find(com.music.spotui.extensions.Extensions.BUNDLED_LOSSLESS_ID)!!
+        com.music.spotui.extensions.Extensions.update { r -> r.put(installed.copy(enabled = false)) }
+
+        try {
+            rule.setContent {
+                MaterialTheme(typography = Typography) {
+                    SettingsScreen(navController = androidx.navigation.compose.rememberNavController())
+                }
+            }
+            rule.waitForIdle()
+            rule.onNodeWithText("Скачивание").performClick()
+            rule.waitForIdle()
+
+            rule.onNode(hasScrollAction()).performScrollToNode(hasText("Восстановить источники"))
+            rule.onNodeWithText("Восстановить источники").assertIsDisplayed()
+        } finally {
+            com.music.spotui.extensions.Extensions.setSetting(
+                com.music.spotui.extensions.Extensions.BUNDLED_LOSSLESS_ID,
+                "strict_artist",
+                null,
+            )
+            com.music.spotui.extensions.Extensions.clearLog(
+                com.music.spotui.extensions.Extensions.BUNDLED_LOSSLESS_ID,
+            )
+            com.music.spotui.extensions.Extensions.packages.clear()
+            com.music.spotui.extensions.Extensions.update { com.music.spotui.extensions.Registry() }
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "ru-w390dp-h844dp-port-xxhdpi")
+    fun downloadNeedSourceDialogRedirectsToSettingsDownloadsInsteadOfExtensions() {
+        val emittedRoutes = mutableListOf<String>()
+        val job = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch {
+            com.music.spotui.ui.components.DownloadAsk.openRoute.collect { emittedRoutes.add(it) }
+        }
+        com.music.spotui.ui.components.DownloadAsk.needSource = true
+        try {
+            rule.setContent {
+                MaterialTheme(typography = Typography) {
+                    com.music.spotui.ui.components.DownloadAskHost()
+                }
+            }
+            rule.waitForIdle()
+            rule.onNodeWithText("Источники загрузки не активны").assertIsDisplayed()
+            rule.onAllNodesWithText("Посмотреть расширения").assertCountEquals(0)
+            rule.onNodeWithText("Открыть «Скачивание»").assertIsDisplayed().performClick()
+            rule.waitForIdle()
+            assertEquals(listOf("settings?sub=downloads"), emittedRoutes)
+        } finally {
+            com.music.spotui.ui.components.DownloadAsk.needSource = false
+            job.cancel()
+        }
     }
 }

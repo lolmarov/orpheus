@@ -1185,4 +1185,47 @@ class PlanVisualScreenshotTest {
             )
         }
     }
+
+    @Test
+    @Config(qualifiers = "ru-w360dp-h1400dp-port-xxhdpi")
+    fun settings_downloads_unified_360dp() {
+        val tempDir = java.nio.file.Files.createTempDirectory("plan-settings-dl").toFile()
+        com.music.spotui.extensions.Extensions.dir = java.io.File(tempDir, "extensions")
+        com.music.spotui.extensions.Extensions.packages.clear()
+        com.music.spotui.extensions.Extensions.update { com.music.spotui.extensions.Registry() }
+        val bundledZip = app.assets.open("extensions/dev.mark.lossless.zip").use { it.readBytes() }
+        com.music.spotui.extensions.Extensions.ensureBundledExtension(bundledZip, startImmediately = false)
+        com.music.spotui.data.preferences.setDownloadQuality(
+            app,
+            com.music.spotui.data.preferences.DownloadQuality.LOSSY,
+        )
+
+        try {
+            shoot(
+                name = "settings-downloads-360dp",
+                pauseClock = false,
+                afterSetContent = {
+                    rule.onNodeWithText("Скачивание").assertIsDisplayed()
+                    rule.onNodeWithText("AAC (низкое качество)", substring = true).assertIsDisplayed()
+                    rule.onNodeWithText("Скачивание").performClick()
+                    rule.waitForIdle()
+                    rule.onNodeWithText("Скачать в AAC").assertIsDisplayed()
+                    rule.onNode(hasScrollAction()).performScrollToNode(hasText("Загрузки"))
+                    rule.waitForIdle()
+                    rule.onNodeWithText("Тест источников").assertIsDisplayed()
+                    rule.onNodeWithText("Обновить скачивание").assertIsDisplayed()
+                    rule.onNodeWithText("Загрузки").assertIsDisplayed()
+                },
+            ) {
+                SettingsScreen(navController = rememberNavController())
+            }
+        } finally {
+            com.music.spotui.extensions.Extensions.clearLog(
+                com.music.spotui.extensions.Extensions.BUNDLED_LOSSLESS_ID,
+            )
+            com.music.spotui.extensions.Extensions.packages.clear()
+            com.music.spotui.extensions.Extensions.update { com.music.spotui.extensions.Registry() }
+            tempDir.deleteRecursively()
+        }
+    }
 }

@@ -255,14 +255,18 @@ fun ProfileScreen(navController: NavController, userId: String, userName: String
                             )
                         }
                         Text(
-                            stringResource(R.string.extensions_title),
+                            stringResource(R.string.settings_group_downloads_sources),
                             color = AppText,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
                                 .border(1.dp, AppMuted.copy(alpha = 0.65f), RoundedCornerShape(50))
-                                .pressable(0.96f) { navController.navigate(com.music.spotui.ui.navigation.Routes.Extensions.route) }
+                                .pressable(0.96f) {
+                                    navController.navigate(
+                                        "${com.music.spotui.ui.navigation.Routes.Settings.route}?sub=${SettingsSearch.SUB_DOWNLOADS}",
+                                    )
+                                }
                                 .padding(horizontal = 16.dp, vertical = 9.dp),
                         )
                     }

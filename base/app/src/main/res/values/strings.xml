@@ -55,4 +55,10 @@
     <string name="lyrics_back_to_current" tools:ignore="MissingTranslation">↓ Back to current line</string>
     <string name="lyrics_share_text" tools:ignore="MissingTranslation">Text</string>
     <string name="lyrics_share_card" tools:ignore="MissingTranslation">Card</string>
+    <string name="downloads_open_settings" tools:ignore="MissingTranslation">Open Downloads</string>
+    <string name="downloads_sources_ready" tools:ignore="MissingTranslation">Sources ready</string>
+    <string name="downloads_sources_off" tools:ignore="MissingTranslation">Sources inactive</string>
+    <string name="downloads_sources_error" tools:ignore="MissingTranslation">Source error</string>
+    <string name="downloads_sources_limited" tools:ignore="MissingTranslation">Some sources unavailable</string>
+    <string name="downloads_sources_starting" tools:ignore="MissingTranslation">Preparing sources</string>
 </resources>

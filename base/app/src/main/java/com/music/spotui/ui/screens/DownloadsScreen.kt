@@ -185,18 +185,22 @@ fun DownloadsScreen(navController: NavController) {
                     }
                 }
             }
-            // No extension gives download files: say it where downloads would fail.
+            // No download source active: direct user to Settings -> Downloads.
             if (!com.music.spotui.extensions.Extensions.hasDownloadSource()) item(key = "source") {
                 Text(
                     stringResource(R.string.downloads_need_source),
                     color = AppText, fontSize = 14.sp, lineHeight = 19.sp,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp)).background(tone(0xFF2A2A2A))
-                        .pressable(0.98f) { navController.navigate(com.music.spotui.ui.navigation.Routes.Extensions.route) }
+                        .pressable(0.98f) {
+                            navController.navigate(
+                                "${com.music.spotui.ui.navigation.Routes.Settings.route}?sub=${SettingsSearch.SUB_DOWNLOADS}",
+                            )
+                        }
                         .padding(14.dp),
                 )
             }
-            // Optional FLAC fallback policy ("Если нет FLAC -> Сохранить сжатую копию / Пропустить").
+            // Optional FLAC fallback policy ("Если нет FLAC -> Скачать в AAC / Пропустить").
             item(key = "flac_policy") {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
@@ -210,7 +214,7 @@ fun DownloadsScreen(navController: NavController) {
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         PolicyChip(
-                            label = "Сохранить сжатую копию",
+                            label = "Скачать в AAC",
                             selected = fallbackMode == FlacFallbackMode.COMPRESS_FALLBACK,
                             onClick = {
                                 fallbackMode = FlacFallbackMode.COMPRESS_FALLBACK
@@ -237,7 +241,7 @@ fun DownloadsScreen(navController: NavController) {
                     append("${flacSummary.flacCount} FLAC")
                     if (flacSummary.compressedCount > 0) {
                         val codecs = flacSummary.compressedByCodec.entries.joinToString(", ") { "${it.value} ${it.key}" }
-                        append(" · сжатых: ${flacSummary.compressedCount} ($codecs)")
+                        append(" · AAC: ${flacSummary.compressedCount} ($codecs)")
                     }
                     if (flacSummary.unavailableCount > 0) {
                         append(" · недоступно: ${flacSummary.unavailableCount}")

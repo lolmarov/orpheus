@@ -55,4 +55,10 @@
     <string name="lyrics_back_to_current">↓ К текущей строке</string>
     <string name="lyrics_share_text">Текст</string>
     <string name="lyrics_share_card">Карточка</string>
+    <string name="downloads_open_settings">Открыть «Скачивание»</string>
+    <string name="downloads_sources_ready">Источники готовы</string>
+    <string name="downloads_sources_off">Источники не активны</string>
+    <string name="downloads_sources_error">Ошибка источников</string>
+    <string name="downloads_sources_limited">Часть источников недоступна</string>
+    <string name="downloads_sources_starting">Подготовка источников</string>
 </resources>
