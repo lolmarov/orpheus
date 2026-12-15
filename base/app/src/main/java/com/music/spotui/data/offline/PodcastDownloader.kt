@@ -83,7 +83,7 @@ object PodcastDownloader {
     }
 
     /** A refusal worth telling the user about; [messageRes] is the localized text. */
-    private class Unavailable(val messageRes: Int, why: String) : Exception(why)
+    internal class Unavailable(val messageRes: Int, why: String) : Exception(why)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     /** Episode keys queued, downloading, or whose last attempt was refused. */
@@ -94,6 +94,7 @@ object PodcastDownloader {
     private val pendingWriteLock = Any()
     private val running = ConcurrentHashMap<String, Job>()
     @Volatile private var started = false
+    internal var downloadForTests: (suspend (Request) -> OfflineTrack)? = null
 
     private fun hasNetworkNow(): Boolean = runCatching { OfflineStore.hasNetwork(Graph.app) }.getOrDefault(true)
 
@@ -302,12 +303,14 @@ object PodcastDownloader {
     }
 
     private suspend fun setStatus(id: String, s: OfflineStatus?) = withContext(Dispatchers.Main) {
-        if (s != null && synchronized(pending) { !pending.containsKey(id) }) return@withContext
+        if ((s == OfflineStatus.Queued || s is OfflineStatus.Downloading) && synchronized(pending) { !pending.containsKey(id) }) {
+            return@withContext
+        }
         if (s == null) OfflineStore.status.remove(id) else OfflineStore.status[id] = s
     }
 
     private fun toast(res: Int) = scope.launch(Dispatchers.Main) {
-        android.widget.Toast.makeText(Graph.app, res, android.widget.Toast.LENGTH_LONG).show()
+        runCatching { android.widget.Toast.makeText(Graph.app, res, android.widget.Toast.LENGTH_LONG).show() }
     }
 
     private suspend fun work(r: Request) {
@@ -337,7 +340,7 @@ object PodcastDownloader {
                 } else {
                     setStatus(r.trackId, OfflineStatus.Downloading(-1f))
                     syncService()
-                    val t = download(r)
+                    val t = downloadForTests?.invoke(r) ?: download(r)
                     withContext(NonCancellable) {
                         OfflineStore.add(t)
                         val removed = synchronized(pending) { pending.remove(r.trackId) != null }
