@@ -26,6 +26,12 @@ enum class TimeBucket(val ruLabel: String, val fallbackQuery: String) {
     NIGHT("Ночь", "Night Drive Ambient Chill"),
     ;
 
+    fun dailyIdeaSlot(): Int = when (this) {
+        MORNING -> 0
+        DAY -> 1
+        EVENING, NIGHT -> 2
+    }
+
     companion object {
         fun fromHour(hourOfDay: Int): TimeBucket = when (hourOfDay) {
             in 5..11 -> MORNING
@@ -41,6 +47,17 @@ enum class TimeBucket(val ruLabel: String, val fallbackQuery: String) {
             val cal = Calendar.getInstance(zone).apply { timeInMillis = nowMs }
             return fromHour(cal.get(Calendar.HOUR_OF_DAY))
         }
+
+        fun localDateKey(
+            nowMs: Long = System.currentTimeMillis(),
+            zone: TimeZone = TimeZone.getDefault(),
+        ): String {
+            val cal = Calendar.getInstance(zone).apply { timeInMillis = nowMs }
+            val y = cal.get(Calendar.YEAR)
+            val m = cal.get(Calendar.MONTH) + 1
+            val d = cal.get(Calendar.DAY_OF_MONTH)
+            return "%04d-%02d-%02d".format(Locale.ROOT, y, m, d)
+        }
     }
 }
 
@@ -55,6 +72,7 @@ data class TasteSeedTrack(
     val album: String = "",
     val service: ServiceSource = ServiceSource.SPOTIFY,
     val genreHints: List<String> = emptyList(),
+    val coverUri: String = "",
 )
 
 /**
@@ -231,23 +249,20 @@ private data class TasteMemoryState(
     val antiRepeat: MutableList<PlayedEntry> = ArrayList(),
     val syncedLibraryKeys: MutableSet<String> = LinkedHashSet(),
     var lastLibrarySyncMs: Long = 0L,
+    val dismissedTopics: MutableSet<String> = LinkedHashSet(),
+    val recommendationDays: MutableMap<String, MutableSet<String>> = LinkedHashMap(),
 )
 
 /**
  * Passive global taste memory for Orpheus AI DJ 2.0.
- *
- * Learns without requiring manual likes or skips:
- * - Track completions `>= 80%` add strong positive passive affinity.
- * - Replays / seek-backs add extra affinity.
- * - Fast skips `< 15s` apply temporary suppression and negative weight.
- * - Time-of-day buckets (`MORNING`, `DAY`, `EVENING`, `NIGHT`) shape contextual preferences.
- * - All-time Spotify & YouTube Music libraries feed long-term artist/track weights.
- * - Clusters listener taste into `4–6` distinct [TasteIsland]s and enforces 7-day [AntiRepeatHistory].
+ * Respects private sessions, per-profile isolation, dismissed idea topics (without blocking artists),
+ * and unique-day recommendation exposure counters.
  */
 class TasteMemory(
     private val storageFile: File? = null,
     private val clock: () -> Long = System::currentTimeMillis,
     private val timeZone: TimeZone = TimeZone.getDefault(),
+    private val isPrivateSession: () -> Boolean = { false },
 ) {
     private val lock = Any()
     private var state = TasteMemoryState()
@@ -258,7 +273,7 @@ class TasteMemory(
     }
 
     /**
-     * Records a passive or explicit playback observation.
+     * Records a passive or explicit playback observation. Ignored during private sessions.
      */
     fun recordPlayback(
         trackId: String,
@@ -271,6 +286,7 @@ class TasteMemory(
         explicitlySkipped: Boolean = false,
         atMs: Long = clock(),
     ) {
+        if (isPrivateSession()) return
         val cleanArtist = artist.trim()
         val cleanTitle = title.trim()
         if (cleanArtist.isEmpty() && cleanTitle.isEmpty()) return
@@ -364,7 +380,7 @@ class TasteMemory(
     }
 
     /**
-     * Records an explicit like/unlike if the user chooses to tap `♥` (optional; not required).
+     * Records an explicit like/unlike if the user chooses to tap `♥`. Ignored during private sessions.
      */
     fun recordExplicitLike(
         trackId: String,
@@ -374,6 +390,7 @@ class TasteMemory(
         genreHints: List<String> = emptyList(),
         atMs: Long = clock(),
     ) {
+        if (isPrivateSession()) return
         val canonical = AntiRepeatHistory.canonicalTrackKey(artist, title)
         val recordKey = canonical.ifEmpty { trackId.trim() }
         if (recordKey.isEmpty()) return
@@ -403,10 +420,55 @@ class TasteMemory(
     }
 
     /**
+     * Tracks unique local dates a recommendation release was surfaced without counting page reloads.
+     */
+    fun recordRecommendationExposure(releaseId: String, localDateKey: String = TimeBucket.localDateKey(clock(), timeZone)) {
+        if (isPrivateSession() || releaseId.isBlank() || localDateKey.isBlank()) return
+        synchronized(lock) {
+            val days = state.recommendationDays.getOrPut(releaseId.trim()) { LinkedHashSet() }
+            if (days.add(localDateKey)) {
+                if (state.recommendationDays.size > 200) {
+                    val firstKey = state.recommendationDays.keys.firstOrNull()
+                    if (firstKey != null) state.recommendationDays.remove(firstKey)
+                }
+                saveLocked()
+            }
+        }
+    }
+
+    fun recommendationUniqueDays(releaseId: String): Int = synchronized(lock) {
+        state.recommendationDays[releaseId.trim()]?.size ?: 0
+    }
+
+    /**
+     * Dismisses a DJ idea topic without blocking any artist in taste memory (`DJ.md` §1).
+     */
+    fun dismissIdeaTopic(topicId: String) {
+        val clean = topicId.trim().lowercase(Locale.ROOT)
+        if (clean.isEmpty()) return
+        synchronized(lock) {
+            if (state.dismissedTopics.add(clean)) {
+                saveLocked()
+            }
+        }
+    }
+
+    fun isTopicDismissed(topicId: String): Boolean = synchronized(lock) {
+        topicId.trim().lowercase(Locale.ROOT) in state.dismissedTopics
+    }
+
+    fun clearDismissedTopics() = synchronized(lock) {
+        if (state.dismissedTopics.isNotEmpty()) {
+            state.dismissedTopics.clear()
+            saveLocked()
+        }
+    }
+
+    /**
      * Marks emitted wave tracks in the 7-day [AntiRepeatHistory] so consecutive waves never repeat.
      */
     fun recordWaveEmitted(tracks: List<DualTrackItem>, atMs: Long = clock()) {
-        if (tracks.isEmpty()) return
+        if (isPrivateSession() || tracks.isEmpty()) return
         synchronized(lock) {
             for (t in tracks) {
                 antiRepeat.record(t.id.ifBlank { t.uri }, t.artist, t.title, atMs)
@@ -420,6 +482,7 @@ class TasteMemory(
      * Idempotent across repeated calls for the same library items.
      */
     fun syncLibrarySnapshot(snapshot: LibraryTasteSnapshot, atMs: Long = clock()) {
+        if (isPrivateSession()) return
         synchronized(lock) {
             fun ingestTrack(t: TasteSeedTrack, baseScore: Double, extraTags: List<String> = emptyList()) {
                 val canonical = AntiRepeatHistory.canonicalTrackKey(t.artist, t.title)
@@ -559,7 +622,6 @@ class TasteMemory(
 
         if (rankedArtists.isEmpty()) return@synchronized emptyList()
 
-        // Step 1: assign each artist to its dominant macro-theme bucket when tags match.
         val bucketMap = LinkedHashMap<String, MutableList<Triple<String, ArtistAffinityRecord, Double>>>()
         val unassigned = ArrayList<Triple<String, ArtistAffinityRecord, Double>>()
 
@@ -573,7 +635,6 @@ class TasteMemory(
             }
         }
 
-        // Step 2: group unassigned artists by their playlist tag or dominant time bucket.
         for (entry in unassigned) {
             val rec = entry.second
             val plTag = rec.tagScores.entries
@@ -585,7 +646,6 @@ class TasteMemory(
             bucketMap.getOrPut(key) { ArrayList() }.add(entry)
         }
 
-        // Step 3: ensure 4–6 distinct islands whenever >= 4 artists exist.
         val targetMin = minOf(4, rankedArtists.size)
         while (bucketMap.size < targetMin) {
             val largestKey = bucketMap.entries
@@ -600,7 +660,6 @@ class TasteMemory(
             bucketMap[newKey] = moved.toMutableList()
         }
 
-        // Merge excess clusters beyond 6 into the smallest compatible ones.
         while (bucketMap.size > 6) {
             val smallest = bucketMap.entries.minByOrNull { e -> e.value.sumOf { it.third } } ?: break
             bucketMap.remove(smallest.key)
@@ -736,8 +795,7 @@ class TasteMemory(
         val ageDays = ((nowMs - rec.lastInteractionMs).coerceAtLeast(0L)).toDouble() / DAY_MS
         val recencyMultiplier = if (rec.lastInteractionMs > 0L) 1.0 / (1.0 + ln(1.0 + ageDays / 14.0)) else 0.75
         val bucketBonus = timeBucket?.let { (rec.timeBucketScores[it.name] ?: 0.0) * 0.45 } ?: 0.0
-        val base = rec.passiveScore * recencyMultiplier + rec.libraryScore + bucketBonus
-        return base
+        return rec.passiveScore * recencyMultiplier + rec.libraryScore + bucketBonus
     }
 
     private fun dominantTimeBucket(rec: ArtistAffinityRecord): TimeBucket? =
@@ -887,20 +945,31 @@ class TasteMemory(
 }
 
 /**
- * Process-wide persisted [TasteMemory] instance for Orpheus.
+ * Process-wide profile-scoped persisted [TasteMemory] store for Orpheus.
  */
 object TasteMemoryStore {
-    @Volatile
-    private var instance: TasteMemory? = null
+    private val byProfile = LinkedHashMap<String, TasteMemory>()
 
-    fun init(context: Context = Graph.app): TasteMemory {
-        instance?.let { return it }
-        return synchronized(this) {
-            instance ?: TasteMemory(
-                storageFile = File(context.applicationContext.filesDir, "taste_memory.json"),
-            ).also { instance = it }
+    @Volatile
+    private var activeProfileId: String = "default"
+
+    fun init(context: Context = Graph.app, profileId: String = activeProfileId): TasteMemory =
+        forProfile(profileId, context)
+
+    fun forProfile(profileId: String, context: Context = Graph.app): TasteMemory {
+        val clean = profileId.trim().ifEmpty { "default" }
+        synchronized(this) {
+            activeProfileId = clean
+            return byProfile.getOrPut(clean) {
+                val safeName = clean.replace(Regex("[^A-Za-z0-9_-]"), "_")
+                val fileName = if (clean == "default") "taste_memory.json" else "taste_memory_$safeName.json"
+                TasteMemory(
+                    storageFile = File(context.applicationContext.filesDir, fileName),
+                    isPrivateSession = { com.music.spotui.data.local.ListenHistory.privateSession },
+                )
+            }
         }
     }
 
-    fun get(context: Context = Graph.app): TasteMemory = instance ?: init(context)
+    fun get(context: Context = Graph.app): TasteMemory = forProfile(activeProfileId, context)
 }

@@ -201,13 +201,14 @@ class AiDjSessionManagerTest {
     }
 
     @Test
-    fun `unconfigured AI API returns AiNotConfiguredException and leaves session inactive`() = runBlocking {
-        val (controller, bridge, _) = buildFixture(config = AiConfig(provider = AiProvider.DEEPSEEK, apiKey = ""))
-        val res = controller.startPromptSession("ОСТы из аниме")
-        assertTrue(res.isFailure)
-        assertTrue(res.exceptionOrNull() is AiNotConfiguredException)
-        assertFalse(controller.state.value.active)
-        assertEquals(0, bridge.openPlayerCount)
+    fun `unconfigured AI API runs keyless local session with zero LLM calls`() = runBlocking {
+        val (controller, bridge, llm) = buildFixture(config = AiConfig(provider = AiProvider.DEEPSEEK, apiKey = ""))
+        val wave = controller.startPromptSession("anime wave").getOrThrow()
+        assertEquals(0, llm.calls.get())
+        assertTrue(wave.usedKeylessLocal)
+        assertTrue(controller.state.value.active)
+        assertEquals("ЛОКАЛЬНО", controller.state.value.providerLabel)
+        assertEquals(1, bridge.openPlayerCount)
     }
 
     @Test

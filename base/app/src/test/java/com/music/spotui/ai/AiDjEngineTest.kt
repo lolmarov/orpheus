@@ -472,17 +472,26 @@ class AiDjEngineTest {
     }
 
     @Test
-    fun `unconfigured AiConfig fails with AiNotConfiguredException`() = runBlocking {
+    fun `unconfigured AiConfig runs honest keyless local flow without calling LLM`() = runBlocking {
+        val llm = FakeLlmClient { _, _, _ -> Result.success("{}") }
+        val localTracks = (1..8).map { i -> track("loc_$i", "Local Artist $i", "Drive Track $i", pop = 0.85) }
+        val gateway = FakeCatalogGateway(
+            playlistsByQuery = mapOf(
+                "High Energy Drive" to listOf(DualCardItem("pl_loc", "spotify:playlist:pl_loc", "Drive", "", "", ServiceSource.SPOTIFY, MediaKind.PLAYLIST)),
+            ),
+            tracksByPlaylist = mapOf("spotify:playlist:pl_loc" to localTracks),
+        )
         val engine = AiDjEngine(
-            llmClient = FakeLlmClient { _, _, _ -> Result.success("{}") },
+            llmClient = llm,
             configProvider = { AiConfig(provider = AiProvider.DEEPSEEK, apiKey = "") },
-            catalogGateway = FakeCatalogGateway(),
+            catalogGateway = gateway,
             tasteMemory = TasteMemory(),
             analysisLookup = { null },
         )
-        val res = engine.startWave("Драйв музыка")
-        assertTrue(res.isFailure)
-        assertTrue(res.exceptionOrNull() is AiNotConfiguredException)
+        val wave = engine.startWave("Драйв музыка").getOrThrow()
+        assertEquals("Keyless local mode must make 0 LLM calls", 0, llm.calls.get())
+        assertTrue(wave.usedKeylessLocal)
+        assertEquals(8, wave.tracks.size)
     }
 
     @Test
@@ -562,8 +571,9 @@ class AiDjEngineTest {
         val wave = engine.startWave("ОСТ Гачиакута").getOrThrow()
 
         assertEquals(DjIntentMode.FRANCHISE_OST, wave.directive.intentMode)
-        assertTrue(wave.usedVerifier)
-        assertEquals(2, llm.calls.get())
+        // Official confirmed OST album skips redundant Stage 3.5 verifier call (`DJ.md` §3.5)
+        assertFalse(wave.usedVerifier)
+        assertEquals(1, llm.calls.get())
         assertTrue(gateway.albumSearchCalls.get() > 0)
         assertEquals(0, gateway.chartCalls.get())
         assertEquals(0, gateway.supermixCalls.get())
