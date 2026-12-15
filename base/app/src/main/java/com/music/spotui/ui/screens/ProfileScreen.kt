@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -25,18 +27,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -53,17 +61,24 @@ import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.GlideImage
 import com.bumptech.glide.integration.compose.placeholder
+import com.music.spotui.data.local.ListenHistory
+import com.music.spotui.data.preferences.AppMode
+import com.music.spotui.data.preferences.AppModePref
 import com.music.spotui.ui.components.pressable
 import com.music.spotui.ui.components.spotifyImageUrl
 import com.music.spotui.ui.navigation.playlistRoute
+import com.music.spotui.ui.theme.AppAccent
 import com.music.spotui.ui.theme.AppBackground
+import com.music.spotui.ui.theme.OrpheusColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * A Spotify user's profile, as the Web Player shows it: picture, name, followers and
  * following, a Follow button (not on your own profile) and the public playlists.
  */
-@OptIn(ExperimentalGlideComposeApi::class)
+@OptIn(ExperimentalGlideComposeApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileScreen(navController: NavController, userId: String, userName: String = "") {
     val uri = "spotify:user:$userId"
@@ -72,23 +87,59 @@ fun ProfileScreen(navController: NavController, userId: String, userName: String
     var following by remember(userId) { mutableStateOf<Boolean?>(null) }
     var blocked by remember(userId) { mutableStateOf<Boolean?>(null) }
     var blockAsk by remember(userId) { mutableStateOf(false) }
+    var spotifyTopSheetOpen by remember(userId) { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
-    val me = com.music.spotui.data.api.ProfileCache.id == userId
+    val me = com.music.spotui.data.api.ProfileCache.id == userId || userId.isBlank() || userId == "me"
+    val surfaceColor = if (AppModePref.mode == AppMode.HUB) Color(0xFF14121B) else tone(0xFF282828)
+    val hasLocalHistory by produceState<Boolean?>(null, me) {
+        value = if (me) {
+            withContext(Dispatchers.IO) {
+                ListenHistory.allEvents(includeMigratedLegacy = true).isNotEmpty()
+            }
+        } else {
+            null
+        }
+    }
     val scope = rememberCoroutineScope()
     var attempt by remember(userId) { mutableStateOf(0) }
     LaunchedEffect(userId, attempt) {
         failed = false
-        runCatching { MyspotiRuntime.api.users.profile(uri) }
-            .onSuccess { profile = it }.onFailure { failed = true }
-        if (!me) following = runCatching { MyspotiRuntime.api.users.isFollowing(listOf(uri)).single() }.getOrNull()
-        if (!me) blocked = runCatching { MyspotiRuntime.api.users.isBlocked(uri) }.getOrNull()
+        if (userId.isNotBlank() && userId != "me") {
+            runCatching { MyspotiRuntime.api.users.profile(uri) }
+                .onSuccess { profile = it }.onFailure { failed = true }
+            if (!me) following = runCatching { MyspotiRuntime.api.users.isFollowing(listOf(uri)).single() }.getOrNull()
+            if (!me) blocked = runCatching { MyspotiRuntime.api.users.isBlocked(uri) }.getOrNull()
+        }
     }
     val p = profile
+    if (spotifyTopSheetOpen) {
+        ModalBottomSheet(
+            onDismissRequest = { spotifyTopSheetOpen = false },
+            containerColor = surfaceColor,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding(),
+            ) {
+                Text(
+                    text = stringResource(R.string.stats_tab_spotify),
+                    color = AppText,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+                Box(modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp)) {
+                    SpotifyStatsTab(navController)
+                }
+            }
+        }
+    }
     if (blockAsk) {
         val name = p?.name ?: userName.ifEmpty { userId }
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { blockAsk = false },
-            containerColor = tone(0xFF282828),
+            containerColor = surfaceColor,
             title = { Text(stringResource(R.string.profile_block_title, name), color = AppText) },
             text = { Text(stringResource(R.string.profile_block_confirm, name), color = AppMuted) },
             confirmButton = {
@@ -125,7 +176,7 @@ fun ProfileScreen(navController: NavController, userId: String, userName: String
                             Icons.Default.MoreVert, stringResource(R.string.profile_more_options), tint = AppText,
                             modifier = Modifier.pressable(0.96f) { menu = true }.padding(16.dp).size(26.dp),
                         )
-                        androidx.compose.material3.DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = tone(0xFF282828)) {
+                        androidx.compose.material3.DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = surfaceColor) {
                             androidx.compose.material3.DropdownMenuItem(
                                 text = { Text(stringResource(if (b) R.string.profile_unblock else R.string.profile_block), color = AppText) },
                                 onClick = {
@@ -177,26 +228,44 @@ fun ProfileScreen(navController: NavController, userId: String, userName: String
                         }
                     }
                 }
-                // Your own profile leads to your listening stats, like the official app's.
+                // Your own profile leads to the single-feed Orpheus Stats screen (with honest hint if empty)
+                // and preserves access to Spotify's long-term top periods when connected.
                 if (me) {
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        stringResource(R.string.stats_listening_stats),
-                        color = AppText, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clip(RoundedCornerShape(50))
-                            .border(1.dp, AppMuted, RoundedCornerShape(50))
-                            .pressable(0.96f) { navController.navigate(com.music.spotui.ui.navigation.Routes.Recap.route) }
-                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                    Spacer(Modifier.height(16.dp))
+                    ProfileStatsEntry(
+                        hasHistory = hasLocalHistory ?: true,
+                        onOpenStats = { navController.navigate(com.music.spotui.ui.navigation.Routes.Recap.route) },
                     )
                     Spacer(Modifier.height(10.dp))
-                    Text(
-                        stringResource(R.string.extensions_title),
-                        color = AppText, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clip(RoundedCornerShape(50))
-                            .border(1.dp, AppMuted, RoundedCornerShape(50))
-                            .pressable(0.96f) { navController.navigate(com.music.spotui.ui.navigation.Routes.Extensions.route) }
-                            .padding(horizontal = 20.dp, vertical = 8.dp),
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (com.music.spotui.data.api.ProfileCache.id != null) {
+                            Text(
+                                text = stringResource(R.string.stats_tab_spotify),
+                                color = AppText,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .border(1.dp, AppMuted.copy(alpha = 0.65f), RoundedCornerShape(50))
+                                    .pressable(0.96f) { spotifyTopSheetOpen = true }
+                                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                            )
+                        }
+                        Text(
+                            stringResource(R.string.extensions_title),
+                            color = AppText,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .border(1.dp, AppMuted.copy(alpha = 0.65f), RoundedCornerShape(50))
+                                .pressable(0.96f) { navController.navigate(com.music.spotui.ui.navigation.Routes.Extensions.route) }
+                                .padding(horizontal = 16.dp, vertical = 9.dp),
+                        )
+                    }
                 }
                 if (blocked == true) {
                     Spacer(Modifier.height(10.dp))
@@ -225,6 +294,7 @@ fun ProfileScreen(navController: NavController, userId: String, userName: String
             }
         }
         when {
+            userId.isBlank() || userId == "me" -> Unit
             p == null && !failed -> item { com.music.spotui.ui.components.SkeletonList(count = 5) }
             p == null -> item {
                 com.music.spotui.ui.components.ErrorRetry(stringResource(R.string.page_load_failed)) { attempt++ }
@@ -260,5 +330,72 @@ fun ProfileScreen(navController: NavController, userId: String, userName: String
                 }
             }
         }
+    }
+}
+
+/**
+ * Clean profile entry opening Orpheus's single-feed Stats screen (`Routes.Recap.route`),
+ * with an honest explanation when no listening history has been recorded yet.
+ */
+@Composable
+internal fun ProfileStatsEntry(
+    hasHistory: Boolean,
+    onOpenStats: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cardBg = if (AppModePref.mode == AppMode.HUB) Color(0xFF14121B) else tone(0xFF1C1924)
+    val subtitle = if (hasHistory) {
+        "За 7 дней, 28 дней, этот и прошлые годы"
+    } else {
+        "История пока пуста. Прослушивания от 30 секунд в Orpheus появятся здесь автоматически."
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 60.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(cardBg)
+            .pressable(0.98f, onClick = onOpenStats)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFFFF657E).copy(alpha = 0.16f)),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.BarChart,
+                contentDescription = null,
+                tint = Color(0xFFFF657E),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Статистика",
+                color = AppText,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                color = AppMuted,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = AppMuted,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
