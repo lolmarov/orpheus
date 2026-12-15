@@ -22,15 +22,58 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
+/** Immutable offline availability summary for a collection (PLAN.MD §1.1); computed strictly in memory with zero disk I/O. */
+data class CollectionOfflineSummary(
+    val tracked: Boolean,
+    val uniquePlayableCount: Int,
+    val downloadedUniqueCount: Int,
+    val isCompleteSnapshot: Boolean,
+    val hasAnyFiles: Boolean,
+    val isFullyDownloaded: Boolean,
+)
+
+/** State of a two-snapshot safe playlist update (PLAN.MD §5). */
+enum class SnapshotUpdateStatus {
+    IDLE,
+    IN_PROGRESS,
+    PAUSED_NETWORK,
+    PAUSED_STORAGE,
+    CANCELLED,
+    INCOMPLETE_UNAVAILABLE,
+    REJECTED_EMPTY;
+
+    companion object {
+        fun of(name: String?): SnapshotUpdateStatus =
+            entries.firstOrNull { it.name == name } ?: IDLE
+    }
+}
+
+/** Staged target snapshot kept alongside the last working offline snapshot until verified/switched. */
+data class PendingCollectionSnapshot(
+    val name: String,
+    val trackIds: Set<String>,
+    val completeSnapshot: Boolean,
+    val status: SnapshotUpdateStatus,
+    val totalBatches: Int = 1,
+    val queuedBatchEnd: Int = 0,
+    val unavailableTrackIds: Set<String> = emptySet(),
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
 /** A playlist, album or Liked Songs the user downloaded as a whole. */
 data class OfflineCollection(
     val uri: String,
     val type: String,
     val name: String,
+    /** Last working offline snapshot: stays intact and playable until a new snapshot is verified/downloaded. */
     val trackIds: Set<String>,
     val syncedAt: Long,
     /** The quality chosen when the list was first downloaded; its new songs follow it. */
     val quality: String = "",
+    /** Whether [trackIds] came from a complete snapshot (partial/unknown pagination cannot claim full completion). */
+    val completeSnapshot: Boolean = true,
+    /** Pending new snapshot while a playlist update is downloading or paused/incomplete. */
+    val pendingSnapshot: PendingCollectionSnapshot? = null,
 )
 
 /**
@@ -56,10 +99,16 @@ object OfflineCollections {
      */
     private val syncing = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
-    /** A catch-up pass queues at most this many new songs; more means the list is not on the phone. */
-    private const val NEW_SONGS_MAX = 20
+    /** A catch-up pass queues at most this many new songs per batch; larger rotations continue in subsequent batches. */
+    internal const val NEW_SONGS_MAX = 20
+    private const val MIN_FREE_STORAGE_BYTES = 50L * 1024L * 1024L
     /** Songs downloaded on their own, kept whatever the lists do. */
     private val singles = HashSet<String>()
+    /** Staged full page & song metadata for pending two-snapshot updates. */
+    private val stagedPages = java.util.concurrent.ConcurrentHashMap<String, ContextPageModel>()
+    private val stagedSongs = java.util.concurrent.ConcurrentHashMap<String, List<SongsModel>>()
+    /** Track IDs currently in flight for a pending batch per collection URI. */
+    private val activeBatchIds = java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>()
 
     fun init(context: Context) {
         if (::file.isInitialized) return
@@ -71,8 +120,36 @@ object OfflineCollections {
 
     /** Reads the downloaded lists again (main thread): another account's downloads were put in place. */
     fun reopen() {
-        synchronized(lock) { collections.clear(); singles.clear() }
+        synchronized(lock) {
+            collections.clear()
+            singles.clear()
+            stagedPages.clear()
+            stagedSongs.clear()
+            activeBatchIds.clear()
+            syncing.clear()
+        }
         runCatching { read(file.readText()) }
+    }
+
+    internal fun resetForTests() {
+        synchronized(lock) {
+            collections.clear()
+            singles.clear()
+            stagedPages.clear()
+            stagedSongs.clear()
+            activeBatchIds.clear()
+            syncing.clear()
+        }
+    }
+
+    internal fun seedCollectionForTests(col: OfflineCollection) {
+        val key = canonicalUri(col.uri)
+        synchronized(lock) { collections[key] = col.copy(uri = key) }
+    }
+
+    internal fun seedSingleForTests(trackId: String) {
+        if (trackId.isBlank()) return
+        synchronized(lock) { singles += trackId }
     }
 
     internal fun canonicalUri(rawUri: String): String {
@@ -99,17 +176,109 @@ object OfflineCollections {
      * or `0 to 0` if the collection is not tracked offline. Performs no disk or network I/O.
      */
     fun downloadProgress(uri: String): Pair<Int, Int> {
-        val key = canonicalUri(uri)
-        if (key.isBlank()) return 0 to 0
-        val trackIds = synchronized(lock) { collections[key]?.trackIds } ?: return 0 to 0
-        if (trackIds.isEmpty()) return 0 to 0
-        val downloaded = trackIds.count { OfflineStore.isDownloaded(it) }
-        return downloaded to trackIds.size
+        val s = summary(uri)
+        if (!s.tracked || s.uniquePlayableCount <= 0) return 0 to 0
+        return s.downloadedUniqueCount to s.uniquePlayableCount
     }
 
-    /** A song still has a reason to stay on the phone. */
+    /** Deduplicates playable non-episode music tracks from [tracks] in order. */
+    fun uniquePlayableKeys(tracks: List<SongsModel>): Set<String> {
+        val out = LinkedHashSet<String>()
+        for (song in tracks) {
+            if (!song.playable || song.isEpisode) continue
+            val key = downloadKeyOf(song)
+            if (key.isNotBlank() && !isEpisodeKey(key)) out += key
+        }
+        return out
+    }
+
+    /**
+     * Immutable offline summary for [uri] based strictly on in-memory [collections] and [OfflineStore]
+     * (zero disk I/O during UI draw). Preserves [isDownloaded] semantics for sync while separating
+     * tracked vs hasAnyFiles vs isFullyDownloaded.
+     */
+    fun summary(uri: String): CollectionOfflineSummary {
+        val key = canonicalUri(uri)
+        if (key.isBlank()) {
+            return CollectionOfflineSummary(
+                tracked = false,
+                uniquePlayableCount = 0,
+                downloadedUniqueCount = 0,
+                isCompleteSnapshot = false,
+                hasAnyFiles = false,
+                isFullyDownloaded = false,
+            )
+        }
+        val col = synchronized(lock) { collections[key] } ?: return CollectionOfflineSummary(
+            tracked = false,
+            uniquePlayableCount = 0,
+            downloadedUniqueCount = 0,
+            isCompleteSnapshot = false,
+            hasAnyFiles = false,
+            isFullyDownloaded = false,
+        )
+        val pending = col.pendingSnapshot?.takeIf { it.status != SnapshotUpdateStatus.REJECTED_EMPTY }
+        if (pending != null) {
+            val targetKeys = pending.trackIds.filter { it.isNotBlank() && !isEpisodeKey(it) }.toSet()
+            val downloadedNew = targetKeys.count { OfflineStore.isDownloaded(it) }
+            val workingHasAny = col.trackIds.any { !isEpisodeKey(it) && OfflineStore.isDownloaded(it) }
+            return CollectionOfflineSummary(
+                tracked = true,
+                uniquePlayableCount = targetKeys.size,
+                downloadedUniqueCount = downloadedNew,
+                isCompleteSnapshot = pending.completeSnapshot,
+                hasAnyFiles = downloadedNew > 0 || workingHasAny,
+                // Pending update has not switched yet: never show full green checkmark for the new snapshot.
+                isFullyDownloaded = false,
+            )
+        }
+        val keys = col.trackIds.filter { it.isNotBlank() && !isEpisodeKey(it) }.toSet()
+        val downloaded = keys.count { OfflineStore.isDownloaded(it) }
+        val isFull = col.completeSnapshot && keys.isNotEmpty() && downloaded >= keys.size
+        return CollectionOfflineSummary(
+            tracked = true,
+            uniquePlayableCount = keys.size,
+            downloadedUniqueCount = downloaded,
+            isCompleteSnapshot = col.completeSnapshot,
+            hasAnyFiles = downloaded > 0,
+            isFullyDownloaded = isFull,
+        )
+    }
+
+    /**
+     * Immutable offline summary for [uri] against a known list of [knownTracks] and pagination completeness
+     * ([completeSnapshot]). Supports single-track downloads in untracked lists, deduplicates repeated tracks,
+     * excludes episodes/unplayable rows, and clears [CollectionOfflineSummary.isFullyDownloaded] if a new
+     * track was added or pagination is partial/unknown. Zero disk I/O.
+     */
+    fun summary(
+        uri: String,
+        knownTracks: List<SongsModel>,
+        completeSnapshot: Boolean,
+    ): CollectionOfflineSummary {
+        val key = canonicalUri(uri)
+        val col = if (key.isBlank()) null else synchronized(lock) { collections[key] }
+        val tracked = col != null
+        val uniqueKeys = uniquePlayableKeys(knownTracks)
+        val downloaded = uniqueKeys.count { OfflineStore.isDownloaded(it) }
+        val workingHasAny = col?.trackIds?.any { !isEpisodeKey(it) && OfflineStore.isDownloaded(it) } == true
+        val hasPendingIncomplete = col?.pendingSnapshot != null && col.pendingSnapshot.status != SnapshotUpdateStatus.REJECTED_EMPTY
+        val isFull = completeSnapshot && !hasPendingIncomplete && uniqueKeys.isNotEmpty() && downloaded >= uniqueKeys.size
+        return CollectionOfflineSummary(
+            tracked = tracked,
+            uniquePlayableCount = uniqueKeys.size,
+            downloadedUniqueCount = downloaded,
+            isCompleteSnapshot = completeSnapshot,
+            hasAnyFiles = downloaded > 0 || workingHasAny,
+            isFullyDownloaded = isFull,
+        )
+    }
+
+    /** A song still has a reason to stay on the phone (standalone single, active snapshot, or staged pending snapshot). */
     fun isKept(trackId: String): Boolean = synchronized(lock) {
-        trackId in singles || collections.values.any { trackId in it.trackIds }
+        trackId in singles || collections.values.any {
+            trackId in it.trackIds || trackId in (it.pendingSnapshot?.trackIds ?: emptySet())
+        }
     }
 
     /** What the toast says when [trackId] stays on the phone: the downloaded lists (albums, playlists, Liked Songs) that hold it. */
@@ -162,18 +331,26 @@ object OfflineCollections {
     fun download(page: ContextPageModel, quality: com.music.spotui.data.preferences.DownloadQuality? = null) {
         val uri = canonicalUri(page.uri)
         val canonicalPage = if (uri == page.uri) page else page.copy(uri = uri)
-        // An episode in a list is not a track: it stays out of the collection, and the
-        // list download never enqueues it (its own menu row is the way to download an episode).
-        val ids = canonicalPage.tracks.map(::downloadKeyOf).filter { it.isNotBlank() && !isEpisodeKey(it) }.toSet()
+        // An episode or unplayable track in a list is excluded from the music snapshot.
+        val ids = uniquePlayableKeys(canonicalPage.tracks)
         val needsExt = ids.any { !isYtmKey(it) }
         // Marked downloaded only when the download can start (downloads on, a download extension when needed).
         if (!OfflineDownloader.ready(needsExtension = needsExt)) return
         synchronized(lock) {
-            collections[uri] = OfflineCollection(uri, canonicalPage.type, canonicalPage.name, ids, System.currentTimeMillis(), quality?.name.orEmpty())
+            collections[uri] = OfflineCollection(
+                uri = uri,
+                type = canonicalPage.type,
+                name = canonicalPage.name,
+                trackIds = ids,
+                syncedAt = System.currentTimeMillis(),
+                quality = quality?.name.orEmpty(),
+                completeSnapshot = canonicalPage.complete,
+                pendingSnapshot = null,
+            )
         }
         save()
         keepPage(canonicalPage)
-        OfflineDownloader.enqueue(canonicalPage.tracks, quality)
+        OfflineDownloader.enqueue(canonicalPage.tracks.filter { it.playable && !it.isEpisode }, quality)
     }
 
     /** Stop keeping a list: its songs go, unless another reason keeps them. */
@@ -194,39 +371,61 @@ object OfflineCollections {
      * failed to save. Taking the page's own song ids is what makes the button do what it says.
      * A song another downloaded list still holds stays. Returns how many files were really there.
      */
-    fun removePage(uri: String, trackIds: Collection<String>): Int {
+    fun removePage(uri: String, trackIds: Collection<String>): Int =
+        removePageWithHook(uri, trackIds) { id -> scope.launch { OfflineDownloader.remove(id) } }
+
+    /**
+     * Explicit list removal that preserves standalone saved tracks ([singles]) and tracks kept by
+     * any other downloaded collection (active or pending snapshot).
+     */
+    internal fun removePageWithHook(
+        uri: String,
+        trackIds: Collection<String>,
+        removeFile: (String) -> Unit,
+    ): Int {
         val canonical = canonicalUri(uri)
         syncing.remove(canonical)
+        stagedPages.remove(canonical)
+        stagedSongs.remove(canonical)
+        activeBatchIds.remove(canonical)
         val c: OfflineCollection?
         val keptElsewhere: HashSet<String>
         val ids: Set<String>
         synchronized(lock) {
             c = collections.remove(canonical)
-            ids = (c?.trackIds.orEmpty() + trackIds).filter { it.isNotBlank() }.toSet()
+            ids = (c?.trackIds.orEmpty() + c?.pendingSnapshot?.trackIds.orEmpty() + trackIds)
+                .filter { it.isNotBlank() && !isEpisodeKey(it) }
+                .toSet()
             if (ids.isEmpty() && c == null) {
-                app.myspoti.host.android.Logbook.log("offline: nothing to remove for $canonical, and the page has no songs yet")
+                runCatching { app.myspoti.host.android.Logbook.log("offline: nothing to remove for $canonical, and the page has no songs yet") }
                 return 0
             }
-            keptElsewhere = ids.filterTo(HashSet()) { id -> collections.values.any { id in it.trackIds } }
-            // A song downloaded on its own loses that mark too: the user asked for this list's
-            // downloads to go, and keeping the file because of an older single download would leave
-            // exactly the songs they were deleting.
-            singles.removeAll((ids - keptElsewhere).toSet())
+            // Standalone saved tracks (`singles`) MUST NEVER be deleted when removing a playlist!
+            keptElsewhere = ids.filterTo(HashSet()) { id ->
+                id in singles || collections.values.any {
+                    id in it.trackIds || id in (it.pendingSnapshot?.trackIds ?: emptySet())
+                }
+            }
         }
         save()
-        com.music.spotui.data.api.ScreenCache.dropOfflinePage(canonical.substringAfterLast(':'))
+        runCatching { com.music.spotui.data.api.ScreenCache.dropOfflinePage(canonical.substringAfterLast(':')) }
         val gone = ids - keptElsewhere
         val files = gone.count { OfflineStore.isDownloaded(it) }
-        app.myspoti.host.android.Logbook.log(
-            "offline: deleting ${c?.name ?: canonical}: ${ids.size} song(s), ${gone.size} to delete, $files with a file" +
-                if (keptElsewhere.isEmpty()) "" else ", ${keptElsewhere.size} kept by another list",
-        )
-        scope.launch { gone.forEach { OfflineDownloader.remove(it) } }
+        runCatching {
+            app.myspoti.host.android.Logbook.log(
+                "offline: deleting ${c?.name ?: canonical}: ${ids.size} song(s), ${gone.size} to delete, $files with a file" +
+                    if (keptElsewhere.isEmpty()) "" else ", ${keptElsewhere.size} kept by another list or single save",
+            )
+        }
+        gone.forEach(removeFile)
         return files
     }
 
     fun removeAll() {
         syncing.clear()
+        stagedPages.clear()
+        stagedSongs.clear()
+        activeBatchIds.clear()
         synchronized(lock) {
             collections.clear()
             singles.clear()
@@ -234,68 +433,403 @@ object OfflineCollections {
         save()
     }
 
+    private fun hasSufficientStorage(): Boolean = runCatching {
+        val dir = if (::file.isInitialized) file.parentFile ?: file else OfflineStore.audioDir
+        val usable = dir.usableSpace
+        usable <= 0L || usable >= MIN_FREE_STORAGE_BYTES
+    }.getOrDefault(true)
+
     /**
-     * The list's current songs (from a complete page): new ones are downloaded, those
-     * that left it are deleted unless something else keeps them.
-     */
-    /**
-     * Brings a downloaded list back in step with the catalogue: songs added to it are queued, songs
-     * taken out are removed.
-     *
-     * Only for a list the user asked to keep — and only when a pass is not already running for it.
-     * Opening the list must not start downloads by itself: a list that had been downloaded once and
-     * then lost its files (a wipe, a reinstall, a cancel) would otherwise re-queue the whole thing
-     * every single time the screen opens, which is exactly what happened.
+     * Brings an opted-in downloaded list back in step with the catalogue using Two-Snapshot Safe Sync:
+     * keeps the last working offline snapshot playable until the new snapshot is verified/downloaded,
+     * queues partial (2/30) and full (30/30) rotations in batches within [NEW_SONGS_MAX], rejects
+     * suspicious empty responses, and deletes unreferenced orphans ONLY after atomic switch.
      */
     fun sync(page: ContextPageModel) {
+        val allowNet = runCatching {
+            OfflineStore.isOnline(Graph.app) && !com.music.spotui.data.DataSaver.metered
+        }.getOrDefault(false)
+        syncWithHooks(
+            page = page,
+            allowNetwork = allowNet,
+            hasStorageSpace = hasSufficientStorage(),
+            enqueueBatch = { batch, quality ->
+                OfflineDownloader.enqueue(batch, quality, auto = true)
+                true
+            },
+            removeFile = { id -> OfflineDownloader.remove(id) },
+        )
+    }
+
+    internal fun syncWithHooks(
+        page: ContextPageModel,
+        allowNetwork: Boolean,
+        hasStorageSpace: Boolean,
+        enqueueBatch: (List<SongsModel>, com.music.spotui.data.preferences.DownloadQuality?) -> Boolean,
+        removeFile: (String) -> Unit,
+    ) {
         val uri = canonicalUri(page.uri)
         val canonicalPage = if (uri == page.uri) page else page.copy(uri = uri)
         val c = synchronized(lock) { collections[uri] } ?: return
         if (!canonicalPage.complete) return
-        if (syncing.contains(uri)) {
-            val stillBusy = c.trackIds.any { id ->
-                OfflineStore.status[id].let { it == OfflineStatus.Queued || it is OfflineStatus.Downloading }
+
+        // Deduplicate playable non-episode tracks preserving playlist order.
+        val uniqueSongs = ArrayList<SongsModel>()
+        val seenKeys = LinkedHashSet<String>()
+        for (song in canonicalPage.tracks) {
+            if (!song.playable || song.isEpisode) continue
+            val k = downloadKeyOf(song)
+            if (k.isNotBlank() && !isEpisodeKey(k) && seenKeys.add(k)) {
+                uniqueSongs += song
             }
-            if (stillBusy) return
-            syncing.remove(uri)
         }
-        // Episodes are never part of a downloaded list: they have their own queue and their
-        // downloaded copies are kept by their own key, not by the list that shows them.
-        val songs = canonicalPage.tracks.filter {
-            val k = downloadKeyOf(it)
-            k.isNotBlank() && !isEpisodeKey(k)
+        val newIds: Set<String> = seenKeys
+
+        // Never treat an empty response for a non-empty working snapshot as full deletion!
+        if (c.trackIds.isNotEmpty() && newIds.isEmpty()) {
+            synchronized(lock) {
+                collections[uri] = c.copy(
+                    pendingSnapshot = PendingCollectionSnapshot(
+                        name = canonicalPage.name,
+                        trackIds = emptySet(),
+                        completeSnapshot = false,
+                        status = SnapshotUpdateStatus.REJECTED_EMPTY,
+                        updatedAt = System.currentTimeMillis(),
+                    ),
+                )
+            }
+            save()
+            runCatching { Log.w(TAG, "${canonicalPage.name}: ignored empty sync response, working snapshot preserved") }
+            return
         }
-        val ids = songs.map(::downloadKeyOf).toSet()
-        val gone = c.trackIds - ids
+
+        // Unchanged composition -> refresh metadata and clear any stale pending state.
+        if (newIds == c.trackIds && c.pendingSnapshot == null) {
+            synchronized(lock) {
+                collections[uri] = c.copy(
+                    name = canonicalPage.name,
+                    syncedAt = System.currentTimeMillis(),
+                    completeSnapshot = true,
+                    pendingSnapshot = null,
+                )
+            }
+            save()
+            keepPage(canonicalPage)
+            return
+        }
+
+        val missing = uniqueSongs.filter { !OfflineStore.isDownloaded(downloadKeyOf(it)) }
+        if (missing.isEmpty()) {
+            commitSnapshotSwitchLockedOrSafe(uri, canonicalPage, newIds, removeFile)
+            return
+        }
+
+        // Two-snapshot protection: keep `c.trackIds` intact while staging the new snapshot.
+        stagedPages[uri] = canonicalPage
+        stagedSongs[uri] = uniqueSongs
+        val totalBatches = ((missing.size + NEW_SONGS_MAX - 1) / NEW_SONGS_MAX).coerceAtLeast(1)
+
+        if (!hasStorageSpace) {
+            synchronized(lock) {
+                collections[uri] = c.copy(
+                    pendingSnapshot = PendingCollectionSnapshot(
+                        name = canonicalPage.name,
+                        trackIds = newIds,
+                        completeSnapshot = true,
+                        status = SnapshotUpdateStatus.PAUSED_STORAGE,
+                        totalBatches = totalBatches,
+                        queuedBatchEnd = 0,
+                        updatedAt = System.currentTimeMillis(),
+                    ),
+                )
+            }
+            save()
+            return
+        }
+
+        if (!allowNetwork) {
+            waitForWifi()
+            synchronized(lock) {
+                collections[uri] = c.copy(
+                    pendingSnapshot = PendingCollectionSnapshot(
+                        name = canonicalPage.name,
+                        trackIds = newIds,
+                        completeSnapshot = true,
+                        status = SnapshotUpdateStatus.PAUSED_NETWORK,
+                        totalBatches = totalBatches,
+                        queuedBatchEnd = 0,
+                        updatedAt = System.currentTimeMillis(),
+                    ),
+                )
+            }
+            save()
+            return
+        }
+
+        val batch = missing.take(NEW_SONGS_MAX)
+        val batchKeys = batch.map(::downloadKeyOf).toMutableSet()
+        activeBatchIds[uri] = batchKeys
+        syncing += uri
         synchronized(lock) {
-            collections[uri] = c.copy(name = canonicalPage.name, trackIds = ids, syncedAt = System.currentTimeMillis())
+            collections[uri] = c.copy(
+                pendingSnapshot = PendingCollectionSnapshot(
+                    name = canonicalPage.name,
+                    trackIds = newIds,
+                    completeSnapshot = true,
+                    status = SnapshotUpdateStatus.IN_PROGRESS,
+                    totalBatches = totalBatches,
+                    queuedBatchEnd = batch.size,
+                    updatedAt = System.currentTimeMillis(),
+                ),
+            )
         }
         save()
-        keepPage(canonicalPage)
-        // Nothing is queued from here: a pass runs only when the user asks for one, or when the whole
-        // list is already on the phone and a new song joined it.
-        val missing = songs.filter {
-            val k = downloadKeyOf(it)
-            !OfflineStore.isDownloaded(k) && OfflineStore.status[k] == null
+        val quality = com.music.spotui.data.preferences.DownloadQuality.saved(c.quality)
+        val started = enqueueBatch(batch, quality)
+        if (!started) {
+            syncing.remove(uri)
+            activeBatchIds.remove(uri)
         }
-        val existingInList = c.trackIds.filter { it in ids }
-        val started = missing.isNotEmpty() && existingInList.isNotEmpty() && existingInList.all { OfflineStore.isDownloaded(it) } && missing.size <= NEW_SONGS_MAX
-        if (started) {
-            syncing += uri
-            OfflineDownloader.enqueue(missing, com.music.spotui.data.preferences.DownloadQuality.saved(c.quality), auto = true)
-            Log.i(TAG, "${canonicalPage.name}: +${missing.size} new song(s) queued")
-        } else if (missing.isNotEmpty()) {
-            // The list is not on the phone as a whole: say so, do not silently download it.
-            Log.i(TAG, "${canonicalPage.name}: ${missing.size} song(s) not downloaded, waited for the user")
+    }
+
+    private fun commitSnapshotSwitchLockedOrSafe(
+        uri: String,
+        page: ContextPageModel?,
+        newIds: Set<String>,
+        removeFile: (String) -> Unit,
+    ) {
+        val orphans: List<String>
+        synchronized(lock) {
+            val cur = collections[uri] ?: return
+            val oldIds = cur.trackIds
+            collections[uri] = cur.copy(
+                name = page?.name ?: cur.pendingSnapshot?.name ?: cur.name,
+                trackIds = newIds,
+                syncedAt = System.currentTimeMillis(),
+                completeSnapshot = true,
+                pendingSnapshot = null,
+            )
+            orphans = (oldIds - newIds).filterNot { id ->
+                isEpisodeKey(id) || id in singles || collections.values.any {
+                    id in it.trackIds || id in (it.pendingSnapshot?.trackIds ?: emptySet())
+                }
+            }
         }
-        gone.filterNot { isKept(it) || isEpisodeKey(it) }.forEach { OfflineDownloader.remove(it) }
-        if (gone.isNotEmpty()) Log.i(TAG, "${canonicalPage.name}: -${gone.size} gone")
+        syncing.remove(uri)
+        activeBatchIds.remove(uri)
+        stagedPages.remove(uri)
+        stagedSongs.remove(uri)
+        save()
+        if (page != null) keepPage(page)
+        orphans.forEach(removeFile)
+    }
+
+    /**
+     * Called when a track download finishes or fails/becomes unavailable:
+     * advances batched two-snapshot updates, commits atomic switch when all tracks are ready,
+     * or marks the update incomplete without wiping the old working snapshot.
+     */
+    fun onTrackDownloadSettled(
+        trackId: String,
+        succeeded: Boolean,
+        unavailable: Boolean,
+        allowNetwork: Boolean = runCatching { OfflineStore.isOnline(Graph.app) && !com.music.spotui.data.DataSaver.metered }.getOrDefault(true),
+        hasStorageSpace: Boolean = hasSufficientStorage(),
+        enqueueBatch: (List<SongsModel>, com.music.spotui.data.preferences.DownloadQuality?) -> Boolean = { batch, q ->
+            OfflineDownloader.enqueue(batch, q, auto = true)
+            true
+        },
+        removeFile: (String) -> Unit = { id -> OfflineDownloader.remove(id) },
+    ) {
+        val affected = synchronized(lock) {
+            collections.values.filter { it.pendingSnapshot?.trackIds?.contains(trackId) == true }.map { it.uri }
+        }
+        for (uri in affected) {
+            activeBatchIds[uri]?.remove(trackId)
+            val col = synchronized(lock) { collections[uri] } ?: continue
+            val pending = col.pendingSnapshot ?: continue
+            if (pending.status == SnapshotUpdateStatus.CANCELLED || pending.status == SnapshotUpdateStatus.REJECTED_EMPTY) continue
+
+            val unavailableSet = if (unavailable) pending.unavailableTrackIds + trackId else pending.unavailableTrackIds - trackId
+            val remainingMissing = pending.trackIds.filter { !OfflineStore.isDownloaded(it) }
+            if (remainingMissing.isEmpty()) {
+                commitSnapshotSwitchLockedOrSafe(uri, stagedPages[uri], pending.trackIds, removeFile)
+                continue
+            }
+
+            val downloadableRemaining = remainingMissing.filter { it !in unavailableSet }
+            if (downloadableRemaining.isEmpty()) {
+                syncing.remove(uri)
+                activeBatchIds.remove(uri)
+                synchronized(lock) {
+                    val latest = collections[uri] ?: return@synchronized
+                    collections[uri] = latest.copy(
+                        pendingSnapshot = pending.copy(
+                            status = SnapshotUpdateStatus.INCOMPLETE_UNAVAILABLE,
+                            unavailableTrackIds = unavailableSet,
+                            updatedAt = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+                save()
+                continue
+            }
+
+            // Still waiting on tracks in the current batch?
+            val stillInBatch = activeBatchIds[uri]?.isNotEmpty() == true || downloadableRemaining.any { id ->
+                OfflineStore.status[id].let { it == OfflineStatus.Queued || it is OfflineStatus.Downloading }
+            }
+            if (stillInBatch) {
+                if (unavailableSet != pending.unavailableTrackIds) {
+                    synchronized(lock) {
+                        val latest = collections[uri] ?: return@synchronized
+                        collections[uri] = latest.copy(pendingSnapshot = pending.copy(unavailableTrackIds = unavailableSet))
+                    }
+                    save()
+                }
+                continue
+            }
+
+            // Current batch finished -> queue next batch if network & storage allow.
+            if (!hasStorageSpace) {
+                syncing.remove(uri)
+                synchronized(lock) {
+                    val latest = collections[uri] ?: return@synchronized
+                    collections[uri] = latest.copy(
+                        pendingSnapshot = pending.copy(
+                            status = SnapshotUpdateStatus.PAUSED_STORAGE,
+                            unavailableTrackIds = unavailableSet,
+                            updatedAt = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+                save()
+                continue
+            }
+            if (!allowNetwork) {
+                waitForWifi()
+                syncing.remove(uri)
+                synchronized(lock) {
+                    val latest = collections[uri] ?: return@synchronized
+                    collections[uri] = latest.copy(
+                        pendingSnapshot = pending.copy(
+                            status = SnapshotUpdateStatus.PAUSED_NETWORK,
+                            unavailableTrackIds = unavailableSet,
+                            updatedAt = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+                save()
+                continue
+            }
+
+            val songsByKey = stagedSongs[uri]?.associateBy(::downloadKeyOf).orEmpty()
+            val nextBatch = downloadableRemaining.mapNotNull { songsByKey[it] }.take(NEW_SONGS_MAX)
+            if (nextBatch.isNotEmpty()) {
+                activeBatchIds[uri] = nextBatch.map(::downloadKeyOf).toMutableSet()
+                syncing += uri
+                synchronized(lock) {
+                    val latest = collections[uri] ?: return@synchronized
+                    collections[uri] = latest.copy(
+                        pendingSnapshot = pending.copy(
+                            status = SnapshotUpdateStatus.IN_PROGRESS,
+                            queuedBatchEnd = pending.queuedBatchEnd + nextBatch.size,
+                            unavailableTrackIds = unavailableSet,
+                            updatedAt = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+                save()
+                enqueueBatch(nextBatch, com.music.spotui.data.preferences.DownloadQuality.saved(col.quality))
+            }
+        }
+    }
+
+    /** Marks a pending collection update as cancelled while keeping the old working copy playable. */
+    fun markPendingCancelled(uri: String) {
+        val canonical = canonicalUri(uri)
+        syncing.remove(canonical)
+        activeBatchIds.remove(canonical)
+        synchronized(lock) {
+            val c = collections[canonical] ?: return
+            val p = c.pendingSnapshot ?: return
+            collections[canonical] = c.copy(
+                pendingSnapshot = p.copy(status = SnapshotUpdateStatus.CANCELLED, updatedAt = System.currentTimeMillis()),
+            )
+        }
+        save()
+    }
+
+    /** Notified by [OfflineDownloader] when downloads are stopped/cancelled. */
+    internal fun onDownloadsCancelled(trackIds: Collection<String>) {
+        if (trackIds.isEmpty()) return
+        val cancelledSet = trackIds.toSet()
+        val uris = synchronized(lock) {
+            collections.values.filter { c ->
+                val p = c.pendingSnapshot
+                p != null && p.status == SnapshotUpdateStatus.IN_PROGRESS && p.trackIds.any { it in cancelledSet }
+            }.map { it.uri }
+        }
+        uris.forEach(::markPendingCancelled)
+    }
+
+    /** Notified by [OfflineDownloader] on network loss: pauses in-flight playlist updates safely. */
+    internal fun onNetworkLost() {
+        var changed = false
+        synchronized(lock) {
+            collections.values.toList().forEach { c ->
+                val p = c.pendingSnapshot
+                if (p != null && p.status == SnapshotUpdateStatus.IN_PROGRESS) {
+                    collections[c.uri] = c.copy(
+                        pendingSnapshot = p.copy(status = SnapshotUpdateStatus.PAUSED_NETWORK, updatedAt = System.currentTimeMillis()),
+                    )
+                    syncing.remove(c.uri)
+                    activeBatchIds.remove(c.uri)
+                    changed = true
+                }
+            }
+        }
+        if (changed) {
+            waitForWifi()
+            save()
+        }
+    }
+
+    /** Explicitly accepts an incomplete update (switches to available tracks, cleans up only unreferenced orphans). */
+    fun acceptIncompleteUpdate(
+        uri: String,
+        removeFile: (String) -> Unit = { id -> OfflineDownloader.remove(id) },
+    ) {
+        val canonical = canonicalUri(uri)
+        val c = synchronized(lock) { collections[canonical] } ?: return
+        val p = c.pendingSnapshot ?: return
+        val availableIds = p.trackIds.filter { OfflineStore.isDownloaded(it) }.toSet()
+        if (availableIds.isEmpty()) return
+        commitSnapshotSwitchLockedOrSafe(canonical, stagedPages[canonical], availableIds, removeFile)
+    }
+
+    /** Retries a paused, cancelled, or incomplete snapshot update for [uri]. */
+    fun retryPendingUpdate(context: Context, uri: String) {
+        val canonical = canonicalUri(uri)
+        val staged = stagedPages[canonical]
+        if (staged != null) {
+            sync(staged)
+        } else {
+            refreshOne(context, canonical)
+        }
+    }
+
+    /** Returns collections that currently have a visible pending/incomplete update notice. */
+    fun pendingUpdates(): List<OfflineCollection> = synchronized(lock) {
+        collections.values.filter { it.pendingSnapshot != null }
     }
 
     /** The list's page as it is now, for opening it offline ([offlinePage]). */
     private fun keepPage(page: ContextPageModel) {
         val uri = canonicalUri(page.uri)
-        if (page.complete) com.music.spotui.data.api.ScreenCache.offlinePage(uri.substringAfterLast(':')).write(if (uri == page.uri) page else page.copy(uri = uri))
+        if (page.complete) runCatching {
+            com.music.spotui.data.api.ScreenCache.offlinePage(uri.substringAfterLast(':')).write(if (uri == page.uri) page else page.copy(uri = uri))
+        }
     }
 
     /**
@@ -419,10 +953,31 @@ object OfflineCollections {
         val text = synchronized(lock) {
             val lists = JSONArray()
             collections.values.forEach { c ->
-                lists.put(JSONObject().put("uri", c.uri).put("type", c.type).put("name", c.name)
-                    .put("synced", c.syncedAt).put("tracks", JSONArray(c.trackIds.toList())).put("quality", c.quality))
+                val obj = JSONObject()
+                    .put("uri", c.uri)
+                    .put("type", c.type)
+                    .put("name", c.name)
+                    .put("synced", c.syncedAt)
+                    .put("tracks", JSONArray(c.trackIds.toList()))
+                    .put("quality", c.quality)
+                    .put("complete", c.completeSnapshot)
+                c.pendingSnapshot?.let { p ->
+                    obj.put(
+                        "pending",
+                        JSONObject()
+                            .put("name", p.name)
+                            .put("tracks", JSONArray(p.trackIds.toList()))
+                            .put("complete", p.completeSnapshot)
+                            .put("status", p.status.name)
+                            .put("totalBatches", p.totalBatches)
+                            .put("queuedBatchEnd", p.queuedBatchEnd)
+                            .put("unavailable", JSONArray(p.unavailableTrackIds.toList()))
+                            .put("updatedAt", p.updatedAt),
+                    )
+                }
+                lists.put(obj)
             }
-            JSONObject().put("version", 1).put("lists", lists).put("singles", JSONArray(singles.toList())).toString()
+            JSONObject().put("version", 2).put("lists", lists).put("singles", JSONArray(singles.toList())).toString()
         }
         scope.launch {
             synchronized(saveWriteLock) {
@@ -440,9 +995,30 @@ object OfflineCollections {
             val c = lists.getJSONObject(i)
             val tracks = c.optJSONArray("tracks") ?: JSONArray()
             val uri = canonicalUri(c.getString("uri"))
+            val pendingObj = c.optJSONObject("pending")
+            val pending = pendingObj?.let { p ->
+                val pTracks = p.optJSONArray("tracks") ?: JSONArray()
+                val pUnavail = p.optJSONArray("unavailable") ?: JSONArray()
+                PendingCollectionSnapshot(
+                    name = p.optString("name"),
+                    trackIds = (0 until pTracks.length()).map { pTracks.getString(it) }.toSet(),
+                    completeSnapshot = p.optBoolean("complete", true),
+                    status = SnapshotUpdateStatus.of(p.optString("status")),
+                    totalBatches = p.optInt("totalBatches", 1).coerceAtLeast(1),
+                    queuedBatchEnd = p.optInt("queuedBatchEnd", 0).coerceAtLeast(0),
+                    unavailableTrackIds = (0 until pUnavail.length()).map { pUnavail.getString(it) }.toSet(),
+                    updatedAt = p.optLong("updatedAt", 0L),
+                )
+            }
             val col = OfflineCollection(
-                uri, c.optString("type"), c.optString("name"),
-                (0 until tracks.length()).map { tracks.getString(it) }.toSet(), c.optLong("synced"), c.optString("quality"),
+                uri = uri,
+                type = c.optString("type"),
+                name = c.optString("name"),
+                trackIds = (0 until tracks.length()).map { tracks.getString(it) }.toSet(),
+                syncedAt = c.optLong("synced"),
+                quality = c.optString("quality"),
+                completeSnapshot = c.optBoolean("complete", true),
+                pendingSnapshot = pending,
             )
             parsed += col.uri to col
         }

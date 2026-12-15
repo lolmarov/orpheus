@@ -10,6 +10,27 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
+/** Why a track did not obtain a verified FLAC file (distinct from whether a compressed copy was saved). */
+enum class FlacMissReason {
+    NONE,
+    NO_OFFER,
+    FILE_REJECTED,
+    TIMEOUT,
+    RATE_LIMITED,
+    AUTH_REQUIRED,
+    OFFLINE,
+    UNKNOWN;
+
+    /** Technical/provider failure (not ordinary single-track absence or offline state). */
+    val isTechnicalFailure: Boolean
+        get() = this == FILE_REJECTED || this == TIMEOUT || this == RATE_LIMITED || this == AUTH_REQUIRED
+
+    companion object {
+        fun of(name: String?): FlacMissReason =
+            entries.firstOrNull { it.name == name } ?: NONE
+    }
+}
+
 /** A song kept for offline listening, in the app's private storage. */
 data class OfflineTrack(
     val trackId: String,
@@ -47,8 +68,16 @@ data class OfflineTrack(
     val bitDepth: Int? = null,
     val sampleRate: Int? = null,
     val bitrateKbps: Int? = null,
+    /** Actual saved codec/format label (e.g. FLAC, OPUS, AAC, MP3), never hardcoded AAC or fake FLAC. */
+    val formatLabel: String? = null,
+    /** Persisted reason why FLAC was not obtained for this track (NONE if saved as verified FLAC or lossy requested). */
+    val flacMissReason: FlacMissReason = FlacMissReason.NONE,
 ) {
     val isEpisode: Boolean get() = kind == KIND_PODCAST
+    val isFlac: Boolean get() = file.endsWith(".flac", ignoreCase = true) || formatLabel.equals("FLAC", ignoreCase = true)
+    val actualCodecLabel: String
+        get() = formatLabel?.takeIf { it.isNotBlank() }
+            ?: OfflineStore.codecLabelFor(file.substringAfterLast('.', ""), null)
 
     fun toJson(): JSONObject = JSONObject()
         .put("id", trackId).put("title", title).put("artist", artist).put("album", album)
@@ -60,6 +89,8 @@ data class OfflineTrack(
         .apply { bitDepth?.let { put("bitDepth", it) } }
         .apply { sampleRate?.let { put("sampleRate", it) } }
         .apply { bitrateKbps?.let { put("bitrateKbps", it) } }
+        .apply { formatLabel?.takeIf { it.isNotBlank() }?.let { put("formatLabel", it) } }
+        .apply { if (flacMissReason != FlacMissReason.NONE) put("flacMissReason", flacMissReason.name) }
 
     companion object {
         const val KIND_MUSIC = "MUSIC"
@@ -79,6 +110,8 @@ data class OfflineTrack(
             bitDepth = o.optInt("bitDepth", 0).takeIf { it > 0 },
             sampleRate = o.optInt("sampleRate", 0).takeIf { it > 0 },
             bitrateKbps = o.optInt("bitrateKbps", 0).takeIf { it > 0 },
+            formatLabel = o.optString("formatLabel").ifBlank { null },
+            flacMissReason = FlacMissReason.of(o.optString("flacMissReason").ifBlank { null }),
         )
     }
 }
@@ -111,6 +144,34 @@ object OfflineStore {
     val status: SnapshotStateMap<String, OfflineStatus> = mutableStateMapOf()
     /** The download sources a [OfflineStatus.Failed] song waits for (not answering, inactive, still starting), by track id. */
     val notAnswering: SnapshotStateMap<String, String> = mutableStateMapOf()
+    /** Per-track FLAC miss reason for tracks skipped, failed, or saved as compressed fallback. */
+    val missReasons: SnapshotStateMap<String, FlacMissReason> = mutableStateMapOf()
+
+    /** Real codec label derived from measured MIME type or container extension (never fakes FLAC or hardcodes AAC). */
+    fun codecLabelFor(extension: String?, mimeType: String?): String {
+        val ext = extension?.trim()?.lowercase()?.removePrefix(".").orEmpty()
+        val mime = mimeType?.trim()?.lowercase().orEmpty()
+        val fromMime = when {
+            mime == "audio/flac" || mime == "audio/x-flac" -> if (ext.isBlank() || ext == "flac") "FLAC" else ext.uppercase()
+            mime.contains("opus") -> "OPUS"
+            mime.contains("vorbis") -> "VORBIS"
+            mime == "audio/mpeg" || mime.contains("mp3") -> "MP3"
+            mime.contains("mp4a") || mime.contains("aac") -> "AAC"
+            mime.contains("alac") -> "ALAC"
+            mime == "audio/mp4" -> "AAC"
+            else -> null
+        }
+        if (fromMime != null) return fromMime
+        return when (ext) {
+            "flac" -> "FLAC"
+            "opus", "webm" -> "OPUS"
+            "ogg" -> "OGG"
+            "mp3" -> "MP3"
+            "m4a", "aac", "mp4" -> "AAC"
+            "" -> "AUDIO"
+            else -> ext.uppercase()
+        }
+    }
 
     fun init(context: Context) {
         if (::root.isInitialized) return
@@ -146,7 +207,7 @@ object OfflineStore {
 
     /** Reads the downloads folder again (main thread): another account's downloads were put in its place. */
     fun reopen(context: Context) {
-        synchronized(lock) { status.clear() }
+        synchronized(lock) { status.clear(); notAnswering.clear(); missReasons.clear() }
         load(File(context.filesDir, "offline"))
     }
 
@@ -171,7 +232,11 @@ object OfflineStore {
         }
         val list = read?.tracks.orEmpty()
         val kept = list.filter { File(audioDir, it.file).isFile }
-        kept.forEach { tracks[it.trackId] = it }
+        missReasons.clear()
+        kept.forEach {
+            tracks[it.trackId] = it
+            if (it.flacMissReason != FlacMissReason.NONE) missReasons[it.trackId] = it.flacMissReason
+        }
         val names = kept.map { it.file }.toSet()
         val covers = kept.map { it.cover }.toSet()
         val lyrics = kept.map { lyricsName(it.trackId) }.toSet()
@@ -351,8 +416,46 @@ object OfflineStore {
         synchronized(lock) {
             tracks[t.trackId] = t
             status.remove(t.trackId)
+            if (t.flacMissReason == FlacMissReason.NONE) missReasons.remove(t.trackId)
+            else missReasons[t.trackId] = t.flacMissReason
             rebuildIndexLocked()
             writeIndex()
+        }
+    }
+
+    /** Physical storage check ONLY on explicit storage reconcile (never during UI draw). */
+    fun reconcileStorage(): Int {
+        if (!::root.isInitialized) return 0
+        return synchronized(folderLock) {
+            synchronized(lock) {
+                val missing = tracks.values.filter { !File(audioDir, it.file).isFile }
+                if (missing.isEmpty()) return@synchronized 0
+                missing.forEach {
+                    tracks.remove(it.trackId)
+                    missReasons.remove(it.trackId)
+                }
+                rebuildIndexLocked()
+                writeIndex()
+                deleted(missing)
+                missing.size
+            }
+        }
+    }
+
+    /** Physical storage check ONLY when playback reports an open error for [trackId]. */
+    fun reportMissingFile(trackId: String): Boolean {
+        if (!::root.isInitialized || trackId.isBlank()) return false
+        return synchronized(folderLock) {
+            synchronized(lock) {
+                val t = tracks[trackId] ?: return@synchronized false
+                if (File(audioDir, t.file).isFile) return@synchronized false
+                tracks.remove(trackId)
+                missReasons.remove(trackId)
+                rebuildIndexLocked()
+                writeIndex()
+                deleted(listOf(t))
+                true
+            }
         }
     }
 
@@ -360,6 +463,7 @@ object OfflineStore {
         synchronized(folderLock) {
             synchronized(lock) {
                 val t = tracks.remove(trackId) ?: return
+                missReasons.remove(trackId)
                 rebuildIndexLocked()
                 File(audioDir, t.file).delete()
                 if (t.cover.isNotBlank()) File(coverDir, t.cover).delete()
@@ -376,6 +480,8 @@ object OfflineStore {
                 val all = tracks.values.toList()
                 tracks.clear()
                 status.clear()
+                notAnswering.clear()
+                missReasons.clear()
                 rebuildIndexLocked()
                 audioDir.listFiles()?.forEach { it.delete() }
                 coverDir.listFiles()?.forEach { it.delete() }
