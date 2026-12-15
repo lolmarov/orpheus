@@ -1,0 +1,562 @@
+package com.music.spotui.ui.screens
+
+import android.app.Application
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import com.music.spotui.ai.AiDjSessionState
+import com.music.spotui.data.repository.DualTrackItem
+import com.music.spotui.data.repository.ServiceSource
+import com.music.spotui.ui.theme.Typography
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.sin
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w390dp-h844dp-port-xxhdpi", application = Application::class)
+class AiDjUiTest {
+
+    @get:Rule
+    val rule = createComposeRule()
+
+    @Before
+    fun setUp() {
+        val f = com.music.spotui.di.Graph::class.java.getDeclaredField("app")
+        f.isAccessible = true
+        f.set(com.music.spotui.di.Graph, RuntimeEnvironment.getApplication())
+    }
+
+    private fun sampleCovers(count: Int): List<AiDjCoverItem> = (0 until count).map { idx ->
+        AiDjCoverItem(
+            key = "album-$idx",
+            title = "Album $idx",
+            artist = "Artist $idx",
+            coverUri = "https://example.com/cover-$idx.jpg",
+        )
+    }
+
+    private fun sampleIdeas(): List<AiDjIdeaItem> = listOf(
+        AiDjIdeaItem(
+            id = "idea-1",
+            title = "ОСТ «Гачиакуты»",
+            subtitle = "Из любимых саундтреков",
+            queryPrompt = "ОСТ Гачиакуты",
+            coverUri = "https://example.com/ost.jpg",
+            isDiscovery = false,
+        ),
+        AiDjIdeaItem(
+            id = "idea-2",
+            title = "Французская электроника",
+            subtitle = "Попробуйте новое",
+            queryPrompt = "Французская электроника",
+            coverUri = "https://example.com/elec.jpg",
+            isDiscovery = true,
+        ),
+    )
+
+    // -------------------------------------------------------------------------
+    // 1. Orbital math & occluded swap invariants (ported from dj-ui.test.cjs)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun orbitCyclesAllNineUniqueCoversContinuouslyAndRepeatsAtStepNine() {
+        val coverCount = 9
+        val frontSequence = mutableListOf<Int>()
+        val swapFrac = 0.38 + 0.58 * (0.5 - sin(PI / 18.0))
+
+        for (n in 0 until coverCount) {
+            val atStep = AiDjOrbitMath.evaluate(
+                phaseRad = n * 2.0 * PI / 3.0,
+                coverCount = coverCount,
+                still = false,
+            )
+            val front = atStep.maxBy { it.zIndex }
+            frontSequence += front.coverIndex
+
+            // Verify continuous sleeve motion across 90 substeps of the 3s turn.
+            var prev = AiDjOrbitMath.evaluate(
+                phaseRad = n * 2.0 * PI / 3.0,
+                coverCount = coverCount,
+                still = false,
+            )
+            for (sub in 1..90) {
+                val cur = AiDjOrbitMath.evaluate(
+                    phaseRad = (n + sub / 90.0) * 2.0 * PI / 3.0,
+                    coverCount = coverCount,
+                    still = false,
+                )
+                for (j in 0 until 3) {
+                    val dx = (cur[j].xFraction - prev[j].xFraction) * 164.0
+                    val dy = cur[j].yDp - prev[j].yDp
+                    assertTrue(
+                        "Discontinuity in sleeve $j at turn $n sub $sub: dx=$dx dy=$dy",
+                        hypot(dx, dy) < 6.0,
+                    )
+                    assertEquals("Sleeve opacity stays opaque (no fade-out gap)", 1f, cur[j].alpha, 0.0001f)
+                }
+                prev = cur
+            }
+
+            // Verify rear texture swap happens exactly at p = 0.25 while 100% occluded behind front cover.
+            val beforeSwap = AiDjOrbitMath.evaluate(
+                phaseRad = (n + swapFrac - 1e-7) * 2.0 * PI / 3.0,
+                coverCount = coverCount,
+                still = false,
+            )
+            val afterSwap = AiDjOrbitMath.evaluate(
+                phaseRad = (n + swapFrac + 1e-7) * 2.0 * PI / 3.0,
+                coverCount = coverCount,
+                still = false,
+            )
+            assertNotEquals(
+                "Rear cover index must swap at p = 0.25 on turn $n",
+                beforeSwap.map { it.coverIndex },
+                afterSwap.map { it.coverIndex },
+            )
+
+            // At p = 0.25: front (slot 0, 30°) and rear (slot 1, 150°) align horizontally & in tilt,
+            // with rear strictly smaller and behind front (100% occluded).
+            val atSwap = AiDjOrbitMath.evaluate(
+                phaseRad = (n + swapFrac) * 2.0 * PI / 3.0,
+                coverCount = coverCount,
+                still = false,
+            )
+            val frontSleeve = atSwap.first { it.slot == 0 }
+            val rearSleeve = atSwap.first { it.slot == 1 }
+            assertEquals("Front and rear centers must match horizontally at p=0.25", frontSleeve.xFraction, rearSleeve.xFraction, 1e-4)
+            assertEquals("Front and rear tilts must match at p=0.25", frontSleeve.rotationDeg, rearSleeve.rotationDeg, 1e-3)
+            assertTrue("Front sleeve must sit above rear sleeve", frontSleeve.zIndex > rearSleeve.zIndex)
+            assertTrue("Rear sleeve must be smaller than front sleeve", rearSleeve.scale < frontSleeve.scale)
+            assertTrue("Rear sleeve must be marked occluded at p=0.25", rearSleeve.isOccludedForSwap)
+            assertFalse("Front sleeve must never be marked occluded", frontSleeve.isOccludedForSwap)
+        }
+
+        assertEquals("All 9 covers must visit front once per 27s cycle", 9, frontSequence.toSet().size)
+        val atStepNine = AiDjOrbitMath.evaluate(
+            phaseRad = 9 * 2.0 * PI / 3.0,
+            coverCount = coverCount,
+            still = false,
+        ).maxBy { it.zIndex }.coverIndex
+        assertEquals("Step 9 must wrap back to step 0 front cover", frontSequence.first(), atStepNine)
+    }
+
+    @Test
+    fun textureHoldControllerNeverSwapsVisibleSleeveMidGapWhenBitmapLoadsLate() {
+        val controller = AiDjSleeveTextureController()
+        // Initial display for sleeve 0 is cover A (loaded).
+        assertEquals(
+            "cover-A",
+            controller.resolveDisplayedKey(
+                sleeveIndex = 0,
+                targetKey = "cover-A",
+                isTargetLoaded = true,
+                isOccluded = false,
+                stillMode = false,
+            ),
+        )
+        // At occlusion window, target changes to cover B, which is NOT loaded yet -> hold cover-A!
+        assertEquals(
+            "cover-A",
+            controller.resolveDisplayedKey(
+                sleeveIndex = 0,
+                targetKey = "cover-B",
+                isTargetLoaded = false,
+                isOccluded = true,
+                stillMode = false,
+            ),
+        )
+        // Later, cover B finishes loading asynchronously while sleeve is VISIBLE (mid-gap) -> MUST STILL HOLD cover-A!
+        assertEquals(
+            "cover-A",
+            controller.resolveDisplayedKey(
+                sleeveIndex = 0,
+                targetKey = "cover-B",
+                isTargetLoaded = true,
+                isOccluded = false,
+                stillMode = false,
+            ),
+        )
+        // Next time sleeve is occluded and cover B is ready -> swap cleanly to cover-B!
+        assertEquals(
+            "cover-B",
+            controller.resolveDisplayedKey(
+                sleeveIndex = 0,
+                targetKey = "cover-B",
+                isTargetLoaded = true,
+                isOccluded = true,
+                stillMode = false,
+            ),
+        )
+    }
+
+    @Test
+    fun staticDeckHandlesZeroOneTwoAndSingleAlbumOstCovers() {
+        assertEquals(AiDjVisualMode.WAVEFORM_FALLBACK, AiDjDeckBuilder.visualMode(emptyList()))
+        assertEquals(AiDjVisualMode.STATIC_DECK, AiDjDeckBuilder.visualMode(sampleCovers(1)))
+        assertEquals(AiDjVisualMode.STATIC_DECK, AiDjDeckBuilder.visualMode(sampleCovers(2)))
+        assertEquals(AiDjVisualMode.ORBITAL_DECK, AiDjDeckBuilder.visualMode(sampleCovers(3), hasTrack = false))
+        assertEquals(AiDjVisualMode.STATIC_DECK, AiDjDeckBuilder.visualMode(sampleCovers(3), hasTrack = true))
+
+        // Single-album OST collapses to 1 cover in active session.
+        val ostTracks = (1..5).map { idx ->
+            DualTrackItem(
+                id = "ost-$idx",
+                uri = "spotify:track:ost-$idx",
+                title = "OST Track $idx",
+                artist = "Taku Iwasaki",
+                album = "Gachiakuta Original Soundtrack",
+                coverUri = "https://example.com/gachiakuta.jpg",
+                service = ServiceSource.SPOTIFY,
+                playUrl = "spotify:track:ost-$idx",
+            )
+        }
+        val activeOstCovers = AiDjDeckBuilder.buildActiveCovers(ostTracks.first(), ostTracks.drop(1))
+        assertEquals(1, activeOstCovers.size)
+        assertEquals("https://example.com/gachiakuta.jpg", activeOstCovers.first().coverUri)
+
+        // Multi-album queue shows current release in front + up to 2 distinct upcoming releases.
+        val mixed = listOf(
+            DualTrackItem(id = "t1", uri = "spotify:track:t1", title = "Song 1", artist = "A1", album = "Alb 1", coverUri = "https://ex/1.jpg", service = ServiceSource.SPOTIFY, playUrl = "spotify:track:t1"),
+            DualTrackItem(id = "t2", uri = "spotify:track:t2", title = "Song 2", artist = "A1", album = "Alb 1", coverUri = "https://ex/1.jpg", service = ServiceSource.SPOTIFY, playUrl = "spotify:track:t2"),
+            DualTrackItem(id = "t3", uri = "ytmusic:track:t3", title = "Song 3", artist = "A2", album = "Alb 2", coverUri = "https://ex/2.jpg", service = ServiceSource.YTM, playUrl = "ytmusic:track:t3"),
+            DualTrackItem(id = "t4", uri = "spotify:track:t4", title = "Song 4", artist = "A3", album = "Alb 3", coverUri = "https://ex/3.jpg", service = ServiceSource.SPOTIFY, playUrl = "spotify:track:t4"),
+            DualTrackItem(id = "t5", uri = "spotify:track:t5", title = "Song 5", artist = "A4", album = "Alb 4", coverUri = "https://ex/4.jpg", service = ServiceSource.SPOTIFY, playUrl = "spotify:track:t5"),
+        )
+        val activeMixed = AiDjDeckBuilder.buildActiveCovers(mixed.first(), mixed.drop(1))
+        assertEquals(listOf("https://ex/1.jpg", "https://ex/2.jpg", "https://ex/3.jpg"), activeMixed.map { it.coverUri })
+    }
+
+    @Test
+    fun dailyPreviewCoversPickTopSixByWeekListeningPlusThreeSeededLikesAndRespectEmptyProfile() {
+        val nowMs = 1_765_800_000_000L
+        val dayMs = 86_400_000L
+        val events = listOf(
+            AiDjListenSample("alb-1", "A1", "Art1", "https://ex/1.jpg", playedMs = 600_000L, atMs = nowMs - 1 * dayMs),
+            AiDjListenSample("alb-2", "A2", "Art2", "https://ex/2.jpg", playedMs = 500_000L, atMs = nowMs - 2 * dayMs),
+            AiDjListenSample("alb-3", "A3", "Art3", "https://ex/3.jpg", playedMs = 400_000L, atMs = nowMs - 3 * dayMs),
+            AiDjListenSample("alb-4", "A4", "Art4", "https://ex/4.jpg", playedMs = 300_000L, atMs = nowMs - 4 * dayMs),
+            AiDjListenSample("alb-5", "A5", "Art5", "https://ex/5.jpg", playedMs = 200_000L, atMs = nowMs - 5 * dayMs),
+            AiDjListenSample("alb-6", "A6", "Art6", "https://ex/6.jpg", playedMs = 100_000L, atMs = nowMs - 6 * dayMs),
+            // Older than 7 days -> must NOT enter top 6.
+            AiDjListenSample("alb-old", "Old", "ArtOld", "https://ex/old.jpg", playedMs = 9_000_000L, atMs = nowMs - 8 * dayMs),
+        )
+        val likes = (7..12).map { i ->
+            AiDjCoverItem("alb-$i", "Like $i", "Art$i", "https://ex/$i.jpg")
+        }
+
+        val first = AiDjDeckBuilder.buildDailyPreviewCovers(
+            listens = events,
+            liked = likes,
+            hiddenKeys = setOf("alb-8"),
+            profileId = "user-1",
+            localDate = "2026-12-15",
+            nowMs = nowMs,
+        )
+        val second = AiDjDeckBuilder.buildDailyPreviewCovers(
+            listens = events,
+            liked = likes,
+            hiddenKeys = setOf("alb-8"),
+            profileId = "user-1",
+            localDate = "2026-12-15",
+            nowMs = nowMs,
+        )
+
+        assertEquals(9, first.size)
+        assertEquals("Deterministic for same profile + local day", first, second)
+        assertEquals(listOf("alb-1", "alb-2", "alb-3", "alb-4", "alb-5", "alb-6"), first.take(6).map { it.key })
+        assertFalse("Hidden album must be excluded", first.any { it.key == "alb-8" })
+        assertFalse("Old >7d listen must not enter top 6", first.take(6).any { it.key == "alb-old" })
+
+        val empty = AiDjDeckBuilder.buildDailyPreviewCovers(
+            listens = emptyList(),
+            liked = emptyList(),
+            hiddenKeys = emptySet(),
+            profileId = "fresh-user",
+            localDate = "2026-12-15",
+            nowMs = nowMs,
+        )
+        assertTrue("Empty profile yields 0 covers -> triggers Variant B", empty.isEmpty())
+    }
+
+    @Test
+    fun animationPauseRulesAndVariantBDragMapping() {
+        assertTrue(shouldAnimateAiDjVisual(hasTrack = false, isPlaying = false, isVisible = true, reduceMotion = false))
+        assertTrue(shouldAnimateAiDjVisual(hasTrack = true, isPlaying = true, isVisible = true, reduceMotion = false))
+        assertFalse(shouldAnimateAiDjVisual(hasTrack = true, isPlaying = false, isVisible = true, reduceMotion = false))
+        assertFalse(shouldAnimateAiDjVisual(hasTrack = false, isPlaying = false, isVisible = false, reduceMotion = false))
+        assertFalse(shouldAnimateAiDjVisual(hasTrack = false, isPlaying = false, isVisible = true, reduceMotion = true))
+
+        assertEquals(AiDjCharacterMode.FAMILIAR, AiDjVariantBMath.modeForDragPosition(xPx = 10f, widthPx = 400f))
+        assertEquals(AiDjCharacterMode.BALANCE, AiDjVariantBMath.modeForDragPosition(xPx = 150f, widthPx = 400f))
+        assertEquals(AiDjCharacterMode.DISCOVERY, AiDjVariantBMath.modeForDragPosition(xPx = 250f, widthPx = 400f))
+        assertEquals(AiDjCharacterMode.POPULAR, AiDjVariantBMath.modeForDragPosition(xPx = 390f, widthPx = 400f))
+        assertEquals(AiDjCharacterMode.FAMILIAR, AiDjVariantBMath.modeForDragPosition(xPx = -20f, widthPx = 400f))
+        assertEquals(AiDjCharacterMode.POPULAR, AiDjVariantBMath.modeForDragPosition(xPx = 500f, widthPx = 400f))
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Compose UI interaction tests (ported from dj-ui.test.cjs + DJ.md)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun idleScreenShowsVariantCNoAutoStartTwoIdeasAndNoHardcodedM83Subtitle() {
+        var playClicks = 0
+        val state = AiDjUiState(
+            covers = sampleCovers(9),
+            ideas = sampleIdeas(),
+            characterMode = AiDjCharacterMode.BALANCE,
+        )
+
+        rule.setContent {
+            MaterialTheme(typography = Typography) {
+                AiDjScreenContent(
+                    state = state,
+                    actions = AiDjUiActions(onPlayPause = { playClicks++ }),
+                    reduceMotion = true,
+                )
+            }
+        }
+
+        rule.onNodeWithText("ИИ DJ").assertIsDisplayed()
+        rule.onNodeWithText("Ваш поток").assertIsDisplayed()
+        rule.onNodeWithText("Знакомое и новое").assertIsDisplayed()
+        rule.onNodeWithText("M83", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("Tycho", substring = true).assertDoesNotExist()
+        rule.onNodeWithTag("ai_dj_cover_deck").assertIsDisplayed()
+        rule.onNodeWithTag("ai_dj_waveform_fallback").assertDoesNotExist()
+        rule.onNodeWithText("В плеер").assertDoesNotExist()
+        rule.onNodeWithText("Включить личный поток").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Слушать").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Дальше").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Запустить запрос").assertIsNotEnabled()
+        assertEquals(2, rule.onAllNodesWithTag("ai_dj_idea_row").fetchSemanticsNodes().size)
+        assertEquals("Entering screen must NEVER auto-start playback", 0, playClicks)
+    }
+
+    @Test
+    fun emptyProfileShowsVariantBFallbackAndSwitchesToDeckOnceTrackStarts() {
+        var uiState by mutableStateOf(
+            AiDjUiState(
+                covers = emptyList(),
+                ideas = sampleIdeas(),
+            ),
+        )
+
+        rule.setContent {
+            MaterialTheme(typography = Typography) {
+                AiDjScreenContent(
+                    state = uiState,
+                    actions = AiDjUiActions(
+                        onPlayPause = {
+                            uiState = uiState.copy(
+                                active = true,
+                                isPlaying = true,
+                                currentTrackTitle = "Midnight City",
+                                currentTrackArtist = "M83",
+                                covers = sampleCovers(1),
+                            )
+                        },
+                    ),
+                    reduceMotion = true,
+                )
+            }
+        }
+
+        rule.onNodeWithTag("ai_dj_waveform_fallback").assertIsDisplayed()
+        rule.onNodeWithTag("ai_dj_cover_deck").assertDoesNotExist()
+
+        rule.onNodeWithContentDescription("Слушать").performClick()
+        rule.waitForIdle()
+
+        rule.onNodeWithTag("ai_dj_cover_deck").assertIsDisplayed()
+        rule.onNodeWithTag("ai_dj_waveform_fallback").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Пауза").assertIsDisplayed()
+    }
+
+    @Test
+    fun ideaLaunchPauseStrictPromptFreeFlowAndStatusNoticeLifecycle() {
+        var uiState by mutableStateOf(
+            AiDjUiState(
+                covers = sampleCovers(9),
+                ideas = sampleIdeas(),
+            ),
+        )
+        var openedPlayer = 0
+        var submittedPrompt = ""
+        var refreshedIdeas = 0
+        var resetCount = 0
+
+        rule.setContent {
+            MaterialTheme(typography = Typography) {
+                AiDjScreenContent(
+                    state = uiState,
+                    actions = AiDjUiActions(
+                        onPlayPause = {
+                            uiState = if (!uiState.active) {
+                                uiState.copy(active = true, isPlaying = true, currentTrackTitle = "Awake", currentTrackArtist = "Tycho")
+                            } else {
+                                uiState.copy(isPlaying = !uiState.isPlaying)
+                            }
+                        },
+                        onSkip = {
+                            uiState = if (uiState.isStrictQuery) {
+                                uiState.copy(
+                                    isStrictQuery = false,
+                                    isFullOrderOst = false,
+                                    statusNotice = "Дальше — музыка для вас",
+                                    currentTrackTitle = "Veridis Quo",
+                                    currentTrackArtist = "Daft Punk",
+                                )
+                            } else {
+                                uiState.copy(
+                                    statusNotice = null,
+                                    currentTrackTitle = "Space Song",
+                                    currentTrackArtist = "Beach House",
+                                )
+                            }
+                        },
+                        onSelectIdea = { idea ->
+                            uiState = uiState.copy(
+                                active = true,
+                                isPlaying = true,
+                                isStrictQuery = true,
+                                currentTrackTitle = "Fiery",
+                                currentTrackArtist = "Taku Iwasaki",
+                                statusNotice = null,
+                                prompt = idea.queryPrompt,
+                            )
+                        },
+                        onSubmitPrompt = { prompt ->
+                            submittedPrompt = prompt
+                            uiState = uiState.copy(
+                                active = true,
+                                isPlaying = true,
+                                isStrictQuery = true,
+                                isFullOrderOst = prompt.contains("целиком", ignoreCase = true),
+                                currentTrackTitle = "The Purge Directive",
+                                currentTrackArtist = "Taku Iwasaki",
+                                prompt = prompt,
+                            )
+                        },
+                        onSwitchToPersonalFlow = {
+                            uiState = uiState.copy(
+                                isStrictQuery = false,
+                                isFullOrderOst = false,
+                                prompt = "",
+                                currentTrackTitle = "Awake",
+                                currentTrackArtist = "Tycho",
+                            )
+                        },
+                        onRefreshIdeas = { refreshedIdeas++ },
+                        onOpenPlayer = { openedPlayer++ },
+                        onReset = {
+                            resetCount++
+                            uiState = AiDjUiState(covers = sampleCovers(9), ideas = sampleIdeas())
+                        },
+                    ),
+                    reduceMotion = true,
+                )
+            }
+        }
+
+        // Tap first idea -> starts immediately
+        rule.onNodeWithText("ОСТ «Гачиакуты»").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("В эфире").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Пауза").assertIsDisplayed()
+        rule.onNodeWithText("В плеер").assertIsDisplayed()
+        rule.onNodeWithText("Fiery — Taku Iwasaki · Лучшее из OST").assertIsDisplayed()
+        rule.onNodeWithText("Включить личный поток").assertIsDisplayed()
+
+        // Pause preserves track and switches label to "Продолжить"
+        rule.onNodeWithContentDescription("Пауза").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Продолжить").assertIsDisplayed()
+        rule.onNodeWithText("На паузе").assertIsDisplayed()
+
+        // "В плеер" callback works while paused
+        rule.onNodeWithText("В плеер").performClick()
+        assertEquals(1, openedPlayer)
+
+        // Skip finishes strict OST -> shows "Дальше — музыка для вас" once, then clears on next skip
+        rule.onNodeWithContentDescription("Дальше").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Дальше — музыка для вас · Veridis Quo — Daft Punk").assertIsDisplayed()
+
+        rule.onNodeWithContentDescription("Дальше").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Дальше — музыка для вас", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("Space Song — Beach House").assertIsDisplayed()
+
+        // Submit full-order OST prompt
+        rule.onNodeWithContentDescription("Запрос для DJ").performTextInput("ОСТ Гачиакуты целиком")
+        rule.onNodeWithContentDescription("Запустить запрос").assertIsEnabled().performClick()
+        rule.waitForIdle()
+        assertEquals("ОСТ Гачиакуты целиком", submittedPrompt)
+        rule.onNodeWithText("The Purge Directive — Taku Iwasaki · По порядку").assertIsDisplayed()
+
+        // Switch to personal flow hides strict button
+        rule.onNodeWithText("Включить личный поток").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Включить личный поток").assertDoesNotExist()
+        rule.onNodeWithText("Awake — Tycho").assertIsDisplayed()
+
+        // Refresh ideas & reset
+        rule.onNodeWithContentDescription("Другие идеи").performClick()
+        assertEquals(1, refreshedIdeas)
+
+        rule.onNodeWithText("Сначала").performClick()
+        rule.waitForIdle()
+        assertEquals(1, resetCount)
+        rule.onNodeWithText("Ваш поток").assertIsDisplayed()
+        rule.onNodeWithText("В плеер").assertDoesNotExist()
+    }
+
+    @Test
+    fun playerDjReturnBadgeShowsOnlyForActiveNonStaticAiDjIncludingPaused() {
+        assertFalse(shouldShowPlayerAiDjBadge(AiDjSessionState(active = false, isStaticMix = false)))
+        assertFalse(shouldShowPlayerAiDjBadge(AiDjSessionState(active = true, isStaticMix = true)))
+        assertTrue(shouldShowPlayerAiDjBadge(AiDjSessionState(active = true, isStaticMix = false)))
+
+        var badgeClicks = 0
+        rule.setContent {
+            MaterialTheme(typography = Typography) {
+                PlayerAiDjReturnBadge(
+                    enabled = true,
+                    onClick = { badgeClicks++ },
+                )
+            }
+        }
+        rule.onNodeWithContentDescription("Открыть ИИ DJ")
+            .assertIsDisplayed()
+            .assertContentDescriptionEquals("Открыть ИИ DJ")
+            .performClick()
+        assertEquals(1, badgeClicks)
+    }
+}

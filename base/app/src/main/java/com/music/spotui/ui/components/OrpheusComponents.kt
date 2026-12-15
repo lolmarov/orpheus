@@ -303,9 +303,9 @@ fun AiWaveformGlyph(color: Color = OrpheusColors.AccentCoral, modifier: Modifier
 }
 
 /**
- * Handles tapping the AI DJ trigger across Hub Home, Explore, and YTM Home:
- * - If no AI service is configured yet, opens a clean dialog routing straight to the setup screen.
- * - Otherwise opens [AiDjPromptSheet] and launches a live ephemeral [AiDjSessionManager] stream.
+ * Handles tapping the AI DJ trigger across Hub Home, Explore, and Category screens:
+ * navigates straight to the full-screen [com.music.spotui.ui.screens.AiDjScreen]
+ * without auto-starting playback or blocking on API key setup.
  */
 @Composable
 fun AiDjLaunchHost(
@@ -314,90 +314,14 @@ fun AiDjLaunchHost(
     initialPrompt: String = "",
     onDismiss: () -> Unit,
 ) {
-    if (!open) return
-    val scope = rememberCoroutineScope()
-    val aiConfig by AiConfigStore.config.collectAsStateWithLifecycle()
-    var launching by remember { mutableStateOf(false) }
-    var errorText by remember { mutableStateOf<String?>(null) }
-    var forceSetupDialog by remember { mutableStateOf(false) }
-
-    if (!aiConfig.isConfigured || forceSetupDialog) {
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            containerColor = OrpheusColors.SurfaceRaised,
-            title = {
-                Text(
-                    text = "Включите ИИ DJ",
-                    color = OrpheusColors.TextPrimary,
-                    fontWeight = FontWeight.Bold,
-                )
-            },
-            text = {
-                Text(
-                    text = "ИИ DJ собирает подборки и живые потоки треков по твоему запросу и настроению. Осталось выбрать сервис и модель.",
-                    color = OrpheusColors.TextSecondary,
-                    fontSize = 13.5.sp,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onDismiss()
-                        navController.navigate(Routes.SettingsAiApi.route)
-                    },
-                ) {
-                    Text(
-                        text = "Настроить ИИ DJ",
-                        color = OrpheusColors.AccentCoral,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = onDismiss) {
-                    Text(
-                        text = "Отмена",
-                        color = OrpheusColors.TextSecondary,
-                    )
-                }
-            },
-        )
-        return
+    LaunchedEffect(open, initialPrompt) {
+        if (!open) return@LaunchedEffect
+        val route = com.music.spotui.ui.navigation.aiDjRoute(initialPrompt)
+        onDismiss()
+        navController.navigate(route) {
+            launchSingleTop = true
+        }
     }
-
-    val providerBadge = aiConfig.provider.displayName
-    AiDjPromptSheet(
-        initialPrompt = initialPrompt,
-        providerBadge = providerBadge,
-        isLoading = launching,
-        errorMessage = errorText,
-        onDismiss = {
-            if (!launching) onDismiss()
-        },
-        onLaunch = { prompt ->
-            if (launching) return@AiDjPromptSheet
-            launching = true
-            errorText = null
-            scope.launch {
-                val res = if (prompt.isBlank()) {
-                    AiDjSessionManager.startOpenFlowSession()
-                } else {
-                    AiDjSessionManager.startPromptSession(prompt)
-                }
-                launching = false
-                if (res.isSuccess) {
-                    onDismiss()
-                } else {
-                    val err = res.exceptionOrNull()
-                    if (err is AiNotConfiguredException) {
-                        forceSetupDialog = true
-                    } else {
-                        errorText = err?.message ?: "Не удалось запустить ИИ DJ"
-                    }
-                }
-            }
-        },
-    )
 }
 
 /**

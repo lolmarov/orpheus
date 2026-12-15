@@ -45,6 +45,7 @@ sealed class Routes(
     object Friends : Routes(icon = R.drawable.ic_friends_big, label = "Amis", route = "friends", labelRes = R.string.friends_tab)
     object Settings : Routes(0, "Settings", "settings")
     object SettingsAiApi : Routes(0, "SettingsAiApi", "settings-ai-api")
+    object AiDj : Routes(0, "AiDj", "aidj")
     object Extensions : Routes(0, "Extensions", "extensions")
     object Extension : Routes(0, "Extension", "extension")
     object Profile : Routes(0, "Profile", "profile")
@@ -125,6 +126,11 @@ fun artistRoute(name: String, id: String = ""): String {
 fun albumRoute(name: String, artist: String = "", id: String = ""): String =
     "${Routes.Album.route}/${android.net.Uri.encode(name.ifBlank { "album" })}" +
         "?artist=${android.net.Uri.encode(artist)}&id=${android.net.Uri.encode(id)}"
+
+/** Builds the AI DJ screen route with an optional prefilled prompt (never auto-starts playback). */
+fun aiDjRoute(prompt: String = ""): String =
+    if (prompt.isBlank()) Routes.AiDj.route
+    else "${Routes.AiDj.route}?prompt=${android.net.Uri.encode(prompt.trim())}"
 
 /**
  * Opens a page from outside the page's own UI (a shared link): a second link to the page already

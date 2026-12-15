@@ -175,6 +175,16 @@ fun MyNavHost(
         page(Routes.SettingsAiApi.route){
             com.music.spotui.ui.screens.SettingsAiApiScreen(onBack = { navHostController.popBackStack() })
         }
+        page(
+            "${Routes.AiDj.route}?prompt={prompt}",
+            arguments = listOf(navArgument("prompt") { defaultValue = "" }),
+        ) { entry ->
+            val initialPrompt = entry.arguments?.getString("prompt").orEmpty()
+            com.music.spotui.ui.screens.AiDjScreen(
+                navController = navHostController,
+                initialPrompt = initialPrompt,
+            )
+        }
 
         // Lossless audio sources and locally installed extensions.
         page(Routes.Extensions.route){

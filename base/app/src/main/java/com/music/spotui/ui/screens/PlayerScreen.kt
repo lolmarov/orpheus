@@ -116,6 +116,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.AnnotatedString
@@ -993,7 +994,13 @@ private fun OrpheusPlayerHeader(
     onAddClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isAiDj = aiDjState.active && !aiDjState.isStaticMix
+    val isAiDj = shouldShowPlayerAiDjBadge(aiDjState)
+    val openAiDj: () -> Unit = {
+        PlayerSheet.close()
+        navController.navigate(Routes.AiDj.route) {
+            launchSingleTop = true
+        }
+    }
     val (kicker, title) = if (isAiDj) {
         val prov = aiDjState.providerLabel.ifBlank { "AI" }
         "ИИ DJ · $prov" to aiDjState.sessionTitle.ifBlank { "Живая сессия" }
@@ -1029,14 +1036,34 @@ private fun OrpheusPlayerHeader(
         }
 
         if (showClipSwitch) {
-            Box(
-                contentAlignment = Alignment.Center,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
                 modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
             ) {
                 OrpheusMediaSwitchPill(
                     isClip = isClip,
                     onSelectAudio = onSelectAudio,
                     onSelectClip = onSelectClip,
+                )
+                if (isAiDj) {
+                    Spacer(Modifier.width(8.dp))
+                    PlayerAiDjReturnBadge(
+                        enabled = enabled,
+                        onClick = openAiDj,
+                    )
+                }
+            }
+        } else if (isAiDj) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 12.dp),
+            ) {
+                PlayerAiDjReturnBadge(
+                    enabled = enabled,
+                    onClick = openAiDj,
                 )
             }
         } else {
@@ -1140,6 +1167,63 @@ private fun OrpheusPlayerHeader(
                 )
             }
         }
+    }
+}
+
+internal fun shouldShowPlayerAiDjBadge(aiDjState: AiDjSessionState): Boolean =
+    aiDjState.active && !aiDjState.isStaticMix
+
+@Composable
+internal fun PlayerAiDjReturnBadge(
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val badgeFg = Color(0xFFFF859A)
+    val badgeBg = Color(0x18FF7289)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
+        modifier = modifier
+            .widthIn(min = 80.dp)
+            .heightIn(min = 40.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(badgeBg)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "Открыть ИИ DJ"
+                role = androidx.compose.ui.semantics.Role.Button
+            }
+            .pressable(0.94f, enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+    ) {
+        Canvas(modifier = Modifier.size(22.dp)) {
+            val sx = size.width / 24f
+            val sy = size.height / 24f
+            val strokeW = (2.2f * minOf(sx, sy)).coerceAtLeast(1.8f)
+            val bars = listOf(
+                Triple(3f, 10f, 14f),
+                Triple(7f, 6f, 18f),
+                Triple(12f, 3f, 21f),
+                Triple(17f, 7f, 17f),
+                Triple(21f, 10f, 14f),
+            )
+            bars.forEach { (x, y1, y2) ->
+                drawLine(
+                    color = badgeFg,
+                    start = Offset(x * sx, y1 * sy),
+                    end = Offset(x * sx, y2 * sy),
+                    strokeWidth = strokeW,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                )
+            }
+        }
+        Text(
+            text = "DJ",
+            color = badgeFg,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+        )
     }
 }
 
