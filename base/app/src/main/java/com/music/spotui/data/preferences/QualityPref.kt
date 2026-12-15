@@ -12,6 +12,8 @@ private const val KEY_STREAMING = "streaming_quality"
 private const val KEY_CHOSEN = "quality_chosen"
 private const val KEY_STREAMING_CELL = "streaming_quality_cellular"
 private const val KEY_CANVAS_WIFI = "canvas_wifi_only"
+private const val KEY_FLAC_FALLBACK = "flac_fallback_mode"
+private const val KEY_WIFI_FLAC_UPGRADE = "wifi_flac_upgrade"
 
 /**
  * The Web Player's own streaming levels (its "Streaming quality" setting): 24, 96 and
@@ -43,6 +45,22 @@ enum class DownloadQuality {
     companion object {
         /** A quality a file can be saved in ([OFF] is not); null when unknown. */
         fun saved(name: String?): DownloadQuality? = entries.firstOrNull { it.name == name }?.takeIf { it != OFF }
+    }
+}
+
+/**
+ * Policy when FLAC is requested for offline downloads and no verified FLAC is available.
+ * Online streaming quality ([StreamingQuality]) remains independent.
+ */
+enum class FlacFallbackMode(val key: String) {
+    /** Default "best available": save the best available compressed copy with its real codec. */
+    COMPRESS_FALLBACK("compress_fallback"),
+    /** Strict mode: skip tracks when no verified FLAC can be obtained. */
+    SKIP_STRICT("skip_strict");
+
+    companion object {
+        fun of(key: String?): FlacFallbackMode =
+            entries.firstOrNull { it.key == key } ?: COMPRESS_FALLBACK
     }
 }
 
@@ -88,5 +106,18 @@ fun setDownloadQuality(c: Context, q: DownloadQuality) {
 /** The quality step of the onboarding was seen (new installs and updates alike). */
 fun isQualityChosen(c: Context): Boolean = prefs(c).getBoolean(KEY_CHOSEN, false)
 fun setQualityChosen(c: Context) = prefs(c).edit().putBoolean(KEY_CHOSEN, true).apply()
+
+fun getFlacFallbackMode(c: Context): FlacFallbackMode =
+    FlacFallbackMode.of(ProfilePrefs.getString(prefs(c), KEY_FLAC_FALLBACK, null))
+
+fun setFlacFallbackMode(c: Context, mode: FlacFallbackMode) =
+    prefs(c).edit().putString(ProfilePrefs.key(KEY_FLAC_FALLBACK), mode.key).apply()
+
+/** Opt-in only: re-upgrade previously compressed copies to FLAC over unmetered Wi-Fi. */
+fun isWifiFlacUpgradeEnabled(c: Context): Boolean =
+    ProfilePrefs.getBoolean(prefs(c), KEY_WIFI_FLAC_UPGRADE, false)
+
+fun setWifiFlacUpgradeEnabled(c: Context, on: Boolean) =
+    prefs(c).edit().putBoolean(ProfilePrefs.key(KEY_WIFI_FLAC_UPGRADE), on).apply()
 
 private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)

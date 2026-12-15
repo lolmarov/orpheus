@@ -87,7 +87,68 @@ object Extensions {
      * No download source had the song and one could not answer now, or was not asked: the song is
      * worth trying again. [sources]: the names of those sources, for the song's row.
      */
-    class NotAnswering(message: String, val sources: List<String> = emptyList(), val retryAfterMs: Long? = null) : java.io.IOException(message)
+    class NotAnswering(
+        message: String,
+        val sources: List<String> = emptyList(),
+        val retryAfterMs: Long? = null,
+        val missReason: com.music.spotui.data.offline.FlacMissReason = com.music.spotui.data.offline.FlacMissReason.UNKNOWN,
+        val allAuthRequired: Boolean = false,
+    ) : java.io.IOException(message)
+
+    /** Diagnostic summary of a download-source round (distinguishes NO_OFFER vs FILE_REJECTED vs auth/rate/timeout/offline). */
+    data class DownloadDiagnostics(
+        val hadAnyOffer: Boolean,
+        val missReason: com.music.spotui.data.offline.FlacMissReason,
+        val allProvidersRequireAuth: Boolean,
+        val silentSources: List<String> = emptyList(),
+    )
+
+    internal fun classifyDownloadOutcomes(
+        outcomes: List<Outcome>,
+        hadAnyOffer: Boolean,
+        notAskedReasons: List<String>,
+        hasOnlineNetwork: Boolean,
+    ): DownloadDiagnostics {
+        if (!hasOnlineNetwork) {
+            return DownloadDiagnostics(
+                hadAnyOffer = hadAnyOffer,
+                missReason = com.music.spotui.data.offline.FlacMissReason.OFFLINE,
+                allProvidersRequireAuth = false,
+                silentSources = notAskedReasons,
+            )
+        }
+        if (hadAnyOffer) {
+            return DownloadDiagnostics(
+                hadAnyOffer = true,
+                missReason = com.music.spotui.data.offline.FlacMissReason.FILE_REJECTED,
+                allProvidersRequireAuth = false,
+                silentSources = notAskedReasons,
+            )
+        }
+        val allAuth = outcomes.isNotEmpty() && outcomes.all { it is Outcome.SignIn } && notAskedReasons.isEmpty()
+        val reason = when {
+            allAuth -> com.music.spotui.data.offline.FlacMissReason.AUTH_REQUIRED
+            outcomes.any { it is Outcome.SignIn } -> com.music.spotui.data.offline.FlacMissReason.AUTH_REQUIRED
+            outcomes.any { it is Outcome.RateLimited } -> com.music.spotui.data.offline.FlacMissReason.RATE_LIMITED
+            outcomes.any { it is Outcome.Network || it is Outcome.ServerDown || it is Outcome.Skipped } || notAskedReasons.isNotEmpty() ->
+                com.music.spotui.data.offline.FlacMissReason.TIMEOUT
+            outcomes.isEmpty() || outcomes.all { it is Outcome.NotFound || it is Outcome.QualityUnavailable } ->
+                com.music.spotui.data.offline.FlacMissReason.NO_OFFER
+            else -> com.music.spotui.data.offline.FlacMissReason.UNKNOWN
+        }
+        return DownloadDiagnostics(
+            hadAnyOffer = false,
+            missReason = reason,
+            allProvidersRequireAuth = allAuth,
+            silentSources = notAskedReasons,
+        )
+    }
+
+    /** Manually re-probes download-source extensions (e.g. "Проверить" in Downloads). */
+    fun probeDownloadSources() {
+        if (!isReady) return
+        probeAll()
+    }
 
     // Every hook's time is in [HookBudgets], shared with the desktop runner (`myspoti-ext`).
     /** A lyrics hook call. */
@@ -823,9 +884,10 @@ object Extensions {
         fit: (List<DownloadFile>) -> Int,
         bestFit: Int,
         graceMs: (bestSoFar: Int) -> Long,
+        onDiagnostics: ((DownloadDiagnostics) -> Unit)? = null,
         use: suspend (List<DownloadOffer>) -> T?,
     ): T? {
-        if (!isReady) throw NotAnswering("extensions not started yet")
+        if (!isReady) throw NotAnswering("extensions not started yet", missReason = com.music.spotui.data.offline.FlacMissReason.TIMEOUT)
         // Asked right after launch (downloads resumed from the last session): the extensions still
         // loading are waited for, rather than the song marked unavailable for want of a source.
         if (!started.isCompleted) {
@@ -849,22 +911,36 @@ object Extensions {
             offered = true
             use(round.map { (c, files) -> DownloadOffer(c.first, c.second.manifest.name, files) })
         }
-        if (taken == null && !offered) {
-            // A source that could not answer (busy, a timeout, a rate limit, set aside) has not said the song is not
-            // there, nor has one on that was not asked: told apart from "no source has it", so the song is retried
-            // instead of marked unavailable.
+        if (taken == null) {
             val activeIds = providing(Hook.DOWNLOAD_SOURCE).map { it.first }
+            val notAsked = downloadNotAsked()
             val silent = activeIds.mapNotNull { id ->
                 (cooldown.reason(id)?.let { "$id set aside: $it" } ?: answers[id]?.takeIf { it.silent }?.let { "$id ${it.describe()}" })?.let { id to it }
-            } + downloadNotAsked()
-            if (silent.isNotEmpty()) {
+            } + notAsked
+            val diag = classifyDownloadOutcomes(
+                outcomes = answers.values.toList(),
+                hadAnyOffer = offered,
+                notAskedReasons = silent.map { it.second },
+                hasOnlineNetwork = isOnline(),
+            )
+            onDiagnostics?.invoke(diag)
+            if (!offered && silent.isNotEmpty()) {
+                // A source that could not answer (busy, a timeout, a rate limit, set aside) has not said the song is not
+                // there, nor has one on that was not asked: told apart from "no source has it", so the song is retried
+                // instead of marked unavailable.
                 val why = silent.joinToString("; ") { it.second }
                 val nowMs = System.currentTimeMillis()
                 val retryAfterMs = activeIds.mapNotNull { id ->
                     cooldown.until(id)?.let { (it - nowMs).coerceIn(2_000L, 120_000L) }
                 }.minOrNull() ?: if (answers.values.any { it is Outcome.Skipped }) 3_000L else null
                 Logbook.log("download: ${track.title} not found, not marked unavailable: $why")
-                throw NotAnswering(why, silent.map { (id, _) -> manifest(id)?.name ?: id }.distinct(), retryAfterMs)
+                throw NotAnswering(
+                    message = why,
+                    sources = silent.map { (id, _) -> manifest(id)?.name ?: id }.distinct(),
+                    retryAfterMs = retryAfterMs,
+                    missReason = diag.missReason,
+                    allAuthRequired = diag.allProvidersRequireAuth,
+                )
             }
         }
         return taken

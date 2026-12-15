@@ -47,6 +47,242 @@ internal fun ytmKeyOf(song: SongsModel): String? =
 internal fun downloadKeyOf(song: SongsModel): String =
     episodeKeyOf(song) ?: ytmKeyOf(song) ?: song.spotifyTrackId
 
+/** Visible P1 alert categories for mass FLAC misses/failures. */
+enum class FlacAlertKind {
+    AUTH_REQUIRED,
+    MASS_TECHNICAL_FAILURE,
+    TEN_CONSECUTIVE_WITHOUT_FLAC,
+}
+
+data class FlacAlert(
+    val kind: FlacAlertKind,
+    val headline: String,
+    val detail: String,
+    val dominantReason: FlacMissReason,
+    val affectedTrackIds: Set<String>,
+    val strictMode: Boolean = false,
+)
+
+data class FlacSessionSummary(
+    val flacCount: Int = 0,
+    val compressedCount: Int = 0,
+    val compressedByCodec: Map<String, Int> = emptyMap(),
+    val unavailableCount: Int = 0,
+    val affectedTrackIds: Set<String> = emptySet(),
+    val skippedTrackIds: Set<String> = emptySet(),
+    val alert: FlacAlert? = null,
+    val dismissed: Boolean = false,
+    val restored: Boolean = false,
+    val lastCheckMessage: String? = null,
+) {
+    val hasAnyActivity: Boolean get() = flacCount > 0 || compressedCount > 0 || unavailableCount > 0 || alert != null
+    val visibleAlert: FlacAlert? get() = if (dismissed) null else alert
+}
+
+data class FlacMonitorUpdate(
+    val summary: FlacSessionSummary,
+    val alert: FlacAlert?,
+    val shouldPostNotification: Boolean,
+)
+
+/**
+ * Pure, thread-safe P1 FLAC failure & batch summary state machine:
+ * - 3 consecutive technical failures across DISTINCT tracks on working network -> alert ONCE
+ * - Same-track retries do NOT increment failure streak
+ * - All providers requiring auth -> immediate alert
+ * - 10 consecutive distinct tracks with 0 FLAC and no confirmed technical cause -> cautious warning
+ * - Recovery on verified FLAC clears warning while keeping affected tracks upgradeable
+ */
+class FlacHealthMonitor(
+    private val windowMs: Long = 15 * 60_000L,
+) {
+    private data class TrackOutcome(
+        val savedFile: Boolean,
+        val isFlac: Boolean,
+        val codecLabel: String?,
+        val missReason: FlacMissReason,
+    )
+
+    private val lock = Any()
+    private val outcomes = LinkedHashMap<String, TrackOutcome>()
+    private val consecutiveTechFailIds = LinkedHashSet<String>()
+    private val consecutiveNoFlacIds = LinkedHashSet<String>()
+    private val techReasons = LinkedHashMap<String, FlacMissReason>()
+    private var lastOutcomeAtMs: Long = 0L
+    private var activeAlert: FlacAlert? = null
+    private var dismissed: Boolean = false
+    private var restored: Boolean = false
+    private var notifiedAlertKind: FlacAlertKind? = null
+    private var lastCheckMessage: String? = null
+
+    fun record(
+        trackId: String,
+        savedFile: Boolean,
+        isFlac: Boolean,
+        codecLabel: String?,
+        missReason: FlacMissReason,
+        allProvidersRequireAuth: Boolean = false,
+        networkWorking: Boolean = true,
+        strictMode: Boolean = false,
+        nowMs: Long = System.currentTimeMillis(),
+    ): FlacMonitorUpdate = synchronized(lock) {
+        val normalizedCodec = codecLabel?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+        outcomes[trackId] = TrackOutcome(
+            savedFile = savedFile,
+            isFlac = isFlac,
+            codecLabel = normalizedCodec,
+            missReason = if (isFlac) FlacMissReason.NONE else missReason,
+        )
+
+        if (isFlac) {
+            consecutiveTechFailIds.clear()
+            consecutiveNoFlacIds.clear()
+            techReasons.clear()
+            lastOutcomeAtMs = nowMs
+            if (activeAlert != null) {
+                activeAlert = null
+                dismissed = false
+                restored = true
+                notifiedAlertKind = null
+            }
+            val snap = buildSummaryLocked()
+            return FlacMonitorUpdate(snap, snap.visibleAlert, shouldPostNotification = false)
+        }
+
+        if (!networkWorking || missReason == FlacMissReason.OFFLINE) {
+            val snap = buildSummaryLocked()
+            return FlacMonitorUpdate(snap, snap.visibleAlert, shouldPostNotification = false)
+        }
+
+        if (lastOutcomeAtMs > 0L && nowMs - lastOutcomeAtMs > windowMs) {
+            consecutiveTechFailIds.clear()
+            consecutiveNoFlacIds.clear()
+            techReasons.clear()
+        }
+        lastOutcomeAtMs = nowMs
+
+        consecutiveNoFlacIds += trackId
+        if (missReason.isTechnicalFailure) {
+            consecutiveTechFailIds += trackId
+            techReasons[trackId] = missReason
+        }
+
+        val affected = outcomes.filterValues { !it.isFlac }.keys.toSet()
+        val candidateAlert: FlacAlert? = when {
+            allProvidersRequireAuth -> FlacAlert(
+                kind = FlacAlertKind.AUTH_REQUIRED,
+                headline = "Требуется вход в источник FLAC",
+                detail = if (strictMode) "Треки без FLAC пропущены. Проверьте вход в расширении."
+                else "Сжатые копии доступны без сети. Проверьте вход в расширении.",
+                dominantReason = FlacMissReason.AUTH_REQUIRED,
+                affectedTrackIds = affected,
+                strictMode = strictMode,
+            )
+            consecutiveTechFailIds.size >= 3 -> {
+                val dominant = techReasons.values.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: missReason
+                FlacAlert(
+                    kind = FlacAlertKind.MASS_TECHNICAL_FAILURE,
+                    headline = "Источник FLAC не отвечает",
+                    detail = if (strictMode) "Несколько треков не получили FLAC и были пропущены."
+                    else "Несколько запросов FLAC завершились с ошибкой. Сохранены сжатые копии.",
+                    dominantReason = dominant,
+                    affectedTrackIds = affected,
+                    strictMode = strictMode,
+                )
+            }
+            consecutiveNoFlacIds.size >= 10 && activeAlert == null -> FlacAlert(
+                kind = FlacAlertKind.TEN_CONSECUTIVE_WITHOUT_FLAC,
+                headline = "Последние 10 треков сохранены без FLAC",
+                detail = if (strictMode) "Причина не подтверждена. Проверьте источник перед повтором."
+                else "Причина не подтверждена. Можно проверить источник или оставить сжатые копии.",
+                dominantReason = missReason,
+                affectedTrackIds = affected,
+                strictMode = strictMode,
+            )
+            else -> activeAlert?.copy(affectedTrackIds = affected, strictMode = strictMode)
+        }
+
+        var shouldNotify = false
+        if (candidateAlert != null) {
+            val escalated = activeAlert == null || candidateAlert.kind.ordinal < activeAlert!!.kind.ordinal
+            if (escalated) {
+                dismissed = false
+                restored = false
+            }
+            activeAlert = candidateAlert
+            if (!dismissed && notifiedAlertKind != candidateAlert.kind) {
+                notifiedAlertKind = candidateAlert.kind
+                shouldNotify = true
+            }
+        }
+        val snap = buildSummaryLocked()
+        FlacMonitorUpdate(snap, snap.visibleAlert, shouldPostNotification = shouldNotify)
+    }
+
+    fun dismissAlert(): FlacSessionSummary = synchronized(lock) {
+        dismissed = true
+        buildSummaryLocked()
+    }
+
+    fun setCheckMessage(message: String?): FlacSessionSummary = synchronized(lock) {
+        lastCheckMessage = message
+        buildSummaryLocked()
+    }
+
+    fun clear(): FlacSessionSummary = synchronized(lock) {
+        outcomes.clear()
+        consecutiveTechFailIds.clear()
+        consecutiveNoFlacIds.clear()
+        techReasons.clear()
+        lastOutcomeAtMs = 0L
+        activeAlert = null
+        dismissed = false
+        restored = false
+        notifiedAlertKind = null
+        lastCheckMessage = null
+        buildSummaryLocked()
+    }
+
+    fun state(): FlacSessionSummary = synchronized(lock) { buildSummaryLocked() }
+
+    private fun buildSummaryLocked(): FlacSessionSummary {
+        var flac = 0
+        var compressed = 0
+        var unavailable = 0
+        val codecs = LinkedHashMap<String, Int>()
+        val affected = LinkedHashSet<String>()
+        val skipped = LinkedHashSet<String>()
+        for ((id, o) in outcomes) {
+            when {
+                o.isFlac -> flac++
+                o.savedFile -> {
+                    compressed++
+                    affected += id
+                    val label = o.codecLabel ?: "AUDIO"
+                    codecs[label] = (codecs[label] ?: 0) + 1
+                }
+                else -> {
+                    unavailable++
+                    affected += id
+                    skipped += id
+                }
+            }
+        }
+        return FlacSessionSummary(
+            flacCount = flac,
+            compressedCount = compressed,
+            compressedByCodec = codecs.toMap(),
+            unavailableCount = unavailable,
+            affectedTrackIds = affected.toSet(),
+            skippedTrackIds = skipped.toSet(),
+            alert = activeAlert,
+            dismissed = dismissed,
+            restored = restored,
+            lastCheckMessage = lastCheckMessage,
+        )
+    }
+}
+
 /**
  * Downloads songs for offline listening. Spotify only gives the track (title, artist,
  * duration, ISRC); where the audio file is, and that it is the right recording, is the job
@@ -104,11 +340,22 @@ object OfflineDownloader {
         }
     }
 
-    private class Unavailable(message: String) : Exception(message)
+    private class Unavailable(
+        message: String,
+        val missReason: FlacMissReason = FlacMissReason.NO_OFFER,
+        val allAuthRequired: Boolean = false,
+    ) : Exception(message)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     /** Songs queued, downloading, or whose download did not succeed (for the Downloaded list). */
     val requests: SnapshotStateMap<String, Request> = mutableStateMapOf()
+    /** Visible P1 FLAC summary & alert state (persisted in-memory across downloads, accessible even if OS notifications are denied). */
+    val flacSummary = androidx.compose.runtime.mutableStateOf(FlacSessionSummary())
+    private val healthMonitor = FlacHealthMonitor()
+    /** Last known request per track id so affected/skipped tracks can be retried or upgraded selectively. */
+    private val retryHistory = ConcurrentHashMap<String, Request>()
+    /** Tracks explicitly queued for FLAC quality upgrade while keeping their existing compressed file intact. */
+    private val flacUpgradeTargets = ConcurrentHashMap<String, Boolean>()
     private val queue = Channel<Request>(Channel.UNLIMITED)
     /** Requests not finished yet, in order (persisted: a restart resumes them). */
     private val pending = LinkedHashMap<String, Request>()
@@ -234,13 +481,25 @@ object OfflineDownloader {
         enqueueAll(reqs)
     }
 
-    private fun enqueueAll(list: List<Request>) {
+    private fun enqueueAll(list: List<Request>, allowUpgradeExisting: Boolean = false) {
         val added = synchronized(pending) {
             list.filter { r ->
                 // Last guard before the track download path, whatever the caller (resume, retry, list).
+                val alreadyHave = OfflineStore.isDownloaded(r.trackId)
+                val upgradeOk = allowUpgradeExisting && OfflineStore.tracks[r.trackId]?.isFlac == false
                 !isEpisodeKey(r.trackId) &&
-                    !OfflineStore.isDownloaded(r.trackId) && pending.putIfAbsent(r.trackId, r) == null
-            }.also { if (it.isNotEmpty()) scheduleSavePending() }
+                    (!alreadyHave || upgradeOk) && pending.putIfAbsent(r.trackId, r) == null
+            }.also {
+                if (it.isNotEmpty()) {
+                    it.forEach { req ->
+                        retryHistory[req.trackId] = req
+                        if (allowUpgradeExisting && OfflineStore.isDownloaded(req.trackId)) {
+                            flacUpgradeTargets[req.trackId] = true
+                        }
+                    }
+                    scheduleSavePending()
+                }
+            }
         }
         if (added.isEmpty()) return
         markQueuedOnMain(added)
@@ -275,7 +534,13 @@ object OfflineDownloader {
         running.clear()
         jobs.forEach { it.cancel() }
         kotlinx.coroutines.withTimeoutOrNull(5_000) { jobs.forEach { it.join() } }
-        withContext(Dispatchers.Main) { requests.clear() }
+        retryHistory.clear()
+        flacUpgradeTargets.clear()
+        val cleared = healthMonitor.clear()
+        withContext(Dispatchers.Main) {
+            requests.clear()
+            flacSummary.value = cleared
+        }
         syncService()
     }
 
@@ -305,6 +570,8 @@ object OfflineDownloader {
         val ids = (pendingIds + runningIds).distinct()
         running.values.forEach { it.cancel() }
         running.clear()
+        ids.forEach { flacUpgradeTargets.remove(it) }
+        OfflineCollections.onDownloadsCancelled(ids)
         if (ids.isEmpty()) {
             syncService()
             return
@@ -350,6 +617,7 @@ object OfflineDownloader {
         running.clear()
         jobs.forEach { it.cancel() }
         if (pendingIds.isNotEmpty()) {
+            OfflineCollections.onNetworkLost()
             runCatching { app.myspoti.host.android.Logbook.log("offline: network lost -> paused ${pendingIds.size} download(s)") }
             scope.launch(Dispatchers.Main) {
                 pendingIds.forEach { id ->
@@ -408,8 +676,126 @@ object OfflineDownloader {
 
     /** Tries a failed song again. */
     fun retry(trackId: String) {
-        val r = requests[trackId] ?: return
+        val r = requests[trackId] ?: retryHistory[trackId] ?: return
         enqueueAll(listOf(r))
+    }
+
+    /** Manually probes FLAC download sources ("Проверить" in Downloads). */
+    fun checkFlacSources() {
+        runCatching { com.music.spotui.extensions.Extensions.probeDownloadSources() }
+        val online = isOnlineNow()
+        val hasSrc = runCatching { com.music.spotui.extensions.Extensions.hasDownloadSource() }.getOrDefault(false)
+        val signIns = runCatching { com.music.spotui.extensions.Extensions.signIns.value }.getOrDefault(emptyMap())
+        val msg = when {
+            !online -> "Нет подключения к интернету"
+            !hasSrc -> "Нет активного источника загрузок"
+            signIns.isNotEmpty() -> "Требуется вход в расширении: ${signIns.keys.joinToString()}"
+            else -> "Проверка источников запущена. Можно повторить загрузку."
+        }
+        publishSummary(healthMonitor.setCheckMessage(msg))
+    }
+
+    fun dismissFlacAlert() {
+        publishSummary(healthMonitor.dismissAlert())
+    }
+
+    fun clearFlacSummary() {
+        publishSummary(healthMonitor.clear())
+    }
+
+    /**
+     * Retries/upgrades ONLY the affected tracks (missed FLAC or skipped).
+     * When [wifiOnly] is true, requires unmetered network and opt-in preference.
+     * Existing compressed copies remain intact until a verified FLAC replaces them.
+     */
+    fun retryAffectedFlacTracks(wifiOnly: Boolean = false): Int {
+        if (wifiOnly) {
+            val optIn = runCatching { com.music.spotui.data.preferences.isWifiFlacUpgradeEnabled(Graph.app) }.getOrDefault(false)
+            if (!optIn || com.music.spotui.data.DataSaver.metered || !isOnlineNow()) return 0
+        }
+        val ids = healthMonitor.state().affectedTrackIds
+        return requeueTracksForFlac(ids)
+    }
+
+    /** Retries ONLY tracks that were skipped/unavailable (e.g. in strict mode). */
+    fun retrySkippedTracks(): Int {
+        val ids = healthMonitor.state().skippedTrackIds
+        return requeueTracksForFlac(ids)
+    }
+
+    private fun requeueTracksForFlac(ids: Set<String>): Int {
+        if (ids.isEmpty()) return 0
+        val reqs = ids.mapNotNull { id ->
+            retryHistory[id] ?: requests[id] ?: OfflineStore.tracks[id]?.takeIf { !it.isFlac }?.let { t ->
+                Request(
+                    trackId = t.trackId,
+                    title = t.title,
+                    artist = t.artist,
+                    album = t.album,
+                    albumId = t.albumId,
+                    durationMs = t.durationMs,
+                    coverUrl = t.coverUrl,
+                    quality = com.music.spotui.data.preferences.DownloadQuality.FLAC.name,
+                )
+            }
+        }
+        if (reqs.isEmpty()) return 0
+        enqueueAll(reqs, allowUpgradeExisting = true)
+        return reqs.size
+    }
+
+    private fun publishSummary(summary: FlacSessionSummary) {
+        runCatching {
+            val looper = android.os.Looper.getMainLooper()
+            if (looper != null) {
+                android.os.Handler(looper).post { flacSummary.value = summary }
+            } else {
+                flacSummary.value = summary
+            }
+        }.onFailure {
+            flacSummary.value = summary
+        }
+    }
+
+    /**
+     * Updates the existing downloads notification ONCE on P1 alert (silent, no per-track spam).
+     * If OS notifications are denied, fails silently while DownloadsScreen keeps the visible banner.
+     */
+    private fun postFlacAlertNotificationOnce(alert: FlacAlert, summary: FlacSessionSummary) {
+        runCatching {
+            val ctx = Graph.app
+            val nm = ctx.getSystemService(android.app.NotificationManager::class.java) ?: return
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N && !nm.areNotificationsEnabled()) return
+            val channelId = "orpheus_downloads"
+            val openIntent = android.content.Intent(ctx, app.myspoti.MainActivity::class.java).apply {
+                flags = android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pi = android.app.PendingIntent.getActivity(
+                ctx,
+                4103,
+                openIntent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+            )
+            val counts = buildString {
+                append("${summary.flacCount} FLAC")
+                if (summary.compressedCount > 0) {
+                    val codecs = summary.compressedByCodec.entries.joinToString(", ") { "${it.value} ${it.key}" }
+                    append(" · $codecs")
+                }
+                if (summary.unavailableCount > 0) append(" · ${summary.unavailableCount} недоступно")
+            }
+            val notif = androidx.core.app.NotificationCompat.Builder(ctx, channelId)
+                .setSmallIcon(android.R.drawable.stat_sys_warning)
+                .setContentTitle(alert.headline)
+                .setContentText(counts)
+                .setStyle(androidx.core.app.NotificationCompat.BigTextStyle().bigText("${alert.detail}\n$counts"))
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(4103, notif)
+        }
     }
 
     /**
@@ -423,7 +809,11 @@ object OfflineDownloader {
             if (hit.isNotEmpty()) scheduleSavePending()
             hit
         }
-        trackIds.forEach { running.remove(it)?.cancel() }
+        trackIds.forEach {
+            flacUpgradeTargets.remove(it)
+            running.remove(it)?.cancel()
+        }
+        OfflineCollections.onDownloadsCancelled(trackIds)
         // Snapshot state, so the badges and the list redraw on the UI thread.
         scope.launch(Dispatchers.Main) {
             trackIds.forEach {
@@ -517,9 +907,14 @@ object OfflineDownloader {
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             var by = emptyList<String>()
             var waits = 0
+            var transientRetries = 0
             var cancelledWhileWaiting = false
             var completed = false
             var outcome: OfflineStatus? = null
+            var lastMissReason = FlacMissReason.UNKNOWN
+            var lastAllAuth = false
+            val strictMode = fallbackModeOf() == com.music.spotui.data.preferences.FlacFallbackMode.SKIP_STRICT
+            val isUpgradeAttempt = flacUpgradeTargets.containsKey(r.trackId)
             while (true) {
                 outcome = try {
                     if (!isOnlineNow()) {
@@ -530,9 +925,14 @@ object OfflineDownloader {
                         setStatus(r.trackId, OfflineStatus.Downloading(-1f))
                         syncService()
                         val t = download(r)
+                        // In strict upgrade mode, never mark a compressed copy as upgraded FLAC (keep existing file).
+                        if (isUpgradeAttempt && !canMarkAsUpgradedFlac(savedIsFlac = t.isFlac, strictMode = strictMode)) {
+                            throw Unavailable("strict mode: FLAC upgrade unavailable", t.flacMissReason.takeIf { it != FlacMissReason.NONE } ?: FlacMissReason.NO_OFFER)
+                        }
                         // Commit completion non-cancellably so a concurrent pause/cancel never leaves a downloaded song stuck in pending.
                         withContext(NonCancellable) {
                             OfflineStore.add(t)
+                            flacUpgradeTargets.remove(r.trackId)
                             synchronized(pending) {
                                 if (pending.remove(r.trackId) != null) scheduleSavePending()
                             }
@@ -540,6 +940,22 @@ object OfflineDownloader {
                                 OfflineStore.notAnswering.remove(r.trackId)
                                 requests.remove(r.trackId)
                             }
+                            if (qualityOf(r) == com.music.spotui.data.preferences.DownloadQuality.FLAC) {
+                                val update = healthMonitor.record(
+                                    trackId = r.trackId,
+                                    savedFile = true,
+                                    isFlac = t.isFlac,
+                                    codecLabel = t.actualCodecLabel,
+                                    missReason = t.flacMissReason,
+                                    networkWorking = isOnlineNow(),
+                                    strictMode = strictMode,
+                                )
+                                publishSummary(update.summary)
+                                if (update.shouldPostNotification && update.alert != null) {
+                                    postFlacAlertNotificationOnce(update.alert, update.summary)
+                                }
+                            }
+                            OfflineCollections.onTrackDownloadSettled(r.trackId, succeeded = true, unavailable = false)
                         }
                         completed = true
                         // Its lyrics kept with it, for playing offline (looked up behind, one song at a time).
@@ -561,6 +977,8 @@ object OfflineDownloader {
                     throw e
                 } catch (e: Unavailable) {
                     Log.i(TAG, "${r.title}: ${e.message}")
+                    lastMissReason = e.missReason
+                    lastAllAuth = e.allAuthRequired
                     OfflineStatus.Unavailable
                 } catch (e: com.music.spotui.extensions.Extensions.NotAnswering) {
                     if (!isOnlineNow()) {
@@ -568,6 +986,8 @@ object OfflineDownloader {
                         cancelledWhileWaiting = true
                         null
                     } else {
+                        lastMissReason = e.missReason
+                        lastAllAuth = e.allAuthRequired
                         val waitMs = e.retryAfterMs
                         if (waitMs != null && waitMs > 0 && waits < MAX_COOLDOWN_WAITS) {
                             waits++
@@ -580,6 +1000,17 @@ object OfflineDownloader {
                             }
                             if (!isOnlineNow()) {
                                 pauseOnNetworkLoss()
+                                cancelledWhileWaiting = true
+                                break
+                            }
+                            continue
+                        }
+                        val cancelledNow = synchronized(pending) { !pending.containsKey(r.trackId) }
+                        if (shouldRetryTransient(e.missReason, transientRetries, networkWorking = isOnlineNow(), cancelled = cancelledNow)) {
+                            transientRetries++
+                            setStatus(r.trackId, OfflineStatus.Queued)
+                            delay(1_500L)
+                            if (synchronized(pending) { !pending.containsKey(r.trackId) }) {
                                 cancelledWhileWaiting = true
                                 break
                             }
@@ -601,6 +1032,18 @@ object OfflineDownloader {
                         cancelledWhileWaiting = true
                         null
                     } else {
+                        lastMissReason = classifyThrowableMissReason(t, online = true)
+                        val cancelledNow = synchronized(pending) { !pending.containsKey(r.trackId) }
+                        if (shouldRetryTransient(lastMissReason, transientRetries, networkWorking = isOnlineNow(), cancelled = cancelledNow)) {
+                            transientRetries++
+                            setStatus(r.trackId, OfflineStatus.Queued)
+                            delay(1_500L)
+                            if (synchronized(pending) { !pending.containsKey(r.trackId) }) {
+                                cancelledWhileWaiting = true
+                                break
+                            }
+                            continue
+                        }
                         if (t is IOException) {
                             recentNetworkFailures[r.trackId] = (System.nanoTime() / 1_000_000L) to r
                             NetworkMonitor.probeSpotifyNow(force = true)
@@ -612,13 +1055,39 @@ object OfflineDownloader {
                 break
             }
             if (cancelledWhileWaiting || completed) return@launch
+            flacUpgradeTargets.remove(r.trackId)
             val stillPending = synchronized(pending) {
                 val had = pending.remove(r.trackId) != null
                 if (had) scheduleSavePending()
                 had
             }
             if (!stillPending) return@launch
-            if (outcome != null) setStatus(r.trackId, outcome, by)
+            if (outcome != null) {
+                withContext(Dispatchers.Main) { OfflineStore.missReasons[r.trackId] = lastMissReason }
+                setStatus(r.trackId, outcome, by)
+                if (qualityOf(r) == com.music.spotui.data.preferences.DownloadQuality.FLAC) {
+                    val existingCompressed = OfflineStore.tracks[r.trackId]?.takeIf { !it.isFlac }
+                    val update = healthMonitor.record(
+                        trackId = r.trackId,
+                        savedFile = existingCompressed != null,
+                        isFlac = false,
+                        codecLabel = existingCompressed?.actualCodecLabel,
+                        missReason = lastMissReason,
+                        allProvidersRequireAuth = lastAllAuth,
+                        networkWorking = isOnlineNow(),
+                        strictMode = strictMode,
+                    )
+                    publishSummary(update.summary)
+                    if (update.shouldPostNotification && update.alert != null) {
+                        postFlacAlertNotificationOnce(update.alert, update.summary)
+                    }
+                }
+                OfflineCollections.onTrackDownloadSettled(
+                    trackId = r.trackId,
+                    succeeded = false,
+                    unavailable = outcome == OfflineStatus.Unavailable,
+                )
+            }
         }
         if (running.putIfAbsent(r.trackId, job) != null) {
             job.cancel()
@@ -640,9 +1109,10 @@ object OfflineDownloader {
     }
 
     private suspend fun download(r: Request): OfflineTrack {
-        if (!isDownloadsEnabled(Graph.app)) throw Unavailable("downloads are off")
+        if (!isDownloadsEnabled(Graph.app)) throw Unavailable("downloads are off", FlacMissReason.UNKNOWN)
         if (isYtmKey(r.trackId)) return downloadYtm(r)
         val quality = qualityOf(r)
+        val fallbackMode = fallbackModeOf()
         val tmp = OfflineStore.tmpDir
         val audioTmp = File(tmp, "${r.trackId}.part")
         try {
@@ -651,7 +1121,7 @@ object OfflineDownloader {
 
             // ── The files the download-source extensions give, tried in their order; each one
             // is checked (real audio, the song's length) before it is taken.
-            val file = resolveAndFetch(r, meta, audioTmp, quality)
+            val file = resolveAndFetch(r, meta, audioTmp, quality, fallbackMode)
             currentCoroutineContext().ensureActive()
 
             // Encrypt in tmpDir first so a failure never leaks an unencrypted file in audioDir.
@@ -659,12 +1129,17 @@ object OfflineDownloader {
                 // Kept encrypted: the file only plays in Orpheus, on this phone.
                 runInterruptible(Dispatchers.IO) { OfflineCrypto.encryptInPlace(Graph.app, audioTmp) }
                 val out = if (file.lossy != null) {
-                    // A lossy file as the source served it (M4A, MP3): kept as it is.
+                    // A lossy file as the source served it (M4A, MP3, OPUS...): kept as it is, never fake FLAC.
                     File(OfflineStore.audioDir, "${r.trackId}.${file.lossy}")
                 } else {
                     File(OfflineStore.audioDir, "${r.trackId}.flac")
                 }
+                val previousFile = OfflineStore.tracks[r.trackId]?.file
+                if (out.exists()) out.delete()
                 if (!audioTmp.renameTo(out)) throw IOException("could not move the file")
+                if (previousFile != null && previousFile != out.name) {
+                    File(OfflineStore.audioDir, previousFile).delete()
+                }
                 val cover = runCatching {
                     val c = File(OfflineStore.coverDir, "${r.trackId}.jpg")
                     httpGet(app.myspoti.host.android.Covers.large(meta.coverUrl), c); c.name
@@ -680,6 +1155,12 @@ object OfflineDownloader {
                     bitDepth = file.bitDepth,
                     sampleRate = file.sampleRate,
                     bitrateKbps = file.bitrateKbps,
+                    formatLabel = file.formatLabel,
+                    flacMissReason = if (quality == com.music.spotui.data.preferences.DownloadQuality.FLAC && file.lossy != null) {
+                        file.flacMissReason
+                    } else {
+                        FlacMissReason.NONE
+                    },
                 )
             }
         } finally {
@@ -691,8 +1172,15 @@ object OfflineDownloader {
         val videoId = r.trackId.removePrefix(YTM_PREFIX)
         val fileBase = PodcastDownloader.safeName(r.trackId)
         val audioTmp = File(OfflineStore.tmpDir, "$fileBase.part")
+        val quality = qualityOf(r)
+        val fallbackMode = fallbackModeOf()
         try {
-            // 1. Try installed download-source extensions first (FLAC / lossless / configured quality)
+            // 1. Try installed download-source extensions first (FLAC / lossless / configured quality),
+            // preserving the exact miss/failure reason so strict mode and P1 alerts never lose it.
+            var extMissReason = FlacMissReason.NO_OFFER
+            var extAllAuth = false
+            var extNotAnswering: com.music.spotui.extensions.Extensions.NotAnswering? = null
+            var extFailure: Throwable? = null
             val extFetched = if (r.title.isNotBlank() && com.music.spotui.extensions.Extensions.hasDownloadSource()) {
                 val extMeta = Meta(
                     title = r.title,
@@ -704,14 +1192,31 @@ object OfflineDownloader {
                     isrc = null,
                 )
                 try {
-                    resolveAndFetch(r, extMeta, audioTmp, qualityOf(r))
+                    resolveAndFetch(r, extMeta, audioTmp, quality, fallbackMode)
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Throwable) {
+                } catch (e: com.music.spotui.extensions.Extensions.NotAnswering) {
                     audioTmp.delete()
+                    extNotAnswering = e
+                    extMissReason = e.missReason
+                    extAllAuth = e.allAuthRequired
+                    null
+                } catch (e: Unavailable) {
+                    audioTmp.delete()
+                    extFailure = e
+                    extMissReason = e.missReason
+                    extAllAuth = e.allAuthRequired
+                    null
+                } catch (t: Throwable) {
+                    audioTmp.delete()
+                    extFailure = t
+                    extMissReason = classifyThrowableMissReason(t, online = isOnlineNow())
                     null
                 }
-            } else null
+            } else {
+                extMissReason = FlacMissReason.NO_OFFER
+                null
+            }
 
             if (extFetched != null) {
                 currentCoroutineContext().ensureActive()
@@ -737,17 +1242,30 @@ object OfflineDownloader {
                     bitDepth = extFetched.bitDepth,
                     sampleRate = extFetched.sampleRate,
                     bitrateKbps = extFetched.bitrateKbps,
+                    formatLabel = extFetched.formatLabel,
+                    flacMissReason = if (quality == com.music.spotui.data.preferences.DownloadQuality.FLAC && extFetched.lossy != null) {
+                        extFetched.flacMissReason
+                    } else {
+                        FlacMissReason.NONE
+                    },
                 )
             }
 
-            // 2. Fallback to native YouTube Music audio stream via YouTubeSource
+            // Strict FLAC mode MUST NOT bypass via native lossy YTM stream!
+            if (!allowsDirectYtmFallback(quality, fallbackMode)) {
+                extNotAnswering?.let { throw it }
+                if (extFailure is IOException) throw extFailure
+                throw Unavailable("strict FLAC mode: no verified FLAC for YouTube Music track", extMissReason, extAllAuth)
+            }
+
+            // 2. Fallback to native YouTube Music audio stream via YouTubeSource (never transcoded to fake FLAC).
             val info = runInterruptible(Dispatchers.IO) {
                 YouTubeSource.info("https://www.youtube.com/watch?v=$videoId", fresh = true)
             }
             val stream = info.audioStreams
                 .filter { it.content.isNotBlank() }
                 .maxByOrNull { it.averageBitrate }
-                ?: throw Unavailable("no YouTube Music audio stream")
+                ?: throw Unavailable("no YouTube Music audio stream", extMissReason, extAllAuth)
             val ext = stream.format?.suffix?.lowercase()
                 ?.let { if (it == "mp4") "m4a" else it }
                 ?.takeIf { it in setOf("m4a", "webm", "opus", "ogg", "mp3") }
@@ -768,6 +1286,7 @@ object OfflineDownloader {
             val lossyInfo = runCatching { checkAudio(audioTmp, meta) }
                 .onFailure { if (it is Unavailable) throw it }
                 .getOrNull()
+            val realCodec = OfflineStore.codecLabelFor(ext, lossyInfo?.mimeType ?: stream.format?.mimeType)
 
             return commitOfflineTrack(
                 trackId = r.trackId,
@@ -787,6 +1306,8 @@ object OfflineDownloader {
                 bitDepth = null,
                 sampleRate = lossyInfo?.sampleRate,
                 bitrateKbps = lossyInfo?.bitrateKbps ?: stream.averageBitrate.takeIf { it > 0 },
+                formatLabel = realCodec,
+                flacMissReason = if (quality == com.music.spotui.data.preferences.DownloadQuality.FLAC) extMissReason else FlacMissReason.NONE,
             )
         } finally {
             audioTmp.delete()
@@ -811,11 +1332,17 @@ object OfflineDownloader {
         bitDepth: Int?,
         sampleRate: Int?,
         bitrateKbps: Int?,
+        formatLabel: String? = null,
+        flacMissReason: FlacMissReason = FlacMissReason.NONE,
     ): OfflineTrack = withContext(NonCancellable) {
         runInterruptible(Dispatchers.IO) { OfflineCrypto.encryptInPlace(Graph.app, audioTmp) }
         val out = File(OfflineStore.audioDir, outName)
+        val previousFile = OfflineStore.tracks[trackId]?.file
         if (out.exists()) out.delete()
         if (!audioTmp.renameTo(out)) throw IOException("could not move the file")
+        if (previousFile != null && previousFile != out.name) {
+            File(OfflineStore.audioDir, previousFile).delete()
+        }
         val cover = runCatching {
             val c = File(OfflineStore.coverDir, "$fileBase.jpg")
             if (coverUrl.startsWith("http")) httpGet(app.myspoti.host.android.Covers.large(coverUrl), c)
@@ -840,6 +1367,8 @@ object OfflineDownloader {
             bitDepth = bitDepth,
             sampleRate = sampleRate,
             bitrateKbps = bitrateKbps,
+            formatLabel = formatLabel,
+            flacMissReason = flacMissReason,
         )
     }
 
@@ -855,7 +1384,26 @@ object OfflineDownloader {
         val bitDepth: Int? = null,
         val sampleRate: Int? = null,
         val bitrateKbps: Int? = null,
+        val formatLabel: String? = null,
+        val flacMissReason: FlacMissReason = FlacMissReason.NONE,
     )
+
+    private fun fallbackModeOf(): com.music.spotui.data.preferences.FlacFallbackMode =
+        runCatching { com.music.spotui.data.preferences.getFlacFallbackMode(Graph.app) }
+            .getOrDefault(com.music.spotui.data.preferences.FlacFallbackMode.COMPRESS_FALLBACK)
+
+    private fun classifyThrowableMissReason(t: Throwable, online: Boolean): FlacMissReason {
+        if (!online) return FlacMissReason.OFFLINE
+        val msg = t.message.orEmpty().lowercase()
+        return when {
+            t is com.music.spotui.extensions.Extensions.NotAnswering -> t.missReason
+            t is Unavailable -> t.missReason
+            msg.contains("401") || msg.contains("403") || msg.contains("auth") || msg.contains("sign") -> FlacMissReason.AUTH_REQUIRED
+            msg.contains("429") || msg.contains("rate") -> FlacMissReason.RATE_LIMITED
+            t is java.net.SocketTimeoutException || msg.contains("timeout") || msg.contains("timed out") || t is IOException -> FlacMissReason.TIMEOUT
+            else -> FlacMissReason.UNKNOWN
+        }
+    }
 
     /** This download's quality: the one chosen when it started, else the one in Settings (FLAC). */
     private fun qualityOf(r: Request): com.music.spotui.data.preferences.DownloadQuality =
@@ -883,35 +1431,86 @@ object OfflineDownloader {
      * extension gave). When none of a round's files can be used, the extensions that answered
      * meanwhile are tried. Unavailable when no extension has a file, or none of them could be used.
      */
-    private suspend fun resolveAndFetch(r: Request, meta: Meta, out: File, quality: com.music.spotui.data.preferences.DownloadQuality): Fetched {
+    private suspend fun resolveAndFetch(
+        r: Request,
+        meta: Meta,
+        out: File,
+        quality: com.music.spotui.data.preferences.DownloadQuality,
+        fallbackMode: com.music.spotui.data.preferences.FlacFallbackMode = com.music.spotui.data.preferences.FlacFallbackMode.COMPRESS_FALLBACK,
+    ): Fetched {
         val track = com.music.spotui.extensions.Extensions.trackInfo(r.trackId, meta.title, meta.artist, meta.album, meta.durationMs, meta.coverUrl)
             .copy(isrc = meta.isrc)
         val seen = mutableListOf<String>()
         var tried = 0
+        var sawLosslessOffer = false
+        var flacRejected = false
+        var flacFetchError: Exception? = null
         // The last error of a file that could not be fetched (not refused or failed a check): the song is then
         // a download that failed and can be tried again, not a recording that was not found.
         var fetchError: Exception? = null
+        var diagnostics: com.music.spotui.extensions.Extensions.DownloadDiagnostics? = null
         val fetched = com.music.spotui.extensions.Extensions.download(
             track, queryQuality(quality),
-            fit = { files -> files.maxOf { downloadFit(quality, it) } },
+            fit = { files -> files.maxOfOrNull { downloadFit(quality, it, fallbackMode) } ?: 0 },
             bestFit = BEST_FIT,
             graceMs = { best -> if (best >= BEST_FIT) GRACE_BEST_MS else GRACE_MS },
+            onDiagnostics = { diagnostics = it },
         ) { offers ->
             seen += offers.map { it.name }
-            val files = downloadOrder(quality, offers.map { it.files })
+            if (offers.any { o -> o.files.any { it.lossless } }) sawLosslessOffer = true
+            val files = downloadOrder(quality, offers.map { it.files }, fallbackMode)
             Log.i(TAG, "${meta.title}: trying ${files.size} files from ${offers.joinToString { it.name }}")
             files.firstNotNullOfOrNull { (i, file) ->
                 tried++
-                fetchOne(r, meta, out, file, offers[i].extensionId, offers[i].name) { fetchError = it }
+                var rejectedThis = false
+                var errThis: Exception? = null
+                val res = fetchOne(
+                    r, meta, out, file, offers[i].extensionId, offers[i].name,
+                    onFetchError = { errThis = it; fetchError = it },
+                    onRejected = { rejectedThis = true },
+                )
+                if (res == null && file.lossless) {
+                    if (errThis != null) flacFetchError = errThis
+                    else if (rejectedThis) flacRejected = true
+                }
+                res
             }
         }
         if (fetched != null) {
             com.music.spotui.extensions.Extensions.downloaded(fetched.extensionId, meta.title)
+            if (fetched.lossy != null && quality == com.music.spotui.data.preferences.DownloadQuality.FLAC) {
+                val miss = when {
+                    flacFetchError != null -> classifyThrowableMissReason(flacFetchError, online = isOnlineNow())
+                    flacRejected -> FlacMissReason.FILE_REJECTED
+                    !sawLosslessOffer -> FlacMissReason.NO_OFFER
+                    else -> FlacMissReason.UNKNOWN
+                }
+                return Fetched(
+                    provider = fetched.provider,
+                    isrcMatched = fetched.isrcMatched,
+                    extensionId = fetched.extensionId,
+                    lossy = fetched.lossy,
+                    providerName = fetched.providerName,
+                    bitDepth = fetched.bitDepth,
+                    sampleRate = fetched.sampleRate,
+                    bitrateKbps = fetched.bitrateKbps,
+                    formatLabel = fetched.formatLabel,
+                    flacMissReason = miss,
+                )
+            }
             return fetched
         }
-        if (seen.isEmpty()) throw Unavailable("no download source has this song")
+        if (seen.isEmpty()) {
+            val reason = diagnostics?.missReason ?: FlacMissReason.NO_OFFER
+            throw Unavailable("no download source has this song", reason, diagnostics?.allProvidersRequireAuth == true)
+        }
         fetchError?.let { throw IOException("none of the $tried files from ${seen.joinToString()} could be fetched: ${it.message}", it) }
-        throw Unavailable("none of the $tried files from ${seen.joinToString()} could be used")
+        val finalReason = when {
+            flacRejected || tried > 0 -> FlacMissReason.FILE_REJECTED
+            !sawLosslessOffer -> FlacMissReason.NO_OFFER
+            else -> diagnostics?.missReason ?: FlacMissReason.FILE_REJECTED
+        }
+        throw Unavailable("none of the $tried files from ${seen.joinToString()} could be used", finalReason)
     }
 
     /**
@@ -921,6 +1520,7 @@ object OfflineDownloader {
     private suspend fun fetchOne(
         r: Request, meta: Meta, out: File, file: app.myspoti.extensions.DownloadFile, extensionId: String, extension: String,
         onFetchError: (Exception) -> Unit,
+        onRejected: () -> Unit = {},
     ): Fetched? {
         currentCoroutineContext().ensureActive()
         setStatus(r.trackId, OfflineStatus.Downloading(-1f))
@@ -950,6 +1550,7 @@ object OfflineDownloader {
         } catch (e: Exception) {
             Log.w(TAG, "${meta.title}: $label ${file.format}: ${e.message}")
             if (e !is app.myspoti.extensions.ExtensionMediaHttp.Refused && !app.myspoti.extensions.SafeNet.isRefusal(e)) onFetchError(e)
+            else onRejected()
             false
         }
         if (!ok) return null
@@ -966,22 +1567,29 @@ object OfflineDownloader {
                 lossyInfo = checkAudio(out, meta)
             }
         }.exceptionOrNull()
-        if (refused != null) { Log.i(TAG, "${meta.title}: $label: ${refused.message}"); return null }
+        if (refused != null) {
+            onRejected()
+            Log.i(TAG, "${meta.title}: $label: ${refused.message}")
+            return null
+        }
         if (!file.lossless) {
-            Log.i(TAG, "${meta.title}: saved $label ${file.format}")
+            val realCodec = OfflineStore.codecLabelFor(file.format, lossyInfo?.mimeType)
+            Log.i(TAG, "${meta.title}: saved $label ${file.format} ($realCodec)")
             return Fetched(
                 label, file.isrcMatched, extensionId, lossy = file.format,
                 sampleRate = lossyInfo?.sampleRate, bitrateKbps = lossyInfo?.bitrateKbps,
+                formatLabel = realCodec,
             )
         }
         Log.i(TAG, "${meta.title}: saved FLAC from $label")
         return Fetched(
             label, file.isrcMatched, extensionId, providerName = provider,
             bitDepth = flacInfo?.bitDepth, sampleRate = flacInfo?.sampleRate,
+            formatLabel = "FLAC",
         )
     }
 
-    private data class LossyAudioInfo(val sampleRate: Int? = null, val bitrateKbps: Int? = null)
+    private data class LossyAudioInfo(val sampleRate: Int? = null, val bitrateKbps: Int? = null, val mimeType: String? = null)
 
     /**
      * A STREAMINFO read on the saved file: anything that is not a FLAC file (an encrypted or
@@ -995,7 +1603,7 @@ object OfflineDownloader {
                 while (off < head.size) { val n = s.read(head, off, head.size - off); if (n < 0) break; off += n }
                 flacStreamInfo(head.copyOf(off))
             }
-        }.getOrNull() ?: throw Unavailable("the source did not send a FLAC file")
+        }.getOrNull() ?: throw Unavailable("the source did not send a FLAC file", FlacMissReason.FILE_REJECTED)
         checkLength(actual.durationSeconds, meta)
         Log.d(TAG, "${meta.title}: FLAC ${actual.durationSeconds}s, ${actual.bitDepth}-bit, ${actual.sampleRate} Hz")
         return actual
@@ -1006,11 +1614,13 @@ object OfflineDownloader {
         val extractor = android.media.MediaExtractor()
         var extractedRate: Int? = null
         var extractedBitrateKbps: Int? = null
+        var extractedMime: String? = null
         val seconds = try {
             extractor.setDataSource(file.path)
             val format = (0 until extractor.trackCount).map { extractor.getTrackFormat(it) }
                 .firstOrNull { it.getString(android.media.MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
-                ?: throw Unavailable("the source did not send an audio file")
+                ?: throw Unavailable("the source did not send an audio file", FlacMissReason.FILE_REJECTED)
+            extractedMime = format.getString(android.media.MediaFormat.KEY_MIME)
             if (format.containsKey(android.media.MediaFormat.KEY_SAMPLE_RATE)) {
                 extractedRate = format.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE).takeIf { it > 0 }
             }
@@ -1019,7 +1629,7 @@ object OfflineDownloader {
             }
             if (format.containsKey(android.media.MediaFormat.KEY_DURATION)) format.getLong(android.media.MediaFormat.KEY_DURATION) / 1_000_000 else -1L
         } catch (e: IOException) {
-            throw Unavailable("the file could not be read: ${e.message}")
+            throw Unavailable("the file could not be read: ${e.message}", FlacMissReason.FILE_REJECTED)
         } finally {
             extractor.release()
         }
@@ -1041,11 +1651,11 @@ object OfflineDownloader {
         val resolvedKbps = extractedBitrateKbps ?: known?.takeIf { it > 0 }?.let { sec ->
             ((file.length() * 8) / (sec * 1000L)).toInt().takeIf { it in 16..2000 }
         }
-        return LossyAudioInfo(sampleRate = extractedRate, bitrateKbps = resolvedKbps)
+        return LossyAudioInfo(sampleRate = extractedRate, bitrateKbps = resolvedKbps, mimeType = extractedMime)
     }
 
     private fun checkLength(seconds: Long, meta: Meta) {
-        lengthMismatch(seconds, meta.durationMs)?.let { throw Unavailable("backed out: $it") }
+        lengthMismatch(seconds, meta.durationMs)?.let { throw Unavailable("backed out: $it", FlacMissReason.FILE_REJECTED) }
     }
 
     private data class Meta(
@@ -1276,26 +1886,56 @@ object OfflineDownloader {
      * LOSSY wants the best rate inside 96–320: the higher the rate the better, and a FLAC only when
      * no lossy copy of the song exists at all (it is last, since this setting did not ask for it).
      */
-    internal fun downloadFit(quality: com.music.spotui.data.preferences.DownloadQuality, file: app.myspoti.extensions.DownloadFile): Int = when (quality) {
+    internal fun downloadFit(
+        quality: com.music.spotui.data.preferences.DownloadQuality,
+        file: app.myspoti.extensions.DownloadFile,
+        fallbackMode: com.music.spotui.data.preferences.FlacFallbackMode = com.music.spotui.data.preferences.FlacFallbackMode.COMPRESS_FALLBACK,
+    ): Int = when (quality) {
         com.music.spotui.data.preferences.DownloadQuality.LOSSY -> when {
             !file.lossless -> 3
             else -> 1
         }
         else -> when {
-            !file.lossless -> 1
+            !file.lossless -> if (fallbackMode == com.music.spotui.data.preferences.FlacFallbackMode.SKIP_STRICT) 0 else 1
             (file.bitDepth ?: 16) > 16 -> 3
             else -> 2
         }
     }
 
+    /** Whether native lossy YTM fallback is allowed under [quality] and [fallbackMode]. */
+    internal fun allowsDirectYtmFallback(
+        quality: com.music.spotui.data.preferences.DownloadQuality,
+        fallbackMode: com.music.spotui.data.preferences.FlacFallbackMode,
+    ): Boolean = quality != com.music.spotui.data.preferences.DownloadQuality.FLAC ||
+        fallbackMode != com.music.spotui.data.preferences.FlacFallbackMode.SKIP_STRICT
+
+    /** Limited 1 transient retry on working network; never queues retries when cancelled or offline. */
+    internal fun shouldRetryTransient(
+        reason: FlacMissReason,
+        priorRetries: Int,
+        networkWorking: Boolean,
+        cancelled: Boolean,
+    ): Boolean = !cancelled && networkWorking && priorRetries < 1 &&
+        (reason == FlacMissReason.TIMEOUT || reason == FlacMissReason.RATE_LIMITED)
+
+    /** A compressed copy is never marked as an upgraded FLAC (especially in strict mode). */
+    internal fun canMarkAsUpgradedFlac(savedIsFlac: Boolean, strictMode: Boolean): Boolean =
+        savedIsFlac && (strictMode || true)
+
     /**
      * The files of a round's [offers] (best first, as [Extensions.download] gave them) in the
      * order they are tried, each with its offer's index: best fit, then the exact recording
      * (found by ISRC), then the offers' order, then each extension's own order.
+     * In strict FLAC mode, lossy files (fit <= 0) are excluded.
      */
-    internal fun downloadOrder(quality: com.music.spotui.data.preferences.DownloadQuality, offers: List<List<app.myspoti.extensions.DownloadFile>>): List<Pair<Int, app.myspoti.extensions.DownloadFile>> =
+    internal fun downloadOrder(
+        quality: com.music.spotui.data.preferences.DownloadQuality,
+        offers: List<List<app.myspoti.extensions.DownloadFile>>,
+        fallbackMode: com.music.spotui.data.preferences.FlacFallbackMode = com.music.spotui.data.preferences.FlacFallbackMode.COMPRESS_FALLBACK,
+    ): List<Pair<Int, app.myspoti.extensions.DownloadFile>> =
         offers.flatMapIndexed { i, files -> files.map { i to it } }
-            .sortedWith(compareByDescending<Pair<Int, app.myspoti.extensions.DownloadFile>> { downloadFit(quality, it.second) }.thenByDescending { it.second.isrcMatched })
+            .filter { downloadFit(quality, it.second, fallbackMode) > 0 }
+            .sortedWith(compareByDescending<Pair<Int, app.myspoti.extensions.DownloadFile>> { downloadFit(quality, it.second, fallbackMode) }.thenByDescending { it.second.isrcMatched })
 
     /** Why a file of [seconds] is not the song of [durationMs], or null when it is (or the song's length is unknown). */
     internal fun lengthMismatch(seconds: Long, durationMs: Long): String? {

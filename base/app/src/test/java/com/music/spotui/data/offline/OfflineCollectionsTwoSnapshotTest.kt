@@ -1,0 +1,355 @@
+package com.music.spotui.data.offline
+
+import com.music.spotui.data.entity.ContextPageModel
+import com.music.spotui.data.entity.SongsModel
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+
+class OfflineCollectionsTwoSnapshotTest {
+    private lateinit var tempRoot: File
+
+    @Before
+    fun setUp() {
+        tempRoot = Files.createTempDirectory("offline-two-snapshot-test").toFile()
+        File(tempRoot, "audio").mkdirs()
+        File(tempRoot, "covers").mkdirs()
+        OfflineStore.load(tempRoot)
+        OfflineCollections.resetForTests()
+    }
+
+    @After
+    fun tearDown() {
+        OfflineCollections.resetForTests()
+        OfflineStore.load(Files.createTempDirectory("offline-two-snapshot-empty").toFile())
+        tempRoot.deleteRecursively()
+    }
+
+    private fun song(id: String, playable: Boolean = true, episode: Boolean = false): SongsModel =
+        if (episode) {
+            SongsModel(
+                id = id.hashCode(),
+                title = "Ep $id",
+                album = "Show",
+                singer = "Host",
+                coverUri = "",
+                url = "episode:$id",
+                spotifyTrackId = "",
+                playable = playable,
+            )
+        } else {
+            SongsModel(
+                id = id.hashCode(),
+                title = "Track $id",
+                album = "Album",
+                singer = "Artist",
+                coverUri = "",
+                url = "spotify:track:$id",
+                spotifyTrackId = id,
+                playable = playable,
+            )
+        }
+
+    private fun seedDownloaded(trackId: String) {
+        val fileName = "${trackId.replace(':', '_')}.flac"
+        File(tempRoot, "audio/$fileName").writeText("flac-bytes")
+        OfflineStore.add(
+            OfflineTrack(
+                trackId = trackId,
+                title = "Track $trackId",
+                artist = "Artist",
+                album = "Album",
+                albumId = "alb",
+                durationMs = 180_000L,
+                coverUrl = "",
+                file = fileName,
+                cover = "",
+                source = "Test",
+                verified = true,
+                bytes = 1024L,
+                addedAt = 1000L,
+            ),
+        )
+    }
+
+    private fun page(uri: String, songs: List<SongsModel>, complete: Boolean = true) = ContextPageModel(
+        uri = uri,
+        type = "playlist",
+        name = "Weekly Mix",
+        coverUri = "",
+        tracks = songs,
+        complete = complete,
+    )
+
+    @Test
+    fun collectionSummaryDeduplicatesTracksExcludesEpisodesAndUnplayableAndRejectsPartialSnapshot() {
+        val uri = "spotify:playlist:pl_summary"
+        val songs = listOf(
+            song("t1"),
+            song("t1"), // duplicate counts once
+            song("t2"),
+            song("t3", playable = false), // unplayable excluded
+            song("ep1", episode = true), // episode excluded
+        )
+
+        // Tracked with 0 files -> isDownloaded stays true for sync, summary says no files / not full.
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(uri = uri, type = "playlist", name = "P", trackIds = setOf("t1", "t2"), syncedAt = 1L, completeSnapshot = true),
+        )
+        assertTrue(OfflineCollections.isDownloaded(uri))
+        val emptySummary = OfflineCollections.summary(uri)
+        assertEquals(
+            CollectionOfflineSummary(
+                tracked = true,
+                uniquePlayableCount = 2,
+                downloadedUniqueCount = 0,
+                isCompleteSnapshot = true,
+                hasAnyFiles = false,
+                isFullyDownloaded = false,
+            ),
+            emptySummary,
+        )
+
+        // 1 of 2 downloaded -> hasAnyFiles = true, isFullyDownloaded = false.
+        seedDownloaded("t1")
+        val partialSummary = OfflineCollections.summary(uri)
+        assertTrue(partialSummary.hasAnyFiles)
+        assertFalse(partialSummary.isFullyDownloaded)
+        assertEquals(1, partialSummary.downloadedUniqueCount)
+
+        // 2 of 2 downloaded -> isFullyDownloaded = true.
+        seedDownloaded("t2")
+        val fullSummary = OfflineCollections.summary(uri)
+        assertTrue(fullSummary.hasAnyFiles)
+        assertTrue(fullSummary.isFullyDownloaded)
+        assertEquals(2, fullSummary.uniquePlayableCount)
+        assertEquals(2, fullSummary.downloadedUniqueCount)
+
+        // Unknown / partial pagination CANNOT claim full completion even if all loaded tracks exist.
+        val incompletePageSummary = OfflineCollections.summary(uri, knownTracks = songs, completeSnapshot = false)
+        assertEquals(2, incompletePageSummary.uniquePlayableCount)
+        assertEquals(2, incompletePageSummary.downloadedUniqueCount)
+        assertFalse(incompletePageSummary.isCompleteSnapshot)
+        assertTrue(incompletePageSummary.hasAnyFiles)
+        assertFalse(incompletePageSummary.isFullyDownloaded)
+
+        // Adding a new track clears isFullyDownloaded until downloaded.
+        val withNewTrack = OfflineCollections.summary(uri, knownTracks = songs + song("t4"), completeSnapshot = true)
+        assertEquals(3, withNewTrack.uniquePlayableCount)
+        assertEquals(2, withNewTrack.downloadedUniqueCount)
+        assertTrue(withNewTrack.hasAnyFiles)
+        assertFalse(withNewTrack.isFullyDownloaded)
+    }
+
+    @Test
+    fun partialUpdateOfTwoOutOfThirtyKeepsWorkingSnapshotUntilNewTracksFinish() {
+        val uri = "spotify:playlist:weekly_2"
+        val oldIds = (1..30).map { "old_$it" }
+        oldIds.forEach(::seedDownloaded)
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(uri = uri, type = "playlist", name = "Weekly", trackIds = oldIds.toSet(), syncedAt = 1L),
+        )
+
+        val queued = mutableListOf<List<String>>()
+        val removed = mutableListOf<String>()
+
+        // Replace 2 tracks: old_29, old_30 -> new_29, new_30
+        val newSongs = (1..28).map { song("old_$it") } + listOf(song("new_29"), song("new_30"))
+        OfflineCollections.syncWithHooks(
+            page = page(uri, newSongs, complete = true),
+            allowNetwork = true,
+            hasStorageSpace = true,
+            enqueueBatch = { batch, _ -> queued += batch.map(::downloadKeyOf); true },
+            removeFile = { removed += it },
+        )
+
+        // Old working snapshot is intact, 0 files deleted, only 2 new tracks queued.
+        assertEquals(oldIds.toSet(), OfflineCollections.collections[uri]!!.trackIds)
+        assertTrue(removed.isEmpty())
+        assertEquals(listOf(listOf("new_29", "new_30")), queued)
+        assertFalse(OfflineCollections.summary(uri).isFullyDownloaded)
+        assertTrue(OfflineCollections.summary(uri).hasAnyFiles)
+
+        // Finish new_29 and new_30 -> atomic switch happens and ONLY orphaned old_29, old_30 are deleted.
+        seedDownloaded("new_29")
+        OfflineCollections.onTrackDownloadSettled("new_29", succeeded = true, unavailable = false, removeFile = { removed += it })
+        assertTrue(removed.isEmpty()) // still waiting for new_30
+
+        seedDownloaded("new_30")
+        OfflineCollections.onTrackDownloadSettled("new_30", succeeded = true, unavailable = false, removeFile = { removed += it })
+
+        assertEquals(newSongs.map(::downloadKeyOf).toSet(), OfflineCollections.collections[uri]!!.trackIds)
+        assertNull(OfflineCollections.collections[uri]!!.pendingSnapshot)
+        assertEquals(setOf("old_29", "old_30"), removed.toSet())
+        assertTrue(OfflineCollections.summary(uri).isFullyDownloaded)
+    }
+
+    @Test
+    fun fullThirtyOfThirtyRotationDownloadsInBatchesAndSwitchesOnlyAfterAllComplete() {
+        val uri = "spotify:playlist:discover_30"
+        val oldIds = (1..30).map { "old_$it" }
+        oldIds.forEach(::seedDownloaded)
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(uri = uri, type = "playlist", name = "Discover Weekly", trackIds = oldIds.toSet(), syncedAt = 1L),
+        )
+
+        val queuedBatches = mutableListOf<List<String>>()
+        val removed = mutableListOf<String>()
+        val newSongs = (1..30).map { song("new_$it") }
+
+        OfflineCollections.syncWithHooks(
+            page = page(uri, newSongs, complete = true),
+            allowNetwork = true,
+            hasStorageSpace = true,
+            enqueueBatch = { batch, _ -> queuedBatches += batch.map(::downloadKeyOf); true },
+            removeFile = { removed += it },
+        )
+
+        // First batch capped at 20, old 30 files completely untouched.
+        assertEquals(1, queuedBatches.size)
+        assertEquals(20, queuedBatches[0].size)
+        assertEquals(oldIds.toSet(), OfflineCollections.collections[uri]!!.trackIds)
+        assertTrue(removed.isEmpty())
+        assertFalse(OfflineCollections.summary(uri).isFullyDownloaded)
+
+        // Complete batch 1 -> batch 2 (remaining 10) is queued automatically.
+        for (id in queuedBatches[0]) {
+            seedDownloaded(id)
+            OfflineCollections.onTrackDownloadSettled(
+                trackId = id,
+                succeeded = true,
+                unavailable = false,
+                allowNetwork = true,
+                hasStorageSpace = true,
+                enqueueBatch = { batch, _ -> queuedBatches += batch.map(::downloadKeyOf); true },
+                removeFile = { removed += it },
+            )
+        }
+        assertEquals(2, queuedBatches.size)
+        assertEquals(10, queuedBatches[1].size)
+        assertTrue(removed.isEmpty())
+
+        // Complete batch 2 -> atomic switch and old 30 cleaned up.
+        for (id in queuedBatches[1]) {
+            seedDownloaded(id)
+            OfflineCollections.onTrackDownloadSettled(
+                trackId = id,
+                succeeded = true,
+                unavailable = false,
+                allowNetwork = true,
+                hasStorageSpace = true,
+                enqueueBatch = { batch, _ -> queuedBatches += batch.map(::downloadKeyOf); true },
+                removeFile = { removed += it },
+            )
+        }
+        assertEquals((1..30).map { "new_$it" }.toSet(), OfflineCollections.collections[uri]!!.trackIds)
+        assertNull(OfflineCollections.collections[uri]!!.pendingSnapshot)
+        assertEquals(oldIds.toSet(), removed.toSet())
+        assertTrue(OfflineCollections.summary(uri).isFullyDownloaded)
+    }
+
+    @Test
+    fun emptyResponseNetworkLossLowStorageAndCancelKeepWorkingSnapshotPlayable() {
+        val uri = "spotify:playlist:safe_guard"
+        val oldIds = listOf("a1", "a2", "a3")
+        oldIds.forEach(::seedDownloaded)
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(uri = uri, type = "playlist", name = "Safe", trackIds = oldIds.toSet(), syncedAt = 1L),
+        )
+        val removed = mutableListOf<String>()
+
+        // Empty error response must NEVER delete working snapshot!
+        OfflineCollections.syncWithHooks(
+            page = page(uri, emptyList(), complete = true),
+            allowNetwork = true,
+            hasStorageSpace = true,
+            enqueueBatch = { _, _ -> true },
+            removeFile = { removed += it },
+        )
+        assertEquals(oldIds.toSet(), OfflineCollections.collections[uri]!!.trackIds)
+        assertTrue(removed.isEmpty())
+        assertEquals(SnapshotUpdateStatus.REJECTED_EMPTY, OfflineCollections.collections[uri]!!.pendingSnapshot?.status)
+
+        // Low storage pauses update and keeps old working copy playable without full checkmark.
+        OfflineCollections.syncWithHooks(
+            page = page(uri, listOf(song("b1"), song("b2")), complete = true),
+            allowNetwork = true,
+            hasStorageSpace = false,
+            enqueueBatch = { _, _ -> true },
+            removeFile = { removed += it },
+        )
+        assertEquals(oldIds.toSet(), OfflineCollections.collections[uri]!!.trackIds)
+        assertTrue(removed.isEmpty())
+        assertEquals(SnapshotUpdateStatus.PAUSED_STORAGE, OfflineCollections.collections[uri]!!.pendingSnapshot?.status)
+        assertFalse(OfflineCollections.summary(uri).isFullyDownloaded)
+
+        // Network loss pauses update and keeps old working copy playable.
+        OfflineCollections.syncWithHooks(
+            page = page(uri, listOf(song("b1"), song("b2")), complete = true),
+            allowNetwork = false,
+            hasStorageSpace = true,
+            enqueueBatch = { _, _ -> true },
+            removeFile = { removed += it },
+        )
+        assertEquals(SnapshotUpdateStatus.PAUSED_NETWORK, OfflineCollections.collections[uri]!!.pendingSnapshot?.status)
+        assertTrue(removed.isEmpty())
+
+        // Cancellation keeps old working copy playable.
+        OfflineCollections.markPendingCancelled(uri)
+        assertEquals(SnapshotUpdateStatus.CANCELLED, OfflineCollections.collections[uri]!!.pendingSnapshot?.status)
+        assertEquals(oldIds.toSet(), OfflineCollections.collections[uri]!!.trackIds)
+        assertTrue(removed.isEmpty())
+    }
+
+    @Test
+    fun orphanDeletionAndRemovePageNeverDeleteStandaloneSavedTracksOrSharedCollectionTracks() {
+        val pl1 = "spotify:playlist:pl1"
+        val pl2 = "spotify:playlist:pl2"
+        listOf("shared_col", "single_saved", "only_pl1", "new_1").forEach(::seedDownloaded)
+
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(uri = pl1, type = "playlist", name = "PL1", trackIds = setOf("shared_col", "single_saved", "only_pl1"), syncedAt = 1L),
+        )
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(uri = pl2, type = "playlist", name = "PL2", trackIds = setOf("shared_col"), syncedAt = 1L),
+        )
+        OfflineCollections.seedSingleForTests("single_saved")
+
+        val removedOnSync = mutableListOf<String>()
+        OfflineCollections.syncWithHooks(
+            page = page(pl1, listOf(song("new_1")), complete = true),
+            allowNetwork = true,
+            hasStorageSpace = true,
+            enqueueBatch = { _, _ -> true },
+            removeFile = { removedOnSync += it },
+        )
+        // Only "only_pl1" is unreferenced; shared_col and single_saved stay!
+        assertEquals(setOf("only_pl1"), removedOnSync.toSet())
+        assertTrue(OfflineCollections.isKept("shared_col"))
+        assertTrue(OfflineCollections.isKept("single_saved"))
+
+        // Explicit removePage on a playlist containing a standalone saved track MUST preserve the standalone track!
+        val pl3 = "spotify:playlist:pl3"
+        seedDownloaded("only_pl3")
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(uri = pl3, type = "playlist", name = "PL3", trackIds = setOf("single_saved", "shared_col", "only_pl3"), syncedAt = 1L),
+        )
+        val removedByRemovePage = mutableListOf<String>()
+        val count = OfflineCollections.removePageWithHook(
+            uri = pl3,
+            trackIds = listOf("single_saved", "shared_col", "only_pl3"),
+            removeFile = { removedByRemovePage += it },
+        )
+        assertEquals(1, count)
+        assertEquals(setOf("only_pl3"), removedByRemovePage.toSet())
+        assertTrue(OfflineCollections.isKept("single_saved"))
+        assertTrue(OfflineCollections.isKept("shared_col"))
+    }
+}
