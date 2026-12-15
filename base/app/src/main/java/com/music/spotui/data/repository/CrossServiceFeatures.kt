@@ -4,7 +4,6 @@ import android.content.Context
 import app.myspoti.api.best
 import app.myspoti.host.android.MyspotiRuntime
 import com.music.spotui.ai.AiDjSessionManager
-import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.offline.NetworkMonitor
 import com.music.spotui.data.offline.OfflineStore
 import com.music.spotui.data.offline.isYtmKey
@@ -164,7 +163,7 @@ object PlaylistTransferEngine {
 }
 
 /**
- * Android entry points for "Общий микс любимых (Spotify + YT Music)" and cross-service playlist transfer.
+ * Android entry point for "Общий микс любимых (Spotify + YT Music)".
  */
 object CrossServiceFeatures {
     suspend fun startCombinedLikedMix(context: Context): Result<Int> = withContext(Dispatchers.IO) {
@@ -267,50 +266,5 @@ object CrossServiceFeatures {
         }
         if (started) Result.success(mix.size)
         else Result.failure(IllegalStateException("Не удалось запустить общий микс"))
-    }
-
-    suspend fun transferPlaylist(
-        songs: List<SongsModel>,
-        targetService: ServiceSource,
-        targetTitle: String,
-        onProgress: (PlaylistTransferProgress) -> Unit = {},
-    ): PlaylistTransferResult = withContext(Dispatchers.IO) {
-        val matchables = songs.mapNotNull { s ->
-            val id = DualCatalogService.trackIdOf(s)
-            if (s.title.isBlank()) null
-            else MatchableTrack(
-                id = id.ifBlank { s.title },
-                title = s.title,
-                artist = s.singer,
-                album = s.album,
-                durationMs = s.durationMs.toLong(),
-            )
-        }
-        PlaylistTransferEngine.transfer(
-            tracks = matchables,
-            targetTitle = targetTitle,
-            searchTarget = { q -> DualCatalogService.searchMatchableTracks(targetService, q) },
-            createAndPopulate = { title, ids ->
-                when (targetService) {
-                    ServiceSource.YTM -> {
-                        val firstBatch = ids.take(50)
-                        val newId = YtmSessionManager.library.createPlaylist(title, "PRIVATE", firstBatch)
-                        val rest = ids.drop(50)
-                        if (rest.isNotEmpty()) {
-                            YtmSessionManager.library.addTracksToPlaylist(newId, rest)
-                        }
-                        "ytmusic:playlist:$newId"
-                    }
-                    ServiceSource.SPOTIFY -> {
-                        val uri = MyspotiRuntime.api.playlists.create(title, null)
-                        ids.map { "spotify:track:$it" }.chunked(100).forEach { batch ->
-                            MyspotiRuntime.api.playlists.addTracks(uri, batch)
-                        }
-                        uri
-                    }
-                }
-            },
-            onProgress = onProgress,
-        )
     }
 }

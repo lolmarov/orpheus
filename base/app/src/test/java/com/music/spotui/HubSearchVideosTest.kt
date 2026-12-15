@@ -1,5 +1,7 @@
 package com.music.spotui
 
+import app.myspoti.ytmusic.YtmSearchFilter
+import com.music.spotui.data.preferences.AppMode
 import com.music.spotui.data.repository.DualSearchResult
 import com.music.spotui.data.repository.DualTrackItem
 import com.music.spotui.data.repository.ServiceSearchBucket
@@ -9,6 +11,7 @@ import com.music.spotui.ui.screens.HubSearchFilter
 import com.music.spotui.ui.screens.HubSearchSectionMode
 import com.music.spotui.ui.screens.resolveHubSearchViewState
 import com.music.spotui.ui.screens.shouldAutoRetrySpotifySearch
+import com.music.spotui.ui.viewmodel.SearchViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -181,5 +184,30 @@ class HubSearchVideosTest {
 
         assertFalse(shouldAutoRetrySpotifySearch(HubSearchFilter.VIDEOS))
         assertTrue(shouldAutoRetrySpotifySearch(HubSearchFilter.ALL))
+    }
+
+    @Test
+    fun searchViewModelDualScopeExcludesSpotifyWhenVideosFilterActive() {
+        val videosScope = SearchViewModel.resolveDualScope(
+            mode = AppMode.HUB,
+            hubFilter = HubSearchFilter.VIDEOS,
+            spotifyConnected = true,
+            ytmConnected = true,
+            preferred = ServiceSource.SPOTIFY,
+        )
+        assertFalse("VIDEOS filter must never fire Spotify search", videosScope.includeSpotify)
+        assertTrue(videosScope.includeYtm)
+        assertEquals(YtmSearchFilter.VIDEOS, videosScope.ytmFilter)
+
+        val allScope = SearchViewModel.resolveDualScope(
+            mode = AppMode.HUB,
+            hubFilter = HubSearchFilter.ALL,
+            spotifyConnected = true,
+            ytmConnected = true,
+            preferred = null,
+        )
+        assertTrue(allScope.includeSpotify)
+        assertTrue(allScope.includeYtm)
+        assertEquals(YtmSearchFilter.ALL, allScope.ytmFilter)
     }
 }

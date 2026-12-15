@@ -39,11 +39,9 @@ import androidx.compose.material.icons.outlined.GroupRemove
 import androidx.compose.material.icons.outlined.PersonRemove
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.QrCode2
-import androidx.compose.material.icons.outlined.SyncAlt
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -76,13 +74,7 @@ import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import com.bumptech.glide.integration.compose.placeholder
 import com.music.spotui.data.entity.ContextPageModel
-import com.music.spotui.data.preferences.AppMode
-import com.music.spotui.data.preferences.AppModePref
 import com.music.spotui.data.repository.AccountRepository
-import com.music.spotui.data.repository.CrossServiceFeatures
-import com.music.spotui.data.repository.PlaylistTransferProgress
-import com.music.spotui.data.repository.PlaylistTransferResult
-import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.di.YtmSessionManager
 import com.music.spotui.ui.theme.AppAccent
 import kotlinx.coroutines.Dispatchers
@@ -158,7 +150,7 @@ fun PlaylistOptionsSheet(
     // is there (opened before it was, the sheet never showed the owner's options at all).
     var mine by remember(page.uri) { mutableStateOf(isMine()) }
     LaunchedEffect(page.uri, isYtm) {
-        if (!isYtm) {
+        if (!isYtm && MyspotiRuntime.isStarted) {
             com.music.spotui.data.api.ProfileCache.ensure(context)
             kotlinx.coroutines.withTimeoutOrNull(5_000) { while (com.music.spotui.data.api.ProfileCache.id == null) kotlinx.coroutines.delay(100) }
         }
@@ -174,7 +166,6 @@ fun PlaylistOptionsSheet(
     var leavingPlaylist by remember { mutableStateOf(false) }
     var stoppingCollab by remember { mutableStateOf(false) }
     var mergingInto by remember { mutableStateOf(false) }
-    var transferring by remember { mutableStateOf(false) }
     LaunchedEffect(page.uri, caps.allowSpotifyMutations) {
         if (caps.allowSpotifyMutations) {
             access = runCatching { MyspotiRuntime.api.playlists.access(page.uri) }.getOrNull()
@@ -232,32 +223,6 @@ fun PlaylistOptionsSheet(
             QueueListRows(page.uri, page, onDismiss)
             // Every song of this playlist into another one of yours (Web Player: "Add playlist to other playlist").
             if (page.uri.startsWith("spotify:playlist:")) OptionRow(Icons.Outlined.AddCircleOutline, stringResource(R.string.add_playlist_to_playlist)) { mergingInto = true }
-            if (AppModePref.mode == AppMode.HUB &&
-                page.type == "playlist" &&
-                (page.uri.startsWith("spotify:playlist:") || page.uri.startsWith("ytmusic:playlist:")) &&
-                page.tracks.isNotEmpty()
-            ) {
-                val targetService = if (page.uri.startsWith("spotify:playlist:")) ServiceSource.YTM else ServiceSource.SPOTIFY
-                val label = if (targetService == ServiceSource.YTM) {
-                    "Перенести плейлист в YT Music"
-                } else {
-                    "Перенести плейлист в Spotify"
-                }
-                OptionRow(Icons.Outlined.SyncAlt, label) {
-                    val status = AccountRepository.status.value
-                    val ready = if (targetService == ServiceSource.YTM) status.ytmConnected else status.spotifyConnected
-                    if (!ready) {
-                        val msg = if (targetService == ServiceSource.YTM) {
-                            "Подключите YouTube Music в настройках"
-                        } else {
-                            "Подключите Spotify в настройках"
-                        }
-                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
-                    } else {
-                        transferring = true
-                    }
-                }
-            }
             if (page.isBlend) {
                 // A Blend is Spotify's: renamed, shared and left through its own service.
                 OptionRow(Icons.Outlined.Edit, stringResource(R.string.blend_rename)) { renamingBlend = true }
@@ -331,15 +296,6 @@ fun PlaylistOptionsSheet(
     }
 
     if (mergingInto) AddCollectionToPlaylistSheet(page.uri, stringResource(R.string.add_playlist_to_playlist)) { mergingInto = false; onDismiss() }
-
-    if (transferring) {
-        val targetService = if (page.uri.startsWith("spotify:playlist:")) ServiceSource.YTM else ServiceSource.SPOTIFY
-        TransferPlaylistDialog(
-            page = page,
-            targetService = targetService,
-            onDismiss = { transferring = false; onDismiss() },
-        )
-    }
 
     if (editing) EditDetailsDialog(page, onDismiss = { editing = false }) { name, description, cover ->
         editing = false
@@ -543,148 +499,6 @@ internal fun OptionRow(icon: ImageVector, label: String, enabled: Boolean = true
         Spacer(Modifier.width(16.dp))
         Text(label, color = AppText, fontSize = 16.sp)
     }
-}
-
-@Composable
-private fun TransferPlaylistDialog(
-    page: ContextPageModel,
-    targetService: ServiceSource,
-    onDismiss: () -> Unit,
-) {
-    val scope = rememberCoroutineScope()
-    val targetLabel = if (targetService == ServiceSource.YTM) "YT Music" else "Spotify"
-    var playlistName by remember { mutableStateOf(page.name) }
-    var running by remember { mutableStateOf(false) }
-    var progress by remember { mutableStateOf<PlaylistTransferProgress?>(null) }
-    var result by remember { mutableStateOf<PlaylistTransferResult?>(null) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-
-    LookAlertDialog(
-        onDismissRequest = { if (!running) onDismiss() },
-        containerColor = hubSheetColor(),
-        title = {
-            Text(
-                text = "Перенос в $targetLabel",
-                color = AppText,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-            )
-        },
-        text = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                val res = result
-                when {
-                    res != null -> {
-                        Text(
-                            text = if (res.createdUri != null) {
-                                "Перенесено ${res.matchedCount} из ${res.totalCount} треков в $targetLabel."
-                            } else {
-                                "Не удалось найти подходящие треки в $targetLabel (${res.totalCount} проверено)."
-                            },
-                            color = AppText,
-                            fontSize = 14.sp,
-                        )
-                        if (res.unmatchedTitles.isNotEmpty()) {
-                            Spacer(Modifier.height(8.dp))
-                            val preview = res.unmatchedTitles.take(4).joinToString(", ")
-                            val tail = if (res.unmatchedTitles.size > 4) " и ещё ${res.unmatchedTitles.size - 4}" else ""
-                            Text(
-                                text = "Не найдены: $preview$tail",
-                                color = AppMuted,
-                                fontSize = 12.sp,
-                            )
-                        }
-                    }
-                    running -> {
-                        val p = progress
-                        Text(
-                            text = if (p != null) {
-                                "Подбор треков: ${p.processed} / ${p.total} (найдено ${p.matched})"
-                            } else {
-                                "Создаём плейлист в $targetLabel…"
-                            },
-                            color = AppText,
-                            fontSize = 14.sp,
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        val fraction = if (p != null && p.total > 0) p.processed.toFloat() / p.total else 0f
-                        LinearProgressIndicator(
-                            progress = { fraction },
-                            color = AppAccent,
-                            trackColor = tone(0xFF3E3E3E),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    else -> {
-                        Text(
-                            text = "Подберём совпадения для ${page.tracks.size} треков и создадим приватный плейлист в $targetLabel.",
-                            color = AppMuted,
-                            fontSize = 13.sp,
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = playlistName,
-                            onValueChange = { playlistName = it },
-                            singleLine = true,
-                            label = { Text("Название плейлиста", color = AppMuted) },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = AppText,
-                                unfocusedTextColor = AppText,
-                                focusedBorderColor = AppAccent,
-                                unfocusedBorderColor = tone(0xFF4A4A4A),
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        errorMessage?.let { err ->
-                            Spacer(Modifier.height(8.dp))
-                            Text(text = err, color = AppDestructive, fontSize = 12.sp)
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            when {
-                result != null -> TextButton(onClick = onDismiss) {
-                    Text("Готово", color = AppAccent)
-                }
-                running -> TextButton(onClick = {}, enabled = false) {
-                    Text("Перенос…", color = AppMuted)
-                }
-                else -> TextButton(
-                    onClick = {
-                        running = true
-                        errorMessage = null
-                        scope.launch {
-                            runCatching {
-                                CrossServiceFeatures.transferPlaylist(
-                                    songs = page.tracks,
-                                    targetService = targetService,
-                                    targetTitle = playlistName,
-                                    onProgress = { progress = it },
-                                )
-                            }.onSuccess { res ->
-                                running = false
-                                result = res
-                            }.onFailure { err ->
-                                running = false
-                                errorMessage = err.message ?: "Ошибка переноса"
-                            }
-                        }
-                    },
-                ) {
-                    Text("Перенести", color = AppAccent)
-                }
-            }
-        },
-        dismissButton = {
-            if (!running && result == null) {
-                TextButton(onClick = onDismiss) {
-                    Text(stringResource(R.string.cancel), color = AppText)
-                }
-            }
-        },
-    )
 }
 
 /** "Play next" and "Add to queue" for the whole list [uri]; [known] is its page when the screen has it. */

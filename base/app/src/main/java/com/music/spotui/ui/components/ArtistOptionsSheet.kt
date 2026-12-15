@@ -69,7 +69,7 @@ fun ArtistOptionsSheet(artistId: String, artistName: String, artistImage: String
             app.myspoti.host.android.MyspotiRuntime.api.extras.isArtistBanned(listOf(uri)).single()
         }.getOrNull()
     }
-    LookSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = tone(0xFF282828)) {
+    LookSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = hubSheetColor()) {
         Column(Modifier.navigationBarsPadding().verticalScroll(rememberScrollState())) {
             Text(
                 artistName, color = AppText, fontSize = 18.sp, fontWeight = FontWeight.Bold,

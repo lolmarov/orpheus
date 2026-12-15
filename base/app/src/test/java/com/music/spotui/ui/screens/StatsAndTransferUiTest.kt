@@ -17,6 +17,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -885,6 +886,143 @@ class StatsAndTransferUiTest {
         } finally {
             com.music.spotui.ui.components.DownloadAsk.needSource = false
             job.cancel()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "ru-w390dp-h844dp-port-xxhdpi")
+    fun playlistOptionsSheetNeverRendersCrossServicePlaylistTransferOption() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val prevMode = com.music.spotui.data.preferences.AppModePref.mode
+        com.music.spotui.data.preferences.AppModePref.set(ctx, com.music.spotui.data.preferences.AppMode.HUB)
+        try {
+            val sampleTrack = com.music.spotui.data.entity.SongsModel(
+                id = 1,
+                title = "Nightcall",
+                album = "OutRun",
+                singer = "Kavinsky",
+                coverUri = "",
+                url = "spotify:track:abc",
+                spotifyTrackId = "abc",
+                durationMs = 240_000,
+            )
+            val spotifyPlaylist = com.music.spotui.data.entity.ContextPageModel(
+                uri = "spotify:playlist:pl1",
+                type = "playlist",
+                name = "Synthwave",
+                coverUri = "",
+                ownerName = "User",
+                tracks = listOf(sampleTrack),
+            )
+            rule.setContent {
+                MaterialTheme(typography = Typography) {
+                    com.music.spotui.ui.components.PlaylistOptionsSheet(
+                        page = spotifyPlaylist,
+                        onDismiss = {},
+                        onChanged = {},
+                        onEdited = { _, _ -> },
+                        onDeleted = {},
+                        onProfile = {},
+                    )
+                }
+            }
+            rule.waitForIdle()
+            rule.onNodeWithText("Synthwave").assertIsDisplayed()
+            rule.onAllNodesWithText("Перенести плейлист", substring = true).assertCountEquals(0)
+        } finally {
+            com.music.spotui.data.preferences.AppModePref.set(ctx, prevMode)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "ru-w390dp-h844dp-port-xxhdpi")
+    fun backFromStorageOpenedViaDownloadQualitySearchSubReturnsToDownloads() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val tempDir = java.nio.file.Files.createTempDirectory("settings-back-test").toFile()
+        com.music.spotui.extensions.Extensions.dir = java.io.File(tempDir, "extensions")
+        com.music.spotui.extensions.Extensions.packages.clear()
+        com.music.spotui.extensions.Extensions.update { com.music.spotui.extensions.Registry() }
+        val bundledZip = ctx.assets.open("extensions/dev.mark.lossless.zip").use { it.readBytes() }
+        com.music.spotui.extensions.Extensions.ensureBundledExtension(bundledZip, startImmediately = false)
+
+        try {
+            rule.setContent {
+                MaterialTheme(typography = Typography) {
+                    SettingsScreen(
+                        navController = androidx.navigation.compose.rememberNavController(),
+                        initialSub = SettingsSearch.SUB_DOWNLOAD_QUALITY,
+                    )
+                }
+            }
+            rule.waitForIdle()
+            rule.onNode(hasScrollAction()).performScrollToNode(hasText("Офлайн и кэш"))
+            rule.onNodeWithText("Офлайн и кэш").performClick()
+            rule.waitForIdle()
+            rule.onNodeWithText("Офлайн и кэш").assertIsDisplayed()
+
+            rule.onNodeWithContentDescription("Назад").performClick()
+            rule.waitForIdle()
+
+            // Must return to Downloads (SUB_DOWNLOADS), NOT Settings root ("Настройки")!
+            rule.onNodeWithText("Скачивание").assertIsDisplayed()
+            rule.onAllNodesWithText("Настройки").assertCountEquals(0)
+        } finally {
+            com.music.spotui.extensions.Extensions.clearLog(com.music.spotui.extensions.Extensions.BUNDLED_LOSSLESS_ID)
+            com.music.spotui.extensions.Extensions.packages.clear()
+            com.music.spotui.extensions.Extensions.update { com.music.spotui.extensions.Registry() }
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "ru-w390dp-h844dp-port-xxhdpi")
+    fun downloadSourcesCheckCompletesEvenAt300LineLogCapAndRootSubscribesToLogTick() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val tempDir = java.nio.file.Files.createTempDirectory("settings-logcap-test").toFile()
+        com.music.spotui.extensions.Extensions.dir = java.io.File(tempDir, "extensions")
+        com.music.spotui.extensions.Extensions.packages.clear()
+        com.music.spotui.extensions.Extensions.update { com.music.spotui.extensions.Registry() }
+        val bundledZip = ctx.assets.open("extensions/dev.mark.lossless.zip").use { it.readBytes() }
+        com.music.spotui.extensions.Extensions.ensureBundledExtension(bundledZip, startImmediately = false)
+
+        // Fill ExtensionLog to its 300-line ring-buffer cap with a prior sources result at index 299.
+        val id = com.music.spotui.extensions.Extensions.BUNDLED_LOSSLESS_ID
+        repeat(299) { i -> com.music.spotui.extensions.Extensions.log(id, "filler line $i") }
+        com.music.spotui.extensions.Extensions.log(id, "sources: Qobuz: ok | YouTube: ok")
+        assertEquals(300, com.music.spotui.extensions.Extensions.logLines(id).size)
+
+        try {
+            rule.setContent {
+                MaterialTheme(typography = Typography) {
+                    SettingsScreen(navController = androidx.navigation.compose.rememberNavController())
+                }
+            }
+            rule.waitForIdle()
+
+            // BUG-14: Settings root must subscribe to Extensions.logTick so readiness updates immediately.
+            assertTrue(
+                "SettingsScreen root must collect Extensions.logTick for reactive download readiness",
+                com.music.spotui.extensions.Extensions.logTick.subscriptionCount.value > 0,
+            )
+
+            // Open Скачивание and run Тест источников when log ring-buffer is already at 300 lines.
+            rule.onNodeWithText("Скачивание").performClick()
+            rule.waitForIdle()
+            rule.onNode(hasScrollAction()).performScrollToNode(hasText("Тест источников"))
+            rule.onNodeWithText("Тест источников").performClick()
+            rule.waitForIdle()
+            rule.onNodeWithText("Проверяем источники…").assertIsDisplayed()
+
+            // Simulate check completion (index stays 299 due to 300-line cap, even within same second).
+            com.music.spotui.extensions.Extensions.log(id, "sources: Qobuz: ok | YouTube: ok")
+            rule.waitForIdle()
+
+            rule.onAllNodesWithText("Проверяем источники…").assertCountEquals(0)
+        } finally {
+            com.music.spotui.extensions.Extensions.clearLog(id)
+            com.music.spotui.extensions.Extensions.packages.clear()
+            com.music.spotui.extensions.Extensions.update { com.music.spotui.extensions.Registry() }
+            tempDir.deleteRecursively()
         }
     }
 }

@@ -43,7 +43,7 @@ fun HiddenSongUndo() {
     }
     Box(Modifier.fillMaxSize().navigationBarsPadding().padding(bottom = 140.dp, start = 8.dp, end = 8.dp), contentAlignment = Alignment.BottomCenter) {
         SnackbarHost(host) { data ->
-            Snackbar(snackbarData = data, containerColor = tone(0xFF282828), contentColor = AppText, actionContentColor = AppAccent)
+            Snackbar(snackbarData = data, containerColor = hubSheetColor(), contentColor = AppText, actionContentColor = AppAccent)
         }
     }
 }

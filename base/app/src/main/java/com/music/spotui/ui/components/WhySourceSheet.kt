@@ -35,7 +35,7 @@ fun WhySourceSheet(trackId: String, detected: String?, onDismiss: () -> Unit) {
         if (detected != null) Extensions.noteAttempt(trackId) { it.copy(detected = detected) }
         Extensions.attempts.latest(trackId)
     }
-    LookSheet(onDismissRequest = onDismiss, containerColor = tone(0xFF282828)) {
+    LookSheet(onDismissRequest = onDismiss, containerColor = hubSheetColor()) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
             Text(stringResource(R.string.why_source_title), color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))

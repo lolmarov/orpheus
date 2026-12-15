@@ -163,6 +163,21 @@ class SettingsBackupTest {
     }
 
     @Test
+    fun sanitizeExportUrlRejectsIpv6AndNonStandardIpv4AndPrivateLiterals() {
+        assertEquals("", SettingsBackup.sanitizeExportUrl("https://[fd00::1]/v1"))
+        assertEquals("", SettingsBackup.sanitizeExportUrl("https://[::ffff:127.0.0.1]/v1"))
+        assertEquals("", SettingsBackup.sanitizeExportUrl("https://[fe80::1]/v1"))
+        assertEquals("", SettingsBackup.sanitizeExportUrl("https://2130706433/v1"))
+        assertEquals("", SettingsBackup.sanitizeExportUrl("https://0x7f000001/v1"))
+        assertEquals("", SettingsBackup.sanitizeExportUrl("https://127.1/v1"))
+        assertEquals("", SettingsBackup.sanitizeExportUrl("https://0177.0.0.1/v1"))
+        assertEquals("", SettingsBackup.sanitizeExportUrl("https://ollama.local/v1"))
+        assertEquals("", SettingsBackup.sanitizeExportUrl("https://my-box.tail123.ts.net/v1"))
+        assertEquals("", SettingsBackup.sanitizeExportUrl("http://192.168.1.50:11434/v1"))
+        assertEquals("https://api.openai.com/v1", SettingsBackup.sanitizeExportUrl("https://api.openai.com/v1"))
+    }
+
+    @Test
     fun encryptedArchiveRoundTripWrongPasswordAndCorruptArchiveHandling() {
         val source = InMemoryBackupStorage(
             settings = sampleSettings(),

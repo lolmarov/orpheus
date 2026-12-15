@@ -158,29 +158,20 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
         }
     }
 
-    private data class DualScope(
+    internal data class DualScope(
         val scopeKey: String,
         val includeSpotify: Boolean,
         val includeYtm: Boolean,
         val ytmFilter: YtmSearchFilter,
     )
 
-    private fun currentDualScope(): DualScope {
-        val mode = AppModePref.mode
-        val preferred = com.music.spotui.data.repository.CrossServiceSearchBridge.preferredServiceForSession
-        val includeSpotify = mode == AppMode.HUB &&
-            (AccountRepository.status.value.spotifyConnected || preferred == com.music.spotui.data.repository.ServiceSource.SPOTIFY)
-        val includeYtm = mode == AppMode.YTM ||
-            AccountRepository.status.value.ytmConnected ||
-            (mode == AppMode.HUB && preferred == com.music.spotui.data.repository.ServiceSource.YTM)
-        val ytmFilter = hubFilter.toYtmFilter()
-        return DualScope(
-            scopeKey = "${mode.name}:$includeSpotify:$includeYtm:${ytmFilter.name}",
-            includeSpotify = includeSpotify,
-            includeYtm = includeYtm,
-            ytmFilter = ytmFilter,
-        )
-    }
+    private fun currentDualScope(): DualScope = resolveDualScope(
+        mode = AppModePref.mode,
+        hubFilter = hubFilter,
+        spotifyConnected = AccountRepository.status.value.spotifyConnected,
+        ytmConnected = AccountRepository.status.value.ytmConnected,
+        preferred = com.music.spotui.data.repository.CrossServiceSearchBridge.preferredServiceForSession,
+    )
 
     private fun searchDual(query: String, immediate: Boolean = false) {
         val q = query.trim()
@@ -272,6 +263,28 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
     }
 
     companion object {
+        internal fun resolveDualScope(
+            mode: AppMode,
+            hubFilter: com.music.spotui.ui.screens.HubSearchFilter,
+            spotifyConnected: Boolean,
+            ytmConnected: Boolean,
+            preferred: com.music.spotui.data.repository.ServiceSource?,
+        ): DualScope {
+            val includeSpotify = mode == AppMode.HUB &&
+                hubFilter != com.music.spotui.ui.screens.HubSearchFilter.VIDEOS &&
+                (spotifyConnected || preferred == com.music.spotui.data.repository.ServiceSource.SPOTIFY)
+            val includeYtm = mode == AppMode.YTM ||
+                ytmConnected ||
+                (mode == AppMode.HUB && preferred == com.music.spotui.data.repository.ServiceSource.YTM)
+            val ytmFilter = hubFilter.toYtmFilter()
+            return DualScope(
+                scopeKey = "${mode.name}:$includeSpotify:$includeYtm:${ytmFilter.name}",
+                includeSpotify = includeSpotify,
+                includeYtm = includeYtm,
+                ytmFilter = ytmFilter,
+            )
+        }
+
         fun clearCache() {
             RecentDualSearches.clear()
             RecentSearches.clear()

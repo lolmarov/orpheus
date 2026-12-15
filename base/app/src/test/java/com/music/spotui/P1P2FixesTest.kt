@@ -23,6 +23,9 @@ import com.music.spotui.ui.components.resolvePlaylistMenuCapabilities
 import com.music.spotui.ui.components.resolveTrackMenuCapabilities
 import com.music.spotui.ui.components.shouldShowEqualizerShortcut
 import com.music.spotui.ui.navigation.Routes
+import app.myspoti.engine.R
+import com.music.spotui.data.repository.CrossServiceFeatures
+import com.music.spotui.ui.screens.SettingsSearch
 import com.music.spotui.ui.screens.historyCardDestination
 import com.music.spotui.ui.screens.mergeConfirmedMusicHistory
 import kotlinx.serialization.json.Json
@@ -420,5 +423,82 @@ class P1P2FixesTest {
         assertTrue(AutoBrowser.isPodcastNode("sh:123"))
         assertFalse(AutoBrowser.isPodcastNode("home"))
         assertFalse(AutoBrowser.isPodcastNode("downloads"))
+    }
+
+    // ── 7. Pre-APK Strict Exclusions & Unified Downloads Search ──
+
+    @Test
+    fun settingsSearchUsesUnifiedDownloadsEntryWithoutLegacyExtensionsStrings() {
+        assertTrue(
+            "Legacy settings_extensions_sources_title must be removed from SettingsSearch",
+            SettingsSearch.classic.none { it.title == R.string.settings_extensions_sources_title },
+        )
+        assertTrue(
+            "Legacy extensions_row_detail must be removed from SettingsSearch",
+            SettingsSearch.classic.none { it.detail == R.string.extensions_row_detail },
+        )
+        assertTrue(
+            "Unified Downloads entry must carry settings_downloads_sources_detail",
+            SettingsSearch.classic.any {
+                it.title == R.string.settings_group_downloads_sources &&
+                    it.detail == R.string.settings_downloads_sources_detail &&
+                    it.place == SettingsSearch.GROUP_DOWNLOADS
+            },
+        )
+    }
+
+    @Test
+    fun crossServiceFeaturesDoesNotExposePlaylistTransferEntryPoint() {
+        val methods = CrossServiceFeatures::class.java.declaredMethods.map { it.name }
+        assertFalse("PLAN.MD forbids cross-service playlist transfer", "transferPlaylist" in methods)
+    }
+
+    @Test
+    fun downloadSourceCheckCompletionHandlesRingBufferCapAndErrorsWithoutFalsePositives() {
+        // Before press arrives, unrelated log line shifting indices in a full 300-line buffer must NOT complete check.
+        assertFalse(
+            com.music.spotui.ui.screens.isDownloadSourceCheckComplete(
+                checkInProgress = true,
+                logTick = 301L,
+                baselineLogTick = 300L,
+                lastPressedIdx = 297,
+                lastResultIdx = 298,
+                baselineResultIdx = 299,
+                lastResultLine = "12-15 07:30:00 sources: Qobuz: ok",
+                baselineResultLine = "12-15 07:30:00 sources: Qobuz: ok",
+                sawCheckPress = false,
+                extError = null,
+            ),
+        )
+        // After press was seen, identical result logged within the same second at index 299 completes check.
+        assertTrue(
+            com.music.spotui.ui.screens.isDownloadSourceCheckComplete(
+                checkInProgress = true,
+                logTick = 302L,
+                baselineLogTick = 300L,
+                lastPressedIdx = 298,
+                lastResultIdx = 299,
+                baselineResultIdx = 299,
+                lastResultLine = "12-15 07:30:00 sources: Qobuz: ok",
+                baselineResultLine = "12-15 07:30:00 sources: Qobuz: ok",
+                sawCheckPress = true,
+                extError = null,
+            ),
+        )
+        // Extension error immediately resets spinner.
+        assertTrue(
+            com.music.spotui.ui.screens.isDownloadSourceCheckComplete(
+                checkInProgress = true,
+                logTick = 300L,
+                baselineLogTick = 300L,
+                lastPressedIdx = -1,
+                lastResultIdx = -1,
+                baselineResultIdx = -1,
+                lastResultLine = null,
+                baselineResultLine = null,
+                sawCheckPress = false,
+                extError = "crash",
+            ),
+        )
     }
 }

@@ -125,7 +125,7 @@ fun AddCollectionToPlaylistSheet(sourceUri: String, title: String, onDismiss: ()
         LookAlertDialog(
             // Outside the dialog: nothing is added (the Web Player's onOutside).
             onDismissRequest = { asking = null; onDismiss() },
-            containerColor = tone(0xFF282828),
+            containerColor = hubSheetColor(),
             title = { Text(stringResource(if (some) R.string.duplicate_title_some else R.string.duplicate_title_all), color = AppText) },
             text = { Text(stringResource(if (some) R.string.duplicate_text_some else R.string.duplicate_text_all, target.name), color = AppMuted) },
             confirmButton = {
@@ -155,7 +155,7 @@ fun AlbumOptionsSheet(albumUri: String, name: String, known: com.music.spotui.da
     } else {
         Icons.Outlined.Share
     }
-    com.music.spotui.ui.components.LookSheet(onDismissRequest = onDismiss, containerColor = tone(0xFF282828)) {
+    com.music.spotui.ui.components.LookSheet(onDismissRequest = onDismiss, containerColor = hubSheetColor()) {
         Column(Modifier.navigationBarsPadding().padding(bottom = 12.dp)) {
             Text(name, color = AppText, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(20.dp, 0.dp, 20.dp, 8.dp))

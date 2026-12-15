@@ -455,7 +455,7 @@ fun SettingsScreen(
                 navController = navController,
                 storageUsage = storageUsage,
                 onOpenSub = { target ->
-                    subFromDownloads = sub == SUB_DOWNLOADS
+                    subFromDownloads = sub == SUB_DOWNLOADS || sub == SUB_DOWNLOAD_QUALITY
                     transferFromData = sub == SUB_DATA && target == SUB_TRANSFER
                     sub = target
                 },
@@ -603,7 +603,12 @@ fun SettingsScreen(
                 val registry by Extensions.registry.collectAsStateWithLifecycle()
                 val statuses by Extensions.statuses.collectAsStateWithLifecycle()
                 val errors by Extensions.errors.collectAsStateWithLifecycle()
-                val dlReadiness = stringResource(downloadSourcesStatusRes(registry, statuses, errors))
+                val logTick by Extensions.logTick.collectAsStateWithLifecycle()
+                val provided by Extensions.provided.collectAsStateWithLifecycle()
+                val losslessRunning = remember(registry, logTick, provided, statuses, errors) {
+                    Extensions.isRunning(Extensions.BUNDLED_LOSSLESS_ID)
+                }
+                val dlReadiness = stringResource(downloadSourcesStatusRes(registry, statuses, errors, losslessRunning))
                 val dlSubtitle = "$dlQualityLabel · $dlReadiness"
 
                 val langTag = remember { AppLanguage.current(ctx) }
@@ -3135,19 +3140,41 @@ private fun ListenBrainzGatewaySettingsCard(
     }
 }
 
-private fun downloadSourcesStatusRes(
+internal fun downloadSourcesStatusRes(
     registry: com.music.spotui.extensions.Registry,
     statuses: Map<String, app.myspoti.extensions.ExtensionStatus>,
     errors: Map<String, String>,
+    isRunning: Boolean = Extensions.isRunning(Extensions.BUNDLED_LOSSLESS_ID),
 ): Int {
     val lossless = registry.find(Extensions.BUNDLED_LOSSLESS_ID)
     return when {
         lossless == null || !lossless.enabled -> R.string.downloads_sources_off
         errors[Extensions.BUNDLED_LOSSLESS_ID] != null -> R.string.downloads_sources_error
         statuses[Extensions.BUNDLED_LOSSLESS_ID] != null -> R.string.downloads_sources_limited
-        Extensions.isRunning(Extensions.BUNDLED_LOSSLESS_ID) -> R.string.downloads_sources_ready
+        isRunning -> R.string.downloads_sources_ready
         else -> R.string.downloads_sources_starting
     }
+}
+
+internal fun isDownloadSourceCheckComplete(
+    checkInProgress: Boolean,
+    logTick: Long,
+    baselineLogTick: Long,
+    lastPressedIdx: Int,
+    lastResultIdx: Int,
+    baselineResultIdx: Int,
+    lastResultLine: String?,
+    baselineResultLine: String?,
+    sawCheckPress: Boolean,
+    extError: String?,
+): Boolean {
+    if (!checkInProgress) return false
+    if (extError != null) return true
+    if (logTick <= baselineLogTick || lastResultIdx < 0) return false
+    val indexAdvanced = lastResultIdx > baselineResultIdx
+    val lineChanged = lastResultLine != null && lastResultLine != baselineResultLine
+    val resultAfterPress = sawCheckPress && lastPressedIdx >= 0 && lastResultIdx > lastPressedIdx
+    return indexAdvanced || lineChanged || resultAfterPress
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -3289,23 +3316,46 @@ private fun DownloadSourcesCard(
 
     val lastPressedIdx = logLines.indexOfLast { it.contains("setting check pressed") }
     val lastResultIdx = logLines.indexOfLast { it.contains("sources:") }
-    val lastSourcesSummary = logLines.getOrNull(lastResultIdx)
+    val lastResultLine = logLines.getOrNull(lastResultIdx)
+    val lastSourcesSummary = lastResultLine
         ?.substringAfter("sources: ")
         ?.replace(" | ", " · ")
         ?.takeIf { it.isNotBlank() }
 
     var checkInProgress by remember { mutableStateOf(false) }
+    var checkBaselineLogTick by remember { mutableStateOf(0L) }
     var checkBaselineResultIdx by remember { mutableIntStateOf(-1) }
+    var checkBaselineResultLine by remember { mutableStateOf<String?>(null) }
+    var checkSawPress by remember { mutableStateOf(false) }
 
-    LaunchedEffect(lastResultIdx, extError, checkInProgress) {
-        if (checkInProgress && (lastResultIdx > checkBaselineResultIdx || extError != null)) {
+    LaunchedEffect(logTick, lastPressedIdx, lastResultIdx, lastResultLine, extError, checkInProgress) {
+        if (!checkInProgress) return@LaunchedEffect
+        if (logTick > checkBaselineLogTick && lastPressedIdx > lastResultIdx) {
+            checkSawPress = true
+        }
+        if (
+            isDownloadSourceCheckComplete(
+                checkInProgress = checkInProgress,
+                logTick = logTick,
+                baselineLogTick = checkBaselineLogTick,
+                lastPressedIdx = lastPressedIdx,
+                lastResultIdx = lastResultIdx,
+                baselineResultIdx = checkBaselineResultIdx,
+                lastResultLine = lastResultLine,
+                baselineResultLine = checkBaselineResultLine,
+                sawCheckPress = checkSawPress,
+                extError = extError,
+            )
+        ) {
             checkInProgress = false
+            checkSawPress = false
         }
     }
     LaunchedEffect(checkInProgress) {
         if (checkInProgress) {
             delay(25_000L)
             checkInProgress = false
+            checkSawPress = false
         }
     }
 
@@ -3484,6 +3534,7 @@ private fun DownloadSourcesCard(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
+            val canRunCheck = !checkInProgress && Extensions.isReady
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -3491,18 +3542,25 @@ private fun DownloadSourcesCard(
                     .heightIn(min = 44.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(DOWNLOADS_CORAL)
-                    .clickable(enabled = !checkInProgress) {
+                    .clickable(enabled = canRunCheck) {
+                        if (!Extensions.isReady) return@clickable
+                        checkBaselineLogTick = logTick
                         checkBaselineResultIdx = lastResultIdx
+                        checkBaselineResultLine = lastResultLine
+                        checkSawPress = false
                         checkInProgress = true
-                        if (Extensions.isReady) {
-                            if (lossless == null || !lossless.enabled) {
-                                scope.launch {
+                        if (lossless == null || !lossless.enabled) {
+                            scope.launch {
+                                runCatching {
                                     Extensions.restoreBundledLossless()
                                     Extensions.pressSetting(Extensions.BUNDLED_LOSSLESS_ID, "check")
+                                }.onFailure {
+                                    checkInProgress = false
+                                    checkSawPress = false
                                 }
-                            } else {
-                                Extensions.pressSetting(Extensions.BUNDLED_LOSSLESS_ID, "check")
                             }
+                        } else {
+                            Extensions.pressSetting(Extensions.BUNDLED_LOSSLESS_ID, "check")
                         }
                     }
                     .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -3845,6 +3903,11 @@ private fun DataTransferHost(modifier: Modifier = Modifier) {
                         message = formatTransferErrorMessage(res.message, res.cause),
                     )
                     else -> DataTransferStep.Feedback(isError = true, message = "Восстановление прервано. Изменения отменены.")
+                }
+                if (res is BackupResult.Success) {
+                    withContext(Dispatchers.Main.immediate) {
+                        SettingsBackup.applyRestoredLanguageIfChanged(ctx, preview.archive.settings.appLanguage)
+                    }
                 }
             }
         },

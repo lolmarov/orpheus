@@ -184,7 +184,7 @@ private fun NeedSourceDialog() {
     val close = { DownloadAsk.needSource = false }
     LookAlertDialog(
         onDismissRequest = close,
-        containerColor = tone(0xFF282828),
+        containerColor = hubSheetColor(),
         title = { Text(stringResource(R.string.downloads_need_source_title), color = AppText) },
         text = { Text(stringResource(R.string.downloads_need_source_detail), color = AppMuted, fontSize = 14.sp) },
         confirmButton = {

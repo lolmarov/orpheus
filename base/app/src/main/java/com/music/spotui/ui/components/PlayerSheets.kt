@@ -93,7 +93,7 @@ import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.screens.ExplicitBadge
 
 private val Green: Color get() = com.music.spotui.ui.theme.AppAccent
-private val SheetColor: androidx.compose.ui.graphics.Color get() = tone(0xFF282828)
+private val SheetColor: androidx.compose.ui.graphics.Color get() = hubSheetColor()
 
 /**
  * The ground of a queue row at rest: the sheet's own colour.

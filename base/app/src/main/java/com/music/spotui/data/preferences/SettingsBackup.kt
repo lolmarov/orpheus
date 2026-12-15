@@ -3,12 +3,15 @@ package com.music.spotui.data.preferences
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import androidx.core.content.FileProvider
 import app.myspoti.engine.BuildConfig
 import app.myspoti.power.EnergySettings
 import com.music.spotui.ai.AiConfig
 import com.music.spotui.ai.AiConfigStore
 import com.music.spotui.ai.AiProvider
+import com.music.spotui.ai.ListenBrainzGatewayClient
 import com.music.spotui.ai.TasteMemoryStore
 import com.music.spotui.data.AppLanguage
 import com.music.spotui.data.local.ListenHistory
@@ -120,6 +123,12 @@ interface BackupStorageAdapter {
     fun writeListeningEvents(events: List<ListeningEvent>)
     fun readDjSignalsJson(): String?
     fun writeDjSignalsJson(raw: String?)
+    /** Captures adapter-private raw settings state (e.g. unsanitized local AI URL) for rollback. */
+    fun captureSettingsRollbackState(): Any? = null
+    /** Restores settings during rollback, allowing adapters to restore unsanitized local state. */
+    fun rollbackSettings(snapshot: SettingsBackupSnapshot, rollbackState: Any?) {
+        writeSettings(snapshot)
+    }
     /** Runs [block] directly by default; adapters sharing a store with concurrent writers override to serialize. */
     fun <T> withRestoreLock(block: () -> T): T = block()
 }
@@ -130,43 +139,87 @@ class AndroidBackupStorageAdapter(private val context: Context) : BackupStorageA
     private val hiddenThemesPrefs get() = app.getSharedPreferences(PREF_HIDDEN_THEMES, Context.MODE_PRIVATE)
     private val hiddenSongsPrefs get() = app.getSharedPreferences("HiddenSongs", Context.MODE_PRIVATE)
     private val hubFeedPrefs get() = app.getSharedPreferences("hub_feed_prefs", Context.MODE_PRIVATE)
+    private val settingsPrefs get() = app.getSharedPreferences("settings_prefs", Context.MODE_PRIVATE)
     private val djFile get() = File(app.filesDir, TasteMemoryStore.fileNameForProfile(currentProfileId()))
+
+    private fun runOnMain(block: () -> Unit) {
+        val mainLooper = Looper.getMainLooper()
+        if (mainLooper == null || Looper.myLooper() == mainLooper) {
+            block()
+        } else {
+            Handler(mainLooper).post(block)
+        }
+    }
 
     override fun currentProfileId(): String = ListenHistory.currentProfileId()
 
     override fun readSettings(): SettingsBackupSnapshot = SettingsBackup.capture(app)
 
+    override fun captureSettingsRollbackState(): Any = AiConfigStore.current(app)
+
+    override fun rollbackSettings(snapshot: SettingsBackupSnapshot, rollbackState: Any?) {
+        writeSettingsInternal(snapshot, rollbackAiConfig = rollbackState as? AiConfig)
+    }
+
     override fun writeSettings(snapshot: SettingsBackupSnapshot) {
-        DoubleLikePref.set(app, snapshot.doubleLike)
+        writeSettingsInternal(snapshot, rollbackAiConfig = null)
+    }
+
+    private fun writeSettingsInternal(snapshot: SettingsBackupSnapshot, rollbackAiConfig: AiConfig?) {
+        val scrubberStyle = ScrubberStyle.parse(snapshot.scrubberStyle)
+        val collageStyle = CollageStyle.parse(snapshot.collageStyle)
+        val miniPlayerStyle = MiniPlayerStyle.parse(snapshot.miniPlayerStyle)
+        val singleCoverStyle = SingleCoverStyle.parse(snapshot.singleCoverStyle)
+
+        // Persist non-UI SharedPreferences synchronously on the calling (IO) thread.
         EnergySettings.setCanvasEnabled(snapshot.canvasAndClips)
-        MusicVideoPref.set(app, snapshot.canvasAndClips)
         runCatching { DownloadQuality.valueOf(snapshot.downloadQuality) }.getOrNull()?.let { setDownloadQuality(app, it) }
         runCatching { DownloadSource.valueOf(snapshot.downloadSource) }.getOrNull()?.let { setDownloadSource(app, it) }
         setLyricTranslateLang(app, snapshot.lyricTranslateLang)
-        LyricsLargeFontPref.set(app, snapshot.lyricsLargeFont)
         setLyricsWordSync(app, snapshot.lyricsWordSync)
         setLyricsExtraSources(app, snapshot.lyricsExtraSources)
         setLyricsHumanTranslate(app, snapshot.lyricsHumanTranslate)
         setLyricsAiTranslate(app, snapshot.lyricsAiTranslate)
-        ScrubberStylePref.set(app, ScrubberStyle.parse(snapshot.scrubberStyle))
-        CollageStylePref.set(app, CollageStyle.parse(snapshot.collageStyle))
-        MiniPlayerStylePref.set(app, MiniPlayerStyle.parse(snapshot.miniPlayerStyle))
-        SingleCoverStylePref.set(app, SingleCoverStyle.parse(snapshot.singleCoverStyle))
-        AppLanguage.apply(app, snapshot.appLanguage)
-        // Preserve existing on-device secret API key; only restore non-secret provider/model/safe public URL.
-        val currentAi = AiConfigStore.current(app)
-        val provider = AiProvider.fromId(snapshot.aiProvider.ifBlank { currentAi.provider.id })
-        val safeUrl = SettingsBackup.sanitizeExportUrl(snapshot.aiBaseUrl).ifBlank { provider.defaultBaseUrl }
-        val modelId = snapshot.aiModelId.ifBlank { provider.defaultModel }
-        AiConfigStore.save(
-            app,
+        settingsPrefs.edit()
+            .putBoolean("double_like_enabled", snapshot.doubleLike)
+            .putBoolean("music_video_enabled", snapshot.canvasAndClips)
+            .putBoolean("lyrics_large_font", snapshot.lyricsLargeFont)
+            .putString("player_scrubber_style", scrubberStyle.name)
+            .putString("hub_collage_style", collageStyle.name)
+            .putString("hub_mini_player_style", miniPlayerStyle.name)
+            .putString("hub_single_cover_style", singleCoverStyle.name)
+            .commit()
+
+        // Mutate Compose SnapshotState preference holders strictly on the Main thread.
+        // AppLanguage.apply() is intentionally NOT called here: it is @MainThread and may recreate
+        // the Activity, so callers apply it on Dispatchers.Main only after IO restore succeeds.
+        runOnMain {
+            DoubleLikePref.set(app, snapshot.doubleLike)
+            MusicVideoPref.set(app, snapshot.canvasAndClips)
+            LyricsLargeFontPref.set(app, snapshot.lyricsLargeFont)
+            ScrubberStylePref.set(app, scrubberStyle)
+            CollageStylePref.set(app, collageStyle)
+            MiniPlayerStylePref.set(app, miniPlayerStyle)
+            SingleCoverStylePref.set(app, singleCoverStyle)
+        }
+
+        // On rollback, restore the exact raw AiConfig (including local Ollama/custom URLs).
+        // On normal restore, preserve existing on-device API key and only accept safe public URLs.
+        val aiToSave = if (rollbackAiConfig != null) {
+            rollbackAiConfig
+        } else {
+            val currentAi = AiConfigStore.current(app)
+            val provider = AiProvider.fromId(snapshot.aiProvider.ifBlank { currentAi.provider.id })
+            val safeUrl = SettingsBackup.sanitizeExportUrl(snapshot.aiBaseUrl).ifBlank { provider.defaultBaseUrl }
+            val modelId = snapshot.aiModelId.ifBlank { provider.defaultModel }
             AiConfig(
                 provider = provider,
                 baseUrl = safeUrl,
                 apiKey = currentAi.apiKey,
                 modelId = modelId,
-            ),
-        )
+            )
+        }
+        AiConfigStore.save(app, aiToSave)
     }
 
     override fun readPinnedShelves(): List<PinnedShelfRef> =
@@ -196,7 +249,13 @@ class AndroidBackupStorageAdapter(private val context: Context) : BackupStorageA
     }
 
     override fun writeHiddenSongs(songs: List<HiddenSong>) {
-        HiddenSongs.replaceAll(app, songs)
+        val arr = JSONArray().also { a ->
+            songs.forEach {
+                a.put(JSONObject().put("id", it.id).put("title", it.title).put("singer", it.singer).put("cover", it.coverUri))
+            }
+        }
+        hiddenSongsPrefs.edit().putString("songs", arr.toString()).commit()
+        runOnMain { HiddenSongs.reload(app) }
     }
 
     override fun readListeningEvents(): List<ListeningEvent> = ListenHistory.allEvents(includeMigratedLegacy = true)
@@ -279,38 +338,31 @@ object SettingsBackup {
     }
 
     /**
-     * Strips credentials, query params, non-HTTPS schemes, localhost, RFC1918/Tailscale/CGNAT IPs,
-     * and local/internal hostnames so private URLs are never leaked into backups.
+     * Strips credentials, query params, non-HTTPS schemes, IP literals (IPv4/IPv6/non-standard),
+     * localhost, RFC1918/Tailscale/CGNAT/local/internal hostnames so private URLs never leak into backups.
      */
     fun sanitizeExportUrl(rawUrl: String): String {
-        val trimmed = rawUrl.trim()
-        if (trimmed.isEmpty()) return ""
-        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return ""
-        if (!uri.scheme.equals("https", ignoreCase = true)) return ""
-        if (!uri.userInfo.isNullOrBlank()) return ""
-        if (!uri.query.isNullOrBlank() || !uri.fragment.isNullOrBlank()) return ""
-        val host = uri.host?.lowercase()?.trimEnd('.') ?: return ""
-        if (host.isEmpty() || host == "localhost" || host == "::1" || host == "[::1]") return ""
-        if (host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".lan") || host.endsWith(".ts.net") || host.endsWith(".home")) {
-            return ""
-        }
-        if (isPrivateOrLoopbackIpv4(host)) return ""
-        return trimmed
+        val validated = ListenBrainzGatewayClient.validateHttpsBaseUrl(rawUrl) ?: return ""
+        val host = runCatching { URI(validated).host?.lowercase()?.trimEnd('.') }.getOrNull() ?: return ""
+        if (host == "ts.net" || host.endsWith(".ts.net")) return ""
+        return validated
     }
 
-    private fun isPrivateOrLoopbackIpv4(host: String): Boolean {
-        val parts = host.split('.')
-        if (parts.size != 4) return false
-        val octets = parts.map { it.toIntOrNull() ?: return false }
-        if (octets.any { it !in 0..255 }) return false
-        val (a, b) = octets[0] to octets[1]
-        return a == 127 ||
-            a == 10 ||
-            a == 0 ||
-            (a == 192 && b == 168) ||
-            (a == 172 && b in 16..31) ||
-            (a == 169 && b == 254) ||
-            (a == 100 && b in 64..127)
+    /**
+     * Applies restored per-app locale on the Main thread only when it differs from the active tag.
+     * Prevents calling @MainThread AppLanguage.apply() on IO or recreating the Activity unnecessarily.
+     */
+    fun applyRestoredLanguageIfChanged(
+        context: Context,
+        desiredTag: String,
+        currentTagProvider: (Context) -> String = AppLanguage::current,
+        applier: (Context, String) -> Unit = AppLanguage::apply,
+    ): Boolean {
+        val desired = desiredTag.trim()
+        val current = currentTagProvider(context).trim()
+        if (desired == current) return false
+        applier(context, desired)
+        return true
     }
 
     /** Strips any secret-looking JSON keys from DJ signals before export. */
@@ -662,6 +714,7 @@ object SettingsBackup {
         storage: BackupStorageAdapter,
     ): BackupResult<Int> {
         val rollbackSettings = storage.readSettings()
+        val rollbackSettingsState = storage.captureSettingsRollbackState()
         val rollbackShelves = storage.readPinnedShelves()
         val rollbackThemes = storage.readHiddenThemes()
         val rollbackSongs = storage.readHiddenSongs()
@@ -694,7 +747,7 @@ object SettingsBackup {
         } catch (t: Throwable) {
             // Roll back EVERY modified store to its pre-restore snapshot, reporting any failed rollback write.
             val rollbackFailed = listOf(
-                runCatching { storage.writeSettings(rollbackSettings) },
+                runCatching { storage.rollbackSettings(rollbackSettings, rollbackSettingsState) },
                 runCatching { storage.writePinnedShelves(rollbackShelves) },
                 runCatching { storage.writeHiddenThemes(rollbackThemes) },
                 runCatching { storage.writeHiddenSongs(rollbackSongs) },

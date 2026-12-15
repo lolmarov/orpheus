@@ -89,9 +89,8 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_single_cover_style_title, R.string.settings_single_cover_style_detail, PLACE_APPEARANCE),
 
         // 5: Downloads & Sources
-        SettingsEntry(R.string.settings_group_downloads_sources, 0, GROUP_DOWNLOADS),
+        SettingsEntry(R.string.settings_group_downloads_sources, R.string.settings_downloads_sources_detail, GROUP_DOWNLOADS),
         SettingsEntry(R.string.settings_download_quality_row_title, R.string.quality_download_detail, GROUP_DOWNLOADS),
-        SettingsEntry(R.string.settings_extensions_sources_title, R.string.extensions_row_detail, GROUP_DOWNLOADS),
         SettingsEntry(R.string.settings_offline_cache_title, R.string.settings_storage_clear_cache, PLACE_STORAGE),
         SettingsEntry(R.string.settings_download_lyrics_title, R.string.settings_download_lyrics_detail, PLACE_STORAGE),
         SettingsEntry(R.string.settings_download_sync_title, R.string.settings_download_sync_detail, PLACE_STORAGE),
