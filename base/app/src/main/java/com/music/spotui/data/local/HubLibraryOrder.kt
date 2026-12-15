@@ -26,6 +26,216 @@ data class HubLibraryFacets(
         get() = service != null && kind == null && !downloadedOnly
 }
 
+data class CollectionCompositionInput(
+    val canonicalUri: String,
+    val trackIds: Collection<String>,
+    val isCompleteSnapshot: Boolean = true,
+    val tracked: Boolean = false,
+)
+
+data class CollectionOfflineSnapshot(
+    val tracked: Boolean = false,
+    val uniquePlayableCount: Int = 0,
+    val downloadedUniqueCount: Int = 0,
+    val isCompleteSnapshot: Boolean = false,
+    val hasAnyFiles: Boolean = downloadedUniqueCount > 0,
+    val isFullyDownloaded: Boolean =
+        isCompleteSnapshot && uniquePlayableCount > 0 && downloadedUniqueCount >= uniquePlayableCount,
+)
+
+internal fun canonicalLibraryCollectionUri(rawUri: String): String {
+    val trimmed = rawUri.trim()
+    return when {
+        trimmed == "spotify:collection" || (trimmed.startsWith("spotify:") && trimmed.contains(":collection")) -> "spotify:collection:tracks"
+        trimmed.startsWith("spotify:playlist:") -> "spotify:playlist:" + trimmed.removePrefix("spotify:playlist:").substringBefore('?')
+        trimmed.startsWith("spotify:album:") -> "spotify:album:" + trimmed.removePrefix("spotify:album:").substringBefore('?')
+        trimmed == "ytmusic:collection:liked" || trimmed == "ytmusic:playlist:LM" || trimmed == "ytmusic:playlist:VLLM" -> "ytmusic:collection:liked"
+        trimmed.startsWith("ytmusic:playlist:") -> "ytmusic:playlist:" + trimmed.removePrefix("ytmusic:playlist:").removePrefix("VL")
+        trimmed.startsWith("ytmusic:album:") -> "ytmusic:album:" + trimmed.removePrefix("ytmusic:album:")
+        else -> trimmed
+    }
+}
+
+internal fun isPlayableCollectionTrackKey(key: String): Boolean {
+    val trimmed = key.trim()
+    return trimmed.isNotEmpty() && !trimmed.startsWith("podcast:") && !trimmed.startsWith("spotify:episode:")
+}
+
+fun computeCollectionOfflineSnapshot(
+    composition: CollectionCompositionInput,
+    downloadedTrackIds: Set<String>,
+): CollectionOfflineSnapshot {
+    val uniqueIds = HashSet<String>(composition.trackIds.size)
+    var downloaded = 0
+    for (raw in composition.trackIds) {
+        val key = raw.trim()
+        if (!isPlayableCollectionTrackKey(key)) continue
+        if (uniqueIds.add(key) && key in downloadedTrackIds) {
+            downloaded++
+        }
+    }
+    val total = uniqueIds.size
+    return CollectionOfflineSnapshot(
+        tracked = composition.tracked,
+        uniquePlayableCount = total,
+        downloadedUniqueCount = downloaded,
+        isCompleteSnapshot = composition.isCompleteSnapshot,
+        hasAnyFiles = downloaded > 0,
+        isFullyDownloaded = composition.isCompleteSnapshot && total > 0 && downloaded >= total,
+    )
+}
+
+/**
+ * Off-UI incremental offline summary engine for Hub Library collections.
+ * Maintains an inverted index `trackId -> affected collection URIs` so individual track completions
+ * or deletions update only affected collections and typing/filtering/sorting cause zero track traversals.
+ */
+class HubLibraryOfflineSummaryEngine {
+    private var accountKey: String = ""
+    private val compositions = HashMap<String, CollectionCompositionInput>()
+    private val uniqueTracksByCollection = HashMap<String, Set<String>>()
+    private val trackToCollections = HashMap<String, MutableSet<String>>()
+    private val downloadedTracks = HashSet<String>()
+    private val summaryMap = HashMap<String, CollectionOfflineSnapshot>()
+
+    @Volatile
+    var summaries: Map<String, CollectionOfflineSnapshot> = emptyMap()
+        private set
+
+    var trackInspectionCount: Long = 0L
+        private set
+
+    @Synchronized
+    fun onAccountChanged(newAccountKey: String) {
+        if (newAccountKey == accountKey) return
+        accountKey = newAccountKey
+        compositions.clear()
+        uniqueTracksByCollection.clear()
+        trackToCollections.clear()
+        downloadedTracks.clear()
+        summaryMap.clear()
+        summaries = emptyMap()
+    }
+
+    @Synchronized
+    fun rebuild(
+        accountKey: String,
+        collections: Collection<CollectionCompositionInput>,
+        downloadedTrackIds: Set<String>,
+    ): Map<String, CollectionOfflineSnapshot> {
+        this.accountKey = accountKey
+        compositions.clear()
+        uniqueTracksByCollection.clear()
+        trackToCollections.clear()
+        downloadedTracks.clear()
+        downloadedTracks.addAll(downloadedTrackIds)
+        summaryMap.clear()
+
+        for (col in collections) {
+            indexCollectionLocked(col)
+        }
+        return publishLocked()
+    }
+
+    @Synchronized
+    fun onTrackDownloadChanged(trackId: String, downloaded: Boolean): Map<String, CollectionOfflineSnapshot> {
+        val key = trackId.trim()
+        if (!isPlayableCollectionTrackKey(key)) return summaries
+        val changed = if (downloaded) downloadedTracks.add(key) else downloadedTracks.remove(key)
+        if (!changed) return summaries
+        val affected = trackToCollections[key] ?: return summaries
+        for (uri in affected) {
+            recomputeForUriLocked(uri)
+        }
+        return publishLocked()
+    }
+
+    @Synchronized
+    fun onCollectionUpdated(
+        composition: CollectionCompositionInput,
+        downloadedTrackIds: Set<String>? = null,
+    ): Map<String, CollectionOfflineSnapshot> {
+        if (downloadedTrackIds != null) {
+            downloadedTracks.clear()
+            downloadedTracks.addAll(downloadedTrackIds)
+        }
+        val uri = canonicalLibraryCollectionUri(composition.canonicalUri)
+        if (uri.isBlank()) return summaries
+        removeCollectionLocked(uri)
+        indexCollectionLocked(composition)
+        return publishLocked()
+    }
+
+    @Synchronized
+    fun onCollectionRemoved(rawUri: String): Map<String, CollectionOfflineSnapshot> {
+        val uri = canonicalLibraryCollectionUri(rawUri)
+        if (uri.isBlank()) return summaries
+        removeCollectionLocked(uri)
+        return publishLocked()
+    }
+
+    private fun indexCollectionLocked(raw: CollectionCompositionInput) {
+        val uri = canonicalLibraryCollectionUri(raw.canonicalUri)
+        if (uri.isBlank()) return
+        val normalized = if (uri == raw.canonicalUri) raw else raw.copy(canonicalUri = uri)
+        val uniqueIds = HashSet<String>(normalized.trackIds.size)
+        var downloaded = 0
+        for (rawId in normalized.trackIds) {
+            trackInspectionCount++
+            val key = rawId.trim()
+            if (!isPlayableCollectionTrackKey(key)) continue
+            if (uniqueIds.add(key)) {
+                trackToCollections.getOrPut(key) { HashSet(2) }.add(uri)
+                if (key in downloadedTracks) downloaded++
+            }
+        }
+        compositions[uri] = normalized
+        uniqueTracksByCollection[uri] = uniqueIds
+        summaryMap[uri] = buildSnapshot(normalized, uniqueIds.size, downloaded)
+    }
+
+    private fun removeCollectionLocked(uri: String) {
+        compositions.remove(uri)
+        summaryMap.remove(uri)
+        val oldTracks = uniqueTracksByCollection.remove(uri) ?: return
+        for (trackId in oldTracks) {
+            val holders = trackToCollections[trackId] ?: continue
+            holders.remove(uri)
+            if (holders.isEmpty()) trackToCollections.remove(trackId)
+        }
+    }
+
+    private fun recomputeForUriLocked(uri: String) {
+        val comp = compositions[uri] ?: return
+        val uniqueIds = uniqueTracksByCollection[uri].orEmpty()
+        var downloaded = 0
+        for (id in uniqueIds) {
+            trackInspectionCount++
+            if (id in downloadedTracks) downloaded++
+        }
+        summaryMap[uri] = buildSnapshot(comp, uniqueIds.size, downloaded)
+    }
+
+    private fun buildSnapshot(
+        comp: CollectionCompositionInput,
+        total: Int,
+        downloaded: Int,
+    ): CollectionOfflineSnapshot = CollectionOfflineSnapshot(
+        tracked = comp.tracked,
+        uniquePlayableCount = total,
+        downloadedUniqueCount = downloaded,
+        isCompleteSnapshot = comp.isCompleteSnapshot,
+        hasAnyFiles = downloaded > 0,
+        isFullyDownloaded = comp.isCompleteSnapshot && total > 0 && downloaded >= total,
+    )
+
+    private fun publishLocked(): Map<String, CollectionOfflineSnapshot> {
+        val next = HashMap(summaryMap)
+        summaries = next
+        return next
+    }
+}
+
 data class HubLibraryItem(
     val id: String,
     val uri: String,
@@ -42,7 +252,21 @@ data class HubLibraryItem(
     val kind: HubLibraryKind = if (isPlaylist) HubLibraryKind.PLAYLIST else HubLibraryKind.ALBUM,
     val downloadedCount: Int = 0,
     val totalCount: Int = 0,
-)
+    val offlineSnapshot: CollectionOfflineSnapshot? = null,
+) {
+    val hasOfflineFiles: Boolean
+        get() = offlineSnapshot?.hasAnyFiles ?: (isDownloaded || downloadedCount > 0)
+
+    val isFullyDownloaded: Boolean
+        get() = offlineSnapshot?.isFullyDownloaded ?: (totalCount > 0 && downloadedCount >= totalCount)
+
+    fun withOfflineSnapshot(snapshot: CollectionOfflineSnapshot): HubLibraryItem = copy(
+        isDownloaded = snapshot.isFullyDownloaded,
+        downloadedCount = snapshot.downloadedUniqueCount,
+        totalCount = snapshot.uniquePlayableCount,
+        offlineSnapshot = snapshot,
+    )
+}
 
 /**
  * Pure sorting, filtering, and interleaving engine for Hub Library (Screen 19).
@@ -88,7 +312,7 @@ object HubLibrarySortEngine {
         }
 
         val filteredByFacets = clean.filter { item ->
-            (!facets.downloadedOnly || item.isDownloaded || item.downloadedCount > 0) &&
+            (!facets.downloadedOnly || item.hasOfflineFiles) &&
                 (facets.service == null || item.service == facets.service) &&
                 (facets.kind == null || item.kind == facets.kind)
         }
@@ -121,8 +345,8 @@ object HubLibrarySortEngine {
             }
             HubLibrarySort.ALPHABETICAL -> rest.sortedWith { a, b -> collator.compare(a.name, b.name) }
             HubLibrarySort.DOWNLOADED_FIRST -> {
-                val downloaded = sortByRecentAndInterleave(rest.filter { it.isDownloaded || it.downloadedCount > 0 })
-                val onlineOnly = sortByRecentAndInterleave(rest.filterNot { it.isDownloaded || it.downloadedCount > 0 })
+                val downloaded = sortByRecentAndInterleave(rest.filter { it.hasOfflineFiles })
+                val onlineOnly = sortByRecentAndInterleave(rest.filterNot { it.hasOfflineFiles })
                 downloaded + onlineOnly
             }
         }

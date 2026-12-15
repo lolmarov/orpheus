@@ -22,12 +22,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -47,7 +49,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -142,6 +143,7 @@ fun HubExploreScreen(navController: NavController) {
     var aiPromptSeed by remember { mutableStateOf<String?>(null) }
     var showYtmLogin by remember { mutableStateOf(false) }
     var menuSong by remember { mutableStateOf<SongsModel?>(null) }
+    val listState = rememberLazyListState()
 
     val spotifyReady by MyspotiRuntime.api.ready.collectAsState()
     var spotifyReadyRetried by remember(account.spotifyConnected, account.ytmConnected) { mutableStateOf(false) }
@@ -196,6 +198,7 @@ fun HubExploreScreen(navController: NavController) {
             .background(OrpheusColors.Background),
     ) {
         LazyColumn(
+            state = listState,
             contentPadding = PaddingValues(bottom = bottomBarsSpace() + 16.dp),
             modifier = Modifier
                 .fillMaxSize()
@@ -297,8 +300,12 @@ fun HubExploreScreen(navController: NavController) {
                 }
             }
             item(key = "charts-card") {
-                val activeCharts = if (chartSource == ServiceSource.SPOTIFY) state.spotifyCharts else state.ytmCharts
+                val rawCharts = if (chartSource == ServiceSource.SPOTIFY) state.spotifyCharts else state.ytmCharts
+                val activeCharts = remember(chartSource, rawCharts) {
+                    buildOrderedCharts(rawCharts, chartSource)
+                }
                 val isConnected = if (chartSource == ServiceSource.SPOTIFY) account.spotifyConnected else account.ytmConnected
+                val chartsHdrIndex = 1 + if (state.newReleases.isNotEmpty()) 2 else 0
                 ChartsCardBox(
                     charts = activeCharts,
                     service = chartSource,
@@ -320,6 +327,11 @@ fun HubExploreScreen(navController: NavController) {
                     },
                     onTrackMenu = { row ->
                         menuSong = DualCatalogService.toSongsModel(row.track)
+                    },
+                    onCollapse = {
+                        if (listState.firstVisibleItemIndex > chartsHdrIndex) {
+                            scope.launch { listState.animateScrollToItem(chartsHdrIndex) }
+                        }
                     },
                 )
             }
@@ -700,6 +712,14 @@ internal fun ChartsServiceSwitch(
     }
 }
 
+internal fun buildOrderedCharts(charts: List<ChartTrack>, service: ServiceSource): List<ChartTrack> =
+    charts
+        .asSequence()
+        .filter { it.track.service == service }
+        .distinctBy { it.track.uri.ifBlank { it.track.id } }
+        .mapIndexed { idx, row -> row.copy(rank = idx + 1) }
+        .toList()
+
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
 internal fun ChartsCardBox(
@@ -711,9 +731,11 @@ internal fun ChartsCardBox(
     onRetry: () -> Unit,
     onPlay: (ChartTrack) -> Unit,
     onTrackMenu: (ChartTrack) -> Unit,
+    onCollapse: () -> Unit = {},
 ) {
-    var expanded by rememberSaveable(service) { mutableStateOf(false) }
-    val showingRows = connected && charts.isNotEmpty()
+    var expanded by remember(service) { mutableStateOf(false) }
+    val all = remember(charts, service) { buildOrderedCharts(charts, service) }
+    val showingRows = connected && all.isNotEmpty()
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -796,7 +818,6 @@ internal fun ChartsCardBox(
                 }
             }
             else -> {
-                val all = charts.take(10)
                 val shown = if (expanded || all.size <= 3) all else all.take(3)
                 shown.forEachIndexed { idx, row ->
                     val chartSong = remember(row.track) { DualCatalogService.toSongsModel(row.track) }
@@ -819,7 +840,7 @@ internal fun ChartsCardBox(
                                 color = if (row.rank == 1) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
-                                modifier = Modifier.width(18.dp),
+                                modifier = Modifier.widthIn(min = 24.dp),
                             )
                             Box(
                                 modifier = Modifier
@@ -881,10 +902,14 @@ internal fun ChartsCardBox(
                             .fillMaxWidth()
                             .heightIn(min = 44.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .clickable { expanded = !expanded },
+                            .clickable {
+                                val next = !expanded
+                                expanded = next
+                                if (!next) onCollapse()
+                            },
                     ) {
                         Text(
-                            text = if (expanded) "Свернуть" else "Весь чарт · ${all.size} треков",
+                            text = if (expanded) "Свернуть" else "Показать все ${all.size}",
                             color = OrpheusColors.AccentCoral,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,

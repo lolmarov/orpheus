@@ -82,6 +82,7 @@ import com.music.spotui.data.repository.DualCatalogService
 import com.music.spotui.data.repository.DualExploreState
 import com.music.spotui.data.repository.DualHomeMerge
 import com.music.spotui.data.repository.DualHomeRepository
+import com.music.spotui.data.repository.DualSearchResult
 import com.music.spotui.data.repository.DualTrackItem
 import com.music.spotui.data.repository.ServiceSearchBucket
 import com.music.spotui.data.repository.ServiceSource
@@ -257,6 +258,12 @@ private fun GroupedDualSearchScreen(
     var menuSong by remember { mutableStateOf<SongsModel?>(null) }
     var showYtmLogin by remember { mutableStateOf(false) }
     var preferredService by remember { mutableStateOf<ServiceSource?>(CrossServiceSearchBridge.preferredServiceForSession) }
+    var settledQuery by remember { mutableStateOf(query.trim()) }
+    LaunchedEffect(dual, loading) {
+        if (!loading) {
+            settledQuery = query.trim()
+        }
+    }
 
     val listState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
@@ -310,6 +317,7 @@ private fun GroupedDualSearchScreen(
         if (spotifyReady &&
             account.spotifyConnected &&
             !ytmOnlyNative &&
+            shouldAutoRetrySpotifySearch(activeFilter) &&
             cleanQuery.isNotBlank() &&
             dual.spotify.isEmpty &&
             !loading &&
@@ -711,14 +719,26 @@ private fun GroupedDualSearchScreen(
             }
         }
 
-        if (loading && dual.spotify.isEmpty && dual.ytm.isEmpty) {
+        val viewState = resolveHubSearchViewState(
+            dual = dual,
+            activeFilter = activeFilter,
+            spotifyConnected = account.spotifyConnected,
+            ytmConnected = account.ytmConnected,
+            ytmOnlyNative = ytmOnlyNative,
+            preferredService = preferredService,
+            loading = loading,
+            failed = failed,
+            isQueryStale = loading && query.trim() != settledQuery,
+        )
+
+        if (viewState.showFullLoading) {
             item(key = "loading") {
                 SkeletonList(count = 6, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
             }
             return@LazyColumn
         }
 
-        if (failed && dual.spotify.isEmpty && dual.ytm.isEmpty) {
+        if (viewState.showTopLevelError) {
             item(key = "error") {
                 com.music.spotui.ui.components.ErrorRetry(
                     message = stringResource(R.string.search_failed),
@@ -729,18 +749,69 @@ private fun GroupedDualSearchScreen(
             return@LazyColumn
         }
 
-        val showSpotifySection = !ytmOnlyNative && (account.spotifyConnected || !dual.spotify.isEmpty)
-        val showYtmSection = account.ytmConnected || ytmOnlyNative || !dual.ytm.isEmpty || preferredService == ServiceSource.YTM
+        if (viewState.showYtmError) {
+            item(key = "ytm-videos-error") {
+                com.music.spotui.ui.components.ErrorRetry(
+                    message = "Не удалось загрузить видео YouTube Music",
+                    modifier = Modifier.padding(20.dp),
+                    onRetry = { searchViewModel.retry() },
+                )
+            }
+            return@LazyColumn
+        }
 
-        val spRows = buildSectionRows(dual.spotify, activeFilter)
-        val ytRows = buildSectionRows(dual.ytm, activeFilter)
-        val spPending = spRows.isEmpty() &&
-            ((loading && activeFilter != HubSearchFilter.VIDEOS) || dual.spotifyFailed)
-        val ytPending = ytRows.isEmpty() && (loading || dual.ytmFailed)
-        val bothServices = !ytmOnlyNative && showSpotifySection && showYtmSection
-        val spQuiet = bothServices && spRows.isEmpty() && !spPending && ytRows.isNotEmpty()
-        val ytQuiet = bothServices && ytRows.isEmpty() && !ytPending && spRows.isNotEmpty()
-        val allEmpty = bothServices && spRows.isEmpty() && ytRows.isEmpty() && !spPending && !ytPending
+        if (viewState.showYtmConnectPrompt) {
+            item(key = "ytm-videos-connect") {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 32.dp, vertical = 48.dp),
+                ) {
+                    Text(
+                        text = "Видео доступны в YouTube Music",
+                        color = OrpheusColors.TextPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Подключите аккаунт YouTube Music, чтобы искать и смотреть клипы.",
+                        color = OrpheusColors.TextSecondary,
+                        fontSize = 13.sp,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .heightIn(min = 44.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(OrpheusColors.AccentCoral)
+                            .clickable { showYtmLogin = true }
+                            .padding(horizontal = 22.dp),
+                    ) {
+                        Text(
+                            text = "Войти в YT Music",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+            return@LazyColumn
+        }
+
+        val showSpotifySection = viewState.showSpotifySection
+        val showYtmSection = viewState.showYtmSection
+        val spRows = viewState.spRows
+        val ytRows = viewState.ytRows
+        val bothServices = viewState.bothServices
+        val spQuiet = viewState.showSpotifyQuietFooter
+        val ytQuiet = viewState.showYtmQuietFooter
+        val allEmpty = viewState.showAllEmpty || viewState.showVideosEmpty
 
         val renderQuietFooter: androidx.compose.foundation.lazy.LazyListScope.(String, String) -> Unit = { footerKey, label ->
             item(key = footerKey) {
@@ -787,8 +858,7 @@ private fun GroupedDualSearchScreen(
                         }
                     } else {
                         Text(
-                            text = if (activeFilter == HubSearchFilter.VIDEOS) "Видео и клипы доступны в секции YouTube Music"
-                            else "В Spotify ничего не найдено",
+                            text = "В Spotify ничего не найдено",
                             color = OrpheusColors.TextMuted,
                             fontSize = 12.5.sp,
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
@@ -929,7 +999,7 @@ private fun GroupedDualSearchScreen(
                         .padding(horizontal = 32.dp, vertical = 48.dp),
                 ) {
                     Text(
-                        text = "Совпадений нет",
+                        text = viewState.emptyTitle,
                         color = OrpheusColors.TextPrimary,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
@@ -937,13 +1007,12 @@ private fun GroupedDualSearchScreen(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = if (activeFilter != HubSearchFilter.ALL) "Попробуйте искать во всех разделах."
-                        else "Проверьте название трека или имя артиста.",
+                        text = viewState.emptyHint,
                         color = OrpheusColors.TextSecondary,
                         fontSize = 13.sp,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     )
-                    if (activeFilter != HubSearchFilter.ALL) {
+                    if (viewState.showSearchEverywhereAction) {
                         Spacer(Modifier.height(16.dp))
                         Box(
                             contentAlignment = Alignment.Center,
@@ -997,6 +1066,138 @@ private fun GroupedDualSearchScreen(
         }
     }
     }
+}
+
+internal enum class HubSearchSectionMode {
+    LOADING_ALL,
+    TOP_LEVEL_ERROR,
+    ALL_EMPTY,
+    VIDEOS_EMPTY,
+    YTM_CONNECT_FOR_VIDEOS,
+    BOTH_SP_FIRST,
+    BOTH_YTM_FIRST,
+    SP_ONLY,
+    YTM_ONLY,
+}
+
+internal data class HubSearchViewState(
+    val showSpotifySection: Boolean,
+    val showYtmSection: Boolean,
+    val bothServices: Boolean,
+    val spRows: List<HubSearchEntry>,
+    val ytRows: List<HubSearchEntry>,
+    val showFullLoading: Boolean,
+    val showTopLevelError: Boolean,
+    val showAllEmpty: Boolean,
+    val showVideosEmpty: Boolean,
+    val showYtmConnectPrompt: Boolean,
+    val showYtmError: Boolean,
+    val showSpotifyQuietFooter: Boolean,
+    val showYtmQuietFooter: Boolean,
+    val emptyTitle: String,
+    val emptyHint: String,
+    val showSearchEverywhereAction: Boolean,
+    val sectionMode: HubSearchSectionMode,
+)
+
+internal fun shouldAutoRetrySpotifySearch(activeFilter: HubSearchFilter): Boolean =
+    activeFilter != HubSearchFilter.VIDEOS
+
+internal fun resolveHubSearchViewState(
+    dual: DualSearchResult,
+    activeFilter: HubSearchFilter,
+    spotifyConnected: Boolean,
+    ytmConnected: Boolean,
+    ytmOnlyNative: Boolean,
+    preferredService: ServiceSource?,
+    loading: Boolean,
+    failed: Boolean,
+    isQueryStale: Boolean,
+): HubSearchViewState {
+    val effectiveDual = if (isQueryStale && loading) DualSearchResult() else dual
+    val isVideosFilter = activeFilter == HubSearchFilter.VIDEOS
+
+    if (isVideosFilter) {
+        val ytRows = buildSectionRows(effectiveDual.ytm, HubSearchFilter.VIDEOS)
+        val ytmAvailable = ytmConnected ||
+            ytmOnlyNative ||
+            preferredService == ServiceSource.YTM ||
+            ytRows.isNotEmpty() ||
+            effectiveDual.ytmFailed
+        val showFullLoading = loading && ytRows.isEmpty()
+        val showYtmError = !showFullLoading && effectiveDual.ytmFailed && ytRows.isEmpty()
+        val showYtmConnectPrompt = !showFullLoading && !showYtmError && !ytmAvailable && ytRows.isEmpty()
+        val showVideosEmpty = !showFullLoading && !showYtmError && !showYtmConnectPrompt && ytRows.isEmpty()
+        val sectionMode = when {
+            showFullLoading -> HubSearchSectionMode.LOADING_ALL
+            showYtmConnectPrompt -> HubSearchSectionMode.YTM_CONNECT_FOR_VIDEOS
+            showVideosEmpty -> HubSearchSectionMode.VIDEOS_EMPTY
+            else -> HubSearchSectionMode.YTM_ONLY
+        }
+        return HubSearchViewState(
+            showSpotifySection = false,
+            showYtmSection = !showFullLoading && !showYtmConnectPrompt && !showVideosEmpty && (ytRows.isNotEmpty() || showYtmError),
+            bothServices = false,
+            spRows = emptyList(),
+            ytRows = ytRows,
+            showFullLoading = showFullLoading,
+            showTopLevelError = false,
+            showAllEmpty = false,
+            showVideosEmpty = showVideosEmpty,
+            showYtmConnectPrompt = showYtmConnectPrompt,
+            showYtmError = showYtmError,
+            showSpotifyQuietFooter = false,
+            showYtmQuietFooter = false,
+            emptyTitle = "Видео не найдены",
+            emptyHint = "Попробуйте искать во всех разделах.",
+            showSearchEverywhereAction = true,
+            sectionMode = sectionMode,
+        )
+    }
+
+    val showFullLoading = loading && effectiveDual.spotify.isEmpty && effectiveDual.ytm.isEmpty
+    val showTopLevelError = !showFullLoading && failed && effectiveDual.spotify.isEmpty && effectiveDual.ytm.isEmpty
+    val showSpotifySection = !ytmOnlyNative && (spotifyConnected || !effectiveDual.spotify.isEmpty)
+    val showYtmSection = ytmConnected || ytmOnlyNative || !effectiveDual.ytm.isEmpty || preferredService == ServiceSource.YTM
+
+    val spRows = if (showSpotifySection) buildSectionRows(effectiveDual.spotify, activeFilter) else emptyList()
+    val ytRows = if (showYtmSection) buildSectionRows(effectiveDual.ytm, activeFilter) else emptyList()
+    val spPending = showSpotifySection && spRows.isEmpty() && (loading || effectiveDual.spotifyFailed)
+    val ytPending = showYtmSection && ytRows.isEmpty() && (loading || effectiveDual.ytmFailed)
+    val bothServices = !ytmOnlyNative && showSpotifySection && showYtmSection
+    val spQuiet = bothServices && spRows.isEmpty() && !spPending && ytRows.isNotEmpty()
+    val ytQuiet = bothServices && ytRows.isEmpty() && !ytPending && spRows.isNotEmpty()
+    val allEmpty = !showFullLoading && !showTopLevelError &&
+        bothServices && spRows.isEmpty() && ytRows.isEmpty() && !spPending && !ytPending
+
+    val sectionMode = when {
+        showFullLoading -> HubSearchSectionMode.LOADING_ALL
+        showTopLevelError -> HubSearchSectionMode.TOP_LEVEL_ERROR
+        allEmpty -> HubSearchSectionMode.ALL_EMPTY
+        bothServices && preferredService == ServiceSource.YTM -> HubSearchSectionMode.BOTH_YTM_FIRST
+        bothServices -> HubSearchSectionMode.BOTH_SP_FIRST
+        showSpotifySection -> HubSearchSectionMode.SP_ONLY
+        else -> HubSearchSectionMode.YTM_ONLY
+    }
+    return HubSearchViewState(
+        showSpotifySection = showSpotifySection,
+        showYtmSection = showYtmSection,
+        bothServices = bothServices,
+        spRows = spRows,
+        ytRows = ytRows,
+        showFullLoading = showFullLoading,
+        showTopLevelError = showTopLevelError,
+        showAllEmpty = allEmpty,
+        showVideosEmpty = false,
+        showYtmConnectPrompt = false,
+        showYtmError = false,
+        showSpotifyQuietFooter = spQuiet,
+        showYtmQuietFooter = ytQuiet,
+        emptyTitle = "Совпадений нет",
+        emptyHint = if (activeFilter != HubSearchFilter.ALL) "Попробуйте искать во всех разделах." else "Проверьте название трека или имя артиста.",
+        showSearchEverywhereAction = activeFilter != HubSearchFilter.ALL,
+        sectionMode = sectionMode,
+    )
 }
 
 internal sealed class HubSearchEntry(val key: String) {

@@ -30,6 +30,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.util.Random
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -231,7 +235,114 @@ data class DualExploreState(
     val spotifyCategories: List<MoodItem> = emptyList(),
     val exploreShelves: List<DualRecSection> = emptyList(),
     val spotifyExploreShelves: List<DualRecSection> = emptyList(),
+    val ytmMoods: List<MoodItem> = emptyList(),
+    val allCategories: List<MoodItem> = emptyList(),
+    val dailySixCategories: List<MoodItem> = emptyList(),
+    val isPartialCatalog: Boolean = false,
 )
+
+data class PersistedDailyCategories(
+    val profileId: String,
+    val epochDay: Long,
+    val selectedIds: List<String>,
+    val yesterdayIds: Set<String> = emptySet(),
+    val cachedCatalog: List<MoodItem> = emptyList(),
+)
+
+interface DailyCategoryCachePort {
+    fun load(profileId: String): PersistedDailyCategories?
+    fun save(record: PersistedDailyCategories)
+}
+
+class InMemoryDailyCategoryCache : DailyCategoryCachePort {
+    private val map = ConcurrentHashMap<String, PersistedDailyCategories>()
+    override fun load(profileId: String): PersistedDailyCategories? = map[profileId]
+    override fun save(record: PersistedDailyCategories) {
+        map[record.profileId] = record
+    }
+}
+
+internal object PrefsDailyCategoryCache : DailyCategoryCachePort {
+    private const val PREFS = "hub_daily_categories"
+    private const val KEY_PREFIX = "daily6:"
+    private val fallback = InMemoryDailyCategoryCache()
+
+    override fun load(profileId: String): PersistedDailyCategories? {
+        if (!com.music.spotui.di.Graph.isInitialized) return fallback.load(profileId)
+        val raw = runCatching {
+            com.music.spotui.di.Graph.app
+                .getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+                .getString(KEY_PREFIX + profileId, null)
+        }.getOrNull() ?: return fallback.load(profileId)
+        return runCatching { decodeRecord(raw, profileId) }.getOrNull() ?: fallback.load(profileId)
+    }
+
+    override fun save(record: PersistedDailyCategories) {
+        fallback.save(record)
+        if (!com.music.spotui.di.Graph.isInitialized) return
+        runCatching {
+            com.music.spotui.di.Graph.app
+                .getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_PREFIX + record.profileId, encodeRecord(record))
+                .apply()
+        }
+    }
+
+    private fun encodeRecord(record: PersistedDailyCategories): String {
+        val obj = JSONObject()
+            .put("profileId", record.profileId)
+            .put("epochDay", record.epochDay)
+            .put("selectedIds", JSONArray(record.selectedIds))
+            .put("yesterdayIds", JSONArray(record.yesterdayIds.toList()))
+        val catalogArr = JSONArray()
+        record.cachedCatalog.forEach { m ->
+            catalogArr.put(
+                JSONObject()
+                    .put("title", m.title)
+                    .put("colorArgb", m.colorArgb)
+                    .put("query", m.query)
+                    .put("browseId", m.browseId ?: JSONObject.NULL)
+                    .put("params", m.params ?: JSONObject.NULL)
+                    .put("spotifyCategoryUri", m.spotifyCategoryUri ?: JSONObject.NULL)
+                    .put("service", m.service?.name ?: JSONObject.NULL),
+            )
+        }
+        obj.put("cachedCatalog", catalogArr)
+        return obj.toString()
+    }
+
+    private fun decodeRecord(raw: String, expectedProfileId: String): PersistedDailyCategories {
+        val obj = JSONObject(raw)
+        val selArr = obj.optJSONArray("selectedIds") ?: JSONArray()
+        val yestArr = obj.optJSONArray("yesterdayIds") ?: JSONArray()
+        val catArr = obj.optJSONArray("cachedCatalog") ?: JSONArray()
+        val selectedIds = (0 until selArr.length()).mapNotNull { selArr.optString(it).takeIf(String::isNotBlank) }
+        val yesterdayIds = (0 until yestArr.length()).mapNotNullTo(HashSet()) { yestArr.optString(it).takeIf(String::isNotBlank) }
+        val cachedCatalog = (0 until catArr.length()).mapNotNull { idx ->
+            val o = catArr.optJSONObject(idx) ?: return@mapNotNull null
+            val title = o.optString("title")
+            if (title.isBlank()) return@mapNotNull null
+            val svcName = o.optString("service").takeIf { it.isNotBlank() && !o.isNull("service") }
+            MoodItem(
+                title = title,
+                colorArgb = o.optLong("colorArgb", 0xFF6B8AFFL),
+                query = o.optString("query", title),
+                browseId = o.optString("browseId").takeIf { it.isNotBlank() && !o.isNull("browseId") },
+                params = o.optString("params").takeIf { it.isNotBlank() && !o.isNull("params") },
+                spotifyCategoryUri = o.optString("spotifyCategoryUri").takeIf { it.isNotBlank() && !o.isNull("spotifyCategoryUri") },
+                service = svcName?.let { runCatching { ServiceSource.valueOf(it) }.getOrNull() },
+            )
+        }
+        return PersistedDailyCategories(
+            profileId = obj.optString("profileId", expectedProfileId),
+            epochDay = obj.optLong("epochDay", 0L),
+            selectedIds = selectedIds,
+            yesterdayIds = yesterdayIds,
+            cachedCatalog = cachedCatalog,
+        )
+    }
+}
 
 data class DualSamplesState(
     val loading: Boolean = false,
@@ -617,6 +728,159 @@ object DualHomeMerge {
     internal fun normalizeMoodKey(title: String): String =
         title.trim().lowercase().replace('ё', 'е').replace(whitespaceRegex, " ")
 
+    /**
+     * Verifiable alias dictionary for cross-service genre/mood translation merging.
+     * Deliberately keeps subgenres distinct (e.g., "Рок"/"rock" vs "Инди-рок"/"indie_rock").
+     */
+    internal val exploreCategoryAliases: Map<String, String> = mapOf(
+        "rock" to "rock",
+        "рок" to "rock",
+        "indie rock" to "indie_rock",
+        "indie-rock" to "indie_rock",
+        "инди-рок" to "indie_rock",
+        "инди рок" to "indie_rock",
+        "indie" to "indie",
+        "инди" to "indie",
+        "alternative" to "alternative",
+        "альтернатива" to "alternative",
+        "pop" to "pop",
+        "поп" to "pop",
+        "поп-музыка" to "pop",
+        "pop music" to "pop",
+        "hip-hop" to "hip_hop",
+        "hip hop" to "hip_hop",
+        "хип-хоп" to "hip_hop",
+        "хип хоп" to "hip_hop",
+        "rap" to "hip_hop",
+        "рэп" to "hip_hop",
+        "electronic" to "electronic",
+        "электроника" to "electronic",
+        "dance & electronic" to "electronic",
+        "танцевальная и электронная музыка" to "electronic",
+        "jazz" to "jazz",
+        "джаз" to "jazz",
+        "classical" to "classical",
+        "классика" to "classical",
+        "классическая музыка" to "classical",
+        "metal" to "metal",
+        "метал" to "metal",
+        "металл" to "metal",
+        "r&b" to "rnb",
+        "rnb" to "rnb",
+        "r & b" to "rnb",
+        "ар-эн-би" to "rnb",
+        "soul" to "soul",
+        "соул" to "soul",
+        "blues" to "blues",
+        "блюз" to "blues",
+        "country" to "country",
+        "кантри" to "country",
+        "folk" to "folk",
+        "фолк" to "folk",
+        "folk & acoustic" to "folk",
+        "фолк и акустика" to "folk",
+        "latin" to "latin",
+        "латина" to "latin",
+        "латиноамериканская музыка" to "latin",
+        "k-pop" to "k_pop",
+        "kpop" to "k_pop",
+        "кей-поп" to "k_pop",
+        "anime" to "anime",
+        "аниме" to "anime",
+        "gaming" to "gaming",
+        "игры" to "gaming",
+        "для игр" to "gaming",
+        "focus" to "focus",
+        "фокус" to "focus",
+        "концентрация" to "focus",
+        "chill" to "chill",
+        "чилл" to "chill",
+        "расслабиться" to "chill",
+        "релакс" to "chill",
+        "workout" to "workout",
+        "тренировка" to "workout",
+        "спорт" to "workout",
+        "фитнес" to "workout",
+        "party" to "party",
+        "вечеринка" to "party",
+        "dance" to "dance",
+        "танцы" to "dance",
+        "танцевальная музыка" to "dance",
+        "sleep" to "sleep",
+        "сон" to "sleep",
+        "для сна" to "sleep",
+        "romance" to "romance",
+        "романтика" to "romance",
+        "commute" to "commute",
+        "в дорогу" to "commute",
+        "в путь" to "commute",
+        "mood" to "mood",
+        "настроение" to "mood",
+        "sad" to "sad",
+        "грусть" to "sad",
+        "меланхолия" to "sad",
+        "happy" to "happy",
+        "радость" to "happy",
+        "хорошее настроение" to "happy",
+        "soundtrack" to "soundtracks",
+        "soundtracks" to "soundtracks",
+        "саундтреки" to "soundtracks",
+        "tv & movies" to "soundtracks",
+        "кино" to "soundtracks",
+        "decades" to "decades",
+        "десятилетия" to "decades",
+        "synthwave" to "synthwave",
+        "синтвейв" to "synthwave",
+        "punk" to "punk",
+        "панк" to "punk",
+        "reggae" to "reggae",
+        "регги" to "reggae",
+        "lo-fi" to "lofi",
+        "lofi" to "lofi",
+        "лоу-фай" to "lofi",
+        "ambient" to "ambient",
+        "эмбиент" to "ambient",
+        "acoustic" to "acoustic",
+        "акустика" to "acoustic",
+        "kids & family" to "kids",
+        "дети" to "kids",
+        "для детей" to "kids",
+        "детская музыка" to "kids",
+    )
+
+    internal fun canonicalCategoryKey(title: String): String {
+        val norm = normalizeMoodKey(title)
+        if (norm.isBlank()) return ""
+        return exploreCategoryAliases[norm] ?: norm
+    }
+
+    internal fun categoryStableId(item: MoodItem): String =
+        canonicalCategoryKey(item.title).ifBlank {
+            item.spotifyCategoryUri ?: item.browseId ?: item.title.trim().lowercase()
+        }
+
+    private fun hasCyrillic(text: String): Boolean =
+        text.any { it in '\u0400'..'\u04FF' }
+
+    private fun mergeMoodPair(existing: MoodItem, incoming: MoodItem): MoodItem {
+        val preferredTitle = if (hasCyrillic(existing.title) || !hasCyrillic(incoming.title)) {
+            existing.title
+        } else {
+            incoming.title
+        }
+        val hasYtm = existing.browseId != null || existing.service == ServiceSource.YTM ||
+            incoming.browseId != null || incoming.service == ServiceSource.YTM
+        val hasSpotify = existing.spotifyCategoryUri != null || existing.service == ServiceSource.SPOTIFY ||
+            incoming.spotifyCategoryUri != null || incoming.service == ServiceSource.SPOTIFY
+        return existing.copy(
+            title = preferredTitle,
+            browseId = existing.browseId ?: incoming.browseId,
+            params = existing.params ?: incoming.params,
+            spotifyCategoryUri = existing.spotifyCategoryUri ?: incoming.spotifyCategoryUri,
+            service = if (hasYtm && hasSpotify) null else (existing.service ?: incoming.service),
+        )
+    }
+
     private val exploreCategoryPalette = longArrayOf(
         0xFF6B8AFFL, 0xFFE6536DL, 0xFF1DB954L, 0xFFB485F5L,
         0xFFD98C5FL, 0xFF50B8A8L, 0xFFD470B8L, 0xFF5B9BD5L,
@@ -731,23 +995,16 @@ object DualHomeMerge {
         return out
     }
 
-    fun mergeExploreMoods(
-        spotifyCategories: List<MoodItem>,
+    fun ytmMoodTilesToMoods(
         ytmMoods: List<YtmParse.YtmMoodTile>,
         ytmNavButtons: List<YtmParse.YtmMoodTile> = emptyList(),
-        maxItems: Int = 24,
     ): List<MoodItem> {
-        val defaultByKey = defaultMoods().associateBy { normalizeMoodKey(it.title) }
-        val spClean = spotifyCategories
-            .filterNot { isExcludedExploreCategory(it.title, it.spotifyCategoryUri) }
-            .distinctBy { normalizeMoodKey(it.title) }
-
+        val defaultByKey = defaultMoods().associateBy { canonicalCategoryKey(it.title) }
         val ytTiles = (ytmMoods + ytmNavButtons.filterNot { it.browseId in ytmExploreTopBrowseIds })
             .filterNot { isExcludedExploreCategory(it.title, it.browseId) }
-            .distinctBy { normalizeMoodKey(it.title) }
-
-        val ytClean = ytTiles.mapIndexed { i, m ->
-            val key = normalizeMoodKey(m.title)
+            .distinctBy { canonicalCategoryKey(it.title) }
+        return ytTiles.mapIndexed { i, m ->
+            val key = canonicalCategoryKey(m.title)
             val def = defaultByKey[key]
             MoodItem(
                 title = m.title.trim(),
@@ -758,9 +1015,23 @@ object DualHomeMerge {
                 service = ServiceSource.YTM,
             )
         }
+    }
+
+    fun mergeExploreMoods(
+        spotifyCategories: List<MoodItem>,
+        ytmMoods: List<YtmParse.YtmMoodTile>,
+        ytmNavButtons: List<YtmParse.YtmMoodTile> = emptyList(),
+        maxItems: Int = 24,
+    ): List<MoodItem> {
+        val defaultByKey = defaultMoods().associateBy { canonicalCategoryKey(it.title) }
+        val spClean = spotifyCategories
+            .filterNot { isExcludedExploreCategory(it.title, it.spotifyCategoryUri) }
+            .distinctBy { canonicalCategoryKey(it.title) }
+
+        val ytClean = ytmMoodTilesToMoods(ytmMoods, ytmNavButtons)
 
         val spEnriched = spClean.map { spItem ->
-            val def = defaultByKey[normalizeMoodKey(spItem.title)]
+            val def = defaultByKey[canonicalCategoryKey(spItem.title)]
             if (def != null) spItem.copy(query = def.query) else spItem
         }
 
@@ -773,33 +1044,15 @@ object DualHomeMerge {
 
         val mergedByKey = LinkedHashMap<String, MoodItem>()
         for (item in interleaved) {
-            val key = normalizeMoodKey(item.title)
+            val key = canonicalCategoryKey(item.title)
             if (key.isBlank()) continue
             val existing = mergedByKey[key]
-            if (existing == null) {
-                mergedByKey[key] = item
-            } else {
-                mergedByKey[key] = existing.copy(
-                    browseId = existing.browseId ?: item.browseId,
-                    params = existing.params ?: item.params,
-                    spotifyCategoryUri = existing.spotifyCategoryUri ?: item.spotifyCategoryUri,
-                    service = if (
-                        (existing.browseId != null || existing.service == ServiceSource.YTM) &&
-                        (item.spotifyCategoryUri != null || item.service == ServiceSource.SPOTIFY) ||
-                        (item.browseId != null || item.service == ServiceSource.YTM) &&
-                        (existing.spotifyCategoryUri != null || existing.service == ServiceSource.SPOTIFY)
-                    ) {
-                        null
-                    } else {
-                        existing.service ?: item.service
-                    },
-                )
-            }
+            mergedByKey[key] = if (existing == null) item else mergeMoodPair(existing, item)
         }
 
         if (mergedByKey.size < 8) {
             for (def in defaultMoods()) {
-                val key = normalizeMoodKey(def.title)
+                val key = canonicalCategoryKey(def.title)
                 if (key !in mergedByKey) {
                     mergedByKey[key] = def
                 }
@@ -809,40 +1062,153 @@ object DualHomeMerge {
     }
 
     /**
-     * Combines all loaded moods, Spotify categories, and non-top YTM navigation buttons into a single
-     * deduplicated catalog list for the "Настроения и жанры → Все ›" screen.
+     * Combines all loaded moods, full YTM mood tiles, Spotify categories, and non-top YTM navigation
+     * buttons BEFORE primary `EXPLORE_MAX_MOODS` trimming into a single deduplicated catalog list.
      */
     fun allExploreCategories(state: DualExploreState): List<MoodItem> {
         val merged = LinkedHashMap<String, MoodItem>()
-        val candidates = state.moods +
-            state.spotifyCategories +
-            state.ytmNavButtons.filterNot { it.browseId in ytmExploreTopBrowseIds }
+        val candidates = state.spotifyCategories +
+            state.ytmMoods +
+            state.ytmNavButtons.filterNot { it.browseId in ytmExploreTopBrowseIds } +
+            state.moods
         for (item in candidates) {
             if (isExcludedExploreCategory(item.title, item.spotifyCategoryUri ?: item.browseId)) continue
-            val key = normalizeMoodKey(item.title)
+            val key = canonicalCategoryKey(item.title)
             if (key.isBlank()) continue
             val prev = merged[key]
-            merged[key] = if (prev == null) {
-                item
-            } else {
-                prev.copy(
-                    browseId = prev.browseId ?: item.browseId,
-                    params = prev.params ?: item.params,
-                    spotifyCategoryUri = prev.spotifyCategoryUri ?: item.spotifyCategoryUri,
-                    service = if (
-                        (prev.browseId != null || prev.service == ServiceSource.YTM) &&
-                        (item.spotifyCategoryUri != null || item.service == ServiceSource.SPOTIFY) ||
-                        (item.browseId != null || item.service == ServiceSource.YTM) &&
-                        (prev.spotifyCategoryUri != null || prev.service == ServiceSource.SPOTIFY)
-                    ) {
-                        null
-                    } else {
-                        prev.service ?: item.service
-                    },
-                )
-            }
+            merged[key] = if (prev == null) item else mergeMoodPair(prev, item)
         }
         return merged.values.toList()
+    }
+
+    /**
+     * Selects deterministic 6-of-the-day categories seeded by `profileId + epochDay`:
+     * - Persists the chosen 6 IDs & order per day so restarts, refreshes, and late second-service
+     *   responses keep the same 6 slots in the same order.
+     * - Excludes yesterday's 6 when the catalog is large enough.
+     * - Replaces only a permanently missing slot when the complete catalog drops a category.
+     * - Falls back to cached catalog when offline.
+     */
+    fun selectDailyExploreCategories(
+        catalog: List<MoodItem>,
+        profileId: String,
+        epochDay: Long,
+        cache: DailyCategoryCachePort,
+        stillLoading: Boolean,
+        isPartialCatalog: Boolean,
+    ): List<MoodItem> {
+        val catalogById = LinkedHashMap<String, MoodItem>(catalog.size)
+        catalog.forEach { item ->
+            val id = categoryStableId(item)
+            if (id.isNotBlank() && id !in catalogById) {
+                catalogById[id] = item
+            }
+        }
+        val stored = cache.load(profileId)
+
+        if (stored != null && stored.epochDay == epochDay && stored.selectedIds.isNotEmpty()) {
+            val fallbackById = stored.cachedCatalog.associateBy { categoryStableId(it) }
+            if (catalogById.isEmpty()) {
+                return stored.selectedIds.mapNotNull { fallbackById[it] }
+            }
+            val resolvedSlots = ArrayList<MoodItem?>(6)
+            var mutated = false
+            for (id in stored.selectedIds.take(6)) {
+                val fresh = catalogById[id]
+                if (fresh != null) {
+                    resolvedSlots += fresh
+                } else if (stillLoading || isPartialCatalog) {
+                    val cached = fallbackById[id]
+                    if (cached != null) resolvedSlots += cached else {
+                        resolvedSlots += null
+                        mutated = true
+                    }
+                } else {
+                    resolvedSlots += null
+                    mutated = true
+                }
+            }
+            val targetCount = minOf(6, maxOf(resolvedSlots.count { it != null }, catalogById.size))
+            val usedIds = resolvedSlots.mapNotNullTo(HashSet()) { it?.let(::categoryStableId) }
+            if (resolvedSlots.any { it == null } || (resolvedSlots.size < targetCount && !stillLoading)) {
+                val candidates = deterministicShuffle(catalogById.values.toList(), profileId, epochDay)
+                val preferredPool = candidates.filter { categoryStableId(it) !in usedIds && categoryStableId(it) !in stored.yesterdayIds }
+                val overflowPool = candidates.filter { categoryStableId(it) !in usedIds && categoryStableId(it) in stored.yesterdayIds }
+                val fillIter = (preferredPool + overflowPool).iterator()
+                for (i in resolvedSlots.indices) {
+                    if (resolvedSlots[i] == null && fillIter.hasNext()) {
+                        val pick = fillIter.next()
+                        resolvedSlots[i] = pick
+                        usedIds += categoryStableId(pick)
+                        mutated = true
+                    }
+                }
+                while (resolvedSlots.size < targetCount && fillIter.hasNext()) {
+                    val pick = fillIter.next()
+                    resolvedSlots += pick
+                    usedIds += categoryStableId(pick)
+                    mutated = true
+                }
+            }
+            val result = resolvedSlots.filterNotNull()
+            val canUpdateCache = mutated || (!stillLoading && !isPartialCatalog && catalogById.size >= stored.cachedCatalog.size)
+            if (canUpdateCache) {
+                cache.save(
+                    stored.copy(
+                        selectedIds = result.map(::categoryStableId),
+                        cachedCatalog = if (!stillLoading && !isPartialCatalog) catalogById.values.toList() else stored.cachedCatalog,
+                    ),
+                )
+            }
+            return result
+        }
+
+        val yesterdayIds = if (stored != null && stored.epochDay == epochDay - 1L) {
+            stored.selectedIds.toSet()
+        } else {
+            emptySet()
+        }
+        val effectiveCatalog = if (catalogById.isNotEmpty()) {
+            catalogById.values.toList()
+        } else {
+            stored?.cachedCatalog.orEmpty()
+        }
+        if (effectiveCatalog.isEmpty()) return emptyList()
+
+        val shuffled = deterministicShuffle(effectiveCatalog, profileId, epochDay)
+        val freshPool = shuffled.filter { categoryStableId(it) !in yesterdayIds }
+        val chosen = if (freshPool.size >= 6) {
+            freshPool.take(6)
+        } else {
+            (freshPool + shuffled.filter { categoryStableId(it) in yesterdayIds }).take(6)
+        }
+        cache.save(
+            PersistedDailyCategories(
+                profileId = profileId,
+                epochDay = epochDay,
+                selectedIds = chosen.map(::categoryStableId),
+                yesterdayIds = yesterdayIds,
+                cachedCatalog = if (catalogById.isNotEmpty()) effectiveCatalog else stored?.cachedCatalog.orEmpty(),
+            ),
+        )
+        return chosen
+    }
+
+    private fun deterministicShuffle(
+        items: List<MoodItem>,
+        profileId: String,
+        epochDay: Long,
+    ): List<MoodItem> {
+        val sorted = items.sortedBy(::categoryStableId)
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$profileId|$epochDay".toByteArray(Charsets.UTF_8))
+        var seed = 0L
+        for (i in 0 until 8) {
+            seed = (seed shl 8) or (digest[i].toLong() and 0xFFL)
+        }
+        val mutable = sorted.toMutableList()
+        mutable.shuffle(Random(seed))
+        return mutable
     }
 
     fun interleaveShelves(
@@ -1625,6 +1991,12 @@ class HomeFeed(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val pinnedRefs: () -> List<PinnedShelfRef> = { emptyList() },
+    private val localEpochDay: () -> Long = { java.time.LocalDate.now().toEpochDay() },
+    private val profileIdProvider: () -> String = {
+        accounts().let { "${it.spotifyConnected}:${it.spotifyUser.orEmpty()}|${it.ytmConnected}:${it.ytmUser.orEmpty()}" }
+    },
+    private val dailyCategoryCache: DailyCategoryCachePort =
+        if (com.music.spotui.di.Graph.isInitialized) PrefsDailyCategoryCache else InMemoryDailyCategoryCache(),
 ) {
     private val _homeState = MutableStateFlow(DualHomeState())
     val homeState: StateFlow<DualHomeState> = _homeState
@@ -2081,8 +2453,8 @@ class HomeFeed(
         val prevSpReleases = current.newReleases.filter { it.service == ServiceSource.SPOTIFY }
         val prevSpShelves = current.spotifyExploreShelves
         val prevYtReleases = current.newReleases.filter { it.service == ServiceSource.YTM }
-        val prevYtMoodTiles = current.moods
-            .filter { it.browseId != null && it.service != ServiceSource.SPOTIFY }
+        val prevYtMoodTiles = current.ytmMoods
+            .ifEmpty { current.moods.filter { it.browseId != null && it.service != ServiceSource.SPOTIFY } }
             .map { YtmParse.YtmMoodTile(it.title, it.browseId!!, it.params, it.colorArgb) }
 
         var curSpReleases = if (spConnected) prevSpReleases else emptyList()
@@ -2135,6 +2507,23 @@ class HomeFeed(
             if (exploreShelves.isNotEmpty()) {
                 anchoredExploreShelves = exploreShelves
             }
+            val fullYtMoods = DualHomeMerge.ytmMoodTilesToMoods(curYtMoodTiles)
+            val preCatalogState = DualExploreState(
+                moods = emptyList(),
+                ytmMoods = fullYtMoods,
+                ytmNavButtons = curYtNavButtons,
+                spotifyCategories = curSpCategories,
+            )
+            val allCats = DualHomeMerge.allExploreCategories(preCatalogState)
+            val isPartial = (spConnected && !spHasData) || (ytConnected && !ytHasData)
+            val dailySix = DualHomeMerge.selectDailyExploreCategories(
+                catalog = allCats,
+                profileId = profileIdProvider(),
+                epochDay = localEpochDay(),
+                cache = dailyCategoryCache,
+                stillLoading = stillLoading,
+                isPartialCatalog = isPartial,
+            )
             _exploreState.value = DualExploreState(
                 loading = stillLoading,
                 spotifyConnected = spConnected,
@@ -2149,6 +2538,10 @@ class HomeFeed(
                 spotifyCategories = curSpCategories,
                 exploreShelves = exploreShelves,
                 spotifyExploreShelves = curSpShelves,
+                ytmMoods = fullYtMoods,
+                allCategories = allCats,
+                dailySixCategories = dailySix,
+                isPartialCatalog = isPartial,
             )
         }
 
@@ -2862,17 +3255,24 @@ class DualCategoryLoader(
     ): List<DualRecSection> {
         val displayTitle = title.trim().ifBlank { genre.trim() }
         val normTitle = DualHomeMerge.normalizeMoodKey(displayTitle)
+        val canonicalTitle = DualHomeMerge.canonicalCategoryKey(displayTitle)
         val explicitSpUri = genre.trim().takeIf {
             it.startsWith("spotify:page:") || it.startsWith("spotify:genre:")
-        } ?: (exploreState.spotifyCategories + exploreState.moods)
-            .firstOrNull { DualHomeMerge.normalizeMoodKey(it.title) == normTitle && !it.spotifyCategoryUri.isNullOrBlank() }
+        } ?: (exploreState.spotifyCategories + exploreState.allCategories + exploreState.moods)
+            .let { list ->
+                list.firstOrNull { DualHomeMerge.normalizeMoodKey(it.title) == normTitle && !it.spotifyCategoryUri.isNullOrBlank() }
+                    ?: list.firstOrNull { DualHomeMerge.canonicalCategoryKey(it.title) == canonicalTitle && !it.spotifyCategoryUri.isNullOrBlank() }
+            }
             ?.spotifyCategoryUri
 
         val ytMatch = if (browseId.isNotBlank()) {
             browseId.trim() to params.trim().takeIf { it.isNotBlank() }
         } else {
-            (exploreState.moods + exploreState.ytmNavButtons)
-                .firstOrNull { DualHomeMerge.normalizeMoodKey(it.title) == normTitle && !it.browseId.isNullOrBlank() }
+            (exploreState.ytmMoods + exploreState.allCategories + exploreState.moods + exploreState.ytmNavButtons)
+                .let { list ->
+                    list.firstOrNull { DualHomeMerge.normalizeMoodKey(it.title) == normTitle && !it.browseId.isNullOrBlank() }
+                        ?: list.firstOrNull { DualHomeMerge.canonicalCategoryKey(it.title) == canonicalTitle && !it.browseId.isNullOrBlank() }
+                }
                 ?.let { it.browseId!! to it.params?.takeIf { p -> p.isNotBlank() } }
         }
 
@@ -2893,8 +3293,9 @@ class DualCategoryLoader(
                         if (!spReady) return@async emptyList()
 
                         val resolvedUri = explicitSpUri ?: runCatching {
-                            port.spotifyCategories()
-                                .firstOrNull { DualHomeMerge.normalizeMoodKey(it.title) == normTitle }
+                            val spList = port.spotifyCategories()
+                            (spList.firstOrNull { DualHomeMerge.normalizeMoodKey(it.title) == normTitle }
+                                ?: spList.firstOrNull { DualHomeMerge.canonicalCategoryKey(it.title) == canonicalTitle })
                                 ?.uri
                         }.getOrNull()
 
