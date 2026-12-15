@@ -105,8 +105,8 @@ class CandidateVerifierTest {
         )
         val candidates = listOf(cand("c1", "Tycho", "Awake"))
 
-        assertNull(verifier.verifyAndRerank(config, "спокойный вайб", directive, candidates))
-        assertNull(verifier.verifyAndRerank(config, "   ", directive, candidates))
+        assertTrue(verifier.verifyAndRerank(config, "спокойный вайб", directive, candidates) is VerificationResult.Unavailable)
+        assertTrue(verifier.verifyAndRerank(config, "   ", directive, candidates) is VerificationResult.Unavailable)
         assertFalse(candidates.isEmpty())
     }
 }

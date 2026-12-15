@@ -8,20 +8,21 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.ln
 
 /**
- * Thrown when AI DJ is invoked before the user has configured a BYOK LLM provider/model/key.
+ * Retained for compatibility; keyless local mode no longer throws this exception during wave generation.
  */
 class AiNotConfiguredException(
     message: String = "ИИ API не настроен: укажите Base URL, ключ и модель в настройках",
 ) : IllegalStateException(message)
 
 /**
- * Result of the 4-stage AI DJ pipeline: 8–10 real verified tracks + live host intro + directive.
+ * Result of the Orpheus AI DJ pipeline: verified tracks + live host intro + session plan + diagnostic state.
  */
 data class AiDjWave(
     val waveId: String,
@@ -32,10 +33,19 @@ data class AiDjWave(
     val usedFallback: Boolean = false,
     val usedVerifier: Boolean = false,
     val createdAtMs: Long = System.currentTimeMillis(),
+    val verificationResult: VerificationResult? = null,
+    val rejectedTrackKeys: Set<String> = emptySet(),
+    val cursorState: RetrievalCursorState = RetrievalCursorState(),
+    val confirmedReleaseIds: Set<String> = emptySet(),
+    val exhausted: Boolean = false,
+    val hadTransientError: Boolean = false,
+    val failedServices: Set<ServiceSource> = emptySet(),
+    val usedKeylessLocal: Boolean = false,
+    val latencyMs: Long = 0L,
 )
 
 /**
- * Lightweight session state passed into [AiDjEngine.shiftWave] and [AiDjEngine.prepareNextWave].
+ * Session context passed into [AiDjEngine.shiftWave] and [AiDjEngine.prepareNextWave].
  */
 data class AiDjSessionContext(
     val prompt: String = "",
@@ -43,8 +53,14 @@ data class AiDjSessionContext(
     val lastWaveTracks: List<DualTrackItem> = emptyList(),
     val islandRotationIndex: Int = 0,
     val waveNumber: Int = 0,
+    val allSessionTrackKeys: Set<String> = emptySet(),
+    val rejectedTrackKeys: Set<String> = emptySet(),
+    val cursorState: RetrievalCursorState = RetrievalCursorState(),
+    val characterMode: DjCharacterMode = DjCharacterMode.BALANCE,
+    val confirmedReleaseIds: Set<String> = emptySet(),
 ) {
     fun trackKeys(): Set<String> = buildSet {
+        addAll(allSessionTrackKeys)
         for (t in lastWaveTracks) {
             if (t.id.isNotBlank()) add(t.id)
             if (t.uri.isNotBlank()) add(t.uri)
@@ -66,11 +82,11 @@ data class AiDjSessionContext(
 }
 
 /**
- * 4-stage Orpheus AI DJ 2.0 orchestrator (no TTS voice):
- * 1. Stage 1: LLM Music Director (`DjDirective` JSON) with 1 strict-schema retry & safe fallback.
- * 2. Stage 2: Global multi-source retrieval (`CandidateRetriever`, 40–80 real candidates).
- * 3. Stage 3: Passive `TasteMemory` + `TasteIsland` clustering + deterministic `WaveScorer`.
- * 4. Stage 4: 8–10 track wave sequencing + background `prepareNextWave` prefetch 2 tracks ahead.
+ * 4-stage Orpheus AI DJ orchestrator supporting both BYOK LLM and honest keyless local flow:
+ * 1. Stage 1: Session plan (`DjDirective` + local [PromptConstraintParser] hard constraints).
+ * 2. Stage 2: Cursor-paginated multi-source retrieval ([CandidateRetriever]) + optional non-blocking ListenBrainz enrichment.
+ * 3. Stage 3: Strict [ConstraintEvaluator] + [TasteMemory] + [WaveScorer] (with 4 character modes, never clearing excludes).
+ * 4. Stage 3.5: Typed [CandidateVerifier] (`Accepted` / `RejectedAll` / `InvalidResponse` / `Unavailable`).
  */
 class AiDjEngine(
     private val llmClient: LlmClient = LlmClient.shared,
@@ -81,6 +97,9 @@ class AiDjEngine(
     private val clock: () -> Long = System::currentTimeMillis,
     private val timeZone: TimeZone = TimeZone.getDefault(),
     private val prefetchScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val isOfflineProvider: () -> Boolean = { false },
+    private val listenBrainzClient: ListenBrainzGatewayClient = ListenBrainzGatewayClient.disabled(),
+    private val hiddenTrackIdsProvider: () -> Set<String> = { emptySet() },
 ) {
     private val retriever = CandidateRetriever(catalogGateway, analysisLookup)
     private val verifier = CandidateVerifier(llmClient)
@@ -94,24 +113,28 @@ class AiDjEngine(
     @Volatile
     private var lastLibrarySyncMs: Long = 0L
 
+    internal fun activeTasteMemory(): TasteMemory = tasteMemory
+
     suspend fun startWave(
         prompt: String = "",
         waveSize: Int = WaveScorer.DEFAULT_WAVE_SIZE,
+        characterMode: DjCharacterMode = DjCharacterMode.BALANCE,
+        lockedDirective: DjDirective? = null,
     ): Result<AiDjWave> {
         invalidatePrefetch()
         return generateWave(
             prompt = prompt,
             islandRotationIndex = 0,
             excludeTrackKeys = emptySet(),
+            rejectedTrackKeys = emptySet(),
             previousWaveSummary = null,
             waveSize = waveSize,
             recordInAntiRepeat = true,
+            characterMode = characterMode,
+            lockedDirective = lockedDirective,
         )
     }
 
-    /**
-     * Generates a fresh wave when the user taps `↻ Новая волна` (rotates [TasteIsland] in open/mood flow).
-     */
     suspend fun shiftWave(
         session: AiDjSessionContext,
         waveSize: Int = WaveScorer.DEFAULT_WAVE_SIZE,
@@ -121,23 +144,28 @@ class AiDjEngine(
             prompt = session.prompt,
             islandRotationIndex = session.islandRotationIndex + 1,
             excludeTrackKeys = session.trackKeys(),
+            rejectedTrackKeys = session.rejectedTrackKeys,
             previousWaveSummary = session.summary(),
             waveSize = waveSize,
             recordInAntiRepeat = true,
+            cursorState = session.cursorState,
+            characterMode = session.characterMode,
+            confirmedReleaseIds = session.confirmedReleaseIds,
         )
     }
 
     /**
-     * Background prefetch invoked 2 tracks before the current wave ends (`remainingTracksInWave <= 2`),
-     * or explicitly when preparing the next wave. Deduplicates concurrent calls for the same next wave.
+     * Background prefetch invoked when remaining tracks fall below the threshold (default 2, adaptive on slow networks).
+     * Deduplicates concurrent calls for the same next wave.
      */
     suspend fun prepareNextWave(
         session: AiDjSessionContext,
         remainingTracksInWave: Int,
         force: Boolean = false,
         waveSize: Int = WaveScorer.DEFAULT_WAVE_SIZE,
+        prefetchThreshold: Int = PREFETCH_THRESHOLD_TRACKS,
     ): Result<AiDjWave>? {
-        if (!force && remainingTracksInWave > PREFETCH_THRESHOLD_TRACKS) return null
+        if (!force && remainingTracksInWave > prefetchThreshold) return null
         val targetWaveNumber = session.waveNumber + 1
 
         val existingDeferred: Deferred<Result<AiDjWave>>?
@@ -157,6 +185,7 @@ class AiDjEngine(
                 } else {
                     session.islandRotationIndex
                 }
+                val reuseStrictDirective = session.lastDirective?.takeIf { it.constraints.isStrictBoundary }
                 val deferred = CompletableDeferred<Result<AiDjWave>>()
                 prefetchedForWaveNumber = targetWaveNumber
                 prefetchedWave = null
@@ -169,9 +198,14 @@ class AiDjEngine(
                         prompt = session.prompt,
                         islandRotationIndex = nextIslandIndex,
                         excludeTrackKeys = session.trackKeys(),
+                        rejectedTrackKeys = session.rejectedTrackKeys,
                         previousWaveSummary = session.summary(),
                         waveSize = waveSize,
                         recordInAntiRepeat = false,
+                        cursorState = session.cursorState,
+                        characterMode = session.characterMode,
+                        lockedDirective = reuseStrictDirective,
+                        confirmedReleaseIds = session.confirmedReleaseIds,
                     )
                     synchronized(prefetchLock) {
                         if (prefetchedForWaveNumber == targetWaveNumber) {
@@ -186,9 +220,6 @@ class AiDjEngine(
         return existingDeferred?.await() ?: createdDeferred!!.await()
     }
 
-    /**
-     * Consumes a previously prefetched wave and commits its tracks to the 7-day [AntiRepeatHistory].
-     */
     fun consumePrefetchedWave(expectedWaveNumber: Int): AiDjWave? = synchronized(prefetchLock) {
         if (prefetchedForWaveNumber != expectedWaveNumber) return@synchronized null
         val wave = prefetchedWave ?: return@synchronized null
@@ -205,22 +236,44 @@ class AiDjEngine(
         inFlightPrefetch = null
     }
 
+    /**
+     * Checks whether a candidate DJ idea query actually has playable entries in the catalog
+     * without constructing or mutating any playback queue.
+     */
+    suspend fun verifyIdeaAvailable(queryPrompt: String): Boolean {
+        if (queryPrompt.isBlank()) return true
+        if (isOfflineProvider()) {
+            return runCatching { catalogGateway.offlineTracks(limit = 5).isNotEmpty() }.getOrDefault(false)
+        }
+        val tracks = runCatching { catalogGateway.searchTracks(queryPrompt, limit = 3) }.getOrDefault(emptyList())
+        if (tracks.any { it.playable }) return true
+        val playlists = runCatching { catalogGateway.searchPlaylists(queryPrompt, limit = 2) }.getOrDefault(emptyList())
+        if (playlists.isNotEmpty()) return true
+        val albums = runCatching { catalogGateway.searchAlbums(queryPrompt, limit = 2) }.getOrDefault(emptyList())
+        return albums.isNotEmpty()
+    }
+
     suspend fun generateWave(
         prompt: String = "",
         islandRotationIndex: Int = 0,
         excludeTrackKeys: Set<String> = emptySet(),
+        rejectedTrackKeys: Set<String> = emptySet(),
         previousWaveSummary: String? = null,
         waveSize: Int = WaveScorer.DEFAULT_WAVE_SIZE,
         recordInAntiRepeat: Boolean = true,
         syncLibraryIfNeeded: Boolean = true,
+        cursorState: RetrievalCursorState = RetrievalCursorState(),
+        characterMode: DjCharacterMode = DjCharacterMode.BALANCE,
+        lockedDirective: DjDirective? = null,
+        confirmedReleaseIds: Set<String> = emptySet(),
     ): Result<AiDjWave> = runCatching {
+        val startedMs = clock()
         val config = configProvider()
-        if (!config.isConfigured) {
-            throw AiNotConfiguredException()
-        }
+        val isOffline = isOfflineProvider()
+        val isKeylessLocal = !config.isConfigured || isOffline
 
-        val nowMs = clock()
-        if (syncLibraryIfNeeded && nowMs - lastLibrarySyncMs > LIBRARY_SYNC_TTL_MS) {
+        val nowMs = startedMs
+        if (!isOffline && syncLibraryIfNeeded && nowMs - lastLibrarySyncMs > LIBRARY_SYNC_TTL_MS) {
             val snapshot = runCatching { catalogGateway.readLibrarySnapshot() }.getOrNull()
             if (snapshot != null && (
                     snapshot.spotifyLikedTracks.isNotEmpty() ||
@@ -241,94 +294,193 @@ class AiDjEngine(
             nowMs = nowMs,
         )
 
-        // Stage 1: LLM Music Director with 1 soft retry & safe fallback
-        val (directive, usedFallback) = resolveDirective(
-            config = config,
-            userPrompt = prompt,
-            tasteContext = tasteContext,
-            timeBucket = timeBucket,
-            previousWaveSummary = previousWaveSummary,
-            islandRotationIndex = islandRotationIndex,
-        )
+        // Stage 1: Session Plan (reuses locked strict plan on continuation; keyless local uses DirectorFallback cleanly)
+        val (directive, usedFallback) = when {
+            lockedDirective != null -> lockedDirective to isKeylessLocal
+            isKeylessLocal -> DirectorFallback.build(prompt, tasteContext, timeBucket) to true
+            else -> resolveDirective(
+                config = config,
+                userPrompt = prompt,
+                tasteContext = tasteContext,
+                timeBucket = timeBucket,
+                previousWaveSummary = previousWaveSummary,
+                islandRotationIndex = islandRotationIndex,
+            )
+        }
 
-        // Stage 2: Global Multi-Source Retrieval (40–80 candidates)
-        var retrieval = retriever.retrieve(directive, tasteContext, userPrompt = prompt)
+        // Stage 2: Cursor-paginated Multi-Source Retrieval (offline-only when offline)
+        var retrieval = retriever.retrieve(
+            directive = directive,
+            tasteContext = tasteContext,
+            userPrompt = prompt,
+            cursorState = cursorState,
+            offlineOnly = isOffline,
+        )
         var effectiveDirective = directive
         var effectiveFallback = usedFallback
 
-        // If 0 anchors resolved AND 0 candidates came back, retry retrieval with safe fallback queries.
-        if (retrieval.candidates.isEmpty()) {
+        if (retrieval.candidates.isEmpty() && !retrieval.hadTransientError && !isOffline && lockedDirective == null) {
             val fallbackDirective = DirectorFallback.build(prompt, tasteContext, timeBucket, directive)
-            retrieval = retriever.retrieve(fallbackDirective, tasteContext, userPrompt = prompt)
+            retrieval = retriever.retrieve(
+                directive = fallbackDirective,
+                tasteContext = tasteContext,
+                userPrompt = prompt,
+                cursorState = cursorState,
+                offlineOnly = false,
+            )
             effectiveDirective = fallbackDirective
             effectiveFallback = true
         }
 
-        // Stage 3: Deterministic hard filtering, deduplication & preliminary scoring
-        var prepared = WaveScorer.prepareCandidates(
-            candidates = retrieval.candidates,
+        // Optional non-blocking ListenBrainz enrichment (strictly skipped when disabled/offline; bounded timeout never stalls playback)
+        val enrichedCandidates = enrichWithListenBrainzIfEnabled(retrieval.candidates, isOffline)
+
+        val allConfirmedReleases = confirmedReleaseIds + retrieval.confirmedReleaseIds + effectiveDirective.constraints.confirmedReleaseIds
+        val effectiveExcludes = excludeTrackKeys + hiddenTrackIdsProvider()
+
+        // Stage 3: Strict hard-constraint filtering, deduplication & scoring (NEVER clears excludeTrackKeys or rejectedTrackKeys!)
+        val prepared = WaveScorer.prepareCandidates(
+            candidates = enrichedCandidates,
             directive = effectiveDirective,
             tasteMemory = tasteMemory,
             activeIsland = tasteContext.activeIsland,
             timeBucket = timeBucket,
             prompt = prompt,
-            excludeTrackKeys = excludeTrackKeys,
+            excludeTrackKeys = effectiveExcludes,
             waveSize = waveSize,
             nowMs = nowMs,
+            characterMode = characterMode,
+            confirmedReleaseIds = allConfirmedReleases,
+            rejectedTrackKeys = rejectedTrackKeys,
         )
 
-        // Last-resort relaxation if excludeTrackKeys or strict cooldown emptied the entire pool
-        if (prepared.scored.isEmpty() && retrieval.candidates.isNotEmpty()) {
-            val relaxedDirective = effectiveDirective.copy(popularityTier = PopularityTier.BALANCED)
-            prepared = WaveScorer.prepareCandidates(
-                candidates = retrieval.candidates,
-                directive = relaxedDirective,
-                tasteMemory = tasteMemory,
-                activeIsland = tasteContext.activeIsland,
-                timeBucket = timeBucket,
-                prompt = prompt,
-                excludeTrackKeys = emptySet(),
-                waveSize = waveSize,
-                nowMs = nowMs,
-            )
-        }
+        // Stage 3.5: Typed LLM Verification (skipped in keyless/fallback mode or when every candidate is an already-confirmed official release track)
+        val allConfirmedOfficialRelease = effectiveDirective.constraints.ostScope == OstScope.OFFICIAL_SCORE &&
+            allConfirmedReleases.isNotEmpty() &&
+            prepared.scored.isNotEmpty() &&
+            prepared.scored.all { (c, _) -> c.isConfirmedOfficialRelease && c.releaseId in allConfirmedReleases }
 
-        // Stage 3.5: Fast second LLM verification & reranking when Stage 1 LLM succeeded and prompt is non-blank
-        val verifiedCandidates = if (!usedFallback && prompt.isNotBlank() && prepared.scored.isNotEmpty()) {
-            verifier.verifyAndRerank(
+        val shortlist = prepared.scored.map { it.first }.take(CandidateVerifier.DEFAULT_MAX_CANDIDATES)
+        val verificationResult: VerificationResult? = if (
+            !isKeylessLocal &&
+            !usedFallback &&
+            prompt.isNotBlank() &&
+            shortlist.isNotEmpty() &&
+            !allConfirmedOfficialRelease
+        ) {
+            verifier.verify(
                 config = config,
                 userPrompt = prompt,
                 directive = effectiveDirective,
-                candidates = prepared.scored.map { it.first },
+                candidates = shortlist,
             )
         } else null
 
-        val usedVerifier = verifiedCandidates != null
-        val selected = if (verifiedCandidates != null) {
-            WaveScorer.finalizeVerifiedWave(
-                verified = verifiedCandidates,
-                directive = effectiveDirective,
-                prompt = prompt,
-                waveSize = waveSize,
-            )
-        } else {
-            WaveScorer.finalizeDeterministicWave(prepared, effectiveDirective)
+        val newlyRejected = LinkedHashSet<String>(rejectedTrackKeys)
+        var usedVerifier = false
+        val selected: List<DualTrackItem> = when (verificationResult) {
+            is VerificationResult.Accepted -> {
+                usedVerifier = true
+                for (cand in shortlist) {
+                    if (cand.id !in verificationResult.ids) {
+                        newlyRejected += keysForCandidate(cand)
+                    }
+                }
+                WaveScorer.finalizeVerifiedWave(
+                    verified = verificationResult.orderedCandidates,
+                    directive = effectiveDirective,
+                    prompt = prompt,
+                    waveSize = waveSize,
+                )
+            }
+            VerificationResult.RejectedAll -> {
+                usedVerifier = true
+                for (cand in shortlist) {
+                    newlyRejected += keysForCandidate(cand)
+                }
+                emptyList()
+            }
+            is VerificationResult.InvalidResponse -> {
+                // Never blindly admit unconfirmed tracks on strict boundaries when verifier returned invalid JSON/fabricated IDs
+                if (effectiveDirective.constraints.isStrictBoundary) {
+                    val confirmedOnly = prepared.copy(
+                        scored = prepared.scored.filter { (c, _) -> c.isConfirmedOfficialRelease },
+                    )
+                    WaveScorer.finalizeDeterministicWave(confirmedOnly, effectiveDirective, tasteMemory, nowMs)
+                } else {
+                    WaveScorer.finalizeDeterministicWave(prepared, effectiveDirective, tasteMemory, nowMs)
+                }
+            }
+            is VerificationResult.Unavailable, null -> {
+                WaveScorer.finalizeDeterministicWave(prepared, effectiveDirective, tasteMemory, nowMs)
+            }
         }
 
         if (recordInAntiRepeat && selected.isNotEmpty()) {
             tasteMemory.recordWaveEmitted(selected, nowMs)
         }
 
+        val elapsed = (clock() - startedMs).coerceAtLeast(0L)
+        val exhausted = selected.isEmpty() && !retrieval.hadTransientError
+
         AiDjWave(
             waveId = "wave-${waveCounter.incrementAndGet()}-${UUID.randomUUID().toString().take(8)}",
             tracks = selected,
             djLine = effectiveDirective.djLine,
-            directive = effectiveDirective,
+            directive = effectiveDirective.copy(
+                constraints = effectiveDirective.constraints.copy(confirmedReleaseIds = allConfirmedReleases),
+            ),
             island = tasteContext.activeIsland,
             usedFallback = effectiveFallback,
             usedVerifier = usedVerifier,
             createdAtMs = nowMs,
+            verificationResult = verificationResult,
+            rejectedTrackKeys = newlyRejected,
+            cursorState = retrieval.cursorState,
+            confirmedReleaseIds = allConfirmedReleases,
+            exhausted = exhausted,
+            hadTransientError = retrieval.hadTransientError,
+            failedServices = retrieval.failedServices,
+            usedKeylessLocal = isKeylessLocal,
+            latencyMs = elapsed,
         )
+    }
+
+    private suspend fun enrichWithListenBrainzIfEnabled(
+        candidates: List<CandidateTrack>,
+        isOffline: Boolean,
+    ): List<CandidateTrack> {
+        if (isOffline || !listenBrainzClient.isEnabled) return candidates
+        val mbids = candidates.mapNotNull { it.recordingMbid?.takeIf(String::isNotBlank) }.distinct()
+        if (mbids.isEmpty()) return candidates
+        val stats = withTimeoutOrNull(LISTENBRAINZ_BUDGET_MS) {
+            listenBrainzClient.fetchPopularity(mbids)
+        } ?: return candidates
+        if (stats.isEmpty()) return candidates
+
+        return candidates.map { cand ->
+            val mbid = cand.recordingMbid?.lowercase()
+            val users = mbid?.let { stats[it]?.totalUserCount }
+            if (users != null && users >= MIN_LB_USERS_FOR_SIGNAL) {
+                // Compress listener counts logarithmically into 0.25..0.98 without over-weighting tiny samples
+                val norm = (ln(1.0 + users.toDouble()) / ln(1.0 + 150.0)).coerceIn(0.25, 0.98)
+                cand.copy(
+                    popularitySignal = norm,
+                    popularityScore = norm,
+                    popularitySource = PopularitySource.LISTENBRAINZ,
+                )
+            } else {
+                cand
+            }
+        }
+    }
+
+    private fun keysForCandidate(cand: CandidateTrack): Set<String> = buildSet {
+        if (cand.id.isNotBlank()) add(cand.id)
+        if (cand.uri.isNotBlank()) add(cand.uri)
+        val canonical = AntiRepeatHistory.canonicalTrackKey(cand.artist, cand.title)
+        if (canonical.isNotBlank()) add(canonical)
+        addAll(cand.alternativeIds)
     }
 
     private suspend fun resolveDirective(
@@ -359,26 +511,24 @@ class AiDjEngine(
         }
 
         val firstRaw = firstRes.getOrNull()
-        val firstParsed = firstRaw?.let { DjDirectiveParser.parse(it, requireAnchors = true) }
+        val firstParsed = firstRaw?.let { DjDirectiveParser.parse(it, requireAnchors = true, rawPrompt = userPrompt) }
         if (firstParsed != null) {
             return firstParsed to false
         }
 
-        // Soft 1 retry with strict JSON schema
         val retryRes = llmClient.chatCompletionJson(
             config = config,
             systemPrompt = DirectorPrompt.strictRetrySystemPrompt(),
             userPrompt = DirectorPrompt.strictRetryUserPrompt(userPrompt, firstRaw ?: firstRes.exceptionOrNull()?.message),
         )
         val retryRaw = retryRes.getOrNull()
-        val retryParsedStrict = retryRaw?.let { DjDirectiveParser.parse(it, requireAnchors = true) }
+        val retryParsedStrict = retryRaw?.let { DjDirectiveParser.parse(it, requireAnchors = true, rawPrompt = userPrompt) }
         if (retryParsedStrict != null) {
             return retryParsedStrict to false
         }
 
-        // Safe fallback preserving any partial retrievalQueries parsed from either attempt
-        val partial = retryRaw?.let { DjDirectiveParser.parse(it, requireAnchors = false) }
-            ?: firstRaw?.let { DjDirectiveParser.parse(it, requireAnchors = false) }
+        val partial = retryRaw?.let { DjDirectiveParser.parse(it, requireAnchors = false, rawPrompt = userPrompt) }
+            ?: firstRaw?.let { DjDirectiveParser.parse(it, requireAnchors = false, rawPrompt = userPrompt) }
         val fallback = DirectorFallback.build(
             userPrompt = userPrompt,
             tasteContext = tasteContext,
@@ -391,6 +541,8 @@ class AiDjEngine(
     companion object {
         const val PREFETCH_THRESHOLD_TRACKS = 2
         private const val LIBRARY_SYNC_TTL_MS = 30 * 60_000L
+        private const val LISTENBRAINZ_BUDGET_MS = 450L
+        private const val MIN_LB_USERS_FOR_SIGNAL = 5
 
         val shared: AiDjEngine by lazy { AiDjEngine() }
     }

@@ -8,6 +8,8 @@ import app.myspoti.automix.TrackAnalysis
 import app.myspoti.host.android.MyspotiRuntime
 import app.myspoti.ytmusic.YtmParse
 import com.music.spotui.automix.AutoMix
+import com.music.spotui.data.offline.OfflineStore
+import com.music.spotui.data.offline.YTM_PREFIX
 import com.music.spotui.data.repository.AccountRepository
 import com.music.spotui.data.repository.DualCardItem
 import com.music.spotui.data.repository.DualHomeRepository
@@ -20,10 +22,10 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import java.io.IOException
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
@@ -43,6 +45,17 @@ enum class CandidateSource {
     YTM_UP_NEXT,
     SEARCH_TRACK,
     TASTE_ISLAND_SEED,
+}
+
+/**
+ * Provenance of a candidate's popularity signal so heuristics never masquerade as real listener stats.
+ */
+enum class PopularitySource(val reliabilityRank: Int) {
+    LISTENBRAINZ(4),
+    CATALOG_RANK(3),
+    EDITORIAL_SINGLE(2),
+    HEURISTIC(1),
+    UNKNOWN(0),
 }
 
 /**
@@ -70,8 +83,27 @@ fun TrackAnalysis.toAudioProfile(): TrackAudioProfile {
 }
 
 /**
- * Stage 2 / Stage 3 candidate item enriched with source provenance, popularity signal,
- * and optional `:automix` audio profile.
+ * Per-source pagination cursor persisted across waves (`DJ.md` §3, §4).
+ */
+data class SourceCursor(
+    val sourceKey: String,
+    val nextOffset: Int = 0,
+    val seenPageFingerprints: Set<String> = emptySet(),
+    val exhausted: Boolean = false,
+    val lastErrorTransient: Boolean = false,
+)
+
+/**
+ * Persisted cursor & confirmed release snapshot across waves of a session.
+ */
+data class RetrievalCursorState(
+    val sources: Map<String, SourceCursor> = emptyMap(),
+    val confirmedReleaseIds: Set<String> = emptySet(),
+)
+
+/**
+ * Stage 2 / Stage 3 candidate item enriched with source provenance, release/disc/pos evidence,
+ * version kind, background/ambient cues, popularity provenance, alternative IDs, and audio profile.
  */
 data class CandidateTrack(
     val id: String,
@@ -91,7 +123,28 @@ data class CandidateTrack(
     val tags: List<String> = emptyList(),
     val audioProfile: TrackAudioProfile? = null,
     val isResolvedAnchor: Boolean = false,
+    val playable: Boolean = true,
+    val releaseId: String = "",
+    val discNumber: Int? = null,
+    val trackPosition: Int? = null,
+    val versionKind: TrackVersionKind = TrackVersionKind.ORIGINAL,
+    val isBackgroundCue: Boolean? = null,
+    val isOpeningOrEnding: Boolean = false,
+    val originalReleaseYear: Int? = null,
+    val reissueYear: Int? = null,
+    val hasVocals: Boolean? = null,
+    val isrc: String? = null,
+    val recordingMbid: String? = null,
+    val popularitySource: PopularitySource = PopularitySource.UNKNOWN,
+    val popularitySignal: Double? = null,
+    val focusScore: Double? = null,
+    val liked: Boolean = false,
+    val alternativeIds: Set<String> = emptySet(),
+    val isConfirmedOfficialRelease: Boolean = false,
+    val isOfflineAvailable: Boolean = false,
 ) {
+    fun effectivePopularity(): Double? = popularitySignal
+
     fun toDualTrackItem(): DualTrackItem = DualTrackItem(
         id = id,
         uri = uri,
@@ -118,6 +171,10 @@ data class RetrievalResult(
     val candidates: List<CandidateTrack>,
     val resolvedAnchorsCount: Int,
     val minedPlaylistsCount: Int,
+    val cursorState: RetrievalCursorState = RetrievalCursorState(),
+    val confirmedReleaseIds: Set<String> = emptySet(),
+    val hadTransientError: Boolean = false,
+    val failedServices: Set<ServiceSource> = emptySet(),
 )
 
 /**
@@ -127,9 +184,29 @@ data class RetrievalResult(
 interface CatalogGateway {
     suspend fun searchPlaylists(query: String, limit: Int = 4): List<DualCardItem>
     suspend fun playlistTracks(playlistUri: String, service: ServiceSource, limit: Int = 25): List<CandidateTrack>
+    suspend fun playlistTracksPage(
+        playlistUri: String,
+        service: ServiceSource,
+        offset: Int = 0,
+        limit: Int = 25,
+    ): List<CandidateTrack> = if (offset == 0) playlistTracks(playlistUri, service, limit) else emptyList()
+
     suspend fun searchAlbums(query: String, limit: Int = 4): List<DualCardItem> = emptyList()
     suspend fun albumTracks(albumUri: String, service: ServiceSource, limit: Int = 40): List<CandidateTrack> = emptyList()
+    suspend fun albumTracksPage(
+        albumUri: String,
+        service: ServiceSource,
+        offset: Int = 0,
+        limit: Int = 40,
+    ): List<CandidateTrack> = if (offset == 0) albumTracks(albumUri, service, limit) else emptyList()
+
     suspend fun searchTracks(query: String, limit: Int = 12): List<CandidateTrack>
+    suspend fun searchTracksPage(
+        query: String,
+        offset: Int = 0,
+        limit: Int = 12,
+    ): List<CandidateTrack> = if (offset == 0) searchTracks(query, limit) else emptyList()
+
     suspend fun chartTracks(limit: Int = 25): List<CandidateTrack> = emptyList()
     suspend fun recommendedForPlaylist(
         playlistUri: String,
@@ -140,6 +217,7 @@ interface CatalogGateway {
     suspend fun trackRadio(trackUri: String, service: ServiceSource, limit: Int = 15): List<CandidateTrack> = emptyList()
     suspend fun ytmSupermixTracks(limit: Int = 25): List<CandidateTrack> = emptyList()
     suspend fun ytmUpNextTracks(videoId: String, limit: Int = 15): List<CandidateTrack> = emptyList()
+    suspend fun offlineTracks(limit: Int = 60): List<CandidateTrack> = emptyList()
     suspend fun readLibrarySnapshot(): LibraryTasteSnapshot = LibraryTasteSnapshot()
 }
 
@@ -167,12 +245,21 @@ class DefaultCatalogGateway : CatalogGateway {
         service: ServiceSource,
         sourceKind: CandidateSource,
         position: Int? = null,
-        popularity: Double = 0.55,
+        popularity: Double = 0.50,
+        popularitySignal: Double? = null,
+        popularitySource: PopularitySource = PopularitySource.UNKNOWN,
         sourceQuery: String = "",
+        releaseId: String = "",
+        discNumber: Int? = null,
+        trackPosition: Int? = null,
     ): CandidateTrack {
         val id = uri.substringAfterLast(':')
         val artistLine = artists.joinToString(", ") { it.name }
-        val cover = album?.images?.best(300)?.url ?: album?.images?.firstOrNull()?.url.orEmpty()
+        val cover = album?.images?.best(300)?.url
+            ?: album?.images?.firstOrNull()?.url
+            ?: images.best(300)?.url
+            ?: images.firstOrNull()?.url.orEmpty()
+        val resolvedRelease = releaseId.ifBlank { album?.uri.orEmpty() }
         return CandidateTrack(
             id = id,
             uri = uri,
@@ -188,6 +275,13 @@ class DefaultCatalogGateway : CatalogGateway {
             playlistPosition = position,
             popularityScore = popularity,
             sourceQuery = sourceQuery,
+            playable = playable,
+            releaseId = resolvedRelease,
+            discNumber = discNumber,
+            trackPosition = trackPosition,
+            versionKind = inferVersionKind(name, album?.name.orEmpty()),
+            popularitySource = popularitySource,
+            popularitySignal = popularitySignal,
         )
     }
 
@@ -242,22 +336,31 @@ class DefaultCatalogGateway : CatalogGateway {
         playlistUri: String,
         service: ServiceSource,
         limit: Int,
+    ): List<CandidateTrack> = playlistTracksPage(playlistUri, service, 0, limit)
+
+    override suspend fun playlistTracksPage(
+        playlistUri: String,
+        service: ServiceSource,
+        offset: Int,
+        limit: Int,
     ): List<CandidateTrack> {
         val rawTracks = when (service) {
             ServiceSource.SPOTIFY -> if (spotifyConnected()) {
-                runCatching { MyspotiRuntime.api.playlists.tracks(playlistUri, 0, limit).items }.getOrDefault(emptyList())
+                MyspotiRuntime.api.playlists.tracks(playlistUri, offset, limit).items
             } else emptyList()
             ServiceSource.YTM -> if (ytmConnected()) {
-                runCatching { YtmSessionManager.library.playlistTracks(playlistUri, 0, limit).items }.getOrDefault(emptyList())
+                YtmSessionManager.library.playlistTracks(playlistUri, offset, limit).items
             } else emptyList()
         }
         return rawTracks.mapIndexed { idx, t ->
-            val pop = (0.85 - idx * 0.015).coerceIn(0.45, 0.90)
+            val pop = (0.82 - (offset + idx) * 0.01).coerceIn(0.45, 0.85)
             t.toCandidate(
                 service = service,
                 sourceKind = CandidateSource.PLAYLIST_MINED,
-                position = idx,
+                position = offset + idx,
                 popularity = pop,
+                popularitySignal = null,
+                popularitySource = PopularitySource.HEURISTIC,
             )
         }
     }
@@ -313,42 +416,73 @@ class DefaultCatalogGateway : CatalogGateway {
         albumUri: String,
         service: ServiceSource,
         limit: Int,
+    ): List<CandidateTrack> = albumTracksPage(albumUri, service, 0, limit)
+
+    override suspend fun albumTracksPage(
+        albumUri: String,
+        service: ServiceSource,
+        offset: Int,
+        limit: Int,
     ): List<CandidateTrack> {
         val rawTracks = when (service) {
             ServiceSource.SPOTIFY -> if (spotifyConnected()) {
-                runCatching { MyspotiRuntime.api.catalog.albumTracks(albumUri, 0, limit).items }.getOrDefault(emptyList())
+                MyspotiRuntime.api.catalog.albumTracks(albumUri, offset, limit).items
             } else emptyList()
             ServiceSource.YTM -> if (ytmConnected()) {
-                runCatching { YtmSessionManager.metadata.albumTracks(albumUri, 0, limit).items }.getOrDefault(emptyList())
+                YtmSessionManager.metadata.albumTracks(albumUri, offset, limit).items
             } else emptyList()
         }
+        // Track position in an album does NOT imply popularity (`DJ.md`: no 0.88 - idx * 0.005 decay!).
         return rawTracks.mapIndexed { idx, t ->
-            val pop = (0.88 - idx * 0.005).coerceIn(0.65, 0.90)
             t.toCandidate(
                 service = service,
                 sourceKind = CandidateSource.ALBUM_MINED,
-                position = idx,
-                popularity = pop,
+                position = offset + idx,
+                popularity = 0.50,
+                popularitySignal = null,
+                popularitySource = PopularitySource.UNKNOWN,
+                releaseId = albumUri,
+                discNumber = 1,
+                trackPosition = offset + idx + 1,
             )
         }
     }
 
-    override suspend fun searchTracks(query: String, limit: Int): List<CandidateTrack> = coroutineScope {
+    override suspend fun searchTracks(query: String, limit: Int): List<CandidateTrack> =
+        searchTracksPage(query, 0, limit)
+
+    override suspend fun searchTracksPage(query: String, offset: Int, limit: Int): List<CandidateTrack> = coroutineScope {
         val spDef = if (spotifyConnected()) {
             async {
-                runCatching { MyspotiRuntime.api.search.tracks(query, 0, limit).items }.getOrDefault(emptyList())
+                runCatching { MyspotiRuntime.api.search.tracks(query, offset, limit).items }.getOrDefault(emptyList())
                     .mapIndexed { idx, t ->
                         val pop = (0.65 - idx * 0.04).coerceIn(0.20, 0.70)
-                        t.toCandidate(ServiceSource.SPOTIFY, CandidateSource.SEARCH_TRACK, idx, pop, query)
+                        t.toCandidate(
+                            service = ServiceSource.SPOTIFY,
+                            sourceKind = CandidateSource.SEARCH_TRACK,
+                            position = offset + idx,
+                            popularity = pop,
+                            popularitySignal = null,
+                            popularitySource = PopularitySource.HEURISTIC,
+                            sourceQuery = query,
+                        )
                     }
             }
         } else null
         val ytmDef = if (ytmConnected()) {
             async {
-                runCatching { YtmSessionManager.metadata.tracks(query, 0, limit).items }.getOrDefault(emptyList())
+                runCatching { YtmSessionManager.metadata.tracks(query, offset, limit).items }.getOrDefault(emptyList())
                     .mapIndexed { idx, t ->
                         val pop = (0.62 - idx * 0.04).coerceIn(0.20, 0.68)
-                        t.toCandidate(ServiceSource.YTM, CandidateSource.SEARCH_TRACK, idx, pop, query)
+                        t.toCandidate(
+                            service = ServiceSource.YTM,
+                            sourceKind = CandidateSource.SEARCH_TRACK,
+                            position = offset + idx,
+                            popularity = pop,
+                            popularitySignal = null,
+                            popularitySource = PopularitySource.HEURISTIC,
+                            sourceQuery = query,
+                        )
                     }
             }
         } else null
@@ -358,6 +492,7 @@ class DefaultCatalogGateway : CatalogGateway {
     override suspend fun chartTracks(limit: Int): List<CandidateTrack> {
         val explore = DualHomeRepository.exploreState.value
         val spCharts = explore.spotifyCharts.take(limit).map { ct ->
+            val pop = (0.95 - (ct.rank - 1) * 0.015).coerceIn(0.65, 0.95)
             CandidateTrack(
                 id = ct.track.id,
                 uri = ct.track.uri,
@@ -371,10 +506,13 @@ class DefaultCatalogGateway : CatalogGateway {
                 explicit = ct.track.explicit,
                 sourceKind = CandidateSource.CHART_MINED,
                 playlistPosition = ct.rank - 1,
-                popularityScore = (0.95 - (ct.rank - 1) * 0.015).coerceIn(0.65, 0.95),
+                popularityScore = pop,
+                popularitySignal = pop,
+                popularitySource = PopularitySource.CATALOG_RANK,
             )
         }
         val ytCharts = explore.ytmCharts.take(limit).map { ct ->
+            val pop = (0.93 - (ct.rank - 1) * 0.015).coerceIn(0.65, 0.93)
             CandidateTrack(
                 id = ct.track.id,
                 uri = ct.track.uri,
@@ -388,7 +526,9 @@ class DefaultCatalogGateway : CatalogGateway {
                 explicit = ct.track.explicit,
                 sourceKind = CandidateSource.CHART_MINED,
                 playlistPosition = ct.rank - 1,
-                popularityScore = (0.93 - (ct.rank - 1) * 0.015).coerceIn(0.65, 0.93),
+                popularityScore = pop,
+                popularitySignal = pop,
+                popularitySource = PopularitySource.CATALOG_RANK,
             )
         }
         if (spCharts.isNotEmpty() || ytCharts.isNotEmpty()) return spCharts + ytCharts
@@ -397,7 +537,15 @@ class DefaultCatalogGateway : CatalogGateway {
         return runCatching { YtmSessionManager.library.explore().charts }.getOrDefault(emptyList())
             .take(limit)
             .mapIndexed { idx, t ->
-                t.toCandidate(ServiceSource.YTM, CandidateSource.CHART_MINED, idx, (0.92 - idx * 0.015).coerceIn(0.65, 0.92))
+                val pop = (0.92 - idx * 0.015).coerceIn(0.65, 0.92)
+                t.toCandidate(
+                    service = ServiceSource.YTM,
+                    sourceKind = CandidateSource.CHART_MINED,
+                    position = idx,
+                    popularity = pop,
+                    popularitySignal = pop,
+                    popularitySource = PopularitySource.CATALOG_RANK,
+                )
             }
     }
 
@@ -415,6 +563,7 @@ class DefaultCatalogGateway : CatalogGateway {
                 sourceKind = CandidateSource.RECOMMENDED,
                 position = idx,
                 popularity = (0.76 - idx * 0.012).coerceIn(0.50, 0.80),
+                popularitySource = PopularitySource.HEURISTIC,
             )
         }
     }
@@ -436,6 +585,7 @@ class DefaultCatalogGateway : CatalogGateway {
                             sourceKind = CandidateSource.RELATED_ARTIST,
                             position = idx,
                             popularity = (0.78 - idx * 0.04).coerceIn(0.52, 0.80),
+                            popularitySource = PopularitySource.HEURISTIC,
                         )
                     }
                     if (out.size >= limit) break
@@ -457,6 +607,7 @@ class DefaultCatalogGateway : CatalogGateway {
                             sourceKind = CandidateSource.RELATED_ARTIST,
                             position = idx,
                             popularity = (0.74 - idx * 0.04).coerceIn(0.50, 0.76),
+                            popularitySource = PopularitySource.HEURISTIC,
                         )
                     }
                     if (out.size >= limit) break
@@ -482,6 +633,7 @@ class DefaultCatalogGateway : CatalogGateway {
                     sourceKind = CandidateSource.RADIO,
                     position = idx,
                     popularity = (0.75 - idx * 0.012).coerceIn(0.48, 0.78),
+                    popularitySource = PopularitySource.HEURISTIC,
                 )
             }
     }
@@ -508,6 +660,7 @@ class DefaultCatalogGateway : CatalogGateway {
                 sourceKind = CandidateSource.YTM_SUPERMIX,
                 position = idx,
                 popularity = (0.74 - idx * 0.012).coerceIn(0.48, 0.76),
+                popularitySource = PopularitySource.HEURISTIC,
             )
         }
     }
@@ -540,10 +693,42 @@ class DefaultCatalogGateway : CatalogGateway {
                 sourceKind = CandidateSource.YTM_UP_NEXT,
                 playlistPosition = idx,
                 popularityScore = (0.72 - idx * 0.015).coerceIn(0.45, 0.75),
+                popularitySource = PopularitySource.HEURISTIC,
             )
             if (out.size >= limit) break
         }
         return out
+    }
+
+    override suspend fun offlineTracks(limit: Int): List<CandidateTrack> {
+        return runCatching {
+            OfflineStore.tracks.values
+                .asSequence()
+                .filter { OfflineStore.audioFile(it).isFile }
+                .take(limit)
+                .map { t ->
+                    val isYtm = t.trackId.startsWith(YTM_PREFIX)
+                    val cleanId = if (isYtm) t.trackId.removePrefix(YTM_PREFIX) else t.trackId
+                    val service = if (isYtm) ServiceSource.YTM else ServiceSource.SPOTIFY
+                    val uri = if (isYtm) "ytmusic:track:$cleanId" else "spotify:track:$cleanId"
+                    CandidateTrack(
+                        id = cleanId,
+                        uri = uri,
+                        title = t.title,
+                        artist = t.artist,
+                        album = t.album,
+                        coverUri = OfflineStore.coverFile(t)?.toURI()?.toString().orEmpty(),
+                        durationMs = t.durationMs,
+                        service = service,
+                        playUrl = uri,
+                        sourceKind = CandidateSource.TASTE_ISLAND_SEED,
+                        popularityScore = 0.65,
+                        playable = true,
+                        isOfflineAvailable = true,
+                    )
+                }
+                .toList()
+        }.getOrDefault(emptyList())
     }
 
     override suspend fun readLibrarySnapshot(): LibraryTasteSnapshot = coroutineScope {
@@ -558,6 +743,7 @@ class DefaultCatalogGateway : CatalogGateway {
                             title = t.name,
                             artist = t.artists.joinToString(", ") { it.name },
                             album = t.album?.name.orEmpty(),
+                            coverUri = t.album?.images?.best(300)?.url ?: t.album?.images?.firstOrNull()?.url.orEmpty(),
                             service = ServiceSource.SPOTIFY,
                         )
                     }
@@ -581,6 +767,7 @@ class DefaultCatalogGateway : CatalogGateway {
                             uri = item.uri,
                             title = item.title,
                             artist = item.subtitle.orEmpty(),
+                            coverUri = item.images.best(300)?.url ?: item.images.firstOrNull()?.url.orEmpty(),
                             service = ServiceSource.SPOTIFY,
                         )
                     }
@@ -597,6 +784,7 @@ class DefaultCatalogGateway : CatalogGateway {
                             title = t.name,
                             artist = t.artists.joinToString(", ") { it.name },
                             album = t.album?.name.orEmpty(),
+                            coverUri = t.album?.images?.best(300)?.url ?: t.images.best(300)?.url.orEmpty(),
                             service = ServiceSource.YTM,
                         )
                     }
@@ -613,6 +801,7 @@ class DefaultCatalogGateway : CatalogGateway {
                             title = t.name,
                             artist = t.artists.joinToString(", ") { it.name },
                             album = t.album?.name.orEmpty(),
+                            coverUri = t.album?.images?.best(300)?.url ?: t.images.best(300)?.url.orEmpty(),
                             service = ServiceSource.YTM,
                         )
                     }
@@ -628,6 +817,7 @@ class DefaultCatalogGateway : CatalogGateway {
                 title = t.name,
                 artist = t.artists.joinToString(", ") { it.name },
                 album = t.album?.name.orEmpty(),
+                coverUri = t.album?.images?.best(300)?.url.orEmpty(),
                 service = ServiceSource.SPOTIFY,
             )
         }
@@ -640,11 +830,27 @@ class DefaultCatalogGateway : CatalogGateway {
                 .distinctBy { it.uri },
         )
     }
+
+    companion object {
+        internal fun inferVersionKind(title: String, album: String = ""): TrackVersionKind {
+            val text = TrackMatcher.fold("$title $album")
+            return when {
+                Regex("""\bkaraok[eé]\b|(?<!\p{L})караоке(?!\p{L})""").containsMatchIn(text) -> TrackVersionKind.KARAOKE
+                Regex("""\bcover(?:ed|s)?\b|(?<!\p{L})кавер(?!\p{L})|\btribute\b""").containsMatchIn(text) -> TrackVersionKind.COVER
+                Regex("""\bsped\s*up\b|\bnightcore\b""").containsMatchIn(text) -> TrackVersionKind.SPED_UP
+                Regex("""\bslowed\b""").containsMatchIn(text) -> TrackVersionKind.SLOWED
+                Regex("""\b(remix|bootleg|mashup)\b|(?<!\p{L})ремикс(?!\p{L})""").containsMatchIn(text) -> TrackVersionKind.REMIX
+                Regex("""\blive\b|\bconcert\b|(?<!\p{L})концерт(?!\p{L})""").containsMatchIn(text) -> TrackVersionKind.LIVE
+                else -> TrackVersionKind.ORIGINAL
+            }
+        }
+    }
 }
 
 /**
- * Stage 2 global multi-source candidate collector targeting `40–80` real verified tracks
- * from Spotify & YouTube Music playlists, charts, anchor seeds, and neighbor recommendations.
+ * Stage 2 global multi-source candidate collector with cursor-based pagination,
+ * stale repeat-page detection, multi-disc album retrieval, strict official-release boundaries,
+ * cross-service deduplication preserving alternative IDs, and offline-only support.
  */
 class CandidateRetriever(
     private val gateway: CatalogGateway,
@@ -655,24 +861,84 @@ class CandidateRetriever(
         tasteContext: TastePromptContext,
         targetPoolSize: Int = DEFAULT_POOL_SIZE,
         userPrompt: String = "",
+        cursorState: RetrievalCursorState = RetrievalCursorState(),
+        offlineOnly: Boolean = false,
     ): RetrievalResult = coroutineScope {
+        if (offlineOnly) {
+            val offline = runCatching { gateway.offlineTracks(limit = targetPoolSize.coerceAtLeast(40)) }
+                .getOrDefault(emptyList())
+                .map { it.copy(isOfflineAvailable = true) }
+            val merged = deduplicateAndEnrich(offline)
+            return@coroutineScope RetrievalResult(
+                candidates = merged,
+                resolvedAnchorsCount = 0,
+                minedPlaylistsCount = 0,
+                cursorState = cursorState,
+            )
+        }
+
+        val updatedCursors = LinkedHashMap<String, SourceCursor>(cursorState.sources)
+        val confirmedReleaseIds = LinkedHashSet<String>(cursorState.confirmedReleaseIds)
+        val failedServices = LinkedHashSet<ServiceSource>()
+        var hadTransientError = false
+
+        val constraints = directive.constraints
         val queries = directive.retrievalQueries.take(5)
         val anchors = directive.anchorPicks.take(6)
         val isFranchiseOst = directive.intentMode == DjIntentMode.FRANCHISE_OST
+        val isStrictOfficialScore = isFranchiseOst && constraints.ostScope == OstScope.OFFICIAL_SCORE
+        val isOpEdScope = constraints.ostScope == OstScope.OPENINGS_ENDINGS
         val shouldSearchAlbums = isFranchiseOst || isAlbumOrOstContext(userPrompt, queries)
-        val subjectTokens = if (isFranchiseOst) extractSubjectTokens(userPrompt, queries) else emptySet()
+        val subjectTokens = if (isFranchiseOst) {
+            (extractSubjectTokens(userPrompt, queries) + constraints.workAliases).filter { it.length >= 2 }.toSet()
+        } else {
+            emptySet()
+        }
 
         // 1. Mine albums (for OST / album prompts), playlists, and tracks in parallel.
-        val albumSearchJobs = if (shouldSearchAlbums) {
+        val albumSearchJobs = if (shouldSearchAlbums && !isOpEdScope) {
             queries.take(3).map { q ->
                 async { q to runCatching { gateway.searchAlbums(q, limit = 4) }.getOrDefault(emptyList()) }
             }
         } else emptyList()
-        val playlistSearchJobs = queries.map { q ->
-            async { q to runCatching { gateway.searchPlaylists(q, limit = 4) }.getOrDefault(emptyList()) }
-        }
+
+        val playlistSearchJobs = if (!isStrictOfficialScore) {
+            queries.map { q ->
+                async { q to runCatching { gateway.searchPlaylists(q, limit = 4) }.getOrDefault(emptyList()) }
+            }
+        } else emptyList()
+
         val directTrackJobs = queries.map { q ->
-            async { q to runCatching { gateway.searchTracks(q, limit = 10) }.getOrDefault(emptyList()) }
+            val srcKey = "search:$q"
+            val prevCursor = updatedCursors[srcKey]
+            async {
+                if (prevCursor?.exhausted == true) {
+                    Triple(q, emptyList<CandidateTrack>(), prevCursor)
+                } else {
+                    val offset = prevCursor?.nextOffset ?: 0
+                    val res = runCatching { gateway.searchTracksPage(q, offset = offset, limit = 12) }
+                    val items = res.getOrNull()
+                    if (items == null) {
+                        val transient = res.exceptionOrNull() is IOException
+                        Triple(
+                            q,
+                            emptyList(),
+                            (prevCursor ?: SourceCursor(srcKey)).copy(lastErrorTransient = transient),
+                        )
+                    } else {
+                        val fp = pageFingerprint(items)
+                        val staleRepeat = items.isNotEmpty() && fp in (prevCursor?.seenPageFingerprints ?: emptySet())
+                        val nextCursor = SourceCursor(
+                            sourceKey = srcKey,
+                            nextOffset = if (staleRepeat || items.isEmpty()) offset else offset + items.size,
+                            seenPageFingerprints = (prevCursor?.seenPageFingerprints ?: emptySet()) + if (fp.isNotEmpty()) setOf(fp) else emptySet(),
+                            exhausted = items.isEmpty() || staleRepeat || items.size < 12,
+                            lastErrorTransient = false,
+                        )
+                        Triple(q, if (staleRepeat) emptyList() else items, nextCursor)
+                    }
+                }
+            }
         }
 
         // 2. Resolve Stage 1 anchor picks via catalog search.
@@ -684,18 +950,18 @@ class CandidateRetriever(
             }
         }
 
-        // 3. Global charts / Supermix strictly restricted to OPEN_FLOW (never pollutes themes, OSTs, or mood prompts).
+        // 3. Global charts / Supermix strictly restricted to OPEN_FLOW.
         val allowGlobalChartsAndSupermix = directive.intentMode == DjIntentMode.OPEN_FLOW
         val allowTasteIsland = directive.intentMode == DjIntentMode.OPEN_FLOW ||
             (directive.intentMode == DjIntentMode.MOOD_ACTIVITY && hasExplicitPersonalBlendCue(userPrompt) && directive.tasteBlend >= 0.35f)
         val allowRandomRadio = directive.intentMode == DjIntentMode.OPEN_FLOW ||
-            directive.intentMode == DjIntentMode.ARTIST_SEED
+            (directive.intentMode == DjIntentMode.ARTIST_SEED && !constraints.strictOnly)
 
         val chartJob = if (allowGlobalChartsAndSupermix) {
-            async { runCatching { gateway.chartTracks(limit = 20) }.getOrDefault(emptyList()) }
+            async { runCatching { gateway.chartTracks(limit = 250) }.getOrDefault(emptyList()) }
         } else null
         val supermixJob = if (allowGlobalChartsAndSupermix) {
-            async { runCatching { gateway.ytmSupermixTracks(limit = 20) }.getOrDefault(emptyList()) }
+            async { runCatching { gateway.ytmSupermixTracks(limit = 60) }.getOrDefault(emptyList()) }
         } else null
 
         val albumPairs = albumSearchJobs.awaitAll()
@@ -708,22 +974,69 @@ class CandidateRetriever(
         val (selectedAlbums, hasSubjectMatchedAlbum) = selectTargetAlbums(
             candidates = candidateAlbums,
             subjectTokens = subjectTokens,
+            strictSubjectMatch = isStrictOfficialScore,
         )
 
+        // Multi-disc / full-album pagination across all pages with stale repeat-page detection!
         val minedAlbumJobs = selectedAlbums.map { (query, alb) ->
             async {
+                val srcKey = "album:${alb.service.name}:${alb.uri}"
                 val tags = TasteMemory.inferTagsFromText("${alb.title} ${alb.subtitle} $query")
-                val tracks = runCatching { gateway.albumTracks(alb.uri, alb.service, limit = 40) }
-                    .getOrDefault(emptyList())
-                    .map { t ->
+                val collected = ArrayList<CandidateTrack>()
+                val seenFp = LinkedHashSet<String>(updatedCursors[srcKey]?.seenPageFingerprints ?: emptySet())
+                val seenIds = HashSet<String>()
+                var offset = 0
+                var exhausted = false
+                var transientErr = false
+                var pagesFetched = 0
+
+                while (!exhausted && pagesFetched < MAX_ALBUM_PAGES) {
+                    val pageRes = runCatching {
+                        gateway.albumTracksPage(alb.uri, alb.service, offset = offset, limit = ALBUM_PAGE_SIZE)
+                    }
+                    val page = pageRes.getOrNull()
+                    if (page == null) {
+                        transientErr = true
+                        break
+                    }
+                    pagesFetched++
+                    if (page.isEmpty()) {
+                        exhausted = true
+                        break
+                    }
+                    val fp = pageFingerprint(page)
+                    val newItems = page.filter { seenIds.add(it.id) }
+                    if (fp in seenFp || newItems.isEmpty()) {
+                        // Adapter ignored offset and repeated a prior page: mark exhausted immediately.
+                        exhausted = true
+                        break
+                    }
+                    seenFp += fp
+                    collected += newItems.mapIndexed { idx, t ->
                         t.copy(
                             album = if (t.album.isBlank()) alb.title else t.album,
+                            releaseId = if (t.releaseId.isBlank()) alb.uri else t.releaseId,
+                            discNumber = t.discNumber ?: 1,
+                            trackPosition = t.trackPosition ?: (offset + idx + 1),
                             sourceKind = CandidateSource.ALBUM_MINED,
                             sourceQuery = query,
                             tags = (t.tags + tags).distinct(),
+                            isConfirmedOfficialRelease = t.isConfirmedOfficialRelease || hasSubjectMatchedAlbum,
                         )
                     }
-                alb to tracks
+                    offset += page.size
+                    if (page.size < ALBUM_PAGE_SIZE) {
+                        exhausted = true
+                    }
+                }
+                val cursor = SourceCursor(
+                    sourceKey = srcKey,
+                    nextOffset = offset,
+                    seenPageFingerprints = seenFp,
+                    exhausted = exhausted,
+                    lastErrorTransient = transientErr,
+                )
+                Triple(alb, collected, cursor)
             }
         }
 
@@ -736,49 +1049,94 @@ class CandidateRetriever(
             }
             .distinctBy { it.second.uri }
 
-        val chosenPlaylists = if (isFranchiseOst && subjectTokens.isNotEmpty()) {
-            val subjectPlaylists = rawChosenPlaylists.filter { (_, pl) ->
-                matchesSubjectTokens("${pl.title} ${pl.subtitle}", subjectTokens)
+        val chosenPlaylists = when {
+            isStrictOfficialScore -> emptyList() // Never mine unconfirmed fan playlists for strict OST!
+            isFranchiseOst && subjectTokens.isNotEmpty() -> {
+                rawChosenPlaylists.filter { (_, pl) ->
+                    matchesSubjectTokens("${pl.title} ${pl.subtitle}", subjectTokens)
+                }.take(4)
             }
-            when {
-                subjectPlaylists.isNotEmpty() -> subjectPlaylists.take(4)
-                hasSubjectMatchedAlbum -> emptyList() // Official OST album found; skip unrelated playlists.
-                else -> rawChosenPlaylists.take(3)
-            }
-        } else {
-            rawChosenPlaylists.take(6)
+            else -> rawChosenPlaylists.take(6)
         }
 
         val minedPlaylistJobs = chosenPlaylists.map { (query, pl) ->
+            val srcKey = "playlist:${pl.service.name}:${pl.uri}"
+            val prev = updatedCursors[srcKey]
             async {
-                val tags = TasteMemory.inferTagsFromText("${pl.title} $query")
-                val tracks = runCatching { gateway.playlistTracks(pl.uri, pl.service, limit = 25) }
-                    .getOrDefault(emptyList())
-                    .map { t ->
-                        t.copy(
-                            sourceKind = CandidateSource.PLAYLIST_MINED,
-                            sourceQuery = query,
-                            tags = (t.tags + tags).distinct(),
-                        )
+                if (prev?.exhausted == true) {
+                    Triple(pl, emptyList<CandidateTrack>(), prev)
+                } else {
+                    val offset = prev?.nextOffset ?: 0
+                    val tags = TasteMemory.inferTagsFromText("${pl.title} $query")
+                    val res = runCatching {
+                        gateway.playlistTracksPage(pl.uri, pl.service, offset = offset, limit = PLAYLIST_PAGE_SIZE)
                     }
-                pl to tracks
+                    val page = res.getOrNull()
+                    if (page == null) {
+                        val cursor = (prev ?: SourceCursor(srcKey)).copy(lastErrorTransient = true)
+                        Triple(pl, emptyList(), cursor)
+                    } else {
+                        val fp = pageFingerprint(page)
+                        val staleRepeat = page.isNotEmpty() && fp in (prev?.seenPageFingerprints ?: emptySet())
+                        val nextCursor = SourceCursor(
+                            sourceKey = srcKey,
+                            nextOffset = if (staleRepeat || page.isEmpty()) offset else offset + page.size,
+                            seenPageFingerprints = (prev?.seenPageFingerprints ?: emptySet()) + if (fp.isNotEmpty()) setOf(fp) else emptySet(),
+                            exhausted = page.isEmpty() || staleRepeat || page.size < PLAYLIST_PAGE_SIZE,
+                            lastErrorTransient = false,
+                        )
+                        val tracks = if (staleRepeat) emptyList() else page.map { t ->
+                            t.copy(
+                                sourceKind = CandidateSource.PLAYLIST_MINED,
+                                sourceQuery = query,
+                                tags = (t.tags + tags).distinct(),
+                            )
+                        }
+                        Triple(pl, tracks, nextCursor)
+                    }
+                }
             }
         }
 
         val resolvedAnchors = anchorJobs.awaitAll().mapNotNull { it.second }
         val minedAlbums = minedAlbumJobs.awaitAll()
         val minedPlaylists = minedPlaylistJobs.awaitAll()
-        val directTracks = directTrackJobs.awaitAll().flatMap { (q, list) ->
+        val directTrackResults = directTrackJobs.awaitAll()
+
+        for ((alb, tracks, cursor) in minedAlbums) {
+            updatedCursors[cursor.sourceKey] = cursor
+            if (cursor.lastErrorTransient) {
+                hadTransientError = true
+                failedServices += alb.service
+            }
+            if (tracks.isNotEmpty() && hasSubjectMatchedAlbum) {
+                confirmedReleaseIds += alb.uri
+                tracks.forEach { if (it.releaseId.isNotBlank()) confirmedReleaseIds += it.releaseId }
+            }
+        }
+        for ((pl, _, cursor) in minedPlaylists) {
+            updatedCursors[cursor.sourceKey] = cursor
+            if (cursor.lastErrorTransient) {
+                hadTransientError = true
+                failedServices += pl.service
+            }
+        }
+        val directTracks = ArrayList<CandidateTrack>()
+        for ((q, list, cursor) in directTrackResults) {
+            updatedCursors[cursor.sourceKey] = cursor
+            if (cursor.lastErrorTransient) hadTransientError = true
+            // When strict official OST album is confirmed, skip unconfirmed generic track searches.
+            if (isStrictOfficialScore && hasSubjectMatchedAlbum) continue
             val tags = TasteMemory.inferTagsFromText(q)
-            list.map { it.copy(sourceQuery = q, tags = (it.tags + tags).distinct()) }
+            list.forEach { directTracks += it.copy(sourceQuery = q, tags = (it.tags + tags).distinct()) }
         }
 
-        // 4. Neighbor expansion: strictly skip random radio / UpNext / related artists on FRANCHISE_OST & unblended themes/moods.
-        val spPlaylists = if (!isFranchiseOst) {
+        // 4. Neighbor expansion: strictly skip random radio / UpNext / related artists on FRANCHISE_OST & strict queries.
+        val spPlaylists = if (!isFranchiseOst && !constraints.strictOnly) {
             minedPlaylists.map { it.first }.filter { it.service == ServiceSource.SPOTIFY }.take(2)
         } else emptyList()
         val anchorTracksForRadio = if (allowRandomRadio) resolvedAnchors.take(3) else emptyList()
-        val seedArtists = if (!isFranchiseOst && (directive.intentMode == DjIntentMode.ARTIST_SEED || allowTasteIsland)) {
+        val seedArtists = if (!isFranchiseOst && !constraints.strictOnly && (directive.intentMode == DjIntentMode.ARTIST_SEED || allowTasteIsland)) {
             (resolvedAnchors.map { it.artist.substringBefore(',').trim() } +
                 if (allowTasteIsland) tasteContext.activeIsland?.topArtists.orEmpty() else emptyList())
                 .filter { it.isNotBlank() }
@@ -814,10 +1172,10 @@ class CandidateRetriever(
             }
         } else null
 
-        val rawPool = ArrayList<CandidateTrack>(96)
+        val rawPool = ArrayList<CandidateTrack>(128)
         rawPool += resolvedAnchors
-        minedAlbums.forEach { (_, tracks) -> rawPool += tracks }
-        minedPlaylists.forEach { (_, tracks) -> rawPool += tracks }
+        minedAlbums.forEach { (_, tracks, _) -> rawPool += tracks }
+        minedPlaylists.forEach { (_, tracks, _) -> rawPool += tracks }
         recJobs.awaitAll().forEach { rawPool += it }
         radioJobs.awaitAll().forEach { rawPool += it }
         relatedJobs.awaitAll().forEach { rawPool += it }
@@ -826,18 +1184,39 @@ class CandidateRetriever(
         islandSeedJob?.await()?.let { rawPool += it }
         rawPool += directTracks
 
-        val merged = deduplicateAndEnrich(rawPool).take(targetPoolSize.coerceIn(40, 80))
+        val deduped = deduplicateAndEnrich(rawPool)
+        val merged = if (isStrictOfficialScore) {
+            deduped.take(MAX_STRICT_OST_POOL)
+        } else if (directive.intentMode == DjIntentMode.OPEN_FLOW) {
+            deduped.take(max(targetPoolSize, 120))
+        } else {
+            deduped.take(targetPoolSize.coerceIn(40, 120))
+        }
+
+        val nextCursorState = RetrievalCursorState(
+            sources = updatedCursors,
+            confirmedReleaseIds = confirmedReleaseIds,
+        )
+
         RetrievalResult(
             candidates = merged,
             resolvedAnchorsCount = resolvedAnchors.size,
             minedPlaylistsCount = minedPlaylists.count { it.second.isNotEmpty() } +
                 minedAlbums.count { it.second.isNotEmpty() },
+            cursorState = nextCursorState,
+            confirmedReleaseIds = confirmedReleaseIds,
+            hadTransientError = hadTransientError,
+            failedServices = failedServices,
         )
     }
+
+    private fun pageFingerprint(items: List<CandidateTrack>): String =
+        items.joinToString("|") { it.id.ifBlank { it.uri } }
 
     private fun selectTargetAlbums(
         candidates: List<Pair<String, DualCardItem>>,
         subjectTokens: Set<String>,
+        strictSubjectMatch: Boolean = false,
     ): Pair<List<Pair<String, DualCardItem>>, Boolean> {
         if (candidates.isEmpty()) return emptyList<Pair<String, DualCardItem>>() to false
         if (subjectTokens.isEmpty()) return candidates.take(4) to false
@@ -851,10 +1230,10 @@ class CandidateRetriever(
             .sortedByDescending { it.second }
             .map { it.first }
             .take(4)
-        return if (matched.isNotEmpty()) {
-            matched to true
-        } else {
-            candidates.take(2) to false
+        return when {
+            matched.isNotEmpty() -> matched to true
+            strictSubjectMatch -> emptyList<Pair<String, DualCardItem>>() to false
+            else -> candidates.take(2) to false
         }
     }
 
@@ -897,41 +1276,71 @@ class CandidateRetriever(
         return badTerms.any { term -> term in t && term !in q }
     }
 
-    private fun deduplicateAndEnrich(pool: List<CandidateTrack>): List<CandidateTrack> {
+    internal fun deduplicateAndEnrich(pool: List<CandidateTrack>): List<CandidateTrack> {
         val byKey = LinkedHashMap<String, CandidateTrack>()
-        val counts = HashMap<String, Int>()
         for (cand in pool) {
             if (cand.title.isBlank() || cand.id.isBlank()) continue
             val canonical = AntiRepeatHistory.canonicalTrackKey(cand.artist, cand.title)
                 .ifEmpty { "${cand.service.name}:${cand.id}" }
-            counts[canonical] = (counts[canonical] ?: 0) + 1
             val prev = byKey[canonical]
             if (prev == null) {
                 val profile = cand.audioProfile ?: runCatching { analysisLookup(cand.uri) }.getOrNull()
-                byKey[canonical] = cand.copy(audioProfile = profile)
+                byKey[canonical] = cand.copy(
+                    audioProfile = profile,
+                    alternativeIds = (cand.alternativeIds + setOf(cand.id, cand.uri)).filter { it.isNotBlank() }.toSet(),
+                )
             } else {
-                val preferNew = (cand.isResolvedAnchor && !prev.isResolvedAnchor) ||
-                    (cand.popularityScore > prev.popularityScore && !prev.isResolvedAnchor)
+                // Keep single most reliable popularity signal (NEVER sum fan playlist occurrences!).
+                val preferNew = (cand.isConfirmedOfficialRelease && !prev.isConfirmedOfficialRelease) ||
+                    (cand.isResolvedAnchor && !prev.isResolvedAnchor && !prev.isConfirmedOfficialRelease) ||
+                    (cand.popularitySource.reliabilityRank > prev.popularitySource.reliabilityRank)
                 val base = if (preferNew) cand else prev
-                val mergedTags = (prev.tags + cand.tags).distinct()
-                val boostedPop = min(1.0, max(prev.popularityScore, cand.popularityScore) + 0.08)
+                val bestPopSource = if (cand.popularitySource.reliabilityRank > prev.popularitySource.reliabilityRank) {
+                    cand.popularitySource
+                } else {
+                    prev.popularitySource
+                }
+                val bestPopSignal = when {
+                    cand.popularitySource.reliabilityRank > prev.popularitySource.reliabilityRank -> cand.popularitySignal
+                    prev.popularitySource.reliabilityRank > cand.popularitySource.reliabilityRank -> prev.popularitySignal
+                    else -> prev.popularitySignal ?: cand.popularitySignal
+                }
+                val bestPopScore = bestPopSignal ?: max(prev.popularityScore, cand.popularityScore)
+                val mergedAltIds = (prev.alternativeIds + cand.alternativeIds + setOf(prev.id, prev.uri, cand.id, cand.uri))
+                    .filter { it.isNotBlank() }
+                    .toSet()
+
                 byKey[canonical] = base.copy(
-                    popularityScore = boostedPop,
-                    tags = mergedTags,
+                    popularityScore = bestPopScore,
+                    popularitySignal = bestPopSignal,
+                    popularitySource = bestPopSource,
+                    tags = (prev.tags + cand.tags).distinct(),
                     isResolvedAnchor = prev.isResolvedAnchor || cand.isResolvedAnchor,
+                    isConfirmedOfficialRelease = prev.isConfirmedOfficialRelease || cand.isConfirmedOfficialRelease,
+                    isOfflineAvailable = prev.isOfflineAvailable || cand.isOfflineAvailable,
+                    liked = prev.liked || cand.liked,
+                    releaseId = base.releaseId.ifBlank { prev.releaseId.ifBlank { cand.releaseId } },
+                    discNumber = base.discNumber ?: prev.discNumber ?: cand.discNumber,
+                    trackPosition = base.trackPosition ?: prev.trackPosition ?: cand.trackPosition,
+                    originalReleaseYear = base.originalReleaseYear ?: prev.originalReleaseYear ?: cand.originalReleaseYear,
+                    hasVocals = base.hasVocals ?: prev.hasVocals ?: cand.hasVocals,
+                    isBackgroundCue = base.isBackgroundCue ?: prev.isBackgroundCue ?: cand.isBackgroundCue,
+                    recordingMbid = base.recordingMbid ?: prev.recordingMbid ?: cand.recordingMbid,
+                    isrc = base.isrc ?: prev.isrc ?: cand.isrc,
+                    alternativeIds = mergedAltIds,
                     audioProfile = base.audioProfile ?: prev.audioProfile ?: cand.audioProfile,
                 )
             }
         }
-        return byKey.entries.map { (key, track) ->
-            val extraOccurrences = ((counts[key] ?: 1) - 1).coerceAtLeast(0)
-            val pop = min(1.0, track.popularityScore + extraOccurrences * 0.05)
-            track.copy(popularityScore = pop)
-        }
+        return byKey.values.toList()
     }
 
     companion object {
         const val DEFAULT_POOL_SIZE = 72
+        private const val ALBUM_PAGE_SIZE = 40
+        private const val PLAYLIST_PAGE_SIZE = 25
+        private const val MAX_ALBUM_PAGES = 6
+        private const val MAX_STRICT_OST_POOL = 240
 
         private val PERSONAL_BLEND_CUE_RE = Regex(
             """(?<!\p{L})(мо[йеё]м?\s+вкус\w*|под\s+(?:мой\s+)?вкус|мои\w*\s+лайк\w*|мо[её]го\s+вкус\w*|в\s+мо[её]м\s+дух\w*|из\s+моих\s+трек\w*|на\s+основе\s+моих|my\s+taste|my\s+likes|my\s+library|for\s+me)(?!\p{L})""",
@@ -952,6 +1361,7 @@ class CandidateRetriever(
             "series", "сериал", "сериала", "spotify", "youtube", "playlist", "плейлист", "mix", "микс",
             "top", "топ", "best", "лучшие", "лучшее", "hits", "хиты", "популярный", "популярные",
             "из", "для", "под", "the", "and", "from", "for", "of", "in", "on", "vol", "part",
+            "только", "целиком", "порядку", "весь", "потом", "выключи",
         )
 
         fun hasExplicitPersonalBlendCue(prompt: String): Boolean =

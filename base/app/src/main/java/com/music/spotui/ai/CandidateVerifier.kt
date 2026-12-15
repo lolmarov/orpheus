@@ -13,6 +13,24 @@ import kotlinx.serialization.json.put
 import java.util.Locale
 
 /**
+ * Typed Stage 3.5 verification outcome (`DJ.md` §2, §3.5).
+ *
+ * A valid empty JSON array MUST produce [RejectedAll] (NEVER `null` or silent fallback).
+ */
+sealed interface VerificationResult {
+    data class Accepted(
+        val ids: Set<String>,
+        val orderedCandidates: List<CandidateTrack> = emptyList(),
+    ) : VerificationResult
+
+    data object RejectedAll : VerificationResult
+
+    data class InvalidResponse(val reason: String) : VerificationResult
+
+    data class Unavailable(val reason: String) : VerificationResult
+}
+
+/**
  * Prompt builder for Stage 3.5 LLM Candidate Verifier / Reranker.
  */
 object VerifierPrompt {
@@ -28,7 +46,7 @@ object VerifierPrompt {
             DjIntentMode.FRANCHISE_OST -> {
                 appendLine("1. Режим FRANCHISE_OST: оставляй ТОЛЬКО треки, которые реально относятся к запрошенному произведению, саундтреку, композитору этого OST или его официальным опенингам/эндингам/альбомам.")
                 appendLine("2. Жёстко ОТБРАСЫВАЙ треки из других аниме, игр, фильмов или случайных чартов, даже если они популярны.")
-                appendLine("3. Если в списке нашлось меньше 8–10 подлинных треков этого произведения (например, 3–7), верни ТОЛЬКО их id — НИКОГДА не добивай список посторонними треками ради длины волны.")
+                appendLine("3. Если в списке нашлось меньше 8–10 подлинных треков этого произведения (например, 3–7), верни ТОЛЬКО их id — НИКОГДА не добивай список посторонними треками ради длины волны. Если нет ни одного подлинного — верни {\"verifiedIds\": []}.")
             }
             DjIntentMode.MOOD_ACTIVITY -> {
                 appendLine("1. Режим MOOD_ACTIVITY: строго проверяй соответствие заявленному настроению, энергии и стилю (title, artist, album, bpm/vocal подсказки).")
@@ -64,6 +82,10 @@ object VerifierPrompt {
                         if (cand.album.isNotBlank()) {
                             put("album", cand.album)
                         }
+                        if (cand.releaseId.isNotBlank()) {
+                            put("rel", cand.releaseId)
+                        }
+                        cand.originalReleaseYear?.let { put("year", it) }
                         put("src", compactSourceLabel(cand.sourceKind))
                         cand.audioProfile?.let { profile ->
                             put("bpm", profile.bpm.toInt())
@@ -103,8 +125,9 @@ object VerifierPrompt {
 }
 
 /**
- * Crash-safe parser for Stage 3.5 LLM verifier responses.
- * Returns `null` when the payload is invalid or resolves zero candidates so callers fall back safely.
+ * Crash-safe typed parser for Stage 3.5 LLM verifier responses.
+ * Distinguishes valid empty array ([VerificationResult.RejectedAll]), unknown/fabricated IDs
+ * ([VerificationResult.InvalidResponse]), and malformed JSON ([VerificationResult.InvalidResponse]).
  */
 object CandidateVerifierParser {
     private val json = Json {
@@ -124,13 +147,15 @@ object CandidateVerifierParser {
         "tracks",
     )
 
-    fun parseVerifiedTracks(
+    fun parseVerificationResult(
         rawResponse: String,
         candidates: List<CandidateTrack>,
-    ): List<CandidateTrack>? {
-        if (candidates.isEmpty()) return null
-        val payload = LlmClient.extractJsonPayload(rawResponse) ?: return null
-        val root = runCatching { json.parseToJsonElement(payload) }.getOrNull() ?: return null
+    ): VerificationResult {
+        if (candidates.isEmpty()) return VerificationResult.Unavailable("empty_candidates")
+        val payload = LlmClient.extractJsonPayload(rawResponse)
+            ?: return VerificationResult.InvalidResponse("no_json_payload")
+        val root = runCatching { json.parseToJsonElement(payload) }.getOrNull()
+            ?: return VerificationResult.InvalidResponse("malformed_json")
 
         val array: JsonArray = when (root) {
             is JsonArray -> root
@@ -139,10 +164,13 @@ object CandidateVerifierParser {
                     ?: (root["result"] as? JsonObject)
                     ?: root
                 ARRAY_KEYS.firstNotNullOfOrNull { key -> container[key] as? JsonArray }
-                    ?: return null
+                    ?: return VerificationResult.InvalidResponse("missing_verified_ids_array")
             }
-            else -> return null
+            else -> return VerificationResult.InvalidResponse("unexpected_json_root")
         }
+
+        // Valid empty array is an explicit rejection of all candidates — NEVER a technical fallback!
+        if (array.isEmpty()) return VerificationResult.RejectedAll
 
         val byId = candidates.associateBy { it.id }
         val byUri = candidates.associateBy { it.uri }
@@ -155,7 +183,25 @@ object CandidateVerifierParser {
                 resolved += cand
             }
         }
-        return resolved.takeIf { it.isNotEmpty() }
+        if (resolved.isEmpty()) {
+            return VerificationResult.InvalidResponse("unknown_ids_only")
+        }
+        return VerificationResult.Accepted(
+            ids = seenIds,
+            orderedCandidates = resolved,
+        )
+    }
+
+    /**
+     * Compatibility helper returning ordered accepted candidates or `null` when not [VerificationResult.Accepted].
+     * Prefer [parseVerificationResult] to preserve rejection vs error semantics.
+     */
+    fun parseVerifiedTracks(
+        rawResponse: String,
+        candidates: List<CandidateTrack>,
+    ): List<CandidateTrack>? = when (val res = parseVerificationResult(rawResponse, candidates)) {
+        is VerificationResult.Accepted -> res.orderedCandidates
+        else -> null
     }
 
     private fun resolveElement(
@@ -185,31 +231,41 @@ object CandidateVerifierParser {
 }
 
 /**
- * Stage 3.5 LLM Candidate Verifier & Reranker.
- * Evaluates top candidates strictly against the user prompt via a fast second LLM call,
- * returning verified & ordered candidates or `null` to trigger deterministic fallback.
+ * Stage 3.5 LLM Candidate Verifier & Reranker returning typed [VerificationResult].
  */
 class CandidateVerifier(
     private val llmClient: LlmClient,
 ) {
-    suspend fun verifyAndRerank(
+    suspend fun verify(
         config: AiConfig,
         userPrompt: String,
         directive: DjDirective,
         candidates: List<CandidateTrack>,
         maxCandidates: Int = DEFAULT_MAX_CANDIDATES,
-    ): List<CandidateTrack>? {
+    ): VerificationResult {
         val cleanPrompt = userPrompt.trim()
-        if (cleanPrompt.isEmpty() || candidates.isEmpty()) return null
+        if (cleanPrompt.isEmpty()) return VerificationResult.Unavailable("empty_prompt")
+        if (candidates.isEmpty()) return VerificationResult.Unavailable("empty_candidates")
+        if (!config.isConfigured) return VerificationResult.Unavailable("ai_unconfigured")
 
         val shortlist = candidates.take(maxCandidates.coerceIn(1, MAX_CANDIDATES_LIMIT))
         val sys = VerifierPrompt.systemPrompt(directive)
         val usr = VerifierPrompt.userPrompt(cleanPrompt, directive, shortlist)
 
         val result = llmClient.chatCompletionJson(config, sys, usr)
-        val raw = result.getOrNull() ?: return null
-        return CandidateVerifierParser.parseVerifiedTracks(raw, shortlist)
+        val raw = result.getOrElse { err ->
+            return VerificationResult.Unavailable(err.message ?: "llm_error")
+        }
+        return CandidateVerifierParser.parseVerificationResult(raw, shortlist)
     }
+
+    suspend fun verifyAndRerank(
+        config: AiConfig,
+        userPrompt: String,
+        directive: DjDirective,
+        candidates: List<CandidateTrack>,
+        maxCandidates: Int = DEFAULT_MAX_CANDIDATES,
+    ): VerificationResult = verify(config, userPrompt, directive, candidates, maxCandidates)
 
     companion object {
         const val DEFAULT_MAX_CANDIDATES = 32
