@@ -1,0 +1,27 @@
+[Unit]
+Description=Orpheus DJ metadata gateway
+After=network-online.target
+
+[Service]
+Type=simple
+User=orpheus-dj
+Group=orpheus-dj
+WorkingDirectory=/opt/orpheus-dj
+ExecStart=/usr/bin/python3 -Bs /opt/orpheus-dj/app.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+UMask=0077
+MemoryMax=128M
+TasksMax=24
+
+[Install]
+WantedBy=multi-user.target
