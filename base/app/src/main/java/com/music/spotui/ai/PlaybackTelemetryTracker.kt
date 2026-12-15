@@ -310,10 +310,21 @@ class PlaybackTelemetryTracker(
  */
 object PlaybackTelemetry {
     @Volatile
-    var privateSessionProvider: () -> Boolean = { false }
+    var privateSessionProvider: () -> Boolean = { com.music.spotui.data.local.ListenHistory.privateSession }
+
+    @Volatile
+    internal var tasteMemoryProvider: () -> TasteMemory = { TasteMemoryStore.get() }
+
+    @Volatile
+    internal var elapsedClock: () -> Long = SystemClock::elapsedRealtime
+
+    @Volatile
+    internal var wallClock: () -> Long = System::currentTimeMillis
 
     private val tracker = PlaybackTelemetryTracker(
-        tasteMemoryProvider = { TasteMemoryStore.get() },
+        tasteMemoryProvider = { tasteMemoryProvider() },
+        elapsedClock = { elapsedClock() },
+        wallClock = { wallClock() },
         isPrivateSession = { privateSessionProvider() },
     )
 

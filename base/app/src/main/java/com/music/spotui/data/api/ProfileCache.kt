@@ -65,6 +65,7 @@ object ProfileCache {
                     }
                     duplicates.forEach { host.removeProfile(it) }
                     // Its listen history and its downloads are the ones shown (see OfflineAccounts).
+                    com.music.spotui.ai.PlaybackTelemetry.onAccountSwitched(flushPrevious = false)
                     com.music.spotui.data.local.ListenHistory.claim(key)
                     com.music.spotui.data.offline.OfflineAccounts.claim(context.applicationContext, me.username)
                     return@launch

@@ -165,13 +165,16 @@ internal fun mergeConfirmedMusicHistory(
 
     for (listen in localListens) {
         if (listen.playedMs < ListenHistory.MIN_PLAYED_MS || listen.title.isBlank()) continue
-        val uri = normalizeHistoryUri(listen.key)
-        if (isPodcastOrNonTrack(uri, null)) continue
+        val rawUri = normalizeHistoryUri(listen.key)
+        if (isPodcastOrNonTrack(rawUri, null)) continue
         val svc = when {
-            uri.startsWith("ytmusic:track:") -> ServiceSource.YTM
-            uri.startsWith("spotify:track:") || listen.source == ListenHistory.Source.SPOTIFY -> ServiceSource.SPOTIFY
+            rawUri.startsWith("ytmusic:track:") || listen.source == ListenHistory.Source.YTM -> ServiceSource.YTM
+            rawUri.startsWith("spotify:track:") || listen.source == ListenHistory.Source.SPOTIFY -> ServiceSource.SPOTIFY
             else -> null
         }
+        val uri = if (svc == ServiceSource.YTM && rawUri.isNotBlank() && !rawUri.startsWith("ytmusic:track:")) {
+            "ytmusic:track:${rawUri.substringAfterLast(':').substringBefore('|').trim()}"
+        } else rawUri
         timed += ConfirmedHistoryEntry(
             uri = uri,
             title = listen.title,
