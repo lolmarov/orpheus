@@ -8,7 +8,6 @@ import androidx.compose.ui.res.stringResource
 
 import com.music.spotui.ui.components.pressable
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +19,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -31,11 +31,9 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -67,10 +65,13 @@ import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.CategoryShelf
 import com.music.spotui.data.entity.LibraryEntry
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.data.offline.NetworkMonitor
 import com.music.spotui.data.preferences.AppMode
 import com.music.spotui.data.preferences.AppModePref
+import com.music.spotui.data.repository.AccountRepository
 import com.music.spotui.data.repository.DualCatalogService
 import com.music.spotui.data.repository.DualRecSection
+import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.di.YtmPlayback
 import com.music.spotui.ui.components.AiDjLaunchHost
 import com.music.spotui.ui.components.AiWaveformGlyph
@@ -82,7 +83,9 @@ import com.music.spotui.ui.components.Snackbar
 import com.music.spotui.ui.components.SongOptionsSheet
 import com.music.spotui.ui.components.bottomBarsSpace
 import com.music.spotui.ui.navigation.playlistRoute
-import com.music.spotui.ui.theme.OrpheusColors
+import com.music.spotui.ui.theme.OrpheusHubColors
+import com.music.spotui.ui.theme.OrpheusHubRadii
+import com.music.spotui.ui.theme.OrpheusHubSpacing
 import com.music.spotui.ui.viewmodel.CategoryViewModel
 
 @Composable
@@ -161,6 +164,111 @@ fun CategoryScreen(
     )
 }
 
+internal enum class CategoryLoadKind {
+    LOADING,
+    CONTENT,
+    ERROR,
+    EMPTY,
+}
+
+internal data class CategoryCatalogUiState(
+    val kind: CategoryLoadKind,
+    val visibleSections: List<DualRecSection>,
+    val showServiceSwitcher: Boolean,
+    val hasSpotify: Boolean,
+    val hasYtm: Boolean,
+)
+
+internal fun isFallbackSearchSection(section: DualRecSection): Boolean =
+    section.id.startsWith("sp-cat-search-") || section.id.startsWith("yt-cat-search-")
+
+internal fun resolveCategoryCatalogUi(
+    sections: List<DualRecSection>,
+    selectedService: ServiceSource?,
+    loading: Boolean,
+    hasConnectedService: Boolean,
+    isOffline: Boolean,
+    hadError: Boolean,
+): CategoryCatalogUiState {
+    val nonEmpty = sections.filter { it.cards.isNotEmpty() || it.tracks.isNotEmpty() || it.videos.isNotEmpty() }
+    val hasSp = nonEmpty.any { it.service == ServiceSource.SPOTIFY }
+    val hasYt = nonEmpty.any { it.service == ServiceSource.YTM }
+    val showSwitcher = hasSp && hasYt
+    val visible = if (showSwitcher && selectedService != null) {
+        nonEmpty.filter { it.service == selectedService }
+    } else {
+        nonEmpty
+    }
+    val kind = when {
+        loading && nonEmpty.isEmpty() -> CategoryLoadKind.LOADING
+        nonEmpty.isNotEmpty() -> CategoryLoadKind.CONTENT
+        isOffline || hadError || !hasConnectedService -> CategoryLoadKind.ERROR
+        else -> CategoryLoadKind.EMPTY
+    }
+    return CategoryCatalogUiState(
+        kind = kind,
+        visibleSections = visible,
+        showServiceSwitcher = showSwitcher,
+        hasSpotify = hasSp,
+        hasYtm = hasYt,
+    )
+}
+
+@Composable
+internal fun CategoryServiceSwitcher(
+    selected: ServiceSource?,
+    onSelect: (ServiceSource?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val options = listOf(
+        null to "Все",
+        ServiceSource.SPOTIFY to "Spotify",
+        ServiceSource.YTM to "YT Music",
+    )
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = OrpheusHubSpacing.HorizontalPadding, vertical = 6.dp),
+    ) {
+        options.forEach { (svc, label) ->
+            val active = selected == svc
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .heightIn(min = OrpheusHubSpacing.MinTouchTarget)
+                    .clip(OrpheusHubRadii.FilterPillShape)
+                    .background(if (active) OrpheusHubColors.FilterChipActiveBg else OrpheusHubColors.FilterChipInactiveBg)
+                    .clickable { onSelect(svc) }
+                    .padding(horizontal = 16.dp),
+            ) {
+                Text(
+                    text = label,
+                    color = if (active) OrpheusHubColors.FilterChipActiveFg else OrpheusHubColors.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CategoryFallbackBadge(
+    section: DualRecSection,
+    modifier: Modifier = Modifier,
+) {
+    if (!isFallbackSearchSection(section)) return
+    Text(
+        text = "Плейлисты по запросу",
+        color = OrpheusHubColors.Peach,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
+        modifier = modifier.padding(horizontal = OrpheusHubSpacing.HorizontalPadding, vertical = 2.dp),
+    )
+}
+
 @Composable
 private fun HubCategoryCatalogScreen(
     navController: NavController,
@@ -173,11 +281,26 @@ private fun HubCategoryCatalogScreen(
 ) {
     val context = LocalContext.current
     val catalog by viewModel.hubCatalog.collectAsState()
+    val account by AccountRepository.status.collectAsState()
+    val isOnline = if (NetworkMonitor.isInitialized) NetworkMonitor.online.value else true
+    var selectedService by remember(genre, title, browseId, params) { mutableStateOf<ServiceSource?>(null) }
     var showAiDj by remember { mutableStateOf(false) }
     var menuSong by remember { mutableStateOf<SongsModel?>(null) }
 
     LaunchedEffect(genre, title, browseId, params) {
         viewModel.loadHubCatalog(genre = genre, title = title, browseId = browseId, params = params)
+    }
+
+    val hasConnected = account.spotifyConnected || account.ytmConnected
+    val ui = remember(catalog, selectedService, hasConnected, isOnline) {
+        resolveCategoryCatalogUi(
+            sections = catalog.sections,
+            selectedService = selectedService,
+            loading = catalog.loading,
+            hasConnectedService = hasConnected,
+            isOffline = !isOnline,
+            hadError = !isOnline,
+        )
     }
 
     AiDjLaunchHost(
@@ -198,7 +321,7 @@ private fun HubCategoryCatalogScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(OrpheusColors.Background)
+            .background(OrpheusHubColors.Background)
             .statusBarsPadding(),
     ) {
         Row(
@@ -206,12 +329,12 @@ private fun HubCategoryCatalogScreen(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 20.dp, top = 10.dp, bottom = 10.dp),
+                .padding(start = 12.dp, end = OrpheusHubSpacing.HorizontalPadding, top = 10.dp, bottom = 10.dp),
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = stringResource(R.string.accessibility_navigate_back),
-                tint = OrpheusColors.TextPrimary,
+                tint = OrpheusHubColors.TextPrimary,
                 modifier = Modifier
                     .wideClickable(horizontal = 8.dp, vertical = 10.dp) { navController.popBackStack() }
                     .size(36.dp)
@@ -219,9 +342,10 @@ private fun HubCategoryCatalogScreen(
             )
             Text(
                 text = title,
-                color = OrpheusColors.TextPrimary,
+                color = OrpheusHubColors.TextPrimary,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.3).sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -231,23 +355,75 @@ private fun HubCategoryCatalogScreen(
         CategoryAiDjBanner(
             title = title,
             onClick = { showAiDj = true },
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = OrpheusHubSpacing.HorizontalPadding, vertical = 4.dp),
         )
 
-        when {
-            catalog.loading && catalog.sections.isEmpty() -> {
+        if (ui.showServiceSwitcher) {
+            CategoryServiceSwitcher(
+                selected = selectedService,
+                onSelect = { selectedService = it },
+            )
+        }
+
+        when (ui.kind) {
+            CategoryLoadKind.LOADING -> {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     CircularProgressIndicator(
-                        color = OrpheusColors.AccentCoral,
+                        color = OrpheusHubColors.Coral,
                         strokeWidth = 2.5.dp,
                         modifier = Modifier.size(30.dp),
                     )
                 }
             }
-            catalog.sections.isEmpty() -> {
+            CategoryLoadKind.ERROR -> {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 28.dp, vertical = 40.dp),
+                ) {
+                    Text(
+                        text = when {
+                            !isOnline -> "Нет подключения к сети"
+                            !hasConnected -> "Подключите Spotify или YouTube Music"
+                            else -> "Не удалось загрузить подборки для «$title»"
+                        },
+                        color = OrpheusHubColors.TextSecondary,
+                        fontSize = 14.sp,
+                    )
+                    if (hasConnected) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .heightIn(min = OrpheusHubSpacing.MinTouchTarget)
+                                .clip(RoundedCornerShape(OrpheusHubRadii.Action))
+                                .background(OrpheusHubColors.SurfaceRaised)
+                                .clickable {
+                                    viewModel.loadHubCatalog(
+                                        genre = genre,
+                                        title = title,
+                                        browseId = browseId,
+                                        params = params,
+                                        force = true,
+                                    )
+                                }
+                                .padding(horizontal = 20.dp),
+                        ) {
+                            Text(
+                                text = "Повторить",
+                                color = OrpheusHubColors.Coral,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+            CategoryLoadKind.EMPTY -> {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -255,41 +431,47 @@ private fun HubCategoryCatalogScreen(
                         .padding(horizontal = 28.dp),
                 ) {
                     Text(
-                        text = "Подборки для «$title» пока не найдены — нажмите «Собрать микс с ИИ DJ» выше",
-                        color = OrpheusColors.TextSecondary,
-                        fontSize = 13.5.sp,
+                        text = "Подборки для «$title» не найдены — попробуйте «ИИ DJ» выше",
+                        color = OrpheusHubColors.TextSecondary,
+                        fontSize = 14.sp,
                     )
                 }
             }
-            catalog.sections.size == 1 &&
-                catalog.sections[0].cards.isNotEmpty() &&
-                catalog.sections[0].tracks.isEmpty() &&
-                catalog.sections[0].videos.isEmpty() -> {
-                val single = catalog.sections[0]
-                SingleCategoryCardGrid(
-                    section = single,
-                    onCardClick = { YtmPlayback.openRecCard(navController, it) },
-                )
-            }
-            else -> {
-                LazyColumn(
-                    contentPadding = PaddingValues(top = 6.dp, bottom = bottomBarsSpace() + 16.dp),
-                    modifier = Modifier.fillMaxSize(),
+            CategoryLoadKind.CONTENT -> {
+                val visible = ui.visibleSections
+                if (visible.size == 1 &&
+                    visible[0].cards.isNotEmpty() &&
+                    visible[0].tracks.isEmpty() &&
+                    visible[0].videos.isEmpty()
                 ) {
-                    items(catalog.sections, key = { "cat-${it.service}-${it.id}" }) { section ->
-                        ShelfSection(
-                            section = section,
-                            style = ShelfStyle.HUB,
-                            headerAction = {
-                                ServiceInlineIcon(service = section.service, size = 15.dp)
-                            },
-                            onCardClick = { YtmPlayback.openRecCard(navController, it) },
-                            onTrackClick = { track ->
-                                YtmPlayback.playDualTrack(track, section.tracks, contextName = section.title)
-                            },
-                            onTrackMenu = { track -> menuSong = DualCatalogService.toSongsModel(track) },
-                            onVideoClick = { YtmPlayback.playVideo(it) },
-                        )
+                    val single = visible[0]
+                    SingleCategoryCardGrid(
+                        section = single,
+                        onCardClick = { YtmPlayback.openRecCard(navController, it) },
+                    )
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(top = 6.dp, bottom = bottomBarsSpace() + 16.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(visible, key = { "cat-${it.service}-${it.id}" }) { section ->
+                            Column {
+                                CategoryFallbackBadge(section = section)
+                                ShelfSection(
+                                    section = section,
+                                    style = ShelfStyle.HUB,
+                                    headerAction = {
+                                        ServiceInlineIcon(service = section.service, size = 15.dp)
+                                    },
+                                    onCardClick = { YtmPlayback.openRecCard(navController, it) },
+                                    onTrackClick = { track ->
+                                        YtmPlayback.playDualTrack(track, section.tracks, contextName = section.title)
+                                    },
+                                    onTrackMenu = { track -> menuSong = DualCatalogService.toSongsModel(track) },
+                                    onVideoClick = { YtmPlayback.playVideo(it) },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -308,48 +490,40 @@ private fun CategoryAiDjBanner(
         horizontalArrangement = Arrangement.SpaceBetween,
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(OrpheusColors.SurfaceElevated)
-            .border(1.dp, OrpheusColors.AccentCoral.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(OrpheusHubRadii.Action))
+            .background(OrpheusHubColors.SurfaceRaised)
             .pressable(0.98f, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.weight(1f),
         ) {
-            AiWaveformGlyph(color = OrpheusColors.AccentCoral)
+            AiWaveformGlyph(color = OrpheusHubColors.Coral)
             Column {
                 Text(
-                    text = "✨ Собрать микс с ИИ DJ",
-                    color = OrpheusColors.TextPrimary,
-                    fontSize = 13.5.sp,
+                    text = "Поток ИИ DJ",
+                    color = OrpheusHubColors.TextPrimary,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "Персональный поток по теме «$title»",
-                    color = OrpheusColors.TextSecondary,
-                    fontSize = 11.sp,
+                    text = "Персональная волна по теме «$title»",
+                    color = OrpheusHubColors.TextSecondary,
+                    fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(OrpheusColors.AccentCoral),
-        ) {
-            Icon(
-                imageVector = Icons.Default.PlayArrow,
-                contentDescription = "Собрать микс с ИИ DJ",
-                tint = Color.White,
-                modifier = Modifier.size(16.dp),
-            )
-        }
+        Text(
+            text = "Открыть ›",
+            color = OrpheusHubColors.Coral,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
     }
 }
 
@@ -364,22 +538,31 @@ private fun SingleCategoryCardGrid(
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 10.dp),
+                .padding(start = OrpheusHubSpacing.HorizontalPadding, end = OrpheusHubSpacing.HorizontalPadding, top = 14.dp, bottom = 6.dp),
         ) {
-            Text(
-                text = section.title,
-                color = OrpheusColors.TextPrimary,
-                fontSize = 16.5.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = section.title,
+                    color = OrpheusHubColors.TextPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (isFallbackSearchSection(section)) {
+                    Text(
+                        text = "Плейлисты по запросу",
+                        color = OrpheusHubColors.Peach,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
             ServiceInlineIcon(service = section.service, size = 15.dp)
         }
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = bottomBarsSpace() + 16.dp),
+            contentPadding = PaddingValues(start = OrpheusHubSpacing.HorizontalPadding, end = OrpheusHubSpacing.HorizontalPadding, top = 6.dp, bottom = bottomBarsSpace() + 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier.fillMaxSize(),
@@ -387,6 +570,8 @@ private fun SingleCategoryCardGrid(
             items(section.cards, key = { "${it.service}:${it.uri.ifBlank { it.id }}" }) { card ->
                 HubRecCardTile(
                     card = card,
+                    showServiceBadge = false,
+                    showSubtitleServiceIcon = true,
                     onClick = { onCardClick(card) },
                 )
             }

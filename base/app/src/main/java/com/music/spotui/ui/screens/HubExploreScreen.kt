@@ -1,23 +1,21 @@
 package com.music.spotui.ui.screens
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -32,9 +30,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -49,14 +51,27 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,6 +91,7 @@ import com.music.spotui.data.preferences.AppModePref
 import com.music.spotui.data.repository.AccountRepository
 import com.music.spotui.data.repository.ChartTrack
 import com.music.spotui.data.repository.DualCatalogService
+import com.music.spotui.data.repository.DualHomeMerge
 import com.music.spotui.data.repository.DualHomeRepository
 import com.music.spotui.data.repository.MoodItem
 import com.music.spotui.data.repository.ServiceSource
@@ -83,13 +99,12 @@ import com.music.spotui.di.YtmPlayback
 import com.music.spotui.ui.components.AiDjLaunchHost
 import com.music.spotui.ui.components.AiWaveformGlyph
 import com.music.spotui.ui.components.DualCoverBox
-import com.music.spotui.ui.components.SwipeToQueue
 import com.music.spotui.ui.components.OrpheusHeader
-import com.music.spotui.ui.components.ServiceCornerBadge
 import com.music.spotui.ui.components.ServiceInlineIcon
 import com.music.spotui.ui.components.ShelfSection
 import com.music.spotui.ui.components.ShelfStyle
 import com.music.spotui.ui.components.SongOptionsSheet
+import com.music.spotui.ui.components.SwipeToQueue
 import com.music.spotui.ui.components.VideosShelf16x9
 import com.music.spotui.ui.components.YtmSignInDialog
 import com.music.spotui.ui.components.bottomBarsSpace
@@ -100,9 +115,14 @@ import com.music.spotui.ui.navigation.allRecsRoute
 import com.music.spotui.ui.navigation.categoryRoute
 import com.music.spotui.ui.theme.AppAccent
 import com.music.spotui.ui.theme.AppBackground
+import com.music.spotui.ui.theme.AppSans
 import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.GridBackground
 import com.music.spotui.ui.theme.OrpheusColors
+import com.music.spotui.ui.theme.OrpheusHubColors
+import com.music.spotui.ui.theme.OrpheusHubRadii
+import com.music.spotui.ui.theme.OrpheusHubSpacing
+import com.music.spotui.ui.theme.OrpheusHubTypography
 import kotlinx.coroutines.launch
 
 /**
@@ -143,7 +163,30 @@ fun HubExploreScreen(navController: NavController) {
     var aiPromptSeed by remember { mutableStateOf<String?>(null) }
     var showYtmLogin by remember { mutableStateOf(false) }
     var menuSong by remember { mutableStateOf<SongsModel?>(null) }
+    var showAllCategories by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
+
+    val allCategories = remember(state) {
+        state.allCategories.ifEmpty { DualHomeMerge.allExploreCategories(state) }
+    }
+    val dailySix = remember(state, allCategories) {
+        state.dailySixCategories.ifEmpty {
+            allCategories.take(6).ifEmpty { state.moods.take(6) }
+        }
+    }
+
+    if (showAllCategories) {
+        BackHandler { showAllCategories = false }
+        HubAllCategoriesView(
+            categories = allCategories,
+            isPartialCatalog = state.isPartialCatalog,
+            onBack = { showAllCategories = false },
+            onSelectCategory = { mood ->
+                navController.navigate(categoryRoute(mood))
+            },
+        )
+        return
+    }
 
     val spotifyReady by MyspotiRuntime.api.ready.collectAsState()
     var spotifyReadyRetried by remember(account.spotifyConnected, account.ytmConnected) { mutableStateOf(false) }
@@ -262,17 +305,28 @@ fun HubExploreScreen(navController: NavController) {
                                     coverUri = card.coverUri,
                                     fallbackColorArgb = card.fallbackColorArgb,
                                     fallbackTitle = card.title,
-                                    cornerRadius = 14.dp,
+                                    cornerRadius = OrpheusHubRadii.Cover,
                                     modifier = Modifier.size(132.dp),
-                                    badge = if (mixedReleases) {
-                                        { ServiceCornerBadge(card.service) }
-                                    } else {
-                                        null
-                                    },
+                                    badge = null,
                                 )
                                 Spacer(Modifier.height(7.dp))
-                                Text(card.title, color = OrpheusColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(card.subtitle, color = OrpheusColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(card.title, color = OrpheusHubColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    if (mixedReleases) {
+                                        ServiceInlineIcon(service = card.service, size = 11.dp)
+                                    }
+                                    Text(
+                                        card.subtitle,
+                                        color = OrpheusHubColors.TextSecondary,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                }
                             }
                         }
                     }
@@ -336,24 +390,28 @@ fun HubExploreScreen(navController: NavController) {
                 )
             }
 
-            if (state.moods.isNotEmpty()) {
+            if (dailySix.isNotEmpty()) {
                 item(key = "moods-hdr") {
                     SectionHeaderRow(
                         title = "Настроения и жанры",
-                        actionLabel = "Все ›",
-                        onAction = { navController.navigate(allRecsRoute("categories")) },
+                        actionLabel = allCategoriesActionLabel(
+                            totalCount = allCategories.size,
+                            isPartialCatalog = state.isPartialCatalog,
+                        ),
+                        actionColor = Color(0xFFFF9DAC),
+                        onAction = { showAllCategories = true },
                     )
                 }
                 item(key = "moods-flow") {
                     Column(
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(OrpheusHubSpacing.GenreGridGap),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp),
+                            .padding(horizontal = OrpheusHubSpacing.HorizontalPadding),
                     ) {
-                        state.moods.take(20).chunked(2).forEach { pair ->
+                        dailySix.take(6).chunked(2).forEach { pair ->
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(OrpheusHubSpacing.GenreGridGap),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 pair.forEach { mood ->
@@ -451,10 +509,10 @@ fun HubExploreScreen(navController: NavController) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 20.dp, end = 20.dp, top = 12.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(OrpheusColors.SurfaceElevated)
-                        .border(1.dp, OrpheusColors.AccentCoral.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+                        .padding(start = OrpheusHubSpacing.HorizontalPadding, end = OrpheusHubSpacing.HorizontalPadding, top = 12.dp)
+                        .heightIn(min = 56.dp)
+                        .clip(RoundedCornerShape(OrpheusHubRadii.Action))
+                        .background(OrpheusHubColors.SurfaceRaised)
                         .pressable(0.98f) { aiPromptSeed = "" }
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                 ) {
@@ -463,18 +521,18 @@ fun HubExploreScreen(navController: NavController) {
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.weight(1f),
                     ) {
-                        AiWaveformGlyph(color = OrpheusColors.AccentCoral)
+                        AiWaveformGlyph(color = OrpheusHubColors.Coral)
                         Column {
                             Text(
-                                text = "✨ Собрать микс с ИИ DJ",
-                                color = OrpheusColors.TextPrimary,
-                                fontSize = 13.sp,
+                                text = "Собрать микс с ИИ DJ",
+                                color = OrpheusHubColors.TextPrimary,
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
                                 text = "Персональный поток по настроению или жанру",
-                                color = OrpheusColors.TextSecondary,
-                                fontSize = 11.sp,
+                                color = OrpheusHubColors.TextSecondary,
+                                fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -482,8 +540,8 @@ fun HubExploreScreen(navController: NavController) {
                     }
                     Text(
                         text = "Открыть ›",
-                        color = OrpheusColors.AccentCoral,
-                        fontSize = 12.sp,
+                        color = OrpheusHubColors.Coral,
+                        fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
@@ -551,10 +609,10 @@ private fun ExploreSamplesQuickCard(
         horizontalArrangement = Arrangement.SpaceBetween,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 20.dp, end = 20.dp, top = 14.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF1A1318))
-            .border(1.dp, OrpheusColors.YouTubeMusicBrand.copy(alpha = 0.30f), RoundedCornerShape(16.dp))
+            .padding(start = OrpheusHubSpacing.HorizontalPadding, end = OrpheusHubSpacing.HorizontalPadding, top = 14.dp)
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(OrpheusHubRadii.Action))
+            .background(OrpheusHubColors.Surface)
             .pressable(0.98f, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
@@ -613,40 +671,494 @@ private fun ExploreSamplesQuickCard(
     }
 }
 
+internal enum class GenreGlyphKind {
+    EQUALIZER,
+    GUITAR,
+    CASSETTE,
+    SYNTH_SUN,
+    HEADPHONES,
+    HORIZON,
+    CALM_WAVES,
+}
+
+internal data class GenreVisual(
+    val background: Color,
+    val accent: Color,
+    val glyphKind: GenreGlyphKind,
+)
+
+private val VariantAPalette = listOf(
+    Color(0xFF33205A) to Color(0xFFC197FF), // 0: Equalizer (Электроника)
+    Color(0xFF123D34) to Color(0xFF6DE6BA), // 1: Guitar (Инди-рок)
+    Color(0xFF172F5B) to Color(0xFF8ABBFF), // 2: Cassette (Лоу-фай)
+    Color(0xFF541E39) to Color(0xFFFF8DA9), // 3: Synth Sun (Синтвейв)
+    Color(0xFF45311D) to Color(0xFFFFC57D), // 4: Headphones (Фокус)
+    Color(0xFF153848) to Color(0xFF79D9EE), // 5: Horizon (Чилл)
+)
+
+internal fun allCategoriesActionLabel(totalCount: Int, isPartialCatalog: Boolean): String =
+    if (!isPartialCatalog && totalCount > 0) "Все $totalCount ›" else "Все ›"
+
+internal fun filterAllCategories(categories: List<MoodItem>, query: String): List<MoodItem> {
+    val needle = query.trim().lowercase().replace('ё', 'е')
+    val filtered = if (needle.isEmpty()) {
+        categories
+    } else {
+        categories.filter { item ->
+            item.title.lowercase().replace('ё', 'е').contains(needle) ||
+                item.query.lowercase().replace('ё', 'е').contains(needle)
+        }
+    }
+    return filtered.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+}
+
+/**
+ * Deterministic Variant A visual resolver (genres.png & demo.html:71-79):
+ * - Known genres get their matched Variant A musical glyph & stable palette pair.
+ * - Unknown genres get a calm Variant B geometric wave fallback with deterministic stable color.
+ */
+internal fun resolveGenreVisual(title: String, query: String = ""): GenreVisual {
+    val norm = "${title.trim()} ${query.trim()}".lowercase().replace('ё', 'е')
+    fun hasAny(vararg keys: String): Boolean = keys.any { norm.contains(it) }
+
+    val matchedIdx: Int? = when {
+        hasAny("синтвейв", "synthwave", "синт", "synth", "энерг", "energy", "тренир", "workout", "спорт", "party", "вечерин", "драйв", "латин", "latin", "саундтрек", "soundtrack", "ost", "аниме", "anime", "игр", "gaming", "техно", "techno") -> 3
+        hasAny("инди", "indie", "рок", "rock", "метал", "metal", "панк", "punk", "альтернатив", "alternative", "диско", "disco", "фолк", "folk", "гранж", "grunge", "гитар", "guitar") -> 1
+        hasAny("электрон", "electronic", "edm", "dance", "танцев", "хаус", "house", "транс", "trance", "dnb", "drum", "ритм-н-блюз", "r&b", "rnb", "клуб", "club") -> 0
+        hasAny("лоу-фай", "лоу фай", "lo-fi", "lofi", "хип-хоп", "hip-hop", "hip hop", "рэп", "rap", "поп", "pop", "ретро", "retro", "80", "90", "2000", "фанк", "funk", "k-pop", "kpop", "хиты", "hits") -> 2
+        hasAny("фокус", "focus", "учеб", "study", "работ", "work", "классик", "classical", "джаз", "jazz", "блюз", "blues", "акустик", "acoustic", "инструментал", "instrumental", "пианин", "piano") -> 4
+        hasAny("чилл", "chill", "соул", "soul", "сон", "sleep", "релакс", "relax", "амбиент", "ambient", "спокойн", "calm", "отдых", "кантри", "country", "регги", "reggae", "романт", "romance", "вечер", "night", "дорог", "commute") -> 5
+        else -> null
+    }
+
+    if (matchedIdx != null) {
+        val (bg, accent) = VariantAPalette[matchedIdx]
+        val glyph = when (matchedIdx) {
+            0 -> GenreGlyphKind.EQUALIZER
+            1 -> GenreGlyphKind.GUITAR
+            2 -> GenreGlyphKind.CASSETTE
+            3 -> GenreGlyphKind.SYNTH_SUN
+            4 -> GenreGlyphKind.HEADPHONES
+            else -> GenreGlyphKind.HORIZON
+        }
+        return GenreVisual(background = bg, accent = accent, glyphKind = glyph)
+    }
+
+    // Stable FNV-1a hash on normalized title so unknown genres keep the same calm palette across launches.
+    var h = 2166136261L
+    val key = title.trim().lowercase().replace('ё', 'е')
+    for (ch in key) {
+        h = (h xor ch.code.toLong()) * 16777619L and 0xffffffffL
+    }
+    val idx = (h % VariantAPalette.size).toInt().let { if (it < 0) it + VariantAPalette.size else it }
+    val (bg, accent) = VariantAPalette[idx]
+    return GenreVisual(background = bg, accent = accent, glyphKind = GenreGlyphKind.CALM_WAVES)
+}
+
+@Composable
+internal fun HubAllCategoriesView(
+    categories: List<MoodItem>,
+    isPartialCatalog: Boolean,
+    onBack: () -> Unit,
+    onSelectCategory: (MoodItem) -> Unit,
+) {
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    val filtered = remember(categories, searchQuery) {
+        filterAllCategories(categories, searchQuery)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(OrpheusHubColors.Background)
+            .statusBarsPadding(),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 8.dp, end = OrpheusHubSpacing.HorizontalPadding, top = 8.dp, bottom = 8.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(OrpheusHubSpacing.MinTouchTarget)
+                    .clip(CircleShape)
+                    .clickable(onClick = onBack),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Назад",
+                    tint = OrpheusHubColors.TextPrimary,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Text(
+                text = "Все категории",
+                color = OrpheusHubColors.TextPrimary,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.3).sp,
+                modifier = Modifier.weight(1f),
+            )
+            if (!isPartialCatalog && categories.isNotEmpty()) {
+                Text(
+                    text = "${categories.size}",
+                    color = OrpheusHubColors.TextSecondary,
+                    style = OrpheusHubTypography.TabularMeta,
+                )
+            }
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = OrpheusHubSpacing.HorizontalPadding, vertical = 6.dp)
+                .heightIn(min = OrpheusHubSpacing.MinTouchTarget)
+                .clip(RoundedCornerShape(OrpheusHubRadii.Action))
+                .background(OrpheusHubColors.SearchFieldBg)
+                .padding(horizontal = 14.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Search,
+                contentDescription = null,
+                tint = OrpheusHubColors.TextMuted,
+                modifier = Modifier.size(18.dp),
+            )
+            Box(
+                contentAlignment = Alignment.CenterStart,
+                modifier = Modifier.weight(1f),
+            ) {
+                if (searchQuery.isEmpty()) {
+                    Text(
+                        text = "Поиск жанра или настроения",
+                        color = OrpheusHubColors.TextMuted,
+                        fontSize = 14.sp,
+                    )
+                }
+                BasicTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    singleLine = true,
+                    cursorBrush = SolidColor(OrpheusHubColors.Coral),
+                    textStyle = TextStyle(
+                        fontFamily = AppSans,
+                        color = OrpheusHubColors.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("all_categories_search_input"),
+                )
+            }
+            if (searchQuery.isNotEmpty()) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .clickable { searchQuery = "" },
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Очистить поиск",
+                        tint = OrpheusHubColors.TextSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+
+        if (filtered.isEmpty()) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 24.dp),
+            ) {
+                Text(
+                    text = if (searchQuery.isNotBlank()) {
+                        "Ничего не найдено по запросу «${searchQuery.trim()}»"
+                    } else {
+                        "Категории появятся после загрузки «Обзор»"
+                    },
+                    color = OrpheusHubColors.TextSecondary,
+                    fontSize = 14.sp,
+                )
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                contentPadding = PaddingValues(
+                    start = OrpheusHubSpacing.HorizontalPadding,
+                    end = OrpheusHubSpacing.HorizontalPadding,
+                    top = 8.dp,
+                    bottom = bottomBarsSpace() + 16.dp,
+                ),
+                horizontalArrangement = Arrangement.spacedBy(OrpheusHubSpacing.GenreGridGap),
+                verticalArrangement = Arrangement.spacedBy(OrpheusHubSpacing.GenreGridGap),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                items(
+                    filtered,
+                    key = { "${it.title}:${it.spotifyCategoryUri.orEmpty()}:${it.browseId.orEmpty()}" },
+                ) { mood ->
+                    MoodGenreCard(
+                        mood = mood,
+                        onClick = { onSelectCategory(mood) },
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun MoodGenreCard(
     mood: MoodItem,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val tint = Color(mood.colorArgb)
-    Box(
+    val visual = remember(mood.title, mood.query) { resolveGenreVisual(mood.title, mood.query) }
+    val dropGlyph = LocalDensity.current.fontScale >= 1.3f
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
         modifier = modifier
-            .height(64.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(OrpheusColors.Surface)
-            .background(Brush.horizontalGradient(listOf(tint.copy(alpha = 0.55f), tint.copy(alpha = 0.20f))))
-            .pressable(0.97f, onClick = onClick),
+            .fillMaxWidth()
+            .heightIn(min = 64.dp)
+            .clip(RoundedCornerShape(OrpheusHubRadii.GenreTile))
+            .background(visual.background)
+            .pressable(0.97f, onClick = onClick)
+            .padding(
+                start = 13.dp,
+                end = if (dropGlyph) 13.dp else 8.dp,
+                top = 8.dp,
+                bottom = 8.dp,
+            ),
     ) {
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .offset(x = 14.dp, y = 10.dp)
-                .size(46.dp)
-                .clip(CircleShape)
-                .background(tint.copy(alpha = 0.35f)),
-        )
         Text(
             text = mood.title,
-            color = Color.White,
+            color = OrpheusHubColors.TextPrimary,
             fontSize = 14.sp,
+            lineHeight = 18.sp,
             fontWeight = FontWeight.Bold,
-            maxLines = 2,
+            letterSpacing = (-0.3).sp,
+            maxLines = if (dropGlyph) 3 else 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = 14.dp, end = 30.dp),
+                .weight(1f)
+                .padding(end = if (dropGlyph) 0.dp else 6.dp),
         )
+        if (!dropGlyph) {
+            GenreGlyphCanvas(
+                kind = visual.glyphKind,
+                tint = visual.accent,
+                modifier = Modifier
+                    .size(width = 42.dp, height = 48.dp)
+                    .testTag("genre_tile_glyph"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun GenreGlyphCanvas(
+    kind: GenreGlyphKind,
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val sx = size.width / 56f
+        val sy = size.height / 64f
+        val baseStroke = Stroke(
+            width = 2.4.dp.toPx(),
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        )
+        when (kind) {
+            GenreGlyphKind.EQUALIZER -> {
+                val halfHeights = listOf(6f, 13f, 22f, 10f, 17f, 7f, 12f)
+                val eqStroke = 3.2.dp.toPx()
+                halfHeights.forEachIndexed { i, half ->
+                    val x = (7f + i * 7f) * sx
+                    val yTop = (34f - half) * sy
+                    val yBot = (34f + half) * sy
+                    drawLine(
+                        color = tint,
+                        start = Offset(x, yTop),
+                        end = Offset(x, yBot),
+                        strokeWidth = eqStroke,
+                        cap = StrokeCap.Round,
+                    )
+                }
+            }
+            GenreGlyphKind.GUITAR -> {
+                rotate(degrees = 35f, pivot = Offset(28f * sx, 34f * sy)) {
+                    // Neck
+                    val neck = Path().apply {
+                        moveTo(26f * sx, 27f * sy)
+                        lineTo(26f * sx, 4f * sy)
+                        lineTo(31f * sx, 4f * sy)
+                        lineTo(31f * sx, 27f * sy)
+                    }
+                    drawPath(neck, color = tint, style = baseStroke)
+                    // Guitar body silhouette
+                    val body = Path().apply {
+                        moveTo(25f * sx, 27f * sy)
+                        quadraticTo(15f * sx, 21f * sy, 15f * sx, 32f * sy)
+                        quadraticTo(18f * sx, 38f * sy, 11f * sx, 41f * sy)
+                        arcTo(
+                            rect = Rect(11f * sx, 34f * sy, 45f * sx, 56f * sy),
+                            startAngleDegrees = 175f,
+                            sweepAngleDegrees = -170f,
+                            forceMoveTo = false,
+                        )
+                        quadraticTo(39f * sx, 37f * sy, 41f * sx, 32f * sy)
+                        quadraticTo(41f * sx, 21f * sy, 32f * sx, 27f * sy)
+                    }
+                    drawPath(body, color = tint, style = baseStroke)
+                    drawLine(
+                        color = tint,
+                        start = Offset(22f * sx, 48f * sy),
+                        end = Offset(33f * sx, 48f * sy),
+                        strokeWidth = baseStroke.width,
+                        cap = StrokeCap.Round,
+                    )
+                    drawCircle(
+                        color = tint,
+                        radius = 4f * minOf(sx, sy),
+                        center = Offset(28f * sx, 38f * sy),
+                        style = baseStroke,
+                    )
+                }
+            }
+            GenreGlyphKind.CASSETTE -> {
+                rotate(degrees = -12f, pivot = Offset(28f * sx, 32f * sy)) {
+                    drawRoundRect(
+                        color = tint,
+                        topLeft = Offset(4f * sx, 16f * sy),
+                        size = Size(48f * sx, 33f * sy),
+                        cornerRadius = CornerRadius(4f * sx, 4f * sy),
+                        style = baseStroke,
+                    )
+                    drawRoundRect(
+                        color = tint,
+                        topLeft = Offset(10f * sx, 23f * sy),
+                        size = Size(36f * sx, 13f * sy),
+                        cornerRadius = CornerRadius(6f * sx, 6f * sy),
+                        style = baseStroke,
+                    )
+                    drawCircle(color = tint, radius = 3f * minOf(sx, sy), center = Offset(17f * sx, 29.5f * sy), style = baseStroke)
+                    drawCircle(color = tint, radius = 3f * minOf(sx, sy), center = Offset(39f * sx, 29.5f * sy), style = baseStroke)
+                    val bottom = Path().apply {
+                        moveTo(13f * sx, 48f * sy)
+                        lineTo(16f * sx, 41f * sy)
+                        lineTo(40f * sx, 41f * sy)
+                        lineTo(43f * sx, 48f * sy)
+                    }
+                    drawPath(bottom, color = tint, style = baseStroke)
+                }
+            }
+            GenreGlyphKind.SYNTH_SUN -> {
+                drawArc(
+                    color = tint,
+                    startAngle = 180f,
+                    sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = Offset(8f * sx, 13f * sy),
+                    size = Size(38f * sx, 38f * sy),
+                    style = baseStroke,
+                )
+                val lines = listOf(
+                    Triple(15f, 20f, 39f),
+                    Triple(11f, 26f, 43f),
+                    Triple(5f, 34f, 50f),
+                    Triple(10f, 40f, 45f),
+                    Triple(17f, 46f, 38f),
+                    Triple(24f, 52f, 32f),
+                )
+                lines.forEach { (x1, y, x2) ->
+                    drawLine(
+                        color = tint,
+                        start = Offset(x1 * sx, y * sy),
+                        end = Offset(x2 * sx, y * sy),
+                        strokeWidth = baseStroke.width,
+                        cap = StrokeCap.Round,
+                    )
+                }
+            }
+            GenreGlyphKind.HEADPHONES -> {
+                drawArc(
+                    color = tint,
+                    startAngle = 180f,
+                    sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = Offset(7f * sx, 11f * sy),
+                    size = Size(40f * sx, 40f * sy),
+                    style = baseStroke,
+                )
+                // Left earcup
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(7f * sx, 31f * sy),
+                    size = Size(10f * sx, 19f * sy),
+                    cornerRadius = CornerRadius(5f * sx, 5f * sy),
+                    style = baseStroke,
+                )
+                // Right earcup
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(37f * sx, 31f * sy),
+                    size = Size(10f * sx, 19f * sy),
+                    cornerRadius = CornerRadius(5f * sx, 5f * sy),
+                    style = baseStroke,
+                )
+                // Center acoustic bars
+                drawLine(tint, Offset(23f * sx, 30f * sy), Offset(23f * sx, 40f * sy), baseStroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(30f * sx, 26f * sy), Offset(30f * sx, 44f * sy), baseStroke.width, StrokeCap.Round)
+            }
+            GenreGlyphKind.HORIZON -> {
+                val dome = Path().apply {
+                    moveTo(6f * sx, 38f * sy)
+                    quadraticTo(12f * sx, 15f * sy, 29f * sx, 19f * sy)
+                    quadraticTo(45f * sx, 23f * sy, 51f * sx, 38f * sy)
+                }
+                drawPath(dome, color = tint, style = baseStroke)
+                drawLine(tint, Offset(7f * sx, 38f * sy), Offset(50f * sx, 38f * sy), baseStroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(12f * sx, 43f * sy), Offset(44f * sx, 43f * sy), baseStroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(18f * sx, 48f * sy), Offset(38f * sx, 48f * sy), baseStroke.width, StrokeCap.Round)
+                // Rays
+                drawLine(tint, Offset(29f * sx, 10f * sy), Offset(29f * sx, 14f * sy), baseStroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(7f * sx, 18f * sy), Offset(11f * sx, 22f * sy), baseStroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(48f * sx, 18f * sy), Offset(44f * sx, 22f * sy), baseStroke.width, StrokeCap.Round)
+            }
+            GenreGlyphKind.CALM_WAVES -> {
+                // Calm Variant B fallback sound-wave arcs for unknown genres (genres.png right column).
+                val waveStroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+                val radii = listOf(10f, 17f, 24f, 31f, 38f)
+                val cx = 50f * sx
+                val cy = 54f * sy
+                radii.forEachIndexed { idx, r ->
+                    val rx = r * sx
+                    val ry = r * sy
+                    drawArc(
+                        color = tint.copy(alpha = 0.45f + idx * 0.11f),
+                        startAngle = 180f,
+                        sweepAngle = 90f,
+                        useCenter = false,
+                        topLeft = Offset(cx - rx, cy - ry),
+                        size = Size(rx * 2f, ry * 2f),
+                        style = waveStroke,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -837,9 +1349,8 @@ internal fun ChartsCardBox(
                         ) {
                             Text(
                                 text = row.rank.toString(),
-                                color = if (row.rank == 1) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
+                                color = if (row.rank == 1) OrpheusHubColors.Coral else OrpheusHubColors.TextSecondary,
+                                style = OrpheusHubTypography.TabularStat,
                                 modifier = Modifier.widthIn(min = 24.dp),
                             )
                             Box(
