@@ -272,8 +272,21 @@ internal fun resolvePageLinkRoute(
 ): String? {
     val parts = uri.split(':')
     if (parts.size < 3) return null
+    val scheme = parts[0]
     val type = parts.getOrNull(1) ?: return null
     val id = uri.substringAfterLast(':').takeIf { it.isNotBlank() } ?: return null
+    if (scheme == "ytmusic") {
+        return when (type) {
+            "playlist" -> {
+                val clean = id.removePrefix("VL")
+                if (clean == "LM") Routes.LikedYtm.route
+                else com.music.spotui.ui.navigation.playlistRoute("ytmusic:playlist:$clean")
+            }
+            "album" -> com.music.spotui.ui.navigation.albumRoute("", "", "ytmusic:album:$id")
+            "artist" -> com.music.spotui.ui.navigation.artistRoute("artist", "ytmusic:artist:$id")
+            else -> null
+        }
+    }
     return when (type) {
         "playlist" -> com.music.spotui.ui.navigation.playlistRoute(id)
         "album" -> com.music.spotui.ui.navigation.albumRoute("", "", id)

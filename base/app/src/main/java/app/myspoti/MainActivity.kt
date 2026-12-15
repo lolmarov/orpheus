@@ -95,6 +95,7 @@ class MainActivity : AppCompatActivity() {
     private var pipSong by mutableStateOf(false)
     private var pipReceiver: android.content.BroadcastReceiver? = null
     private var pipWatch: kotlinx.coroutines.Job? = null
+    private var pendingDeepLink: DeepLinkTarget? = null
 
     private val prefs get() = getSharedPreferences("myspoti_prefs", Context.MODE_PRIVATE)
     /** Android TV: the short TV version of the app (see [com.music.spotui.ui.tv.TvApp]). */
@@ -121,10 +122,15 @@ class MainActivity : AppCompatActivity() {
                 SpotuiTheme { com.music.spotui.ui.components.ProvideWindowSize {
                     val accountStatus by com.music.spotui.data.repository.AccountRepository.status.collectAsState()
                     var showingYtmLogin by androidx.compose.runtime.remember { mutableStateOf(false) }
-                    androidx.compose.runtime.LaunchedEffect(accountStatus.spotifyConnected, accountStatus.hasAnyAccount) {
+                    androidx.compose.runtime.LaunchedEffect(accountStatus.spotifyConnected, accountStatus.hasAnyAccount, enteredApp) {
                         spotifySignedIn = accountStatus.spotifyConnected
                         if (!accountStatus.hasAnyAccount) {
                             enteredApp = false
+                        } else if (enteredApp) {
+                            pendingDeepLink?.let { deferred ->
+                                pendingDeepLink = null
+                                executeDeepLinkTarget(deferred, accountStatus)
+                            }
                         }
                     }
                     // Re-checked when the window changes (unfolded, moved to DeX, split screen).
@@ -645,7 +651,7 @@ class MainActivity : AppCompatActivity() {
     }
 
 
-    /** Spotify links (open.spotify.com/...) play their item; voice search plays its best match. */
+    /** Spotify & YouTube Music links open their page or play their track; unsupported URLs fall back to browser. */
     private fun handle(intent: Intent?) {
         intent ?: return
         when (intent.action) {
@@ -653,34 +659,27 @@ class MainActivity : AppCompatActivity() {
                 val link = intent.data?.toString() ?: return
                 // A collaborative-playlist invitation (…?pt=) or a spotify.link short link: kept / resolved there.
                 if (com.music.spotui.data.api.InviteLinks.handle(link)) return
-                val uri = spotifyUri(link) ?: return
-                if (!com.music.spotui.data.api.Features.PODCASTS &&
-                    (uri.startsWith("spotify:show:") || uri.startsWith("spotify:episode:"))
-                ) {
-                    android.widget.Toast.makeText(this, "Подкасты временно отключены", android.widget.Toast.LENGTH_SHORT).show()
-                    return
-                }
-                // A shared list (or artist, podcast) opens on its page, as in the official app
-                // (reported: a shared playlist started playing and was never shown). A song or an
-                // episode still plays.
-                if (uri.split(':').getOrNull(1) in setOf("playlist", "album", "artist", "show")) {
-                    com.music.spotui.data.api.InviteLinks.page.value = uri
-                    return
-                }
-                if (uri.startsWith("spotify:track:") || uri.startsWith("spotify:episode:")) {
-                    val target = if (uri.startsWith("spotify:episode:")) "episode:" + uri.removePrefix("spotify:episode:") else uri
-                    val id = uri.removePrefix("spotify:track:")
-                    if (uri.startsWith("spotify:track:") && !com.music.spotui.data.offline.OfflineStore.isOnline(this) &&
-                        com.music.spotui.data.offline.OfflineStore.isDownloaded(id)) {
-                        com.music.spotui.di.OfflineSwitchController.onOnlinePlayFailed(id)
-                    } else {
-                        com.music.spotui.di.SongPlayer.playSong(target)
+                val account = com.music.spotui.data.repository.AccountRepository.status.value
+                when (val action = resolveDeepLinkAction(link, account)) {
+                    is DeepLinkAction.PodcastsDisabled -> {
+                        android.widget.Toast.makeText(this, "Подкасты временно отключены", android.widget.Toast.LENGTH_SHORT).show()
                     }
-                    return
-                }
-                lifecycleScope.launch {
-                    MyspotiRuntime.api.ready.first { it }
-                    runCatching { MyspotiRuntime.api.player.play(uri) }
+                    is DeepLinkAction.DeferUntilSignedIn -> {
+                        pendingDeepLink = action.target
+                        android.widget.Toast.makeText(this, "Войдите в аккаунт, чтобы открыть ссылку", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    is DeepLinkAction.RequireService -> {
+                        val msg = if (action.service == com.music.spotui.data.repository.ServiceSource.YTM) {
+                            "Подключите YouTube Music в настройках"
+                        } else {
+                            "Подключите Spotify в настройках"
+                        }
+                        android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    is DeepLinkAction.OpenInBrowser -> openInExternalBrowser(action.url)
+                    is DeepLinkAction.OpenPage -> com.music.spotui.data.api.InviteLinks.page.value = action.uri
+                    is DeepLinkAction.PlayYtmTrack -> playYtmDeepLinkTrack(action.videoId)
+                    is DeepLinkAction.PlaySpotifyTrack -> playSpotifyDeepLinkTrack(action.uri, action.isEpisode)
                 }
             }
             android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH -> {
@@ -690,10 +689,237 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** `https://open.spotify.com/intl-fr/album/{id}?si=…` -> `spotify:album:{id}`. */
-    private fun spotifyUri(link: String): String? {
-        val m = Regex("(?:open|www|play)\\.spotify\\.com/(?:intl-[a-z-]+/)?(track|album|playlist|artist|show|episode)/([A-Za-z0-9]{22})").find(link) ?: return null
-        return "spotify:${m.groupValues[1]}:${m.groupValues[2]}"
+    private fun executeDeepLinkTarget(
+        target: DeepLinkTarget,
+        account: com.music.spotui.data.repository.AccountStatus,
+    ) {
+        when (val action = resolveDeepLinkActionForTarget(target, account)) {
+            is DeepLinkAction.OpenPage -> com.music.spotui.data.api.InviteLinks.page.value = action.uri
+            is DeepLinkAction.PlayYtmTrack -> playYtmDeepLinkTrack(action.videoId)
+            is DeepLinkAction.PlaySpotifyTrack -> playSpotifyDeepLinkTrack(action.uri, action.isEpisode)
+            is DeepLinkAction.RequireService -> {
+                val msg = if (action.service == com.music.spotui.data.repository.ServiceSource.YTM) {
+                    "Подключите YouTube Music в настройках"
+                } else {
+                    "Подключите Spotify в настройках"
+                }
+                android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+            }
+            else -> Unit
+        }
+    }
+
+    private fun playSpotifyDeepLinkTrack(uri: String, isEpisode: Boolean) {
+        val target = if (isEpisode) "episode:" + uri.removePrefix("spotify:episode:") else uri
+        val id = uri.removePrefix("spotify:track:")
+        if (!isEpisode && !com.music.spotui.data.offline.OfflineStore.isOnline(this) &&
+            com.music.spotui.data.offline.OfflineStore.isDownloaded(id)
+        ) {
+            com.music.spotui.di.OfflineSwitchController.onOnlinePlayFailed(id)
+        } else {
+            com.music.spotui.di.SongPlayer.playSong(target)
+        }
+    }
+
+    private fun playYtmDeepLinkTrack(videoId: String) {
+        val trackUri = "ytmusic:track:$videoId"
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val resolved = runCatching { com.music.spotui.di.YtmSessionManager.metadata.track(trackUri) }.getOrNull()
+            val item = com.music.spotui.data.repository.DualTrackItem(
+                id = videoId,
+                uri = trackUri,
+                title = resolved?.name?.takeIf { it.isNotBlank() } ?: "YouTube Music",
+                artist = resolved?.artists?.joinToString(", ") { it.name }.orEmpty(),
+                album = resolved?.album?.name.orEmpty(),
+                coverUri = app.myspoti.api.resolveYtmCoverUri(
+                    resolved?.images?.maxByOrNull { it.width ?: 0 }?.url.orEmpty(),
+                    trackUri,
+                ),
+                durationMs = resolved?.durationMs ?: 0L,
+                service = com.music.spotui.data.repository.ServiceSource.YTM,
+                playUrl = trackUri,
+                explicit = resolved?.explicit == true,
+            )
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                com.music.spotui.di.YtmPlayback.playDualTrack(item)
+            }
+        }
+    }
+
+    /** Opens an unsupported HTTP(S) deep link in an external browser without looping back to this app. */
+    private fun openInExternalBrowser(url: String) {
+        val parsed = runCatching { android.net.Uri.parse(url) }.getOrNull() ?: return
+        if (parsed.scheme != "http" && parsed.scheme != "https") return
+        val probe = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://example.com"))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        val candidates = packageManager.queryIntentActivities(probe, 0)
+            .mapNotNull { it.activityInfo }
+            .filter { it.packageName != packageName }
+        val chosen = candidates.firstOrNull() ?: return
+        val external = Intent(Intent.ACTION_VIEW, parsed)
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+            .setClassName(chosen.packageName, chosen.name)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { startActivity(external) }
+    }
+}
+
+internal data class DeepLinkTarget(
+    val service: com.music.spotui.data.repository.ServiceSource,
+    val kind: String,
+    val id: String,
+    val uri: String,
+)
+
+internal sealed interface DeepLinkAction {
+    data class PlaySpotifyTrack(val uri: String, val isEpisode: Boolean) : DeepLinkAction
+    data class PlayYtmTrack(val videoId: String) : DeepLinkAction
+    data class OpenPage(val uri: String) : DeepLinkAction
+    data class DeferUntilSignedIn(val target: DeepLinkTarget) : DeepLinkAction
+    data class RequireService(
+        val service: com.music.spotui.data.repository.ServiceSource,
+        val target: DeepLinkTarget,
+    ) : DeepLinkAction
+    data class PodcastsDisabled(val uri: String) : DeepLinkAction
+    data class OpenInBrowser(val url: String) : DeepLinkAction
+}
+
+private val SPOTIFY_LINK_RE =
+    Regex("""(?:open|www|play)\.spotify\.com/(?:intl-[a-z-]+/)?(track|album|playlist|artist|show|episode)/([A-Za-z0-9]{22})""")
+private val YT_VIDEO_ID_RE = Regex("""^[A-Za-z0-9_-]{11}$""")
+private val YT_PLAYLIST_ID_RE = Regex("""^[A-Za-z0-9_-]{2,}$""")
+private val YT_BROWSE_ALBUM_RE = Regex("""^MPREb_[A-Za-z0-9_-]+$""")
+private val YT_CHANNEL_ID_RE = Regex("""^(?:UC|MPAD)[A-Za-z0-9_-]{6,}$""")
+
+/** Parses Spotify and YouTube Music / YouTube deep-link URLs into a canonical [DeepLinkTarget]. */
+internal fun parseDeepLink(link: String): DeepLinkTarget? {
+    val trimmed = link.trim()
+    if (trimmed.isBlank()) return null
+
+    SPOTIFY_LINK_RE.find(trimmed)?.let { m ->
+        val kind = m.groupValues[1]
+        val id = m.groupValues[2]
+        return DeepLinkTarget(
+            service = com.music.spotui.data.repository.ServiceSource.SPOTIFY,
+            kind = kind,
+            id = id,
+            uri = "spotify:$kind:$id",
+        )
+    }
+
+    val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase()
+    if (scheme != "http" && scheme != "https") return null
+    val host = uri.host?.lowercase() ?: return null
+    val path = uri.rawPath.orEmpty()
+    val segments = path.split('/').filter { it.isNotBlank() }
+    val params = parseQueryParams(uri.rawQuery)
+
+    if (host == "youtu.be") {
+        val vid = segments.firstOrNull().orEmpty()
+        return if (YT_VIDEO_ID_RE.matches(vid)) {
+            DeepLinkTarget(com.music.spotui.data.repository.ServiceSource.YTM, "track", vid, "ytmusic:track:$vid")
+        } else null
+    }
+
+    val isYtmHost = host == "music.youtube.com"
+    val isYtHost = host == "youtube.com" || host == "www.youtube.com" || host == "m.youtube.com"
+    if (!isYtmHost && !isYtHost) return null
+
+    val first = segments.firstOrNull()?.lowercase().orEmpty()
+    return when (first) {
+        "watch" -> {
+            val vid = params["v"].orEmpty()
+            val list = params["list"].orEmpty().removePrefix("VL")
+            when {
+                YT_VIDEO_ID_RE.matches(vid) ->
+                    DeepLinkTarget(com.music.spotui.data.repository.ServiceSource.YTM, "track", vid, "ytmusic:track:$vid")
+                vid.isBlank() && YT_PLAYLIST_ID_RE.matches(list) ->
+                    DeepLinkTarget(com.music.spotui.data.repository.ServiceSource.YTM, "playlist", list, "ytmusic:playlist:$list")
+                else -> null
+            }
+        }
+        "playlist" -> {
+            val list = params["list"].orEmpty().removePrefix("VL")
+            if (YT_PLAYLIST_ID_RE.matches(list)) {
+                DeepLinkTarget(com.music.spotui.data.repository.ServiceSource.YTM, "playlist", list, "ytmusic:playlist:$list")
+            } else null
+        }
+        "browse" -> if (isYtmHost) {
+            val browseId = segments.getOrNull(1).orEmpty()
+            when {
+                YT_BROWSE_ALBUM_RE.matches(browseId) ->
+                    DeepLinkTarget(com.music.spotui.data.repository.ServiceSource.YTM, "album", browseId, "ytmusic:album:$browseId")
+                YT_CHANNEL_ID_RE.matches(browseId) ->
+                    DeepLinkTarget(com.music.spotui.data.repository.ServiceSource.YTM, "artist", browseId, "ytmusic:artist:$browseId")
+                browseId.startsWith("VL") && YT_PLAYLIST_ID_RE.matches(browseId.removePrefix("VL")) -> {
+                    val clean = browseId.removePrefix("VL")
+                    DeepLinkTarget(com.music.spotui.data.repository.ServiceSource.YTM, "playlist", clean, "ytmusic:playlist:$clean")
+                }
+                else -> null
+            }
+        } else null
+        "channel" -> if (isYtmHost) {
+            val channelId = segments.getOrNull(1).orEmpty()
+            if (YT_CHANNEL_ID_RE.matches(channelId)) {
+                DeepLinkTarget(com.music.spotui.data.repository.ServiceSource.YTM, "artist", channelId, "ytmusic:artist:$channelId")
+            } else null
+        } else null
+        else -> null
+    }
+}
+
+private fun parseQueryParams(rawQuery: String?): Map<String, String> {
+    if (rawQuery.isNullOrBlank()) return emptyMap()
+    val out = LinkedHashMap<String, String>()
+    for (part in rawQuery.split('&')) {
+        val eq = part.indexOf('=')
+        if (eq <= 0) continue
+        val key = runCatching { java.net.URLDecoder.decode(part.substring(0, eq), "UTF-8") }.getOrDefault(part.substring(0, eq))
+        val value = runCatching { java.net.URLDecoder.decode(part.substring(eq + 1), "UTF-8") }.getOrDefault(part.substring(eq + 1))
+        out[key] = value
+    }
+    return out
+}
+
+internal fun resolveDeepLinkAction(
+    link: String,
+    account: com.music.spotui.data.repository.AccountStatus,
+    podcastsEnabled: Boolean = com.music.spotui.data.api.Features.PODCASTS,
+): DeepLinkAction {
+    val target = parseDeepLink(link) ?: return DeepLinkAction.OpenInBrowser(link)
+    return resolveDeepLinkActionForTarget(target, account, podcastsEnabled)
+}
+
+internal fun resolveDeepLinkActionForTarget(
+    target: DeepLinkTarget,
+    account: com.music.spotui.data.repository.AccountStatus,
+    podcastsEnabled: Boolean = com.music.spotui.data.api.Features.PODCASTS,
+): DeepLinkAction {
+    if (!podcastsEnabled && target.service == com.music.spotui.data.repository.ServiceSource.SPOTIFY &&
+        (target.kind == "show" || target.kind == "episode")
+    ) {
+        return DeepLinkAction.PodcastsDisabled(target.uri)
+    }
+    if (!account.hasAnyAccount) {
+        return DeepLinkAction.DeferUntilSignedIn(target)
+    }
+    if (target.service == com.music.spotui.data.repository.ServiceSource.SPOTIFY && !account.spotifyConnected) {
+        return DeepLinkAction.RequireService(com.music.spotui.data.repository.ServiceSource.SPOTIFY, target)
+    }
+    if (target.service == com.music.spotui.data.repository.ServiceSource.YTM && !account.ytmConnected && target.kind != "track") {
+        return DeepLinkAction.RequireService(com.music.spotui.data.repository.ServiceSource.YTM, target)
+    }
+    return when (target.service) {
+        com.music.spotui.data.repository.ServiceSource.YTM -> when (target.kind) {
+            "track" -> DeepLinkAction.PlayYtmTrack(target.id)
+            else -> DeepLinkAction.OpenPage(target.uri)
+        }
+        com.music.spotui.data.repository.ServiceSource.SPOTIFY -> when (target.kind) {
+            "track" -> DeepLinkAction.PlaySpotifyTrack(target.uri, isEpisode = false)
+            "episode" -> DeepLinkAction.PlaySpotifyTrack(target.uri, isEpisode = true)
+            else -> DeepLinkAction.OpenPage(target.uri)
+        }
     }
 }
 

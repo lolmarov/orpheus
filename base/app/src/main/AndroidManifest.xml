@@ -139,6 +139,58 @@
                     android:scheme="https"
                     android:host="spoti.fi" />
             </intent-filter>
+            <!-- YouTube Music & YouTube music deep links (no autoVerify: Google domains). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="music.youtube.com" />
+                <data
+                    android:scheme="http"
+                    android:host="music.youtube.com" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="youtube.com"
+                    android:pathPrefix="/watch" />
+                <data
+                    android:scheme="https"
+                    android:host="www.youtube.com"
+                    android:pathPrefix="/watch" />
+                <data
+                    android:scheme="https"
+                    android:host="m.youtube.com"
+                    android:pathPrefix="/watch" />
+                <data
+                    android:scheme="https"
+                    android:host="youtube.com"
+                    android:pathPrefix="/playlist" />
+                <data
+                    android:scheme="https"
+                    android:host="www.youtube.com"
+                    android:pathPrefix="/playlist" />
+                <data
+                    android:scheme="https"
+                    android:host="m.youtube.com"
+                    android:pathPrefix="/playlist" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="youtu.be" />
+                <data
+                    android:scheme="http"
+                    android:host="youtu.be" />
+            </intent-filter>
         </activity>
 
         <!-- Supporter icons (SupportReminder.setIcon), off with the supporter perks: re-enabling

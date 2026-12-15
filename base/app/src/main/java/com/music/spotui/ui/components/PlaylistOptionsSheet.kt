@@ -83,10 +83,52 @@ import com.music.spotui.data.repository.CrossServiceFeatures
 import com.music.spotui.data.repository.PlaylistTransferProgress
 import com.music.spotui.data.repository.PlaylistTransferResult
 import com.music.spotui.data.repository.ServiceSource
+import com.music.spotui.di.YtmSessionManager
 import com.music.spotui.ui.theme.AppAccent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal data class PlaylistMenuCapabilities(
+    val isYtm: Boolean,
+    val allowAddSongs: Boolean,
+    val allowSpotifyMutations: Boolean,
+)
+
+/**
+ * Determines whether [page] belongs to the signed-in account for its owning service.
+ * Spotify playlists match `spotify:user:<id>`; YTM playlists match the signed-in YTM handle/name
+ * while rejecting system/auto playlists (`LM`, `SE`, `RD*`, `OLAK*`) and `"YouTube Music"`.
+ */
+internal fun isOwnPlaylist(
+    page: ContextPageModel,
+    spotifyUserId: String?,
+    ytmUserName: String?,
+): Boolean {
+    if (page.uri.startsWith("ytmusic:playlist:")) {
+        val cleanId = page.uri.removePrefix("ytmusic:playlist:").removePrefix("VL").trim()
+        if (cleanId.isBlank() || cleanId == "LM" || cleanId == "SE" ||
+            cleanId.startsWith("RD") || cleanId.startsWith("OLAK")
+        ) return false
+        val me = ytmUserName?.trim()?.removePrefix("@")?.lowercase()?.takeIf { it.isNotBlank() } ?: return false
+        val owner = page.ownerName.trim().removePrefix("@").lowercase()
+        if (owner.isBlank() || owner == "youtube music") return false
+        return owner == me
+    }
+    return spotifyUserId?.takeIf { it.isNotBlank() }?.let { page.ownerUri == "spotify:user:$it" } == true
+}
+
+internal fun resolvePlaylistMenuCapabilities(
+    page: ContextPageModel,
+    isMine: Boolean,
+): PlaylistMenuCapabilities {
+    val isYtm = page.uri.startsWith("ytmusic:")
+    return PlaylistMenuCapabilities(
+        isYtm = isYtm,
+        allowAddSongs = isMine && !page.isBlend,
+        allowSpotifyMutations = !isYtm && isMine && !page.isBlend,
+    )
+}
 
 /**
  * A playlist's ⋯ menu. On your own playlists: edit the name, description and cover, choose
@@ -109,15 +151,20 @@ fun PlaylistOptionsSheet(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    fun isMine() = com.music.spotui.data.api.ProfileCache.id?.let { page.ownerUri == "spotify:user:$it" } == true
+    val isYtm = page.uri.startsWith("ytmusic:")
+    fun currentYtmUser(): String? = YtmSessionManager.userName.value ?: AccountRepository.status.value.ytmUser
+    fun isMine() = isOwnPlaylist(page, com.music.spotui.data.api.ProfileCache.id, currentYtmUser())
     // The profile id is fetched once per session and is no Compose state: read again until it
     // is there (opened before it was, the sheet never showed the owner's options at all).
-    var mine by remember { mutableStateOf(isMine()) }
-    LaunchedEffect(Unit) {
-        com.music.spotui.data.api.ProfileCache.ensure(context)
-        kotlinx.coroutines.withTimeoutOrNull(5_000) { while (com.music.spotui.data.api.ProfileCache.id == null) kotlinx.coroutines.delay(100) }
+    var mine by remember(page.uri) { mutableStateOf(isMine()) }
+    LaunchedEffect(page.uri, isYtm) {
+        if (!isYtm) {
+            com.music.spotui.data.api.ProfileCache.ensure(context)
+            kotlinx.coroutines.withTimeoutOrNull(5_000) { while (com.music.spotui.data.api.ProfileCache.id == null) kotlinx.coroutines.delay(100) }
+        }
         mine = isMine()
     }
+    val caps = remember(page.uri, page.isBlend, mine) { resolvePlaylistMenuCapabilities(page, mine) }
     var access by remember { mutableStateOf<PlaylistAccess?>(null) }
     var published by remember { mutableStateOf<Boolean?>(null) }
     var editing by remember { mutableStateOf(false) }
@@ -128,8 +175,8 @@ fun PlaylistOptionsSheet(
     var stoppingCollab by remember { mutableStateOf(false) }
     var mergingInto by remember { mutableStateOf(false) }
     var transferring by remember { mutableStateOf(false) }
-    LaunchedEffect(page.uri, mine) {
-        if (mine) {
+    LaunchedEffect(page.uri, caps.allowSpotifyMutations) {
+        if (caps.allowSpotifyMutations) {
             access = runCatching { MyspotiRuntime.api.playlists.access(page.uri) }.getOrNull()
             published = runCatching { MyspotiRuntime.api.playlists.published(page.uri) }.getOrNull()
         }
@@ -156,7 +203,7 @@ fun PlaylistOptionsSheet(
         com.music.spotui.data.api.SpotifySync.setPlaylistPublished(page.uri, on) { ok -> if (!ok) restore() }
     }
 
-    com.music.spotui.ui.components.LookSheet(onDismissRequest = onDismiss, containerColor = tone(0xFF282828)) {
+    com.music.spotui.ui.components.LookSheet(onDismissRequest = onDismiss, containerColor = hubSheetColor()) {
         Column(Modifier.navigationBarsPadding().padding(bottom = 12.dp)) {
             // As the official app: the playlist itself on top (cover, name, owner), then one action a row.
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(20.dp, 0.dp, 20.dp, 12.dp)) {
@@ -223,7 +270,7 @@ fun PlaylistOptionsSheet(
                     }
                 }
                 OptionRow(Icons.AutoMirrored.Outlined.Logout, stringResource(R.string.blend_leave)) { leavingBlend = true }
-            } else if (mine) {
+            } else if (caps.allowSpotifyMutations) {
                 onAddSongs?.let { add -> OptionRow(Icons.Outlined.AddCircleOutline, stringResource(R.string.add_songs_title)) { onDismiss(); add() } }
                 OptionRow(Icons.Outlined.Edit, stringResource(R.string.playlist_edit_details)) { editing = true }
                 // Collaborative is not enough: only those who open its invitation link can add songs
@@ -262,10 +309,13 @@ fun PlaylistOptionsSheet(
                     }
                 }
                 OptionRow(Icons.Outlined.Delete, stringResource(R.string.local_delete_playlist)) { deleting = true }
+            } else if (caps.isYtm && caps.allowAddSongs) {
+                onAddSongs?.let { add -> OptionRow(Icons.Outlined.AddCircleOutline, stringResource(R.string.add_songs_title)) { onDismiss(); add() } }
+                OptionRow(shareIcon, stringResource(R.string.context_menu_share), onClick = share)
             } else {
                 OptionRow(shareIcon, stringResource(R.string.context_menu_share), onClick = share)
                 // The Web Player offers it only where canCancelMembership is true (a collaborator, not the owner).
-                if (page.canLeave) OptionRow(Icons.AutoMirrored.Outlined.Logout, stringResource(R.string.playlist_leave)) { leavingPlaylist = true }
+                if (!caps.isYtm && page.canLeave) OptionRow(Icons.AutoMirrored.Outlined.Logout, stringResource(R.string.playlist_leave)) { leavingPlaylist = true }
             }
             if (!mine && !page.isBlend && page.ownerUri.startsWith("spotify:user:")) {
                 OptionRow(Icons.Outlined.Person, stringResource(R.string.go_to_profile)) {
@@ -325,7 +375,7 @@ fun PlaylistOptionsSheet(
 
     if (leavingBlend) LookAlertDialog(
         onDismissRequest = { leavingBlend = false },
-        containerColor = tone(0xFF282828),
+        containerColor = hubSheetColor(),
         title = { Text(stringResource(R.string.blend_leave), color = AppText) },
         text = { Text(stringResource(R.string.blend_leave_confirm, page.name), color = AppMuted) },
         confirmButton = {
@@ -346,7 +396,7 @@ fun PlaylistOptionsSheet(
         val public = published == true
         LookAlertDialog(
             onDismissRequest = { stoppingCollab = false },
-            containerColor = tone(0xFF282828),
+            containerColor = hubSheetColor(),
             title = { Text(stringResource(R.string.playlist_stop_collab), color = AppText) },
             text = { Text(stringResource(if (public) R.string.playlist_stop_collab_public else R.string.playlist_stop_collab_private, page.name), color = AppMuted) },
             confirmButton = {
@@ -364,7 +414,7 @@ fun PlaylistOptionsSheet(
 
     if (leavingPlaylist) LookAlertDialog(
         onDismissRequest = { leavingPlaylist = false },
-        containerColor = tone(0xFF282828),
+        containerColor = hubSheetColor(),
         title = { Text(stringResource(R.string.playlist_leave), color = AppText) },
         text = { Text(stringResource(R.string.playlist_leave_confirm, page.name), color = AppMuted) },
         confirmButton = {
@@ -382,7 +432,7 @@ fun PlaylistOptionsSheet(
 
     if (deleting) LookAlertDialog(
         onDismissRequest = { deleting = false },
-        containerColor = tone(0xFF282828),
+        containerColor = hubSheetColor(),
         text = { Text(stringResource(R.string.playlist_delete_confirm, page.name), color = AppText) },
         confirmButton = {
             TextButton(onClick = {
@@ -424,7 +474,7 @@ private fun EditDetailsDialog(page: ContextPageModel, onDismiss: () -> Unit, onS
     )
     LookAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = tone(0xFF282828),
+        containerColor = hubSheetColor(),
         title = { Text(stringResource(R.string.playlist_edit_details), color = AppText) },
         text = {
             Column {
@@ -511,7 +561,7 @@ private fun TransferPlaylistDialog(
 
     LookAlertDialog(
         onDismissRequest = { if (!running) onDismiss() },
-        containerColor = tone(0xFF282828),
+        containerColor = hubSheetColor(),
         title = {
             Text(
                 text = "Перенос в $targetLabel",

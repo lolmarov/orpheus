@@ -32,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +57,7 @@ import app.myspoti.api.RecentEntry
 import app.myspoti.api.RecentGroup
 import app.myspoti.api.RecentItem
 import app.myspoti.api.RecentSection
+import app.myspoti.api.Track
 import app.myspoti.api.best
 import app.myspoti.api.groupRecents
 import app.myspoti.engine.R
@@ -63,17 +65,174 @@ import app.myspoti.host.android.MyspotiRuntime
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.GlideImage
+import com.music.spotui.data.local.ListenHistory
+import com.music.spotui.data.offline.OfflineStore
+import com.music.spotui.data.offline.YTM_PREFIX
+import com.music.spotui.data.repository.AccountRepository
+import com.music.spotui.data.repository.AccountStatus
+import com.music.spotui.data.repository.DualTrackItem
+import com.music.spotui.data.repository.ServiceSource
+import com.music.spotui.data.repository.TrackMatcher
+import com.music.spotui.di.LocalPlayer
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.di.YtmPlayback
+import com.music.spotui.di.YtmSessionManager
+import com.music.spotui.ui.components.ServiceInlineIcon
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.albumRoute
 import com.music.spotui.ui.navigation.artistRoute
 import com.music.spotui.ui.navigation.playlistRoute
 import com.music.spotui.ui.navigation.showRoute
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.abs
+
+/** Tapping "История" on HubHome always opens the History screen across all account states. */
+internal fun historyCardDestination(@Suppress("UNUSED_PARAMETER") account: AccountStatus): String =
+    Routes.Recent.route
+
+internal data class ConfirmedHistoryEntry(
+    val uri: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val coverUri: String,
+    val playedAtMs: Long?,
+    val service: ServiceSource?,
+    val contextUri: String? = null,
+    val durationMs: Long = 0L,
+)
+
+private const val HISTORY_DEDUPE_WINDOW_MS = 10L * 60L * 1000L
+
+private fun canonicalHistoryTrackKey(artist: String, title: String): String {
+    val normTitle = TrackMatcher.normalizeTitle(title)
+    val normArtist = TrackMatcher.normalizeArtists(artist).firstOrNull().orEmpty()
+    return if (normTitle.isBlank() && normArtist.isBlank()) "" else "$normArtist|$normTitle"
+}
+
+private fun normalizeHistoryUri(rawKey: String): String {
+    val trimmed = rawKey.trim()
+    return when {
+        trimmed.startsWith("ytmusic:track:") -> "ytmusic:track:" + trimmed.removePrefix("ytmusic:track:").substringBefore('|').trim()
+        trimmed.startsWith(YTM_PREFIX) -> "ytmusic:track:" + trimmed.removePrefix(YTM_PREFIX).substringBefore('|').trim()
+        else -> trimmed
+    }
+}
+
+private fun isPodcastOrNonTrack(uri: String, kind: MediaKind?, music: Boolean = true, saved: Boolean = false): Boolean {
+    if (!music || saved) return true
+    if (uri == YOUR_EPISODES_URI || uri.startsWith("spotify:episode:") || uri.startsWith("episode:") || uri.startsWith("spotify:show:")) {
+        return true
+    }
+    if (kind != null && kind != MediaKind.TRACK) return true
+    return false
+}
+
+/**
+ * Merges confirmed music listens from Spotify recents, YouTube Music history, and local [ListenHistory]
+ * without duplicates, podcasts, or unconfirmed playlist-open events.
+ */
+internal fun mergeConfirmedMusicHistory(
+    spotifyRecents: List<RecentEntry>,
+    ytmHistory: List<Track>,
+    localListens: List<ListenHistory.Listen>,
+): List<ConfirmedHistoryEntry> {
+    val timed = ArrayList<ConfirmedHistoryEntry>()
+
+    for (entry in spotifyRecents) {
+        val item = entry.item
+        if (isPodcastOrNonTrack(item.uri, item.kind, music = entry.music, saved = entry.saved)) continue
+        if (item.title.isBlank()) continue
+        timed += ConfirmedHistoryEntry(
+            uri = normalizeHistoryUri(item.uri),
+            title = item.title,
+            artist = item.subtitle.orEmpty(),
+            album = "",
+            coverUri = item.images.best(300)?.url.orEmpty(),
+            playedAtMs = item.playedAtMs,
+            service = ServiceSource.SPOTIFY,
+            durationMs = item.durationMs,
+        )
+    }
+
+    for (listen in localListens) {
+        if (listen.playedMs < ListenHistory.MIN_PLAYED_MS || listen.title.isBlank()) continue
+        val uri = normalizeHistoryUri(listen.key)
+        if (isPodcastOrNonTrack(uri, null)) continue
+        val svc = when {
+            uri.startsWith("ytmusic:track:") -> ServiceSource.YTM
+            uri.startsWith("spotify:track:") || listen.source == ListenHistory.Source.SPOTIFY -> ServiceSource.SPOTIFY
+            else -> null
+        }
+        timed += ConfirmedHistoryEntry(
+            uri = uri,
+            title = listen.title,
+            artist = listen.artist,
+            album = listen.album,
+            coverUri = if (svc == ServiceSource.YTM) app.myspoti.api.resolveYtmCoverUri(listen.cover, uri) else listen.cover,
+            playedAtMs = listen.atMs,
+            service = svc,
+        )
+    }
+
+    val sortedTimed = timed.sortedByDescending { it.playedAtMs ?: Long.MIN_VALUE }
+    val out = ArrayList<ConfirmedHistoryEntry>(sortedTimed.size + ytmHistory.size)
+    val zone = ZoneId.systemDefault()
+
+    fun sameTrack(a: ConfirmedHistoryEntry, b: ConfirmedHistoryEntry): Boolean {
+        if (a.uri.isNotBlank() && b.uri.isNotBlank() && a.uri == b.uri) return true
+        val ka = canonicalHistoryTrackKey(a.artist, a.title)
+        val kb = canonicalHistoryTrackKey(b.artist, b.title)
+        return ka.isNotBlank() && ka == kb
+    }
+
+    fun sameDay(aMs: Long, bMs: Long): Boolean =
+        Instant.ofEpochMilli(aMs).atZone(zone).toLocalDate() ==
+            Instant.ofEpochMilli(bMs).atZone(zone).toLocalDate()
+
+    for (cand in sortedTimed) {
+        val dup = out.any { kept ->
+            if (!sameTrack(kept, cand)) return@any false
+            val ta = kept.playedAtMs
+            val tb = cand.playedAtMs
+            when {
+                ta != null && tb != null -> abs(ta - tb) <= HISTORY_DEDUPE_WINDOW_MS ||
+                    (kept.service == cand.service && sameDay(ta, tb))
+                else -> true
+            }
+        }
+        if (!dup) out += cand
+    }
+
+    for (track in ytmHistory) {
+        val uri = normalizeHistoryUri(track.uri)
+        if (track.name.isBlank() || uri.isBlank()) continue
+        val artist = track.artists.joinToString(", ") { it.name }
+        val cand = ConfirmedHistoryEntry(
+            uri = uri,
+            title = track.name,
+            artist = artist,
+            album = track.album?.name.orEmpty(),
+            coverUri = app.myspoti.api.resolveYtmCoverUri(track.images.best(300)?.url.orEmpty(), uri),
+            playedAtMs = null,
+            service = ServiceSource.YTM,
+            durationMs = track.durationMs,
+        )
+        if (out.none { sameTrack(it, cand) }) {
+            out += cand
+        }
+    }
+
+    return out
+}
 
 private val Background: Color get() = com.music.spotui.ui.theme.AppBackground
 private val Subtle: androidx.compose.ui.graphics.Color get() = AppMuted
@@ -97,55 +256,60 @@ private const val YOUR_EPISODES_URI = "spotify:collection:your-episodes"
  */
 @Composable
 fun RecentlyPlayedScreen(navController: NavController) {
-    var entries by remember { mutableStateOf<List<RecentEntry>?>(null) }
+    val account by AccountRepository.status.collectAsState()
+    var history by remember { mutableStateOf<List<ConfirmedHistoryEntry>?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
-    // Spotify's list holds thousands of rows: the next pages load as the end comes into view.
-    var nextOffset by remember { mutableStateOf<Int?>(null) }
-    var loadingMore by remember { mutableStateOf(false) }
-    var podcasts by remember { mutableStateOf(false) }
-    var expanded by remember { mutableStateOf(emptySet<String>()) }
     val listState = rememberLazyListState()
 
-    LaunchedEffect(Unit) {
-        runCatching { MyspotiRuntime.api.recents.recentEntries(0, PAGE) }
-            .onSuccess { page ->
-                entries = page.items
-                nextOffset = page.nextOffset
+    LaunchedEffect(account.spotifyConnected, account.ytmConnected) {
+        failure = null
+        val loaded = withContext(Dispatchers.IO) {
+            coroutineScope {
+                val spDef = async {
+                    if (!account.spotifyConnected) Result.success(emptyList())
+                    else runCatching { MyspotiRuntime.api.recents.recentEntries(0, PAGE).items }
+                }
+                val ytmDef = async {
+                    if (!account.ytmConnected) Result.success(emptyList())
+                    else runCatching { YtmSessionManager.library.history(PAGE) }
+                }
+                val localDef = async { runCatching { ListenHistory.all() }.getOrDefault(emptyList()) }
+
+                val spRes = spDef.await()
+                val ytmRes = ytmDef.await()
+                val local = localDef.await()
+                val merged = mergeConfirmedMusicHistory(
+                    spotifyRecents = spRes.getOrDefault(emptyList()),
+                    ytmHistory = ytmRes.getOrDefault(emptyList()),
+                    localListens = local,
+                )
+                val err = if (merged.isEmpty() && account.hasAnyAccount) {
+                    spRes.exceptionOrNull()?.message ?: ytmRes.exceptionOrNull()?.message
+                } else null
+                merged to err
             }
-            .onFailure { failure = it.message ?: it.toString() }
+        }
+        history = loaded.first
+        failure = loaded.second
     }
 
-    val atEnd by remember {
-        derivedStateOf {
-            val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: return@derivedStateOf false
-            last >= (entries?.size ?: 0) - 5
-        }
-    }
-    LaunchedEffect(atEnd, nextOffset) {
-        val offset = nextOffset ?: return@LaunchedEffect
-        if (!atEnd || loadingMore) return@LaunchedEffect
-        loadingMore = true
-        runCatching { MyspotiRuntime.api.recents.recentEntries(offset, PAGE) }
-            .onSuccess { page ->
-                entries = entries.orEmpty() + page.items
-                nextOffset = page.nextOffset
+    val dayBuckets = remember(history) {
+        val list = history.orEmpty()
+        val zone = ZoneId.systemDefault()
+        val grouped = LinkedHashMap<Long?, MutableList<ConfirmedHistoryEntry>>()
+        for (entry in list) {
+            val dayMs = entry.playedAtMs?.let {
+                Instant.ofEpochMilli(it).atZone(zone).toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
             }
-        loadingMore = false
-    }
-
-    // Grouping runs on the raw rows, then the pill drops what the tab does not show: a heading
-    // whose rows are all gone disappears with them.
-    val sections = remember(entries, podcasts) {
-        groupRecents(entries.orEmpty()).mapNotNull { section ->
-            val groups = section.groups.filter { it.music != podcasts }
-            if (groups.isEmpty()) null else RecentSection(section.dayMs, groups)
+            grouped.getOrPut(dayMs) { ArrayList() }.add(entry)
         }
+        grouped.entries.toList()
     }
 
     Column(Modifier.fillMaxSize().background(Background).statusBarsPadding()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -160,20 +324,13 @@ fun RecentlyPlayedScreen(navController: NavController) {
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 4.dp),
             )
         }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-        ) {
-            Pill(stringResource(R.string.recents_filter_music), selected = !podcasts) { podcasts = false }
-            Pill(stringResource(R.string.recents_filter_podcasts), selected = podcasts) { podcasts = true }
-        }
         when {
-            entries == null && failure != null -> Text(
+            history == null -> com.music.spotui.ui.components.SkeletonList(count = 9)
+            history!!.isEmpty() && failure != null -> Text(
                 stringResource(R.string.recently_played_failed, failure.orEmpty()),
                 color = Subtle, fontSize = 14.sp, modifier = Modifier.padding(20.dp),
             )
-            entries == null -> com.music.spotui.ui.components.SkeletonList(count = 9)
-            sections.isEmpty() -> Text(
+            dayBuckets.isEmpty() -> Text(
                 stringResource(R.string.recently_played_empty),
                 color = Subtle, fontSize = 14.sp, modifier = Modifier.padding(20.dp),
             )
@@ -181,34 +338,95 @@ fun RecentlyPlayedScreen(navController: NavController) {
                 state = listState,
                 contentPadding = PaddingValues(bottom = com.music.spotui.ui.components.bottomBarsSpace()),
             ) {
-                sections.forEach { section ->
-                    item(key = "day:${section.dayMs}") { DayHeader(section.dayMs) }
-                    section.groups.forEach { group ->
-                        val key = group.context.uri
-                        item(key = "row:$key") {
-                            GroupRow(
-                                modifier = Modifier.animateItem(),
-                                group = group,
-                                expanded = key in expanded,
-                                onToggle = {
-                                    expanded = if (key in expanded) expanded - key else expanded + key
-                                },
-                                onOpen = { openContext(group.context, navController) },
-                            )
-                        }
-                        if (key in expanded) {
-                            itemsIndexed(
-                                group.plays,
-                                key = { index, play -> "play:$key:$index:${play.uri}" },
-                            ) { _, play ->
-                                // Unfolded plays fade in and push the rows below down, as in the official app.
-                                PlayRow(play, Modifier.animateItem()) {
-                                    SongPlayer.playSong(playUri(play), contextUri = group.context.uri)
-                                }
-                            }
-                        }
+                dayBuckets.forEach { (dayMs, rows) ->
+                    item(key = "day:${dayMs ?: "ytm"}") {
+                        if (dayMs != null) DayHeader(dayMs)
+                        else Text(
+                            "Недавно в YT Music",
+                            color = AppText, fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 6.dp),
+                        )
+                    }
+                    itemsIndexed(
+                        rows,
+                        key = { index, item -> "hist:${dayMs ?: "u"}:$index:${item.uri}" },
+                    ) { _, item ->
+                        HistoryTrackRow(
+                            item = item,
+                            showServiceBadge = account.spotifyConnected && account.ytmConnected,
+                            modifier = Modifier.animateItem(),
+                            onClick = { playHistoryEntry(item) },
+                        )
                     }
                 }
+            }
+        }
+    }
+}
+
+private fun playHistoryEntry(item: ConfirmedHistoryEntry) {
+    when {
+        item.service == ServiceSource.YTM || item.uri.startsWith("ytmusic:track:") -> {
+            val vid = item.uri.removePrefix("ytmusic:track:").substringBefore('|').trim()
+            if (vid.isBlank()) return
+            YtmPlayback.playDualTrack(
+                DualTrackItem(
+                    id = vid,
+                    uri = "ytmusic:track:$vid",
+                    title = item.title,
+                    artist = item.artist,
+                    album = item.album,
+                    coverUri = item.coverUri,
+                    durationMs = item.durationMs,
+                    service = ServiceSource.YTM,
+                    playUrl = "ytmusic:track:$vid",
+                ),
+            )
+        }
+        item.uri.startsWith("spotify:track:") -> {
+            SongPlayer.playSong(item.uri, contextUri = item.contextUri)
+        }
+        else -> {
+            val trackId = item.uri.substringAfterLast(':')
+            val dl = OfflineStore.tracks[trackId] ?: OfflineStore.tracks[item.uri]
+            if (dl != null) {
+                LocalPlayer.play(listOf(OfflineStore.toLocalTrack(dl)), 0, shuffle = false, context = item.title, contextUri = item.uri)
+            } else if (item.uri.isNotBlank()) {
+                SongPlayer.playSong(item.uri, contextUri = item.contextUri)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+private fun HistoryTrackRow(
+    item: ConfirmedHistoryEntry,
+    showServiceBadge: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier.fillMaxWidth().clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 7.dp),
+    ) {
+        GlideImage(
+            transition = CrossFade,
+            model = item.coverUri,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(6.dp)),
+        )
+        Column(Modifier.padding(start = 12.dp).weight(1f)) {
+            Text(item.title, color = AppText, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (item.artist.isNotBlank()) {
+                Text(item.artist, color = Subtle, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (showServiceBadge && item.service != null) {
+            Box(Modifier.padding(start = 8.dp)) {
+                ServiceInlineIcon(service = item.service, size = 16.dp)
             }
         }
     }

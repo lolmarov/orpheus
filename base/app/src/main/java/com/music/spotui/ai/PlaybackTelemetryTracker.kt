@@ -11,6 +11,7 @@ class PlaybackTelemetryTracker(
     private val tasteMemoryProvider: () -> TasteMemory,
     private val elapsedClock: () -> Long = SystemClock::elapsedRealtime,
     private val wallClock: () -> Long = System::currentTimeMillis,
+    private val isPrivateSession: () -> Boolean = { false },
 ) {
     private val lock = Any()
 
@@ -38,6 +39,10 @@ class PlaybackTelemetryTracker(
         positionMs: Long,
         isEpisode: Boolean = false,
     ) {
+        if (isPrivateSession()) {
+            synchronized(lock) { resetLocked() }
+            return
+        }
         if (isEpisode || trackKey.startsWith("spotify:episode:")) {
             synchronized(lock) {
                 if (currentKey.isNotEmpty()) {
@@ -94,6 +99,10 @@ class PlaybackTelemetryTracker(
     }
 
     fun onUserSkip(trackKey: String? = null) {
+        if (isPrivateSession()) {
+            synchronized(lock) { resetLocked() }
+            return
+        }
         val nowElapsed = elapsedClock()
         val nowWall = wallClock()
         synchronized(lock) {
@@ -106,6 +115,10 @@ class PlaybackTelemetryTracker(
     }
 
     fun onSeek(trackKey: String? = null, fromPositionMs: Long, toPositionMs: Long) {
+        if (isPrivateSession()) {
+            synchronized(lock) { resetLocked() }
+            return
+        }
         val nowElapsed = elapsedClock()
         val nowWall = wallClock()
         synchronized(lock) {
@@ -122,6 +135,10 @@ class PlaybackTelemetryTracker(
     }
 
     fun onTrackRepeated(trackKey: String? = null) {
+        if (isPrivateSession()) {
+            synchronized(lock) { resetLocked() }
+            return
+        }
         val nowElapsed = elapsedClock()
         val nowWall = wallClock()
         synchronized(lock) {
@@ -139,6 +156,7 @@ class PlaybackTelemetryTracker(
         title: String,
         liked: Boolean,
     ) {
+        if (isPrivateSession()) return
         if (artist.isBlank() && title.isBlank()) return
         tasteMemoryProvider().recordExplicitLike(
             trackId = trackId,
@@ -150,12 +168,33 @@ class PlaybackTelemetryTracker(
     }
 
     fun flush() {
+        if (isPrivateSession()) {
+            synchronized(lock) { resetLocked() }
+            return
+        }
         val nowElapsed = elapsedClock()
         val nowWall = wallClock()
         synchronized(lock) {
             if (currentKey.isEmpty()) return
             accumulateLocked(nowElapsed)
             flushLocked(nowWall)
+        }
+    }
+
+    /** Drops in-flight tracking state without writing to [TasteMemory]. */
+    fun reset() {
+        synchronized(lock) { resetLocked() }
+    }
+
+    /**
+     * Call before switching the active account's [TasteMemory] store so in-flight playback
+     * never leaks across profiles.
+     */
+    fun onAccountSwitched(flushPrevious: Boolean = true) {
+        if (flushPrevious && !isPrivateSession()) {
+            flush()
+        } else {
+            reset()
         }
     }
 
@@ -225,11 +264,12 @@ class PlaybackTelemetryTracker(
                 atMs = nowWall,
             )
         } else if (committedCompletion && replayCount > 0) {
+            // Completion was already committed at >= 80%: record only the additional replay signal.
             tasteMemoryProvider().recordPlayback(
                 trackId = trackId.ifBlank { currentKey },
                 artist = artist,
                 title = title,
-                playedMs = playedMs,
+                playedMs = 0L,
                 durationMs = durationMs,
                 replayCount = replayCount,
                 explicitlySkipped = false,
@@ -269,8 +309,12 @@ class PlaybackTelemetryTracker(
  * local, and AI DJ listens into [TasteMemoryStore].
  */
 object PlaybackTelemetry {
+    @Volatile
+    var privateSessionProvider: () -> Boolean = { false }
+
     private val tracker = PlaybackTelemetryTracker(
         tasteMemoryProvider = { TasteMemoryStore.get() },
+        isPrivateSession = { privateSessionProvider() },
     )
 
     fun onPlaybackTick(
@@ -304,4 +348,8 @@ object PlaybackTelemetry {
         tracker.onExplicitLike(trackId, artist, title, liked)
 
     fun flush() = tracker.flush()
+
+    fun reset() = tracker.reset()
+
+    fun onAccountSwitched(flushPrevious: Boolean = true) = tracker.onAccountSwitched(flushPrevious)
 }
