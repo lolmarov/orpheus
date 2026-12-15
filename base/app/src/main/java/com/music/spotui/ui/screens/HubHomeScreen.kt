@@ -1266,7 +1266,7 @@ internal fun SectionHeaderRow(
     title: String,
     actionLabel: String?,
     onAction: () -> Unit,
-    actionColor: Color = OrpheusHubColors.TextSecondary,
+    actionColor: Color = OrpheusHubColors.Coral,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,

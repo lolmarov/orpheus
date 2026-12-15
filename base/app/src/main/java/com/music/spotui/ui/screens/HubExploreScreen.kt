@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
@@ -334,24 +335,10 @@ fun HubExploreScreen(navController: NavController) {
             }
 
             item(key = "charts-hdr") {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 12.dp),
-                ) {
-                    Text(
-                        text = "Чарты сейчас",
-                        color = OrpheusColors.TextPrimary,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    ChartsServiceSwitch(
-                        selected = chartSource,
-                        onSelect = { chartSource = it },
-                    )
-                }
+                ChartsHeaderRow(
+                    selected = chartSource,
+                    onSelect = { chartSource = it },
+                )
             }
             item(key = "charts-card") {
                 val rawCharts = if (chartSource == ServiceSource.SPOTIFY) state.spotifyCharts else state.ytmCharts
@@ -398,7 +385,7 @@ fun HubExploreScreen(navController: NavController) {
                             totalCount = allCategories.size,
                             isPartialCatalog = state.isPartialCatalog,
                         ),
-                        actionColor = Color(0xFFFF9DAC),
+                        actionColor = OrpheusHubColors.Coral,
                         onAction = { showAllCategories = true },
                     )
                 }
@@ -918,6 +905,60 @@ internal fun HubAllCategoriesView(
 }
 
 @Composable
+internal fun ChartsHeaderRow(
+    selected: ServiceSource,
+    onSelect: (ServiceSource) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 12.dp),
+    ) {
+        val stackSwitchBelow = maxWidth <= 300.dp // <= 340dp viewport minus 40dp horizontal padding
+        if (stackSwitchBelow) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("charts_header_stacked"),
+            ) {
+                Text(
+                    text = "Чарты сейчас",
+                    color = OrpheusHubColors.TextPrimary,
+                    style = OrpheusHubTypography.SectionTitle,
+                )
+                ChartsServiceSwitch(
+                    selected = selected,
+                    onSelect = onSelect,
+                )
+            }
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("charts_header_inline"),
+            ) {
+                Text(
+                    text = "Чарты сейчас",
+                    color = OrpheusHubColors.TextPrimary,
+                    style = OrpheusHubTypography.SectionTitle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                ChartsServiceSwitch(
+                    selected = selected,
+                    onSelect = onSelect,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 internal fun MoodGenreCard(
     mood: MoodItem,
     modifier: Modifier = Modifier,
@@ -926,43 +967,53 @@ internal fun MoodGenreCard(
     val visual = remember(mood.title, mood.query) { resolveGenreVisual(mood.title, mood.query) }
     val dropGlyph = LocalDensity.current.fontScale >= 1.3f
 
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 64.dp)
             .clip(RoundedCornerShape(OrpheusHubRadii.GenreTile))
             .background(visual.background)
-            .pressable(0.97f, onClick = onClick)
-            .padding(
-                start = 13.dp,
-                end = if (dropGlyph) 13.dp else 8.dp,
-                top = 8.dp,
-                bottom = 8.dp,
-            ),
+            .pressable(0.97f, onClick = onClick),
     ) {
-        Text(
-            text = mood.title,
-            color = OrpheusHubColors.TextPrimary,
-            fontSize = 14.sp,
-            lineHeight = 18.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.3).sp,
-            maxLines = if (dropGlyph) 3 else 2,
-            overflow = TextOverflow.Ellipsis,
+        val narrow = maxWidth < 148.dp
+        val startPad = if (narrow) 10.dp else 11.dp
+        val endPad = if (dropGlyph) 12.dp else if (narrow) 5.dp else 6.dp
+        val textGap = if (dropGlyph) 0.dp else if (narrow) 3.dp else 4.dp
+        val glyphW = if (narrow) 30.dp else 36.dp
+        val glyphH = if (narrow) 36.dp else 42.dp
+        val titleSize = if (narrow) 12.5.sp else 13.5.sp
+        val titleLineHeight = if (narrow) 16.sp else 17.5.sp
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
-                .weight(1f)
-                .padding(end = if (dropGlyph) 0.dp else 6.dp),
-        )
-        if (!dropGlyph) {
-            GenreGlyphCanvas(
-                kind = visual.glyphKind,
-                tint = visual.accent,
+                .fillMaxWidth()
+                .heightIn(min = 64.dp)
+                .padding(start = startPad, end = endPad, top = 8.dp, bottom = 8.dp),
+        ) {
+            Text(
+                text = mood.title,
+                color = OrpheusHubColors.TextPrimary,
+                fontSize = titleSize,
+                lineHeight = titleLineHeight,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.35).sp,
+                maxLines = if (dropGlyph) 3 else 2,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .size(width = 42.dp, height = 48.dp)
-                    .testTag("genre_tile_glyph"),
+                    .weight(1f)
+                    .padding(end = textGap),
             )
+            if (!dropGlyph) {
+                GenreGlyphCanvas(
+                    kind = visual.glyphKind,
+                    tint = visual.accent,
+                    modifier = Modifier
+                        .size(width = glyphW, height = glyphH)
+                        .testTag("genre_tile_glyph"),
+                )
+            }
         }
     }
 }
@@ -1197,27 +1248,29 @@ internal fun ChartsServiceSwitch(
     Row(
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         modifier = Modifier
+            .padding(start = 8.dp)
             .clip(RoundedCornerShape(13.dp))
-            .background(OrpheusColors.Surface)
+            .background(OrpheusHubColors.Surface)
             .padding(3.dp),
     ) {
         listOf(ServiceSource.SPOTIFY to "Spotify", ServiceSource.YTM to "YT Music").forEach { (svc, label) ->
             val active = selected == svc
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
-                    .background(if (active) OrpheusColors.SurfaceMuted else Color.Transparent)
+                    .background(if (active) OrpheusHubColors.SurfaceRaised else Color.Transparent)
                     .clickable { onSelect(svc) }
-                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                    .padding(horizontal = 7.dp, vertical = 4.dp),
             ) {
-                ServiceInlineIcon(service = svc, size = 14.dp)
+                ServiceInlineIcon(service = svc, size = 13.dp)
                 Text(
                     text = label,
-                    color = if (active) OrpheusColors.TextPrimary else OrpheusColors.TextSecondary,
+                    color = if (active) OrpheusHubColors.TextPrimary else OrpheusHubColors.TextSecondary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
                 )
             }
         }
