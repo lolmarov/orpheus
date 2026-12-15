@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -674,5 +675,44 @@ class StatsAndTransferUiTest {
         rule.onNodeWithText("28 дней").assertIsDisplayed().assertIsSelected()
         rule.onNodeWithText("За этот год").assertIsDisplayed()
         rule.onNodeWithText("Прошлые годы").assertIsDisplayed()
+    }
+
+    @Test
+    fun periodSelectorStaysSingleRowAt360dpAndWrapsTwoByTwoAt320dp() {
+        val report = ListeningAnalytics.buildReport(
+            events = richEvents(includePastYears = true),
+            period = StatsPeriod.Last7Days,
+            today = today,
+            profileId = "user-1",
+        )
+        var viewportWidth by mutableStateOf(360.dp)
+
+        rule.setContent {
+            MaterialTheme(typography = Typography) {
+                androidx.compose.foundation.layout.Box(
+                    modifier = androidx.compose.ui.Modifier.width(viewportWidth),
+                ) {
+                    StatsFeedContent(
+                        report = report,
+                        selectedPeriod = StatsPeriod.Last7Days,
+                        today = today,
+                        onSelectPeriod = {},
+                        onBack = {},
+                    )
+                }
+            }
+        }
+
+        // At 360dp viewport (320dp inner content width), all 4 buttons share one horizontal row.
+        val top7d360 = rule.onNodeWithText("7 дней").getUnclippedBoundsInRoot().top
+        val topPast360 = rule.onNodeWithText("Прошлые годы").getUnclippedBoundsInRoot().top
+        assertEquals("At 360dp all 4 period pills must stay on 1 row", top7d360.value, topPast360.value, 2f)
+
+        // At 320dp viewport (280dp inner content width), buttons wrap cleanly into 2x2 grid.
+        viewportWidth = 320.dp
+        rule.waitForIdle()
+        val top7d320 = rule.onNodeWithText("7 дней").getUnclippedBoundsInRoot().top
+        val topPast320 = rule.onNodeWithText("Прошлые годы").getUnclippedBoundsInRoot().top
+        assertTrue("At 320dp Прошлые годы must wrap to second row", topPast320 > top7d320)
     }
 }
