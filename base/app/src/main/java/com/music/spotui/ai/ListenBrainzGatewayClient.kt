@@ -106,9 +106,18 @@ class ListenBrainzGatewayClient(
     @Volatile
     private var lookupDisabledUntilMs: Long = 0L
 
-    suspend fun fetchPopularity(recordingMbids: List<String>): Map<String, RecordingPopularity> {
-        val base = normalizedBaseUrl ?: return emptyMap()
-        if (isRateLimited()) return emptyMap()
+    internal sealed interface LookupOutcome {
+        data class Hit(val match: RecordingLookupMatch) : LookupOutcome
+        data object NotFound : LookupOutcome
+        data object TransientError : LookupOutcome
+    }
+
+    suspend fun fetchPopularity(recordingMbids: List<String>): Map<String, RecordingPopularity> =
+        fetchPopularityOrNull(recordingMbids).orEmpty()
+
+    internal suspend fun fetchPopularityOrNull(recordingMbids: List<String>): Map<String, RecordingPopularity>? {
+        val base = normalizedBaseUrl ?: return null
+        if (isRateLimited()) return null
 
         val validIds = recordingMbids
             .map { it.trim().lowercase(Locale.ROOT) }
@@ -124,25 +133,32 @@ class ListenBrainzGatewayClient(
             )
         }.toString()
 
-        val response = executeAuthenticatedPost("$base/v1/popularity", payload) ?: return emptyMap()
-        if (response.statusCode != 200) return emptyMap()
-        return parsePopularityResponse(response.body)
+        val response = executeAuthenticatedPost("$base/v1/popularity", payload) ?: return null
+        if (response.statusCode != 200) return null
+        return parsePopularityResponseOrNull(response.body)
     }
 
     suspend fun lookupRecording(
         artistName: String,
         recordingName: String,
         releaseName: String? = null,
-    ): RecordingLookupMatch? {
-        val base = normalizedBaseUrl ?: return null
-        if (isRateLimited() || clock() < lookupDisabledUntilMs) return null
+    ): RecordingLookupMatch? =
+        (lookupRecordingOutcome(artistName, recordingName, releaseName) as? LookupOutcome.Hit)?.match
+
+    internal suspend fun lookupRecordingOutcome(
+        artistName: String,
+        recordingName: String,
+        releaseName: String? = null,
+    ): LookupOutcome {
+        val base = normalizedBaseUrl ?: return LookupOutcome.TransientError
+        if (isRateLimited() || clock() < lookupDisabledUntilMs) return LookupOutcome.TransientError
 
         val cleanArtist = artistName.trim().take(MAX_FIELD_LENGTH)
         val cleanRecording = recordingName.trim().take(MAX_FIELD_LENGTH)
         val cleanRelease = releaseName?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_FIELD_LENGTH)
-        if (cleanArtist.isEmpty() || cleanRecording.isEmpty()) return null
+        if (cleanArtist.isEmpty() || cleanRecording.isEmpty()) return LookupOutcome.NotFound
         val totalLen = cleanArtist.length + cleanRecording.length + (cleanRelease?.length ?: 0)
-        if (totalLen > MAX_LOOKUP_TOTAL_LENGTH) return null
+        if (totalLen > MAX_LOOKUP_TOTAL_LENGTH) return LookupOutcome.NotFound
 
         val payload = buildJsonObject {
             put("artist_name", cleanArtist)
@@ -150,15 +166,19 @@ class ListenBrainzGatewayClient(
             if (cleanRelease != null) put("release_name", cleanRelease)
         }.toString()
 
-        val response = executeAuthenticatedPost("$base/v1/lookup", payload) ?: return null
+        val response = executeAuthenticatedPost("$base/v1/lookup", payload) ?: return LookupOutcome.TransientError
         if (response.statusCode == 503) {
             synchronized(stateLock) {
                 lookupDisabledUntilMs = max(lookupDisabledUntilMs, clock() + LOOKUP_UNCONFIGURED_COOLDOWN_MS)
             }
-            return null
+            return LookupOutcome.TransientError
         }
-        if (response.statusCode != 200) return null
-        return parseLookupResponse(response.body)
+        if (response.statusCode == 404) return LookupOutcome.NotFound
+        if (response.statusCode != 200) return LookupOutcome.TransientError
+        val root = runCatching { json.parseToJsonElement(response.body) as? JsonObject }.getOrNull()
+            ?: return LookupOutcome.TransientError
+        val match = parseLookupObject(root)
+        return if (match != null) LookupOutcome.Hit(match) else LookupOutcome.NotFound
     }
 
     override fun toString(): String =
@@ -169,9 +189,10 @@ class ListenBrainzGatewayClient(
     private suspend fun executeAuthenticatedPost(url: String, jsonBody: String): GatewayHttpResponse? {
         if (jsonBody.toByteArray(Charsets.UTF_8).size > MAX_REQUEST_BODY_BYTES) return null
 
+        var rejectedToken: String? = null
         for (attempt in 0..1) {
             if (isRateLimited()) return null
-            val token = ensureSessionToken(forceRefresh = attempt > 0) ?: return null
+            val token = ensureSessionToken(rejectedToken = rejectedToken) ?: return null
             val req = GatewayHttpRequest(
                 method = "POST",
                 url = url,
@@ -186,6 +207,7 @@ class ListenBrainzGatewayClient(
             when (res.statusCode) {
                 401 -> {
                     invalidateToken(token)
+                    rejectedToken = token
                     if (attempt == 0) continue else return null
                 }
                 429 -> {
@@ -198,23 +220,19 @@ class ListenBrainzGatewayClient(
         return null
     }
 
-    private suspend fun ensureSessionToken(forceRefresh: Boolean): String? {
+    private suspend fun ensureSessionToken(rejectedToken: String? = null): String? {
         val now = clock()
-        if (!forceRefresh) {
-            val current = sessionToken
-            if (current != null && now < sessionExpiresAtMs - SESSION_REFRESH_MARGIN_MS) {
-                return current
-            }
+        val fastCurrent = sessionToken
+        if (fastCurrent != null && fastCurrent != rejectedToken && now < sessionExpiresAtMs - SESSION_REFRESH_MARGIN_MS) {
+            return fastCurrent
         }
         val base = normalizedBaseUrl ?: return null
 
         return sessionMutex.withLock {
             val checkNow = clock()
-            if (!forceRefresh) {
-                val current = sessionToken
-                if (current != null && checkNow < sessionExpiresAtMs - SESSION_REFRESH_MARGIN_MS) {
-                    return@withLock current
-                }
+            val current = sessionToken
+            if (current != null && current != rejectedToken && checkNow < sessionExpiresAtMs - SESSION_REFRESH_MARGIN_MS) {
+                return@withLock current
             }
             if (isRateLimited()) return@withLock null
 
@@ -264,9 +282,9 @@ class ListenBrainzGatewayClient(
         }
     }
 
-    private fun parsePopularityResponse(body: String): Map<String, RecordingPopularity> {
-        val root = runCatching { json.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: return emptyMap()
-        val items = root["items"] as? JsonArray ?: return emptyMap()
+    private fun parsePopularityResponseOrNull(body: String): Map<String, RecordingPopularity>? {
+        val root = runCatching { json.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: return null
+        val items = root["items"] as? JsonArray ?: return null
         val out = LinkedHashMap<String, RecordingPopularity>(items.size)
         for (el in items) {
             val obj = el as? JsonObject ?: continue
@@ -283,8 +301,7 @@ class ListenBrainzGatewayClient(
         return out
     }
 
-    private fun parseLookupResponse(body: String): RecordingLookupMatch? {
-        val root = runCatching { json.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: return null
+    private fun parseLookupObject(root: JsonObject): RecordingLookupMatch? {
         val mbid = (root["recording_mbid"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase(Locale.ROOT)
             ?.takeIf { UUID_RE.matches(it) } ?: return null
         return RecordingLookupMatch(

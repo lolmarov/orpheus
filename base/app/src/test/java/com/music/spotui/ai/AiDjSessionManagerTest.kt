@@ -454,4 +454,35 @@ class AiDjSessionManagerTest {
         controller.onEarlyManualSkip()
         assertEquals(1, controller.state.value.islandRotationIndex)
     }
+
+    @Test
+    fun `early skip streak resets after natural auto-advance or track end callbacks`() = runBlocking {
+        val (controller, _, _) = buildFixture()
+        controller.startOpenFlowSession().getOrThrow()
+        assertEquals(0, controller.state.value.islandRotationIndex)
+
+        // First early skip
+        controller.onEarlyManualSkip()
+        assertEquals(0, controller.state.value.islandRotationIndex)
+
+        // Track completes naturally via auto-advance -> must reset consecutive early skip streak!
+        val nextTrackId = controller.state.value.entries[1].track.id
+        assertTrue(controller.onLocalAutoAdvanced(nextTrackId))
+
+        // Another single early skip must NOT rotate island (streak should be 1, not 2!)
+        controller.onEarlyManualSkip()
+        assertEquals("Streak must reset on natural track completion", 0, controller.state.value.islandRotationIndex)
+
+        // Slice end also resets streak
+        assertTrue(controller.onLocalSliceEnded())
+        controller.onEarlyManualSkip()
+        assertEquals("Streak must reset on slice end", 0, controller.state.value.islandRotationIndex)
+
+        // Manual non-early skip (>=15s) calls resetEarlySkipStreak()
+        controller.resetEarlySkipStreak()
+        controller.onEarlyManualSkip()
+        assertEquals("Explicit resetEarlySkipStreak must reset streak", 0, controller.state.value.islandRotationIndex)
+        controller.onEarlyManualSkip()
+        assertEquals("Two consecutive early skips without reset still rotate island", 1, controller.state.value.islandRotationIndex)
+    }
 }

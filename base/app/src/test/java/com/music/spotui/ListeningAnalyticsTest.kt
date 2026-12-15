@@ -909,4 +909,159 @@ class ListeningAnalyticsTest {
         assertEquals(EntryContext.EXPLORE, ev.entryContext)
         assertEquals("Обзор", EntryContext.EXPLORE.label)
     }
+
+    @Test
+    fun entryContextResolvePrioritizesExplicitContextUriOverStaleScreenHint() {
+        assertEquals(
+            EntryContext.PLAYLIST,
+            EntryContext.resolve(
+                isAiDj = false,
+                contextUri = "spotify:playlist:abc123",
+                screenHint = EntryContext.HOME,
+            ),
+        )
+        assertEquals(
+            EntryContext.PLAYLIST,
+            EntryContext.resolve(
+                isAiDj = false,
+                contextUri = "ytmusic:album:MPREb_123",
+                screenHint = EntryContext.EXPLORE,
+            ),
+        )
+        assertEquals(
+            EntryContext.ARTIST,
+            EntryContext.resolve(
+                isAiDj = false,
+                contextUri = "spotify:artist:art1",
+                screenHint = EntryContext.HOME,
+            ),
+        )
+        assertEquals(
+            EntryContext.LIBRARY,
+            EntryContext.resolve(
+                isAiDj = false,
+                contextUri = "spotify:user:u1:collection",
+                screenHint = EntryContext.EXPLORE,
+            ),
+        )
+        assertEquals(
+            EntryContext.SEARCH,
+            EntryContext.resolve(
+                isAiDj = false,
+                contextUri = "spotify:search:synthwave",
+                screenHint = EntryContext.HOME,
+            ),
+        )
+        // Without explicit contextUri, screenHint still applies cleanly
+        assertEquals(
+            EntryContext.HOME,
+            EntryContext.resolve(
+                isAiDj = false,
+                contextUri = "",
+                screenHint = EntryContext.HOME,
+            ),
+        )
+    }
+
+    @Test
+    fun uninterruptedLocalListenAndFinalSpotifySegmentRecordCompleted90() {
+        val recorded = mutableListOf<ListeningEvent>()
+        val tracker = ListeningSessionTracker(minPlayedMs = 30_000L, onRecord = { recorded += it })
+        var elapsed = 1_000L
+        var wall = 1_709_200_000_000L
+
+        // LocalPlayer/YTM track: start tick at 0ms, no periodic ticks, then track ends -> flush after 175s / 180s (97%)
+        tracker.onTick(
+            profileId = "p1",
+            trackKey = "ytmusic:track:local_full",
+            title = "Uninterrupted",
+            artist = "Artist",
+            artists = listOf("Artist"),
+            album = "Alb",
+            cover = "",
+            catalog = ListeningCatalog.YTM,
+            delivery = PlaybackDelivery.OFFLINE,
+            durationMs = 180_000L,
+            positionMs = 0L,
+            isPlaying = true,
+            isBuffering = false,
+            visibleOfficialClip = false,
+            entryContext = EntryContext.LIBRARY,
+            elapsedNowMs = elapsed,
+            wallNowMs = wall,
+        )
+        elapsed += 175_000L
+        wall += 175_000L
+        tracker.flush(elapsedNowMs = elapsed, wallNowMs = wall)
+
+        assertEquals(1, recorded.size)
+        assertEquals("Uninterrupted LocalPlayer listen must record completed90=true", true, recorded[0].completed90)
+
+        // Spotify short track (100s): ticks at 0s, 75s, then plays remaining 20s and switches track -> 95% covered
+        tracker.onTick(
+            profileId = "p1",
+            trackKey = "spotify:track:short_sp",
+            title = "Short Spotify",
+            artist = "Artist",
+            artists = listOf("Artist"),
+            album = "Alb",
+            cover = "",
+            catalog = ListeningCatalog.SPOTIFY,
+            delivery = PlaybackDelivery.ONLINE,
+            durationMs = 100_000L,
+            positionMs = 0L,
+            isPlaying = true,
+            isBuffering = false,
+            visibleOfficialClip = false,
+            entryContext = EntryContext.PLAYLIST,
+            elapsedNowMs = elapsed,
+            wallNowMs = wall,
+        )
+        elapsed += 75_000L
+        wall += 75_000L
+        tracker.onTick(
+            profileId = "p1",
+            trackKey = "spotify:track:short_sp",
+            title = "Short Spotify",
+            artist = "Artist",
+            artists = listOf("Artist"),
+            album = "Alb",
+            cover = "",
+            catalog = ListeningCatalog.SPOTIFY,
+            delivery = PlaybackDelivery.ONLINE,
+            durationMs = 100_000L,
+            positionMs = 75_000L,
+            isPlaying = true,
+            isBuffering = false,
+            visibleOfficialClip = false,
+            entryContext = EntryContext.PLAYLIST,
+            elapsedNowMs = elapsed,
+            wallNowMs = wall,
+        )
+        elapsed += 20_000L
+        wall += 20_000L
+        // Track switches before next 15s tick -> advancePosition=false on old track
+        tracker.onTick(
+            profileId = "p1",
+            trackKey = "spotify:track:next_sp",
+            title = "Next Song",
+            artist = "Artist",
+            artists = listOf("Artist"),
+            album = "Alb",
+            cover = "",
+            catalog = ListeningCatalog.SPOTIFY,
+            delivery = PlaybackDelivery.ONLINE,
+            durationMs = 180_000L,
+            positionMs = 0L,
+            isPlaying = true,
+            isBuffering = false,
+            visibleOfficialClip = false,
+            entryContext = EntryContext.PLAYLIST,
+            elapsedNowMs = elapsed,
+            wallNowMs = wall,
+        )
+
+        assertEquals(2, recorded.size)
+        assertEquals("Final segment before track switch must count toward completed90", true, recorded[1].completed90)
+    }
 }

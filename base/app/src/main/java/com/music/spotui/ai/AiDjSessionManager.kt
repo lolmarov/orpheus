@@ -475,6 +475,10 @@ class AiDjSessionController(
         }
     }
 
+    fun resetEarlySkipStreak() {
+        consecutiveFreeEarlySkips = 0
+    }
+
     /**
      * Computes fixed daily Orbital Album Arts (`DJ.md` §1 "Какие обложки показывает C"):
      * - Top 6 distinct albums by 7-day listening time
@@ -1085,6 +1089,7 @@ class AiDjSessionController(
         val nextIdx = (cur.currentIndex + 1 until cur.entries.size).firstOrNull {
             cur.entries[it].track.id == videoIdOrSpotifyId
         } ?: return false
+        resetEarlySkipStreak()
         val target = cur.entries[nextIdx]
         val nextStrict = target.phase == DjSessionPhase.STRICT_QUERY
         mutableState.value = cur.copy(
@@ -1104,6 +1109,7 @@ class AiDjSessionController(
     fun onLocalSliceEnded(): Boolean {
         val cur = mutableState.value
         if (!cur.active || isSwitchingTrack) return false
+        resetEarlySkipStreak()
         playNext()
         return true
     }
@@ -1114,6 +1120,7 @@ class AiDjSessionController(
         val curTrack = cur.currentTrack ?: return false
         if (curTrack.service != ServiceSource.SPOTIFY) return false
         if (trackId.isNotBlank() && curTrack.id != trackId) return false
+        resetEarlySkipStreak()
         playNext()
         return true
     }
@@ -1197,21 +1204,32 @@ class AiDjSessionController(
 
         prefetchTargetWave = targetWave
         val ctx = buildSessionContext(cur, waveNumOverride = curWave)
+        val snapshotExhausted = strictExhaustedTransitioned
+        val snapshotRetries = strictTransientRetries
 
         prefetchJob = scope.launch {
-            val waveAndTransition = withContext(ioDispatcher) {
-                fetchNextOrPersonalFallback(cur, ctx, remaining, threshold, force = false)
+            val fetched = withContext(ioDispatcher) {
+                fetchNextOrPersonalFallback(
+                    cur = cur,
+                    ctx = ctx,
+                    alreadyExhaustedTransitioned = snapshotExhausted,
+                    currentTransientRetries = snapshotRetries,
+                    remaining = remaining,
+                    threshold = threshold,
+                    force = false,
+                )
             } ?: return@launch
-
-            if (!isEpochValid(key)) return@launch
-            val (wave, nextPhase, transitionNotice) = waveAndTransition
-            if (wave.tracks.isEmpty()) return@launch
 
             withContext(mainDispatcher) {
                 val latest = mutableState.value
                 if (!latest.active || !isEpochValid(key)) return@withContext
+                applyFetchResultDeltaOnMain(fetched)
+                val wave = fetched.wave ?: return@withContext
+                if (wave.tracks.isEmpty()) return@withContext
                 if ((latest.entries.lastOrNull()?.waveNumber ?: 0) >= targetWave) return@withContext
 
+                val nextPhase = fetched.nextPhase
+                val transitionNotice = fetched.transitionNotice
                 val existingKeys = buildSet {
                     addAll(allSessionTrackKeys)
                     latest.entries.forEach {
@@ -1272,22 +1290,38 @@ class AiDjSessionController(
             val curWave = cur.currentEntry?.waveNumber ?: cur.waveNumber
             val targetWave = curWave + 1
 
-            withContext(mainDispatcher) {
+            val (ctx, snapshotExhausted, snapshotRetries) = withContext(mainDispatcher) {
                 if (isEpochValid(key)) {
                     mutableState.value = mutableState.value.copy(shifting = true)
                 }
+                Triple(
+                    buildSessionContext(mutableState.value, waveNumOverride = curWave),
+                    strictExhaustedTransitioned,
+                    strictTransientRetries,
+                )
             }
             try {
-                val ctx = buildSessionContext(cur, waveNumOverride = curWave)
-                val waveAndTransition = withContext(ioDispatcher) {
-                    fetchNextOrPersonalFallback(cur, ctx, remaining = 0, threshold = 0, force = true)
+                val fetched = withContext(ioDispatcher) {
+                    fetchNextOrPersonalFallback(
+                        cur = cur,
+                        ctx = ctx,
+                        alreadyExhaustedTransitioned = snapshotExhausted,
+                        currentTransientRetries = snapshotRetries,
+                        remaining = 0,
+                        threshold = 0,
+                        force = true,
+                    )
                 }
                 if (!isEpochValid(key)) return@withLock
 
                 withContext(mainDispatcher) {
                     val latest = mutableState.value
                     if (!latest.active || !isEpochValid(key)) return@withContext
-                    if (waveAndTransition == null || waveAndTransition.first.tracks.isEmpty()) {
+                    if (fetched != null) {
+                        applyFetchResultDeltaOnMain(fetched)
+                    }
+                    val wave = fetched?.wave
+                    if (wave == null || wave.tracks.isEmpty()) {
                         mutableState.value = latest.copy(
                             shifting = false,
                             isPlaying = false,
@@ -1296,7 +1330,8 @@ class AiDjSessionController(
                         )
                         return@withContext
                     }
-                    val (wave, nextPhase, transitionNotice) = waveAndTransition
+                    val nextPhase = fetched.nextPhase
+                    val transitionNotice = fetched.transitionNotice
                     recordWaveSessionMetadata(wave)
                     val title = if (nextPhase == DjSessionPhase.FREE_FLOW && latest.isStrictQuery) {
                         deriveSessionTitle("", wave)
@@ -1343,19 +1378,36 @@ class AiDjSessionController(
         }
     }
 
+    private data class NextWaveFetchResult(
+        val wave: AiDjWave?,
+        val nextPhase: DjSessionPhase,
+        val transitionNotice: String?,
+        val measuredLatencyMs: Long = 0L,
+        val incrementTransientRetries: Boolean = false,
+        val markStrictExhausted: Boolean = false,
+    )
+
+    private fun applyFetchResultDeltaOnMain(result: NextWaveFetchResult) {
+        if (result.incrementTransientRetries) strictTransientRetries++
+        if (result.markStrictExhausted) strictExhaustedTransitioned = true
+        if (result.measuredLatencyMs > 0L) lastMeasuredLatencyMs = result.measuredLatencyMs
+    }
+
     /**
-     * Fetches the next wave for the current topic, or seamlessly pre-prepares a personal `FREE_FLOW`
-     * wave once a strict source is exhausted (with bounded retries on transient errors).
+     * Pure IO wave fetcher: reads only immutable [cur]/[ctx] snapshots and returns state deltas
+     * to be applied on Main ONLY after [isEpochValid] is confirmed.
      */
     private suspend fun fetchNextOrPersonalFallback(
         cur: AiDjSessionState,
         ctx: AiDjSessionContext,
+        alreadyExhaustedTransitioned: Boolean,
+        currentTransientRetries: Int,
         remaining: Int,
         threshold: Int,
         force: Boolean,
-    ): Triple<AiDjWave, DjSessionPhase, String?>? {
+    ): NextWaveFetchResult? {
         val targetWave = ctx.waveNumber + 1
-        val isStrictActive = cur.isStrictQuery && !strictExhaustedTransitioned
+        val isStrictActive = cur.isStrictQuery && !alreadyExhaustedTransitioned
 
         if (isStrictActive) {
             val res = engine.prepareNextWave(
@@ -1369,13 +1421,18 @@ class AiDjSessionController(
                 ?: res?.getOrNull()
 
             if (strictWave != null && strictWave.tracks.isNotEmpty()) {
-                lastMeasuredLatencyMs = strictWave.latencyMs
-                return Triple(strictWave, DjSessionPhase.STRICT_QUERY, null)
+                return NextWaveFetchResult(
+                    wave = strictWave,
+                    nextPhase = DjSessionPhase.STRICT_QUERY,
+                    transitionNotice = null,
+                    measuredLatencyMs = strictWave.latencyMs,
+                )
             }
 
             val hadTransient = strictWave?.hadTransientError == true
-            if (hadTransient && strictTransientRetries < MAX_TRANSIENT_RETRIES) {
-                strictTransientRetries++
+            var incrementedRetries = false
+            if (hadTransient && currentTransientRetries < MAX_TRANSIENT_RETRIES) {
+                incrementedRetries = true
                 // Bounded retry once before giving up on unreachable service
                 val retryWave = engine.generateWave(
                     prompt = ctx.prompt,
@@ -1390,32 +1447,43 @@ class AiDjSessionController(
                     confirmedReleaseIds = ctx.confirmedReleaseIds,
                 ).getOrNull()
                 if (retryWave != null && retryWave.tracks.isNotEmpty()) {
-                    return Triple(retryWave, DjSessionPhase.STRICT_QUERY, "Часть треков недоступна")
+                    return NextWaveFetchResult(
+                        wave = retryWave,
+                        nextPhase = DjSessionPhase.STRICT_QUERY,
+                        transitionNotice = "Часть треков недоступна",
+                        measuredLatencyMs = retryWave.latencyMs,
+                        incrementTransientRetries = true,
+                    )
                 }
             }
 
             // Strict source exhausted (or remained unavailable after bounded retry) -> pre-prepare personal flow!
-            strictExhaustedTransitioned = true
             val personalWave = engine.generateWave(
                 prompt = "",
                 islandRotationIndex = cur.islandRotationIndex,
-                excludeTrackKeys = allSessionTrackKeys.toSet(),
-                rejectedTrackKeys = sessionRejectedTrackKeys.toSet(),
+                excludeTrackKeys = ctx.allSessionTrackKeys,
+                rejectedTrackKeys = ctx.rejectedTrackKeys,
                 waveSize = waveSize,
                 recordInAntiRepeat = false,
                 characterMode = cur.characterMode,
-            ).getOrNull() ?: return null
-            lastMeasuredLatencyMs = personalWave.latencyMs
+            ).getOrNull()
             val notice = if (hadTransient) {
                 "Другие треки пока недоступны · дальше ваша волна"
             } else {
                 "Дальше — музыка для вас"
             }
-            return Triple(personalWave, DjSessionPhase.FREE_FLOW, notice)
+            return NextWaveFetchResult(
+                wave = personalWave,
+                nextPhase = DjSessionPhase.FREE_FLOW,
+                transitionNotice = notice,
+                measuredLatencyMs = personalWave?.latencyMs ?: 0L,
+                incrementTransientRetries = incrementedRetries,
+                markStrictExhausted = true,
+            )
         }
 
         val res = engine.prepareNextWave(
-            session = ctx.copy(prompt = if (strictExhaustedTransitioned) "" else ctx.prompt),
+            session = ctx.copy(prompt = if (alreadyExhaustedTransitioned) "" else ctx.prompt),
             remainingTracksInWave = remaining,
             force = force,
             waveSize = waveSize,
@@ -1424,24 +1492,32 @@ class AiDjSessionController(
         val wave = engine.consumePrefetchedWave(expectedWaveNumber = targetWave)
             ?: res?.getOrNull()
         if (wave != null && wave.tracks.isNotEmpty()) {
-            lastMeasuredLatencyMs = wave.latencyMs
-            return Triple(wave, DjSessionPhase.FREE_FLOW, null)
+            return NextWaveFetchResult(
+                wave = wave,
+                nextPhase = DjSessionPhase.FREE_FLOW,
+                transitionNotice = null,
+                measuredLatencyMs = wave.latencyMs,
+            )
         }
 
         // Non-strict vibe/theme prompt exhausted its candidates -> seamlessly continue with personal wave (`DJ.md` §4)!
-        if (cur.prompt.isNotBlank() && !strictExhaustedTransitioned) {
-            strictExhaustedTransitioned = true
+        if (cur.prompt.isNotBlank() && !alreadyExhaustedTransitioned) {
             val personalWave = engine.generateWave(
                 prompt = "",
                 islandRotationIndex = cur.islandRotationIndex + 1,
-                excludeTrackKeys = allSessionTrackKeys.toSet(),
-                rejectedTrackKeys = sessionRejectedTrackKeys.toSet(),
+                excludeTrackKeys = ctx.allSessionTrackKeys,
+                rejectedTrackKeys = ctx.rejectedTrackKeys,
                 waveSize = waveSize,
                 recordInAntiRepeat = false,
                 characterMode = cur.characterMode,
-            ).getOrNull() ?: return null
-            lastMeasuredLatencyMs = personalWave.latencyMs
-            return Triple(personalWave, DjSessionPhase.FREE_FLOW, "Дальше — музыка для вас")
+            ).getOrNull()
+            return NextWaveFetchResult(
+                wave = personalWave,
+                nextPhase = DjSessionPhase.FREE_FLOW,
+                transitionNotice = "Дальше — музыка для вас",
+                measuredLatencyMs = personalWave?.latencyMs ?: 0L,
+                markStrictExhausted = true,
+            )
         }
         return null
     }
@@ -1965,6 +2041,8 @@ object AiDjSessionManager {
     fun onProfileChanged(newProfileId: String) = controller.onProfileChanged(newProfileId)
 
     fun onEarlyManualSkip() = controller.onEarlyManualSkip()
+
+    fun resetEarlySkipStreak() = controller.resetEarlySkipStreak()
 
     suspend fun startPromptSession(prompt: String): Result<AiDjWave> =
         controller.startPromptSession(prompt)

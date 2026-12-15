@@ -413,20 +413,26 @@ object OfflineStore {
     }
 
     fun add(t: OfflineTrack) {
-        synchronized(lock) {
-            val previous = tracks[t.trackId]
-            tracks[t.trackId] = t
-            status.remove(t.trackId)
-            if (t.flacMissReason == FlacMissReason.NONE) missReasons.remove(t.trackId)
-            else missReasons[t.trackId] = t.flacMissReason
-            rebuildIndexLocked()
-            val saved = writeIndex()
-            if (saved && previous != null && previous.file.isNotBlank() && previous.file != t.file && ::root.isInitialized) {
-                if (tracks.values.none { it.file == previous.file }) {
-                    File(audioDir, previous.file).delete()
+        var replacedOldFile: File? = null
+        synchronized(folderLock) {
+            synchronized(lock) {
+                val previous = tracks[t.trackId]
+                tracks[t.trackId] = t
+                status.remove(t.trackId)
+                if (t.flacMissReason == FlacMissReason.NONE) missReasons.remove(t.trackId)
+                else missReasons[t.trackId] = t.flacMissReason
+                rebuildIndexLocked()
+                val saved = writeIndex()
+                if (saved && previous != null && previous.file.isNotBlank() && previous.file != t.file && ::root.isInitialized) {
+                    if (tracks.values.none { it.file == previous.file }) {
+                        val oldFile = File(audioDir, previous.file)
+                        oldFile.delete()
+                        replacedOldFile = oldFile
+                    }
                 }
             }
         }
+        replacedOldFile?.let { replaced(it, t) }
     }
 
     /** Physical storage check ONLY on explicit storage reconcile (never during UI draw). */
@@ -496,6 +502,20 @@ object OfflineStore {
                 deleted(all)
             }
         }
+    }
+
+    internal var onReplacedForTests: ((oldFile: File, replacement: OfflineTrack) -> Unit)? = null
+
+    /**
+     * A downloaded track's audio file was replaced (e.g., compressed -> FLAC upgrade): notify
+     * [LocalPlayer] on Main to swap any queued URI pointing at [oldFile] to [toLocalTrack(replacement)].
+     */
+    private fun replaced(oldFile: File, replacement: OfflineTrack) {
+        onReplacedForTests?.let { it(oldFile, replacement); return }
+        val looper = runCatching { android.os.Looper.getMainLooper() }.getOrNull() ?: return
+        val oldUri = Uri.fromFile(oldFile).toString()
+        val localTrack = toLocalTrack(replacement)
+        android.os.Handler(looper).post { com.music.spotui.di.LocalPlayer.downloadReplaced(oldUri, localTrack) }
     }
 
     /**

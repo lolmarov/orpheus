@@ -323,10 +323,12 @@ object OfflineDownloader {
         val coverUrl: String,
         /** The quality chosen for this download ([DownloadQuality.name]); empty = the setting. */
         val quality: String = "",
+        val flacUpgrade: Boolean = false,
     ) {
         fun toJson(): JSONObject = JSONObject().put("id", trackId).put("title", title).put("artist", artist)
             .put("album", album).put("albumId", albumId).put("duration", durationMs).put("cover", coverUrl)
             .put("quality", quality)
+            .apply { if (flacUpgrade) put("flacUpgrade", true) }
 
         companion object {
             fun of(s: SongsModel) = Request(
@@ -336,6 +338,7 @@ object OfflineDownloader {
             fun fromJson(o: JSONObject) = Request(
                 o.getString("id"), o.optString("title"), o.optString("artist"), o.optString("album"),
                 o.optString("albumId"), o.optLong("duration"), o.optString("cover"), o.optString("quality"),
+                o.optBoolean("flacUpgrade", false),
             )
         }
     }
@@ -402,6 +405,25 @@ object OfflineDownloader {
         }
     }
 
+    internal fun needsDownload(trackId: String): Boolean =
+        !OfflineStore.isDownloaded(trackId) ||
+            (flacUpgradeTargets.containsKey(trackId) && OfflineStore.tracks[trackId]?.isFlac != true)
+
+    private fun pruneSatisfiedPendingLocked(): Boolean {
+        var pruned = false
+        val it = pending.entries.iterator()
+        while (it.hasNext()) {
+            val id = it.next().key
+            if (isEpisodeKey(id) || !needsDownload(id)) {
+                it.remove()
+                flacUpgradeTargets.remove(id)
+                pruned = true
+            }
+        }
+        if (pruned) scheduleSavePending()
+        return pruned
+    }
+
     /** Loads what was waiting when the app last stopped and starts workers once online. */
     fun resumePending() {
         // Read off the main thread (the app is already drawing): the queue fills a moment later.
@@ -411,13 +433,26 @@ object OfflineDownloader {
                 (0 until a.length()).map { Request.fromJson(a.getJSONObject(it)) }
             }.getOrDefault(emptyList())
             if (saved.isEmpty()) return@launch
+            var shouldSyncEmpty = false
             val added = synchronized(pending) {
-                saved.filter { r ->
-                    !isEpisodeKey(r.trackId) && !OfflineStore.isDownloaded(r.trackId) &&
+                saved.forEach { r ->
+                    if (r.flacUpgrade && OfflineStore.tracks[r.trackId]?.isFlac != true) {
+                        flacUpgradeTargets[r.trackId] = true
+                    }
+                }
+                val kept = saved.filter { r ->
+                    !isEpisodeKey(r.trackId) && needsDownload(r.trackId) &&
                         pending.putIfAbsent(r.trackId, r) == null
-                }.also { if (it.isNotEmpty()) scheduleSavePending() }
+                }
+                val pruned = pruneSatisfiedPendingLocked()
+                if (kept.isNotEmpty() || kept.size < saved.size || pruned) scheduleSavePending()
+                shouldSyncEmpty = pending.isEmpty()
+                kept
             }
-            if (added.isEmpty()) return@launch
+            if (added.isEmpty()) {
+                if (shouldSyncEmpty) syncService()
+                return@launch
+            }
             markQueuedOnMain(added)
             if (isOnlineNow()) {
                 start()
@@ -458,7 +493,7 @@ object OfflineDownloader {
         quality: com.music.spotui.data.preferences.DownloadQuality? = null,
         /** Started by the app (a downloaded list keeping in step), not by a tap. */
         auto: Boolean = false,
-    ) {
+    ): Boolean {
         val q = quality?.let { com.music.spotui.data.preferences.DownloadQuality.saved(it.name) }?.name.orEmpty()
         // Episodes go to PodcastDownloader: their id is no track id, so the download-source lookup
         // would 404 (or worse, match an unrelated recording by title).
@@ -466,46 +501,54 @@ object OfflineDownloader {
             val key = downloadKeyOf(s)
             if (key.isBlank() || isEpisodeKey(key)) null else Request.of(s).copy(trackId = key, quality = q)
         }
-        if (reqs.isEmpty()) return
+        if (reqs.isEmpty()) return false
         val needsExt = reqs.any { !isYtmKey(it.trackId) }
-        if (!ready(auto, needsExtension = needsExt)) return
+        if (!ready(auto, needsExtension = needsExt)) return false
         if (auto) {
             // Automatic downloads wait for Wi-Fi (never the user's mobile data): the next sync takes them.
-            if (com.music.spotui.data.DataSaver.metered || !OfflineStore.isOnline(Graph.app)) { OfflineCollections.waitForWifi(); return }
+            if (com.music.spotui.data.DataSaver.metered || !OfflineStore.isOnline(Graph.app)) {
+                OfflineCollections.waitForWifi()
+                return false
+            }
         } else if (com.music.spotui.data.DataSaver.metered) {
             // Asked for by the user on mobile data: it goes ahead, but they are told.
             scope.launch(Dispatchers.Main) {
                 android.widget.Toast.makeText(Graph.app, app.myspoti.engine.R.string.download_on_mobile_data, android.widget.Toast.LENGTH_LONG).show()
             }
         }
-        enqueueAll(reqs)
+        return enqueueAll(reqs)
     }
 
-    private fun enqueueAll(list: List<Request>, allowUpgradeExisting: Boolean = false) {
+    private fun enqueueAll(list: List<Request>, allowUpgradeExisting: Boolean = false): Boolean {
+        var alreadyActive = false
         val added = synchronized(pending) {
-            list.filter { r ->
-                // Last guard before the track download path, whatever the caller (resume, retry, list).
+            val out = ArrayList<Request>()
+            for (r in list) {
+                if (isEpisodeKey(r.trackId)) continue
                 val alreadyHave = OfflineStore.isDownloaded(r.trackId)
                 val upgradeOk = allowUpgradeExisting && OfflineStore.tracks[r.trackId]?.isFlac == false
-                !isEpisodeKey(r.trackId) &&
-                    (!alreadyHave || upgradeOk) && pending.putIfAbsent(r.trackId, r) == null
-            }.also {
-                if (it.isNotEmpty()) {
-                    it.forEach { req ->
-                        retryHistory[req.trackId] = req
-                        if (allowUpgradeExisting && OfflineStore.isDownloaded(req.trackId)) {
-                            flacUpgradeTargets[req.trackId] = true
-                        }
-                    }
-                    scheduleSavePending()
+                if (alreadyHave && !upgradeOk) continue
+                val req = if (upgradeOk) r.copy(flacUpgrade = true) else r
+                if (pending.containsKey(req.trackId) || running.containsKey(req.trackId)) {
+                    alreadyActive = true
+                    continue
                 }
+                pending[req.trackId] = req
+                retryHistory[req.trackId] = req
+                if (upgradeOk) {
+                    flacUpgradeTargets[req.trackId] = true
+                }
+                out += req
             }
+            if (out.isNotEmpty()) scheduleSavePending()
+            out
         }
-        if (added.isEmpty()) return
+        if (added.isEmpty()) return alreadyActive
         markQueuedOnMain(added)
         start()
         added.forEach { queue.trySend(it) }
         syncService()
+        return true
     }
 
     private fun markQueuedOnMain(added: List<Request>) {
@@ -604,11 +647,15 @@ object OfflineDownloader {
         var requeued = false
         val pendingIds = synchronized(pending) {
             recentRequests.forEach { req ->
-                if (!OfflineStore.isDownloaded(req.trackId) && !pending.containsKey(req.trackId)) {
+                if (req.flacUpgrade && OfflineStore.tracks[req.trackId]?.isFlac != true) {
+                    flacUpgradeTargets[req.trackId] = true
+                }
+                if (!isEpisodeKey(req.trackId) && needsDownload(req.trackId) && !pending.containsKey(req.trackId)) {
                     pending[req.trackId] = req
                     requeued = true
                 }
             }
+            pruneSatisfiedPendingLocked()
             if (requeued) scheduleSavePending()
             pending.keys.toList()
         }
@@ -619,11 +666,13 @@ object OfflineDownloader {
         if (pendingIds.isNotEmpty()) {
             OfflineCollections.onNetworkLost()
             runCatching { app.myspoti.host.android.Logbook.log("offline: network lost -> paused ${pendingIds.size} download(s)") }
-            scope.launch(Dispatchers.Main) {
-                pendingIds.forEach { id ->
-                    if (synchronized(pending) { pending.containsKey(id) }) {
-                        OfflineStore.notAnswering.remove(id)
-                        OfflineStore.status[id] = OfflineStatus.Queued
+            if (runCatching { android.os.Looper.getMainLooper() }.getOrNull() != null) {
+                scope.launch(Dispatchers.Main) {
+                    pendingIds.forEach { id ->
+                        if (synchronized(pending) { pending.containsKey(id) }) {
+                            OfflineStore.notAnswering.remove(id)
+                            OfflineStore.status[id] = OfflineStatus.Queued
+                        }
                     }
                 }
             }
@@ -635,14 +684,36 @@ object OfflineDownloader {
     fun resumeOnNetworkRestored() {
         if (!isOnlineNow()) return
         while (queue.tryReceive().isSuccess) {}
+        var pendingEmpty = false
         val toRun = synchronized(pending) {
-            pending.values.filter { !OfflineStore.isDownloaded(it.trackId) && !running.containsKey(it.trackId) }
+            pruneSatisfiedPendingLocked()
+            pendingEmpty = pending.isEmpty()
+            pending.values.filter { needsDownload(it.trackId) && !running.containsKey(it.trackId) }
         }
-        if (toRun.isEmpty()) return
+        if (toRun.isEmpty()) {
+            if (pendingEmpty) syncService()
+            return
+        }
         runCatching { app.myspoti.host.android.Logbook.log("offline: network restored -> resuming ${toRun.size} download(s)") }
         start()
         syncService()
         toRun.forEach { queue.trySend(it) }
+    }
+
+    internal fun seedPendingForTests(request: Request, flacUpgrade: Boolean = request.flacUpgrade) {
+        synchronized(pending) {
+            val req = if (flacUpgrade) request.copy(flacUpgrade = true) else request
+            pending[req.trackId] = req
+            if (flacUpgrade) flacUpgradeTargets[req.trackId] = true
+        }
+    }
+
+    internal fun pendingKeysForTests(): Set<String> = synchronized(pending) { pending.keys.toSet() }
+
+    internal fun clearQueueStateForTests() {
+        synchronized(pending) { pending.clear() }
+        flacUpgradeTargets.clear()
+        recentNetworkFailures.clear()
     }
 
     /**

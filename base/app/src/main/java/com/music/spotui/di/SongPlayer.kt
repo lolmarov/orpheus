@@ -617,6 +617,7 @@ object SongPlayer {
         stateSeen = false
         playing = false; bufferingState.value = false; adState.value = false; durationMs = 0L; positionMs = 0L
         currentTrackId = ""; currentContextUri = ""
+        activeEntryContext = com.music.spotui.data.local.EntryContext.UNKNOWN
         contextRegistry.clear(); contextRows.clear(); contextNames.clear(); library.clear()
         synchronized(wantedSaved) { wantedSaved.clear() }
         _queue.value = EngineQueue(); apiQueue = null; _nowPlaying.value = NowPlaying()
@@ -1148,6 +1149,9 @@ object SongPlayer {
         listenMediaKey = mediaKey
         listenTrackKey = key
         val visibleClip = mediaKey.isNotBlank() && clipState?.trackKey == mediaKey && clipState.isVisibleOfficialClipPlaying && !isEpisode
+        if (contextUri.isNotBlank() && com.music.spotui.data.local.EntryContext.fromContextUri(contextUri) != null) {
+            activeEntryContext = com.music.spotui.data.local.EntryContext.UNKNOWN
+        }
         val entry = com.music.spotui.data.local.EntryContext.resolve(
             isAiDj = com.music.spotui.ai.AiDjSessionManager.isActiveSession(),
             contextUri = contextUri,
@@ -1433,6 +1437,10 @@ object SongPlayer {
             return
         }
         val routedId = if (song.startsWith("episode:")) null else spotifyTrackIdForPlayback(song)
+        val previewCtx = if (alone) null else contextUri ?: contextRegistry[song]
+        if (previewCtx != null && com.music.spotui.data.local.EntryContext.fromContextUri(previewCtx) != null) {
+            activeEntryContext = com.music.spotui.data.local.EntryContext.UNKNOWN
+        }
         if (askExtensions && com.music.spotui.extensions.AudioRoute.asks(routedId, com.music.spotui.extensions.Extensions.hasAudioSource())) {
             val ctx = if (alone) "" else (contextUri ?: contextRegistry[song]).orEmpty()
             val shuffle = isShuffleOn()
@@ -2073,6 +2081,8 @@ object SongPlayer {
         if (com.music.spotui.ai.AiDjSessionManager.isActiveSession()) {
             if (isEarlyManualSkip(getCurrentPosition())) {
                 com.music.spotui.ai.AiDjSessionManager.onEarlyManualSkip()
+            } else {
+                com.music.spotui.ai.AiDjSessionManager.resetEarlySkipStreak()
             }
             com.music.spotui.ai.AiDjSessionManager.playNext()
             return
@@ -3377,6 +3387,8 @@ object SongPlayer {
             com.music.spotui.ai.PlaybackTelemetry.onUserSkip()
             if (isEarlyManualSkip(getCurrentPosition())) {
                 com.music.spotui.ai.AiDjSessionManager.onEarlyManualSkip()
+            } else {
+                com.music.spotui.ai.AiDjSessionManager.resetEarlySkipStreak()
             }
             com.music.spotui.ai.AiDjSessionManager.skipToUid(item.uid)
             return

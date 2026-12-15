@@ -764,4 +764,76 @@ class AiDjEngineTest {
         assertEquals(DjIntentMode.EXPLICIT_THEME, generalAnime.intentMode)
         assertEquals(PopularityTier.MAINSTREAM_HITS, generalAnime.popularityTier)
     }
+
+    @Test
+    fun `generateWave rethrows CancellationException instead of swallowing it into Result failure`() = runBlocking {
+        val cancellingGateway = object : CatalogGateway {
+            override suspend fun searchPlaylists(query: String, limit: Int): List<DualCardItem> =
+                throw kotlinx.coroutines.CancellationException("cancelled retrieval")
+            override suspend fun playlistTracks(playlistUri: String, service: ServiceSource, limit: Int): List<CandidateTrack> = emptyList()
+            override suspend fun searchTracks(query: String, limit: Int): List<CandidateTrack> =
+                throw kotlinx.coroutines.CancellationException("cancelled search")
+            override suspend fun recommendedForPlaylist(playlistUri: String, limit: Int, skipTrackUris: List<String>): List<CandidateTrack> = emptyList()
+            override suspend fun relatedArtistTracks(artistQuery: String, limit: Int): List<CandidateTrack> = emptyList()
+            override suspend fun trackRadio(trackUri: String, service: ServiceSource, limit: Int): List<CandidateTrack> = emptyList()
+            override suspend fun ytmSupermixTracks(limit: Int): List<CandidateTrack> = emptyList()
+            override suspend fun ytmUpNextTracks(videoId: String, limit: Int): List<CandidateTrack> = emptyList()
+            override suspend fun readLibrarySnapshot(): LibraryTasteSnapshot =
+                throw kotlinx.coroutines.CancellationException("cancelled snapshot")
+        }
+        val engine = AiDjEngine(
+            configProvider = { AiConfig(provider = AiProvider.DEEPSEEK, apiKey = "") },
+            catalogGateway = cancellingGateway,
+            tasteMemory = TasteMemory(),
+            analysisLookup = { null },
+        )
+
+        var rethrown = false
+        try {
+            engine.generateWave(prompt = "chill", syncLibraryIfNeeded = true)
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            rethrown = true
+        }
+        assertTrue("generateWave must rethrow CancellationException", rethrown)
+    }
+
+    @Test
+    fun `invalidatePrefetch cancels underlying prefetchScope async coroutine`() = runBlocking {
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val cancelled = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        val slowLlm = object : LlmClient() {
+            override suspend fun chatCompletionJson(
+                config: AiConfig,
+                systemPrompt: String,
+                userPrompt: String,
+            ): Result<String> {
+                started.complete(Unit)
+                try {
+                    kotlinx.coroutines.delay(10_000L)
+                    cancelled.complete(false)
+                    return Result.failure(java.io.IOException("not cancelled"))
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    cancelled.complete(true)
+                    throw e
+                }
+            }
+        }
+        val engine = AiDjEngine(
+            llmClient = slowLlm,
+            configProvider = { configuredAi },
+            catalogGateway = FakeCatalogGateway(),
+            tasteMemory = TasteMemory(),
+            analysisLookup = { null },
+            prefetchScope = this,
+        )
+        val session = AiDjSessionContext(prompt = "focus", waveNumber = 1)
+        val caller = async {
+            runCatching { engine.prepareNextWave(session, remainingTracksInWave = 1, force = true) }
+        }
+        started.await()
+        engine.invalidatePrefetch()
+        val wasCancelled = kotlinx.coroutines.withTimeoutOrNull(1_500L) { cancelled.await() } ?: false
+        caller.cancel()
+        assertTrue("invalidatePrefetch must cancel the running prefetchScope.async coroutine", wasCancelled)
+    }
 }

@@ -177,4 +177,124 @@ class OfflineReplacementTest {
             emptyRoot.deleteRecursively()
         }
     }
+
+    @Test fun storeAddAcquiresFolderLockBeforeMutatingFiles() {
+        val root = Files.createTempDirectory("offline-store-folderlock").toFile()
+        val emptyRoot = Files.createTempDirectory("offline-store-folderlock-empty").toFile()
+        try {
+            File(root, "audio").mkdirs()
+            File(root, "covers").mkdirs()
+            OfflineStore.load(root)
+            File(OfflineStore.audioDir, "t_lock.flac").writeText("flac")
+
+            val enteredMoving = java.util.concurrent.CountDownLatch(1)
+            val releaseMoving = java.util.concurrent.CountDownLatch(1)
+            val addFinished = java.util.concurrent.CountDownLatch(1)
+
+            val mover = Thread {
+                OfflineStore.moving {
+                    enteredMoving.countDown()
+                    releaseMoving.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                }
+            }
+            val adder = Thread {
+                enteredMoving.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                OfflineStore.add(sampleTrack("t_lock", "t_lock.flac", "FLAC"))
+                addFinished.countDown()
+            }
+            mover.start()
+            adder.start()
+            assertTrue(enteredMoving.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            // While folderLock is held by moving(), add() must NOT finish!
+            val finishedWhileMoving = addFinished.await(150, java.util.concurrent.TimeUnit.MILLISECONDS)
+            releaseMoving.countDown()
+            mover.join(3_000)
+            adder.join(3_000)
+            assertFalse("OfflineStore.add() must block on folderLock while moving() holds it", finishedWhileMoving)
+            assertTrue("OfflineStore.add() must finish after folderLock is released", addFinished.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        } finally {
+            OfflineStore.load(emptyRoot)
+            root.deleteRecursively()
+            emptyRoot.deleteRecursively()
+        }
+    }
+
+    @Test fun storeAddNotifiesLocalPlayerReplacementAndSwapsOnlyNonCurrentQueuedItems() {
+        val root = Files.createTempDirectory("offline-store-replace-notify").toFile()
+        val emptyRoot = Files.createTempDirectory("offline-store-replace-notify-empty").toFile()
+        val notifications = mutableListOf<Pair<String, String>>()
+        try {
+            File(root, "audio").mkdirs()
+            File(root, "covers").mkdirs()
+            OfflineStore.load(root)
+            OfflineStore.onReplacedForTests = { oldFile, replacement ->
+                notifications += oldFile.name to replacement.file
+            }
+
+            File(OfflineStore.audioDir, "up1.m4a").writeText("aac")
+            File(OfflineStore.audioDir, "up1.flac").writeText("flac")
+            OfflineStore.add(sampleTrack("up1", "up1.m4a", "AAC"))
+            assertTrue(notifications.isEmpty())
+
+            OfflineStore.add(sampleTrack("up1", "up1.flac", "FLAC"))
+            assertEquals(listOf("up1.m4a" to "up1.flac"), notifications)
+
+            // LocalPlayer swap selection updates upcoming/other queue items without disrupting currentIndex
+            val swapIndices = com.music.spotui.di.indicesToSwapForReplacement(
+                uris = listOf("file:///audio/up1.m4a", "file:///audio/other.flac", "file:///audio/up1.m4a"),
+                currentIndex = 0,
+                oldUri = "file:///audio/up1.m4a",
+            )
+            assertEquals(listOf(2), swapIndices)
+        } finally {
+            OfflineStore.onReplacedForTests = null
+            OfflineStore.load(emptyRoot)
+            root.deleteRecursively()
+            emptyRoot.deleteRecursively()
+        }
+    }
+
+    @Test fun flacUpgradeNeedsDownloadSurvivesNetworkLossAndPrunesSatisfiedNonUpgrades() {
+        val root = Files.createTempDirectory("offline-flac-pending").toFile()
+        val emptyRoot = Files.createTempDirectory("offline-flac-pending-empty").toFile()
+        try {
+            File(root, "audio").mkdirs()
+            File(root, "covers").mkdirs()
+            OfflineStore.load(root)
+            OfflineDownloader.clearQueueStateForTests()
+
+            // t_upgrade is downloaded as AAC, queued for FLAC upgrade
+            File(OfflineStore.audioDir, "t_upgrade.m4a").writeText("aac")
+            OfflineStore.add(sampleTrack("t_upgrade", "t_upgrade.m4a", "AAC"))
+
+            // t_done is already downloaded as AAC (NOT an upgrade) -> should be pruned!
+            File(OfflineStore.audioDir, "t_done.m4a").writeText("aac")
+            OfflineStore.add(sampleTrack("t_done", "t_done.m4a", "AAC"))
+
+            // t_already_flac is already FLAC even if marked upgrade -> should be pruned!
+            File(OfflineStore.audioDir, "t_already_flac.flac").writeText("flac")
+            OfflineStore.add(sampleTrack("t_already_flac", "t_already_flac.flac", "FLAC"))
+
+            val reqUpgrade = OfflineDownloader.Request("t_upgrade", "Up", "A", "Alb", "a1", 180_000L, "", "FLAC", flacUpgrade = true)
+            val reqDone = OfflineDownloader.Request("t_done", "Done", "A", "Alb", "a1", 180_000L, "", "HIGH", flacUpgrade = false)
+            val reqAlreadyFlac = OfflineDownloader.Request("t_already_flac", "Flac", "A", "Alb", "a1", 180_000L, "", "FLAC", flacUpgrade = true)
+
+            OfflineDownloader.seedPendingForTests(reqUpgrade, flacUpgrade = true)
+            OfflineDownloader.seedPendingForTests(reqDone, flacUpgrade = false)
+            OfflineDownloader.seedPendingForTests(reqAlreadyFlac, flacUpgrade = true)
+
+            assertTrue("Non-FLAC track in flacUpgradeTargets must need download", OfflineDownloader.needsDownload("t_upgrade"))
+            assertFalse("Already downloaded non-upgrade track must not need download", OfflineDownloader.needsDownload("t_done"))
+            assertFalse("Already FLAC track must not need upgrade download", OfflineDownloader.needsDownload("t_already_flac"))
+
+            // pauseOnNetworkLoss must prune satisfied entries while keeping active FLAC upgrade
+            OfflineDownloader.pauseOnNetworkLoss()
+            assertEquals(setOf("t_upgrade"), OfflineDownloader.pendingKeysForTests())
+        } finally {
+            OfflineDownloader.clearQueueStateForTests()
+            OfflineStore.load(emptyRoot)
+            root.deleteRecursively()
+            emptyRoot.deleteRecursively()
+        }
+    }
 }

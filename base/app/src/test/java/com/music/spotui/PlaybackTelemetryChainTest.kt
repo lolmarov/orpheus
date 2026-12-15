@@ -267,4 +267,24 @@ class PlaybackTelemetryChainTest {
             PlaybackTelemetry.wallClock = prevWall
         }
     }
+
+    @Test
+    fun mainActivityOnStopFlushesOnlyWhenIdleAndServiceStopped() {
+        assertFalse(
+            "Must NOT flush on screen lock / background when PlaybackService is running",
+            app.myspoti.shouldFlushListenOnStop(isChangingConfigurations = false, serviceRunning = true, isPlaying = false),
+        )
+        assertFalse(
+            "Must NOT flush while SongPlayer is playing",
+            app.myspoti.shouldFlushListenOnStop(isChangingConfigurations = false, serviceRunning = false, isPlaying = true),
+        )
+        assertFalse(
+            "Must NOT flush during configuration change",
+            app.myspoti.shouldFlushListenOnStop(isChangingConfigurations = true, serviceRunning = false, isPlaying = false),
+        )
+        assertTrue(
+            "Should flush when idle, not changing configs, and PlaybackService is stopped",
+            app.myspoti.shouldFlushListenOnStop(isChangingConfigurations = false, serviceRunning = false, isPlaying = false),
+        )
+    }
 }

@@ -37,6 +37,17 @@ enum class EntryContext(val label: String) {
     ;
 
     companion object {
+        internal fun fromContextUri(contextUri: String): EntryContext? {
+            val uri = contextUri.lowercase()
+            return when {
+                uri.contains(":artist:") || uri.startsWith("ytmusic:artist:") -> ARTIST
+                uri.contains(":collection") || uri.contains(":liked") -> LIBRARY
+                uri.contains(":playlist:") || uri.contains(":album:") -> PLAYLIST
+                uri.contains(":search:") -> SEARCH
+                else -> null
+            }
+        }
+
         fun resolve(
             isAiDj: Boolean,
             contextUri: String = "",
@@ -45,16 +56,9 @@ enum class EntryContext(val label: String) {
             screenHint: EntryContext? = null,
         ): EntryContext {
             if (isAiDj || provider.equals("ai_dj", ignoreCase = true)) return AI_DJ
+            fromContextUri(contextUri)?.let { return it }
             if (screenHint != null && screenHint != UNKNOWN) return screenHint
-            val uri = contextUri.lowercase()
-            return when {
-                uri.contains(":artist:") || uri.startsWith("ytmusic:artist:") -> ARTIST
-                uri.contains(":collection") || uri.contains(":liked") -> LIBRARY
-                uri.contains(":playlist:") || uri.contains(":album:") -> PLAYLIST
-                uri.contains(":search:") -> SEARCH
-                contextName.isNotBlank() && contextName.contains("DJ", ignoreCase = true) -> AI_DJ
-                else -> UNKNOWN
-            }
+            return if (contextName.isNotBlank() && contextName.contains("DJ", ignoreCase = true)) AI_DJ else UNKNOWN
         }
 
         fun parse(raw: String?): EntryContext =
@@ -570,6 +574,13 @@ class ListeningSessionTracker(
                 val maxPlausiblePosDelta = (deltaElapsed * 2L) + 2_500L
                 if (deltaPos > 0L && deltaPos <= maxPlausiblePosDelta) {
                     cur.intervals += PlayedInterval(cur.lastPositionMs, newPositionMs)
+                }
+            } else {
+                val cap = cur.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+                val end = minOf(cur.lastPositionMs + deltaElapsed, cap)
+                if (end > cur.lastPositionMs) {
+                    cur.intervals += PlayedInterval(cur.lastPositionMs, end)
+                    cur.lastPositionMs = end
                 }
             }
         }
