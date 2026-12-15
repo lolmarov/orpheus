@@ -2062,6 +2062,8 @@ object SongPlayer {
      * most: on a slow network the skip took longer and the screen went back to the old song
      * (reported: "Next does not move").
      */
+    internal fun isEarlyManualSkip(positionMs: Long): Boolean = positionMs < 15_000L
+
     fun next(by: String = "user") {
         Log.d(TAG, "next tapped")
         app.myspoti.host.android.Logbook.log("next asked by $by")
@@ -2069,6 +2071,9 @@ object SongPlayer {
         Haptics.click()
         com.music.spotui.ai.PlaybackTelemetry.onUserSkip()
         if (com.music.spotui.ai.AiDjSessionManager.isActiveSession()) {
+            if (isEarlyManualSkip(getCurrentPosition())) {
+                com.music.spotui.ai.AiDjSessionManager.onEarlyManualSkip()
+            }
             com.music.spotui.ai.AiDjSessionManager.playNext()
             return
         }
@@ -3370,6 +3375,9 @@ object SongPlayer {
     fun skipTo(item: QueueItem) {
         if (item.provider == com.music.spotui.ai.AiDjSessionManager.AI_DJ_PROVIDER) {
             com.music.spotui.ai.PlaybackTelemetry.onUserSkip()
+            if (isEarlyManualSkip(getCurrentPosition())) {
+                com.music.spotui.ai.AiDjSessionManager.onEarlyManualSkip()
+            }
             com.music.spotui.ai.AiDjSessionManager.skipToUid(item.uid)
             return
         }

@@ -4,12 +4,15 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
+import app.myspoti.api.MediaKind
+import com.music.spotui.data.api.Api
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.local.ListenHistory
 import com.music.spotui.data.local.LocalTrack
 import com.music.spotui.data.offline.OfflineStore
 import com.music.spotui.data.offline.YTM_PREFIX
 import com.music.spotui.data.preferences.HiddenSongs
+import com.music.spotui.data.repository.DualHomeRepository
 import com.music.spotui.data.repository.DualTrackItem
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.data.repository.TrackMatcher
@@ -1694,6 +1697,61 @@ class AiDjSessionController(
         private const val MAX_DAILY_IDEA_SETS = 3
         private const val SEVEN_DAYS_MS = 7L * 24L * 60L * 60L * 1000L
 
+        internal fun defaultLikedAlbums(): List<OrbitalAlbumArt> {
+            val out = LinkedHashMap<String, OrbitalAlbumArt>()
+            fun add(albumKey: String, title: String, artist: String, coverUri: String) {
+                val cleanTitle = title.trim()
+                val cleanCover = coverUri.trim()
+                if (cleanTitle.isBlank() || cleanCover.isBlank()) return
+                val normTitle = TrackMatcher.normalizeTitle(cleanTitle)
+                val normArtist = TrackMatcher.normalizeArtists(artist).firstOrNull().orEmpty()
+                val key = if (normTitle.isNotBlank() || normArtist.isNotBlank()) {
+                    "$normArtist|$normTitle"
+                } else {
+                    albumKey.trim().lowercase(Locale.ROOT)
+                }
+                if (key.isBlank() || key in out) return
+                out[key] = OrbitalAlbumArt(
+                    albumKey = albumKey.ifBlank { key },
+                    title = cleanTitle,
+                    artist = artist.trim(),
+                    coverUri = cleanCover,
+                    reason = "Из любимых",
+                )
+            }
+
+            runCatching {
+                Api.HomeCache.albums.orEmpty().forEach { a ->
+                    add(a.spotifyId, a.name, a.artists, a.coverUri)
+                }
+                (Api.HomeCache.libraryRoot.orEmpty() + Api.HomeCache.library.orEmpty())
+                    .filter { !it.isPlaylist && !it.isFolder }
+                    .forEach { e ->
+                        add(e.spotifyId.ifBlank { e.uri }, e.name, e.artists.ifBlank { e.subtitle }, e.coverUri)
+                    }
+            }
+
+            runCatching {
+                val home = DualHomeRepository.homeState.value
+                val cards = home.ytmListenAgain +
+                    home.ytmShelf +
+                    home.ytmShelves.flatMap { it.cards } +
+                    home.spotifyShelf +
+                    home.spotifySections.flatMap { it.cards }
+                cards.filter { it.kind == MediaKind.ALBUM }.forEach { c ->
+                    add(c.uri.ifBlank { c.id }, c.title, c.artist.ifBlank { c.subtitle }, c.coverUri)
+                }
+            }
+
+            runCatching {
+                Api.LikedCache.tracks.orEmpty().forEach { t ->
+                    add("", t.album, t.singer, t.coverUri)
+                }
+            }
+
+            return out.values.toList()
+        }
+
         internal fun defaultAlbumListeningStats(nowMs: Long = System.currentTimeMillis()): List<AlbumListeningStat> {
             val cutoff = nowMs - SEVEN_DAYS_MS
             return runCatching {
@@ -1857,6 +1915,7 @@ object AiDjSessionManager {
             configProvider = { AiConfigStore.current() },
             playbackBridge = AndroidAiDjPlaybackBridge,
             profileIdProvider = { runCatching { ListenHistory.currentProfileId() }.getOrDefault("default") },
+            likedAlbumsProvider = { AiDjSessionController.defaultLikedAlbums() },
             hiddenTrackIdsProvider = { runCatching { HiddenSongs.songs.map { it.id }.toSet() }.getOrDefault(emptySet()) },
         )
     }

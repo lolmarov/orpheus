@@ -14,6 +14,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.height
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -22,12 +23,16 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import app.myspoti.engine.R
 import com.music.spotui.data.entity.AlbumsModel
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.local.EventKind
 import com.music.spotui.data.local.ListeningCatalog
 import com.music.spotui.data.local.ListeningEvent
 import com.music.spotui.data.local.PlaybackDelivery
+import com.music.spotui.data.offline.OfflineCollection
+import com.music.spotui.data.offline.OfflineCollections
+import com.music.spotui.data.repository.ChartTrack
 import com.music.spotui.data.repository.DualHomeState
 import com.music.spotui.data.repository.DualRecCard
 import com.music.spotui.data.repository.DualRecSection
@@ -526,5 +531,102 @@ class HubHomeExploreArtistTest {
         assertEquals(2, clips.size)
         assertEquals("YT Music · Официальный клип", clips[0].badgeSubtitle)
         assertEquals("YT Music · Выступление", clips[1].badgeSubtitle)
+    }
+
+    @Test
+    fun homeStatsSummaryRespectsProfileIdAndBentoHidesFalseDownloadedBadgeOnZeroFiles() {
+        val today = LocalDate.of(2026, 12, 13)
+        val otherProfileEvents = listOf(
+            ListeningEvent(
+                eventId = "other-1",
+                profileId = "profile-other",
+                kind = EventKind.MUSIC,
+                trackKey = "spotify:track:1",
+                title = "Midnight City",
+                artist = "M83",
+                catalog = ListeningCatalog.SPOTIFY,
+                delivery = PlaybackDelivery.ONLINE,
+                startedAtMs = 1_700_000_000_000L,
+                endedAtMs = 1_700_000_000_000L + 120L * 60_000L,
+                localDate = today.toString(),
+                startHour = 18,
+                playedMs = 120L * 60_000L,
+            ),
+        )
+        assertNull(computeHomeStatsSummary(otherProfileEvents, today = today, profileId = "profile-active"))
+        assertNotNull(computeHomeStatsSummary(otherProfileEvents, today = today, profileId = "profile-other"))
+
+        OfflineCollections.resetForTests()
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(
+                uri = "spotify:collection:tracks",
+                type = "liked",
+                name = "Любимые треки",
+                trackIds = setOf("sp_missing_1", "sp_missing_2"),
+                syncedAt = 1L,
+                completeSnapshot = true,
+            ),
+        )
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(
+                uri = "ytmusic:collection:liked",
+                type = "liked",
+                name = "Любимые треки",
+                trackIds = setOf("ytm:missing_1"),
+                syncedAt = 1L,
+                completeSnapshot = true,
+            ),
+        )
+        try {
+            rule.setContent {
+                MaterialTheme(typography = Typography) {
+                    HubBentoBlock(
+                        state = DualHomeState(spotifyConnected = true, ytmConnected = true),
+                        spotifyConnected = true,
+                        ytmConnected = true,
+                        onSpotifyLiked = {},
+                        onYtmLiked = {},
+                        onAiDj = {},
+                        onHistory = {},
+                    )
+                }
+            }
+            val desc = app.getString(R.string.download_badge_downloaded_content_description)
+            assertEquals(0, rule.onAllNodesWithContentDescription(desc).fetchSemanticsNodes().size)
+        } finally {
+            OfflineCollections.resetForTests()
+        }
+    }
+
+    @Test
+    fun chartsCardBoxShowsEmptyStateWhenSelectedServiceHasNoMatchingCharts() {
+        val ytmOnlyCharts = listOf(
+            ChartTrack(
+                rank = 1,
+                track = DualTrackItem(
+                    id = "yt1",
+                    uri = "ytmusic:track:yt1",
+                    title = "YTM Hit",
+                    artist = "YTM Artist",
+                    service = ServiceSource.YTM,
+                    playUrl = "ytmusic:track:yt1",
+                ),
+            ),
+        )
+        rule.setContent {
+            MaterialTheme(typography = Typography) {
+                ChartsCardBox(
+                    charts = ytmOnlyCharts,
+                    service = ServiceSource.SPOTIFY,
+                    connected = true,
+                    loading = false,
+                    onConnect = {},
+                    onRetry = {},
+                    onPlay = {},
+                    onTrackMenu = {},
+                )
+            }
+        }
+        rule.onNodeWithText("Чарты сейчас недоступны").assertIsDisplayed()
     }
 }

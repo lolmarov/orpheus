@@ -71,8 +71,10 @@ import androidx.navigation.NavController
 import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
+import app.myspoti.api.MediaKind
 import com.music.spotui.data.api.ProfileCache
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.data.local.EntryContext
 import com.music.spotui.data.local.ListenHistory
 import com.music.spotui.data.local.ListeningAnalytics
 import com.music.spotui.data.local.ListeningEvent
@@ -87,10 +89,13 @@ import com.music.spotui.data.repository.DualHomeRepository
 import com.music.spotui.data.repository.DualHomeState
 import com.music.spotui.data.repository.DualRecCard
 import com.music.spotui.data.repository.DualRecSection
+import com.music.spotui.data.repository.DualTrackItem
 import com.music.spotui.data.repository.HubHomeMood
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.data.repository.ShelfLayoutKind
+import com.music.spotui.data.repository.VideoClipItem
 import com.music.spotui.di.Haptics
+import com.music.spotui.di.SongPlayer
 import com.music.spotui.di.YtmPlayback
 import com.music.spotui.ui.components.AiDjLaunchHost
 import com.music.spotui.ui.components.AiWaveformGlyph
@@ -162,7 +167,10 @@ fun HubHomeScreen(navController: NavController) {
         homeStatsEnabled = enabled
         homeStatsSummary = if (enabled) {
             withContext(Dispatchers.IO) {
-                computeHomeStatsSummary(ListenHistory.allEvents())
+                computeHomeStatsSummary(
+                    events = ListenHistory.allEvents(),
+                    profileId = ListenHistory.currentProfileId(),
+                )
             }
         } else {
             null
@@ -226,6 +234,19 @@ fun HubHomeScreen(navController: NavController) {
             ytmConnected = account.ytmConnected,
             onDismiss = { showFeedEditor = false },
         )
+    }
+
+    fun openHomeCard(card: DualRecCard) {
+        if (card.kind == MediaKind.TRACK) SongPlayer.setEntryContext(EntryContext.HOME)
+        YtmPlayback.openRecCard(navController, card)
+    }
+    fun playHomeTrack(track: DualTrackItem, section: DualRecSection) {
+        SongPlayer.setEntryContext(EntryContext.HOME)
+        YtmPlayback.playDualTrack(track, section.tracks, contextName = section.title)
+    }
+    fun playHomeVideo(clip: VideoClipItem) {
+        SongPlayer.setEntryContext(EntryContext.HOME)
+        YtmPlayback.playVideo(clip)
     }
 
     PullToRefreshBox(
@@ -336,12 +357,10 @@ fun HubHomeScreen(navController: NavController) {
                             headerAction = {
                                 ServiceInlineIcon(service = section.service, size = 15.dp)
                             },
-                            onCardClick = { YtmPlayback.openRecCard(navController, it) },
-                            onTrackClick = { track ->
-                                YtmPlayback.playDualTrack(track, section.tracks, contextName = section.title)
-                            },
+                            onCardClick = ::openHomeCard,
+                            onTrackClick = { track -> playHomeTrack(track, section) },
                             onTrackMenu = { track -> menuSong = DualCatalogService.toSongsModel(track) },
-                            onVideoClick = { YtmPlayback.playVideo(it) },
+                            onVideoClick = ::playHomeVideo,
                         )
                     }
                 }
@@ -408,7 +427,7 @@ fun HubHomeScreen(navController: NavController) {
                                 modifier = Modifier.weight(1f),
                                 showServiceBadge = false,
                                 showSubtitleServiceIcon = true,
-                                onClick = { YtmPlayback.openRecCard(navController, card) },
+                                onClick = { openHomeCard(card) },
                             )
                         }
                         if (rowCards.size == 1) Spacer(Modifier.weight(1f))
@@ -443,7 +462,7 @@ fun HubHomeScreen(navController: NavController) {
                                     )
                                 }
                             },
-                            onCardClick = { YtmPlayback.openRecCard(navController, it) },
+                            onCardClick = ::openHomeCard,
                         )
                     }
                 }
@@ -485,7 +504,7 @@ fun HubHomeScreen(navController: NavController) {
                                     )
                                 }
                             },
-                            onCardClick = { YtmPlayback.openRecCard(navController, it) },
+                            onCardClick = ::openHomeCard,
                         )
                     }
                 }
@@ -569,12 +588,10 @@ fun HubHomeScreen(navController: NavController) {
                                 Haptics.click()
                                 showFeedEditor = true
                             },
-                            onCardClick = { YtmPlayback.openRecCard(navController, it) },
-                            onTrackClick = { track ->
-                                YtmPlayback.playDualTrack(track, section.tracks, contextName = section.title)
-                            },
+                            onCardClick = ::openHomeCard,
+                            onTrackClick = { track -> playHomeTrack(track, section) },
                             onTrackMenu = { track -> menuSong = DualCatalogService.toSongsModel(track) },
-                            onVideoClick = { YtmPlayback.playVideo(it) },
+                            onVideoClick = ::playHomeVideo,
                         )
                     }
                 }
@@ -639,12 +656,10 @@ fun HubHomeScreen(navController: NavController) {
                         headerAction = {
                             ServiceInlineIcon(service = section.service, size = 15.dp)
                         },
-                        onCardClick = { YtmPlayback.openRecCard(navController, it) },
-                        onTrackClick = { track ->
-                            YtmPlayback.playDualTrack(track, section.tracks, contextName = section.title)
-                        },
+                        onCardClick = ::openHomeCard,
+                        onTrackClick = { track -> playHomeTrack(track, section) },
                         onTrackMenu = { track -> menuSong = DualCatalogService.toSongsModel(track) },
-                        onVideoClick = { YtmPlayback.playVideo(it) },
+                        onVideoClick = ::playHomeVideo,
                     )
                 }
             }
@@ -680,9 +695,11 @@ internal fun formatRussianDuration(minutes: Long): String {
 internal fun computeHomeStatsSummary(
     events: List<ListeningEvent>,
     today: LocalDate = LocalDate.now(),
+    profileId: String? = null,
 ): HomeStatsSummary? {
-    if (events.isEmpty()) return null
-    val report = ListeningAnalytics.buildReport(events, StatsPeriod.Last7Days, today = today)
+    val scoped = if (profileId == null) events else events.filter { it.profileId == profileId }
+    if (scoped.isEmpty()) return null
+    val report = ListeningAnalytics.buildReport(events, StatsPeriod.Last7Days, today = today, profileId = profileId)
     val rawMins = if (report.bars.size == 7) {
         report.bars.map { it.minutes }
     } else {
@@ -877,7 +894,7 @@ internal fun HubBentoBlock(
                     bgColor = if (spotifyConnected) OrpheusHubColors.SpotifyLikedBg else OrpheusHubColors.Surface,
                     heartColor = OrpheusHubColors.SpotifyLikedAccent,
                     subtitleColor = if (spotifyConnected) OrpheusHubColors.SpotifyLikedAccent else OrpheusHubColors.TextSecondary,
-                    downloaded = spotifyConnected && OfflineCollections.isDownloaded("spotify:collection:tracks"),
+                    downloaded = spotifyConnected && OfflineCollections.summary("spotify:collection:tracks").isFullyDownloaded,
                     onClick = onSpotifyLiked,
                 )
                 BentoLikedTile(
@@ -890,7 +907,7 @@ internal fun HubBentoBlock(
                     bgColor = if (ytmConnected) OrpheusHubColors.YtmLikedBg else OrpheusHubColors.Surface,
                     heartColor = OrpheusHubColors.YtmLikedAccent,
                     subtitleColor = if (ytmConnected) OrpheusHubColors.YtmLikedAccent else OrpheusHubColors.TextSecondary,
-                    downloaded = ytmConnected && OfflineCollections.isDownloaded("ytmusic:collection:liked"),
+                    downloaded = ytmConnected && OfflineCollections.summary("ytmusic:collection:liked").isFullyDownloaded,
                     onClick = onYtmLiked,
                 )
             }
