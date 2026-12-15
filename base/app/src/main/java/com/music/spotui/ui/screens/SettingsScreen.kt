@@ -4,10 +4,13 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -52,6 +55,9 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lyrics
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -85,10 +91,13 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -106,15 +115,19 @@ import app.myspoti.host.android.PlaybackService
 import app.myspoti.power.BatteryExemption
 import app.myspoti.power.EnergySettings
 import com.music.spotui.ai.AiConfigStore
+import com.music.spotui.ai.ListenBrainzGatewayClient
 import com.music.spotui.automix.AutoMix
 import com.music.spotui.data.AppLanguage
 import com.music.spotui.data.AppStorage
 import com.music.spotui.data.DataSaver
 import com.music.spotui.data.NewReleaseNotifier
 import com.music.spotui.data.api.LyricsApi
+import com.music.spotui.data.local.ListenHistory
 import com.music.spotui.data.offline.OfflineDownloader
 import com.music.spotui.data.offline.OfflineStore
+import com.music.spotui.data.preferences.AndroidBackupStorageAdapter
 import com.music.spotui.data.preferences.AutoplayPref
+import com.music.spotui.data.preferences.BackupResult
 import com.music.spotui.data.preferences.CollageStyle
 import com.music.spotui.data.preferences.CollageStylePref
 import com.music.spotui.data.preferences.CrossfadePref
@@ -122,6 +135,8 @@ import com.music.spotui.data.preferences.DoubleLikePref
 import com.music.spotui.data.preferences.DownloadQuality
 import com.music.spotui.data.preferences.DownloadSyncPref
 import com.music.spotui.data.preferences.EqualizerPref
+import com.music.spotui.data.preferences.FlacFallbackMode
+import com.music.spotui.data.preferences.ImportPreview
 import com.music.spotui.data.preferences.LoudnessNormPref
 import com.music.spotui.data.preferences.LyricsKeepAwakePref
 import com.music.spotui.data.preferences.LyricsOfflinePref
@@ -137,17 +152,21 @@ import com.music.spotui.data.preferences.StreamingQuality
 import com.music.spotui.data.preferences.TransitionPref
 import com.music.spotui.data.preferences.TransitionPref.Mode as TransitionMode
 import com.music.spotui.data.preferences.getDownloadQuality
+import com.music.spotui.data.preferences.getFlacFallbackMode
 import com.music.spotui.data.preferences.getLyricTranslateLang
 import com.music.spotui.data.preferences.getStreamingQuality
 import com.music.spotui.data.preferences.isLyricsAiTranslate
 import com.music.spotui.data.preferences.isLyricsExtraSources
 import com.music.spotui.data.preferences.isLyricsHumanTranslate
 import com.music.spotui.data.preferences.isLyricsWordSync
+import com.music.spotui.data.preferences.isWifiFlacUpgradeEnabled
+import com.music.spotui.data.preferences.setFlacFallbackMode
 import com.music.spotui.data.preferences.setLyricTranslateLang
 import com.music.spotui.data.preferences.setLyricsAiTranslate
 import com.music.spotui.data.preferences.setLyricsExtraSources
 import com.music.spotui.data.preferences.setLyricsHumanTranslate
 import com.music.spotui.data.preferences.setLyricsWordSync
+import com.music.spotui.data.preferences.setWifiFlacUpgradeEnabled
 import com.music.spotui.data.repository.AccountRepository
 import com.music.spotui.di.Graph
 import com.music.spotui.di.SessionActions
@@ -184,6 +203,55 @@ private val SUB_STORAGE get() = SettingsSearch.SUB_STORAGE
 private val SUB_LYRICS get() = SettingsSearch.SUB_LYRICS
 private val SUB_SYSTEM get() = SettingsSearch.SUB_SYSTEM
 private val SUB_ABOUT get() = SettingsSearch.SUB_ABOUT
+private const val SUB_DATA = "data"
+private const val SUB_TRANSFER = "transfer"
+
+/** SharedPreferences contract for showing the compact "Моя музыка" stats row on Hub Home (default true). */
+internal object HubStatsPrefs {
+    const val PREFS_NAME = "orpheus_hub_stats"
+    const val KEY_SHOW_HOME_STATS = "show_home_stats"
+
+    fun isHomeStatsVisible(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_SHOW_HOME_STATS, true)
+
+    fun setHomeStatsVisible(context: Context, visible: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SHOW_HOME_STATS, visible)
+            .apply()
+    }
+}
+
+/** Optional secret-free configuration for the read-only ListenBrainz DJ gateway (strictly disabled by default). */
+internal object DjGatewayPrefs {
+    const val PREFS_NAME = "orpheus_dj_gateway"
+    const val KEY_ENABLED = "gateway_enabled"
+    const val KEY_BASE_URL = "gateway_base_url"
+
+    fun isEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_ENABLED, false)
+
+    fun baseUrl(context: Context): String =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_BASE_URL, "")
+            .orEmpty()
+
+    fun save(context: Context, enabled: Boolean, rawUrl: String): Boolean {
+        val clean = if (enabled) {
+            ListenBrainzGatewayClient.validateHttpsBaseUrl(rawUrl) ?: return false
+        } else {
+            ListenBrainzGatewayClient.validateHttpsBaseUrl(rawUrl).orEmpty()
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_ENABLED, enabled)
+            .putString(KEY_BASE_URL, clean)
+            .apply()
+        return true
+    }
+}
 
 private val TONAL_SURFACE = Color(0xFF16141D)
 private val TONAL_SURFACE_ELEVATED = OrpheusColors.SurfaceElevated
@@ -224,10 +292,19 @@ fun SettingsScreen(navController: NavController) {
 
     var sub by rememberSaveable { mutableStateOf<String?>(null) }
     var subFromDownloads by rememberSaveable { mutableStateOf(false) }
+    var transferFromData by rememberSaveable { mutableStateOf(false) }
 
     val handleBack: () -> Unit = {
         when {
             sub == SUB_TRANSITIONS -> sub = SUB_AUDIO
+            sub == SUB_TRANSFER && transferFromData -> {
+                sub = SUB_DATA
+                transferFromData = false
+            }
+            sub == SUB_TRANSFER -> {
+                sub = SUB_ABOUT
+                transferFromData = false
+            }
             (sub == SUB_DOWNLOAD_QUALITY || sub == SUB_STORAGE) && subFromDownloads -> {
                 sub = SUB_DOWNLOADS
                 subFromDownloads = false
@@ -235,6 +312,7 @@ fun SettingsScreen(navController: NavController) {
             sub != null -> {
                 sub = null
                 subFromDownloads = false
+                transferFromData = false
             }
             else -> navController.popBackStack()
         }
@@ -361,6 +439,8 @@ fun SettingsScreen(navController: NavController) {
             SUB_DOWNLOAD_QUALITY -> stringResource(R.string.settings_download_quality_row_title)
             SUB_STORAGE -> stringResource(R.string.settings_offline_cache_title)
             SUB_LYRICS -> stringResource(R.string.settings_lyrics_row_title)
+            SUB_DATA -> "Данные"
+            SUB_TRANSFER -> "Перенос данных"
             SUB_SYSTEM -> stringResource(R.string.settings_language_refresh_title)
             SUB_ABOUT -> stringResource(R.string.settings_group_about)
             else -> stringResource(R.string.settings_title)
@@ -394,6 +474,7 @@ fun SettingsScreen(navController: NavController) {
                 storageUsage = storageUsage,
                 onOpenSub = { target ->
                     subFromDownloads = sub == SUB_DOWNLOADS
+                    transferFromData = sub == SUB_DATA && target == SUB_TRANSFER
                     sub = target
                 },
                 onOpenSpotifyAccount = {
@@ -557,7 +638,7 @@ fun SettingsScreen(navController: NavController) {
                         iconTint = Color(0xFF60A5FA),
                         title = stringResource(R.string.settings_group_downloads_sources),
                         subtitle = dlSubtitle,
-                        shape = segmentedShape(0, 4),
+                        shape = segmentedShape(0, 5),
                         onClick = { sub = SUB_DOWNLOADS },
                     )
                     TonalCategoryRow(
@@ -565,15 +646,23 @@ fun SettingsScreen(navController: NavController) {
                         iconTint = Color(0xFFFBBF24),
                         title = stringResource(R.string.settings_lyrics_row_title),
                         subtitle = stringResource(R.string.settings_lyrics_row_detail),
-                        shape = segmentedShape(1, 4),
+                        shape = segmentedShape(1, 5),
                         onClick = { sub = SUB_LYRICS },
+                    )
+                    TonalCategoryRow(
+                        icon = Icons.Outlined.Storage,
+                        iconTint = Color(0xFFFF657E),
+                        title = "Данные",
+                        subtitle = "Перенос данных · Статистика · Приватная сессия",
+                        shape = segmentedShape(2, 5),
+                        onClick = { sub = SUB_DATA },
                     )
                     TonalCategoryRow(
                         icon = Icons.Outlined.Settings,
                         iconTint = OrpheusColors.TextSecondary,
                         title = stringResource(R.string.settings_language_refresh_title),
                         subtitle = sysSubtitle,
-                        shape = segmentedShape(2, 4),
+                        shape = segmentedShape(3, 5),
                         onClick = { sub = SUB_SYSTEM },
                     )
                     TonalCategoryRow(
@@ -582,7 +671,7 @@ fun SettingsScreen(navController: NavController) {
                         title = stringResource(R.string.settings_group_about),
                         subtitle = aboutSubtitle,
                         subtitleColor = OrpheusColors.TextSecondary,
-                        shape = segmentedShape(3, 4),
+                        shape = segmentedShape(4, 5),
                         onClick = { sub = SUB_ABOUT },
                     )
                 }
@@ -1213,7 +1302,24 @@ private fun SettingsSubPage(
             SUB_DOWNLOAD_QUALITY -> {
                 Section(R.string.settings_section_downloads)
                 val ext = remember(registry) { Extensions.sectionPlacement(SettingSection.DOWNLOADS) }
-                if (ext?.hidesAppQuality != true) DownloadQualityPicker()
+                if (ext?.hidesAppQuality != true) {
+                    DownloadQualityPicker()
+                    var fallbackMode by remember { mutableStateOf(getFlacFallbackMode(ctx)) }
+                    var wifiUpgrade by remember { mutableStateOf(isWifiFlacUpgradeEnabled(ctx)) }
+                    FlacFallbackSettingsSection(
+                        fallbackMode = fallbackMode,
+                        onSelectFallbackMode = {
+                            fallbackMode = it
+                            setFlacFallbackMode(ctx, it)
+                        },
+                        wifiFlacUpgrade = wifiUpgrade,
+                        onWifiFlacUpgradeChange = {
+                            wifiUpgrade = it
+                            setWifiFlacUpgradeEnabled(ctx, it)
+                        },
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    )
+                }
                 ext?.let { ExtensionSectionSettings(it) }
             }
 
@@ -1368,6 +1474,70 @@ private fun SettingsSubPage(
                 ProxySection()
             }
 
+            SUB_DATA -> {
+                var showHomeStats by remember { mutableStateOf(HubStatsPrefs.isHomeStatsVisible(ctx)) }
+                var privateSession by remember { mutableStateOf(ListenHistory.privateSession) }
+                var gatewayEnabled by remember { mutableStateOf(DjGatewayPrefs.isEnabled(ctx)) }
+                var gatewayUrl by remember { mutableStateOf(DjGatewayPrefs.baseUrl(ctx)) }
+                var gatewayError by remember { mutableStateOf<String?>(null) }
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                ) {
+                    DataAndPrivacyControls(
+                        showHomeStats = showHomeStats,
+                        onShowHomeStatsChange = {
+                            showHomeStats = it
+                            HubStatsPrefs.setHomeStatsVisible(ctx, it)
+                        },
+                        privateSession = privateSession,
+                        onPrivateSessionChange = {
+                            privateSession = it
+                            ListenHistory.privateSession = it
+                        },
+                        onOpenTransfer = { onOpenSub(SUB_TRANSFER) },
+                    )
+                    ListenBrainzGatewaySettingsCard(
+                        enabled = gatewayEnabled,
+                        baseUrl = gatewayUrl,
+                        errorMessage = gatewayError,
+                        onToggle = { on ->
+                            if (!on) {
+                                gatewayEnabled = false
+                                gatewayError = null
+                                DjGatewayPrefs.save(ctx, false, gatewayUrl)
+                            } else {
+                                gatewayEnabled = true
+                                if (gatewayUrl.isNotBlank()) {
+                                    val saved = DjGatewayPrefs.save(ctx, true, gatewayUrl)
+                                    gatewayError = if (saved) null else "Нужен публичный HTTPS-адрес без логина и параметров."
+                                }
+                            }
+                        },
+                        onUrlChange = { next ->
+                            gatewayUrl = next
+                            gatewayError = null
+                        },
+                        onSaveUrl = {
+                            val ok = DjGatewayPrefs.save(ctx, gatewayEnabled, gatewayUrl)
+                            if (ok) {
+                                gatewayError = null
+                                Toast.makeText(ctx, "Адрес шлюза сохранён", Toast.LENGTH_SHORT).show()
+                            } else {
+                                gatewayError = "Нужен публичный HTTPS-адрес без логина и параметров."
+                            }
+                        },
+                    )
+                }
+            }
+
+            SUB_TRANSFER -> {
+                DataTransferHost(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp))
+            }
+
             SUB_ABOUT -> {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(TONAL_GAP),
@@ -1380,14 +1550,10 @@ private fun SettingsSubPage(
                         onClick = {},
                     )
                     TonalListRow(
-                        title = stringResource(R.string.settings_backup_export_title),
-                        subtitle = stringResource(R.string.settings_backup_export_detail),
+                        title = "Перенос данных",
+                        subtitle = "Экспорт и восстановление настроек, категорий и истории",
                         shape = segmentedShape(1, 4),
-                        onClick = {
-                            if (!SettingsBackup.exportAndShare(ctx)) {
-                                Toast.makeText(ctx, ctx.getString(R.string.settings_backup_export_failed), Toast.LENGTH_SHORT).show()
-                            }
-                        },
+                        onClick = { onOpenSub(SUB_TRANSFER) },
                     )
                     TonalListRow(
                         title = stringResource(R.string.diagnostic_export_title),
@@ -2905,4 +3071,940 @@ internal fun shareDiagnosticReport(context: Context, file: File) {
         send.putExtra(Intent.EXTRA_TEXT, "Orpheus diagnostic report: ${file.absolutePath}")
     }
     context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+}
+
+// -----------------------------------------------------------------------------
+// Data, Privacy, FLAC Fallback, and Backup/Transfer Flow (PLAN.MD §5, §7, §8)
+// -----------------------------------------------------------------------------
+
+@Composable
+internal fun DataAndPrivacyControls(
+    showHomeStats: Boolean,
+    onShowHomeStatsChange: (Boolean) -> Unit,
+    privateSession: Boolean,
+    onPrivateSessionChange: (Boolean) -> Unit,
+    onOpenTransfer: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(TONAL_GAP),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        TonalListRow(
+            title = "Перенос данных",
+            subtitle = "Сохранить копию в файл или восстановить после переустановки",
+            shape = segmentedShape(0, 3),
+            onClick = onOpenTransfer,
+        )
+        TonalSwitchRow(
+            title = "Показывать «Моя музыка» на Главной",
+            subtitle = "Компактная строка статистики за 7 дней под личными категориями",
+            checked = showHomeStats,
+            shape = segmentedShape(1, 3),
+            onChecked = onShowHomeStatsChange,
+        )
+        TonalSwitchRow(
+            title = "Приватная сессия",
+            subtitle = "Пауза локальной статистики и обучения вкуса ИИ DJ. Не влияет на историю внутри Spotify и YT Music.",
+            checked = privateSession,
+            shape = segmentedShape(2, 3),
+            onChecked = onPrivateSessionChange,
+        )
+    }
+}
+
+@Composable
+private fun ListenBrainzGatewaySettingsCard(
+    enabled: Boolean,
+    baseUrl: String,
+    errorMessage: String?,
+    onToggle: (Boolean) -> Unit,
+    onUrlChange: (String) -> Unit,
+    onSaveUrl: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(TONAL_OUTER_RADIUS))
+            .background(TONAL_SURFACE)
+            .padding(16.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .toggleable(value = enabled, role = Role.Switch, onValueChange = onToggle),
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(
+                    text = "Внешний рейтинг для ИИ DJ",
+                    color = OrpheusColors.TextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "Необязательный шлюз ListenBrainz без ключей и токенов. По умолчанию выключен; базовый DJ работает без него.",
+                    color = OrpheusColors.TextSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                )
+            }
+            Switch(
+                checked = enabled,
+                onCheckedChange = null,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = OrpheusColors.AccentCoral,
+                    uncheckedThumbColor = OrpheusColors.TextSecondary,
+                    uncheckedTrackColor = OrpheusColors.SurfaceRaised,
+                    uncheckedBorderColor = Color.Transparent,
+                ),
+            )
+        }
+        if (enabled) {
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = baseUrl,
+                onValueChange = onUrlChange,
+                singleLine = true,
+                label = { Text("HTTPS-адрес шлюза (необязательно)", fontSize = 12.sp) },
+                placeholder = { Text("https://example.org", color = OrpheusColors.TextMuted, fontSize = 13.sp) },
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = TONAL_SURFACE_ELEVATED,
+                    unfocusedContainerColor = TONAL_SURFACE_ELEVATED,
+                    focusedBorderColor = OrpheusColors.AccentCoral,
+                    unfocusedBorderColor = OrpheusColors.HairlineBorder,
+                    focusedTextColor = OrpheusColors.TextPrimary,
+                    unfocusedTextColor = OrpheusColors.TextPrimary,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (!errorMessage.isNullOrBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = errorMessage,
+                    color = Color(0xFFFF8C9A),
+                    fontSize = 12.sp,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(OrpheusColors.SurfaceRaised)
+                    .clickable(onClick = onSaveUrl)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = "Сохранить адрес",
+                    color = OrpheusColors.TextPrimary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Download FLAC fallback policy (`PLAN.MD` §5):
+ * - "Если нет FLAC": Сохранить сжатую копию (default) / Пропустить (strict mode)
+ * - Opt-in Wi-Fi upgrade of compressed copies to FLAC (default off)
+ */
+@Composable
+internal fun FlacFallbackSettingsSection(
+    fallbackMode: FlacFallbackMode,
+    onSelectFallbackMode: (FlacFallbackMode) -> Unit,
+    wifiFlacUpgrade: Boolean,
+    onWifiFlacUpgradeChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(TONAL_OUTER_RADIUS))
+                .background(TONAL_SURFACE)
+                .padding(16.dp),
+        ) {
+            Text(
+                text = "Если нет FLAC",
+                color = OrpheusColors.TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = "Применяется при загрузке в FLAC. Качество онлайн-потока настраивается отдельно.",
+                color = OrpheusColors.TextSecondary,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+            )
+            Spacer(Modifier.height(12.dp))
+            FlacPolicyOptionRow(
+                title = "Сохранить сжатую копию",
+                subtitle = "Автоматически сохранять лучший доступный сжатый формат без вопросов.",
+                selected = fallbackMode == FlacFallbackMode.COMPRESS_FALLBACK,
+                onClick = { onSelectFallbackMode(FlacFallbackMode.COMPRESS_FALLBACK) },
+            )
+            Spacer(Modifier.height(8.dp))
+            FlacPolicyOptionRow(
+                title = "Пропустить",
+                subtitle = "Строгий режим: пропускать треки без подтверждённого FLAC.",
+                selected = fallbackMode == FlacFallbackMode.SKIP_STRICT,
+                onClick = { onSelectFallbackMode(FlacFallbackMode.SKIP_STRICT) },
+            )
+        }
+
+        TonalSwitchRow(
+            title = "Улучшать сжатые копии до FLAC по Wi-Fi",
+            subtitle = "По вашему согласию: обновлять сжатые файлы по безлимитному Wi-Fi. Старая копия сохраняется до проверки новой.",
+            checked = wifiFlacUpgrade,
+            shape = RoundedCornerShape(TONAL_OUTER_RADIUS),
+            onChecked = onWifiFlacUpgradeChange,
+        )
+    }
+}
+
+@Composable
+private fun FlacPolicyOptionRow(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) TONAL_SURFACE_SELECTED else TONAL_SURFACE_ELEVATED)
+            .clickable(onClick = onClick)
+            .padding(12.dp),
+    ) {
+        TonalRadioDot(selected)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = if (selected) OrpheusColors.TextPrimary else OrpheusColors.TextSecondary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                color = OrpheusColors.TextSecondary,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+            )
+        }
+    }
+}
+
+internal sealed class DataTransferStep {
+    data object Home : DataTransferStep()
+    data object Export : DataTransferStep()
+    data class PasswordPrompt(
+        val fileName: String,
+        val rawPayload: String,
+        val wrongPassword: Boolean,
+    ) : DataTransferStep()
+    data class Preview(
+        val fileName: String,
+        val preview: ImportPreview,
+    ) : DataTransferStep()
+    data class Feedback(
+        val isError: Boolean,
+        val message: String,
+    ) : DataTransferStep()
+}
+
+private val TransferCoral = Color(0xFFFF657E)
+private val TransferCoralDarkInk = Color(0xFF280910)
+private val TransferPillBg = Color(0xFF1C1924)
+private val TransferNoteBg = Color(0xFF1A1721)
+
+@Composable
+private fun DataTransferHost(modifier: Modifier = Modifier) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var step by remember { mutableStateOf<DataTransferStep>(DataTransferStep.Home) }
+    var pendingExportPassword by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+
+    val exportSummary by produceState("") {
+        value = withContext(Dispatchers.IO) {
+            val events = ListenHistory.allEvents(includeMigratedLegacy = true)
+            val profile = ListenHistory.currentProfileId()
+            val mine = events.filter { it.profileId == profile }
+            if (mine.isEmpty()) {
+                "История текущего профиля пока пуста"
+            } else {
+                val years = mine.mapNotNull { it.localDate.take(4).toIntOrNull() }.distinct().sorted()
+                val range = if (years.size > 1) "${years.first()}–${years.last()}" else years.firstOrNull()?.toString().orEmpty()
+                if (range.isNotBlank()) "История за $range · ${mine.size} событий" else "${mine.size} событий"
+            }
+        }
+    }
+
+    val createDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        val pwd = pendingExportPassword
+        pendingExportPassword = null
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                SettingsBackup.exportToUri(
+                    context = ctx,
+                    uri = uri,
+                    password = pwd?.takeIf { it.isNotEmpty() }?.toCharArray(),
+                )
+            }
+            busy = false
+            step = when (res) {
+                is BackupResult.Success -> DataTransferStep.Feedback(
+                    isError = false,
+                    message = if (!pwd.isNullOrEmpty()) {
+                        "Зашифрованная копия сохранена. Запомните пароль — без него файл не расшифровать."
+                    } else {
+                        "Копия сохранена в выбранный файл вне папки приложения."
+                    },
+                )
+                is BackupResult.Error -> DataTransferStep.Feedback(
+                    isError = true,
+                    message = formatTransferErrorMessage(res.message, res.cause),
+                )
+                else -> DataTransferStep.Feedback(
+                    isError = true,
+                    message = "Не удалось сохранить копию.",
+                )
+            }
+        }
+    }
+
+    fun inspectRawPayload(raw: String, fileName: String, password: String?) {
+        busy = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val storage = AndroidBackupStorageAdapter(ctx)
+                val existingIds = storage.readListeningEvents().map { it.eventId }.toSet()
+                SettingsBackup.inspectBackup(
+                    raw = raw,
+                    password = password?.takeIf { it.isNotEmpty() }?.toCharArray(),
+                    existingEventIds = existingIds,
+                    currentProfileId = storage.currentProfileId(),
+                )
+            }
+            busy = false
+            step = when (result) {
+                is BackupResult.PasswordRequired -> DataTransferStep.PasswordPrompt(
+                    fileName = fileName,
+                    rawPayload = raw,
+                    wrongPassword = false,
+                )
+                is BackupResult.WrongPassword -> DataTransferStep.PasswordPrompt(
+                    fileName = fileName,
+                    rawPayload = raw,
+                    wrongPassword = true,
+                )
+                is BackupResult.CorruptArchive -> DataTransferStep.Feedback(
+                    isError = true,
+                    message = "Файл повреждён или не является копией Orpheus (${result.reason}). Данные не изменены.",
+                )
+                is BackupResult.Error -> DataTransferStep.Feedback(
+                    isError = true,
+                    message = formatTransferErrorMessage(result.message, result.cause),
+                )
+                is BackupResult.Success -> DataTransferStep.Preview(
+                    fileName = fileName,
+                    preview = result.value,
+                )
+            }
+        }
+    }
+
+    val openDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            val (fileName, readRes) = withContext(Dispatchers.IO) {
+                resolveDisplayName(ctx, uri) to SettingsBackup.readFromUri(ctx, uri)
+            }
+            when (readRes) {
+                is BackupResult.Success -> inspectRawPayload(readRes.value, fileName, null)
+                is BackupResult.Error -> {
+                    busy = false
+                    step = DataTransferStep.Feedback(
+                        isError = true,
+                        message = formatTransferErrorMessage(readRes.message, readRes.cause),
+                    )
+                }
+                else -> {
+                    busy = false
+                    step = DataTransferStep.Feedback(isError = true, message = "Не удалось прочитать выбранный файл.")
+                }
+            }
+        }
+    }
+
+    DataTransferContent(
+        step = step,
+        exportYearsSummary = exportSummary,
+        busy = busy,
+        onOpenExport = { step = DataTransferStep.Export },
+        onStartImportPicker = {
+            openDocumentLauncher.launch(arrayOf("application/octet-stream", "application/json", "*/*"))
+        },
+        onConfirmExport = { password ->
+            pendingExportPassword = password.takeIf { it.isNotEmpty() }
+            val dateStr = java.time.LocalDate.now().toString()
+            createDocumentLauncher.launch("Orpheus-$dateStr.orpheus")
+        },
+        onSubmitPassword = { prompt, password ->
+            inspectRawPayload(prompt.rawPayload, prompt.fileName, password)
+        },
+        onConfirmRestore = { preview ->
+            busy = true
+            scope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    SettingsBackup.restoreFromPreview(preview, AndroidBackupStorageAdapter(ctx))
+                }
+                busy = false
+                step = when (res) {
+                    is BackupResult.Success -> {
+                        val added = res.value
+                        val detail = if (preview.isLegacySettingsOnly) {
+                            "Настройки из старой копии восстановлены."
+                        } else {
+                            "Восстановление завершено. Добавлено новых событий: $added."
+                        }
+                        DataTransferStep.Feedback(isError = false, message = detail)
+                    }
+                    is BackupResult.Error -> DataTransferStep.Feedback(
+                        isError = true,
+                        message = formatTransferErrorMessage(res.message, res.cause),
+                    )
+                    else -> DataTransferStep.Feedback(isError = true, message = "Восстановление прервано. Изменения отменены.")
+                }
+            }
+        },
+        onCancelToHome = { step = DataTransferStep.Home },
+        modifier = modifier,
+    )
+}
+
+private fun resolveDisplayName(context: Context, uri: android.net.Uri): String {
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) {
+                    val name = c.getString(idx)
+                    if (!name.isNullOrBlank()) return name
+                }
+            }
+        }
+    }
+    return uri.lastPathSegment?.substringAfterLast('/') ?: "Orpheus.orpheus"
+}
+
+private fun formatTransferErrorMessage(raw: String, cause: Throwable?): String {
+    val combined = "${raw.lowercase()} ${cause?.message?.lowercase().orEmpty()}"
+    return if ("enospc" in combined || "no space" in combined || "storage" in combined) {
+        "Недостаточно свободного места на устройстве. Освободите место и повторите попытку — текущие данные не повреждены."
+    } else {
+        raw.ifBlank { "Операция не выполнена. Текущие данные не изменены." }
+    }
+}
+
+@Composable
+internal fun DataTransferContent(
+    step: DataTransferStep,
+    exportYearsSummary: String,
+    busy: Boolean = false,
+    onOpenExport: () -> Unit,
+    onStartImportPicker: () -> Unit,
+    onConfirmExport: (password: String) -> Unit,
+    onSubmitPassword: (DataTransferStep.PasswordPrompt, password: String) -> Unit,
+    onConfirmRestore: (ImportPreview) -> Unit,
+    onCancelToHome: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Text(
+            text = "Настройки / Данные",
+            color = OrpheusColors.TextSecondary,
+            fontSize = 12.sp,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Перенос данных",
+            color = OrpheusColors.TextPrimary,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.5).sp,
+        )
+        Spacer(Modifier.height(10.dp))
+
+        if (busy) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(TransferNoteBg)
+                    .padding(16.dp),
+            ) {
+                CircularProgressIndicator(
+                    color = TransferCoral,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = "Обрабатываем файл…",
+                    color = OrpheusColors.TextPrimary,
+                    fontSize = 14.sp,
+                )
+            }
+            return
+        }
+
+        when (step) {
+            DataTransferStep.Home -> {
+                Text(
+                    text = "Перед переустановкой сохраните копию в файле. После входа в тот же профиль выберите её для восстановления.",
+                    color = OrpheusColors.TextSecondary,
+                    fontSize = 13.5.sp,
+                    lineHeight = 20.sp,
+                )
+                Spacer(Modifier.height(18.dp))
+                TransferPillButton(
+                    label = "Экспорт данных",
+                    primary = false,
+                    onClick = onOpenExport,
+                )
+                Spacer(Modifier.height(10.dp))
+                TransferPillButton(
+                    label = "Импорт из файла",
+                    primary = false,
+                    onClick = onStartImportPicker,
+                )
+                Spacer(Modifier.height(18.dp))
+                Text(
+                    text = "Пароли, ключи ИИ, токены, приватные адреса, кэш и скачанная музыка в копию не входят.",
+                    color = OrpheusColors.TextSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                )
+            }
+
+            DataTransferStep.Export -> {
+                var password by remember { mutableStateOf("") }
+                var showPassword by remember { mutableStateOf(false) }
+
+                Text(
+                    text = "Экспорт данных",
+                    color = OrpheusColors.TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(8.dp))
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(TransferNoteBg)
+                        .padding(14.dp),
+                ) {
+                    Text(
+                        text = "Войдёт в копию:",
+                        color = OrpheusColors.TextPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "• Настройки воспроизведения, оформления и загрузок",
+                        color = OrpheusColors.TextSecondary,
+                        fontSize = 12.5.sp,
+                    )
+                    Text(
+                        text = "• Мои категории и скрытые темы",
+                        color = OrpheusColors.TextSecondary,
+                        fontSize = 12.5.sp,
+                    )
+                    Text(
+                        text = "• События прослушиваний текущего профиля" +
+                            if (exportYearsSummary.isNotBlank()) " ($exportYearsSummary)" else "",
+                        color = OrpheusColors.TextSecondary,
+                        fontSize = 12.5.sp,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                    )
+                    Text(
+                        text = "• Сигналы и предпочтения ИИ DJ",
+                        color = OrpheusColors.TextSecondary,
+                        fontSize = 12.5.sp,
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF1F161D))
+                        .padding(14.dp),
+                ) {
+                    Text(
+                        text = "Не включается в файл:",
+                        color = Color(0xFFFFB4C2),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Пароли, токены, API-ключи, приватные URL, кэш и скачанные аудиофайлы. Сохраните файл вне папки приложения.",
+                        color = OrpheusColors.TextSecondary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                    )
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    singleLine = true,
+                    label = { Text("Зашифровать копию паролем (необязательно)", fontSize = 12.sp) },
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            Icon(
+                                imageVector = if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (showPassword) "Скрыть пароль" else "Показать пароль",
+                                tint = OrpheusColors.TextSecondary,
+                            )
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = TONAL_SURFACE,
+                        unfocusedContainerColor = TONAL_SURFACE,
+                        focusedBorderColor = TransferCoral,
+                        unfocusedBorderColor = OrpheusColors.HairlineBorder,
+                        focusedTextColor = OrpheusColors.TextPrimary,
+                        unfocusedTextColor = OrpheusColors.TextPrimary,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("transfer_export_password"),
+                )
+
+                Spacer(Modifier.height(14.dp))
+                TransferPillButton(
+                    label = "Сохранить копию",
+                    primary = true,
+                    onClick = { onConfirmExport(password) },
+                )
+                Spacer(Modifier.height(10.dp))
+                TransferPillButton(
+                    label = "Назад",
+                    primary = false,
+                    onClick = onCancelToHome,
+                )
+            }
+
+            is DataTransferStep.PasswordPrompt -> {
+                var password by remember(step.fileName) { mutableStateOf("") }
+                var showPassword by remember { mutableStateOf(false) }
+
+                Text(
+                    text = "Файл защищён паролем",
+                    color = OrpheusColors.TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = step.fileName,
+                    color = OrpheusColors.TextSecondary,
+                    fontSize = 13.sp,
+                )
+                Spacer(Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    singleLine = true,
+                    label = { Text("Пароль от копии", fontSize = 12.5.sp) },
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            Icon(
+                                imageVector = if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (showPassword) "Скрыть пароль" else "Показать пароль",
+                                tint = OrpheusColors.TextSecondary,
+                            )
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = TONAL_SURFACE,
+                        unfocusedContainerColor = TONAL_SURFACE,
+                        focusedBorderColor = TransferCoral,
+                        unfocusedBorderColor = OrpheusColors.HairlineBorder,
+                        focusedTextColor = OrpheusColors.TextPrimary,
+                        unfocusedTextColor = OrpheusColors.TextPrimary,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("transfer_import_password"),
+                )
+
+                if (step.wrongPassword) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Неверный пароль. Попробуйте ещё раз.",
+                        color = Color(0xFFFF8C9A),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+
+                Spacer(Modifier.height(14.dp))
+                TransferPillButton(
+                    label = "Расшифровать",
+                    primary = true,
+                    onClick = { onSubmitPassword(step, password) },
+                )
+                Spacer(Modifier.height(10.dp))
+                TransferPillButton(
+                    label = "Отмена",
+                    primary = false,
+                    onClick = onCancelToHome,
+                )
+            }
+
+            is DataTransferStep.Preview -> {
+                val p = step.preview
+                val exportedDateStr = p.exportedAtMs?.let { ms ->
+                    runCatching {
+                        java.time.Instant.ofEpochMilli(ms)
+                            .atZone(java.time.ZoneId.systemDefault())
+                            .toLocalDate()
+                            .toString()
+                    }.getOrNull()
+                }
+                val yearsLabel = when {
+                    p.yearsCovered.isEmpty() -> "Нет событий истории"
+                    p.yearsCovered.size == 1 -> p.yearsCovered.first().toString()
+                    else -> "${p.yearsCovered.last()}–${p.yearsCovered.first()}"
+                }
+
+                Text(
+                    text = "Предварительный просмотр",
+                    color = OrpheusColors.TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = step.fileName,
+                    color = OrpheusColors.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (!exportedDateStr.isNullOrBlank()) {
+                    Text(
+                        text = "Создана: $exportedDateStr · Orpheus ${p.appVersion}",
+                        color = OrpheusColors.TextSecondary,
+                        fontSize = 12.sp,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                    )
+                }
+
+                if (p.isLegacySettingsOnly && !p.partialWarning.isNullOrBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(Color(0xFF281F1A))
+                            .padding(12.dp),
+                    ) {
+                        Text(
+                            text = p.partialWarning,
+                            color = Color(0xFFFFC599),
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                        )
+                    }
+                }
+
+                if (p.profileMismatch) {
+                    Spacer(Modifier.height(10.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(Color(0xFF281A22))
+                            .padding(12.dp),
+                    ) {
+                        Text(
+                            text = "Копия создана для другого профиля (${p.sourceProfileId.orEmpty()}). Проверьте, что вы вошли в нужный аккаунт.",
+                            color = Color(0xFFFFB0C0),
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(TransferNoteBg)
+                        .padding(14.dp),
+                ) {
+                    if (!p.isLegacySettingsOnly) {
+                        PreviewMetricLine("Период истории", yearsLabel)
+                        PreviewMetricLine("Событий в файле", p.totalEventsInArchive.toString())
+                        PreviewMetricLine("Новых событий", p.newEventsCount.toString())
+                        PreviewMetricLine("Повторов (будут пропущены)", p.duplicateEventsCount.toString())
+                        HorizontalDivider(
+                            color = OrpheusColors.Divider,
+                            thickness = 1.dp,
+                            modifier = Modifier.padding(vertical = 4.dp),
+                        )
+                    }
+                    Text(
+                        text = "Будет заменено из копии:",
+                        color = OrpheusColors.TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    p.replacedSettingsSummary.forEach { line ->
+                        Text(
+                            text = "• $line",
+                            color = OrpheusColors.TextSecondary,
+                            fontSize = 12.5.sp,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+                TransferPillButton(
+                    label = "Восстановить",
+                    primary = true,
+                    onClick = { onConfirmRestore(p) },
+                )
+                Spacer(Modifier.height(10.dp))
+                TransferPillButton(
+                    label = "Отмена",
+                    primary = false,
+                    onClick = onCancelToHome,
+                )
+            }
+
+            is DataTransferStep.Feedback -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (step.isError) Color(0xFF26161D) else TransferNoteBg)
+                        .padding(16.dp),
+                ) {
+                    Text(
+                        text = if (step.isError) "Не удалось выполнить" else "Готово",
+                        color = if (step.isError) Color(0xFFFF93A4) else Color(0xFF69E8AD),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = step.message,
+                        color = OrpheusColors.TextPrimary,
+                        fontSize = 13.5.sp,
+                        lineHeight = 19.sp,
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+                TransferPillButton(
+                    label = "Назад",
+                    primary = false,
+                    onClick = onCancelToHome,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewMetricLine(label: String, value: String) {
+    Row(
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(
+            text = label,
+            color = OrpheusColors.TextSecondary,
+            fontSize = 12.5.sp,
+        )
+        Text(
+            text = value,
+            color = OrpheusColors.TextPrimary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            style = TextStyle(fontFeatureSettings = "tnum"),
+        )
+    }
+}
+
+@Composable
+private fun TransferPillButton(
+    label: String,
+    primary: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(if (primary) TransferCoral else TransferPillBg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Text(
+            text = label,
+            color = if (primary) TransferCoralDarkInk else OrpheusColors.TextPrimary,
+            fontSize = 14.5.sp,
+            fontWeight = FontWeight.Bold,
+        )
+    }
 }

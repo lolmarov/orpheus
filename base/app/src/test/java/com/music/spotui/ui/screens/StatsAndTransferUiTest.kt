@@ -1,0 +1,678 @@
+package com.music.spotui.ui.screens
+
+import android.app.Application
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import com.music.spotui.data.local.ClipVideoType
+import com.music.spotui.data.local.EntryContext
+import com.music.spotui.data.local.EventKind
+import com.music.spotui.data.local.GenreSource
+import com.music.spotui.data.local.ListenHistory
+import com.music.spotui.data.local.ListeningAnalytics
+import com.music.spotui.data.local.ListeningCatalog
+import com.music.spotui.data.local.ListeningEvent
+import com.music.spotui.data.local.PlaybackDelivery
+import com.music.spotui.data.local.StatsPeriod
+import com.music.spotui.data.preferences.BackupResult
+import com.music.spotui.data.preferences.BackupStorageAdapter
+import com.music.spotui.data.preferences.FlacFallbackMode
+import com.music.spotui.data.preferences.HiddenSong
+import com.music.spotui.data.preferences.PinnedShelfRef
+import com.music.spotui.data.preferences.SettingsBackup
+import com.music.spotui.data.preferences.SettingsBackupSnapshot
+import com.music.spotui.data.preferences.getFlacFallbackMode
+import com.music.spotui.data.preferences.isWifiFlacUpgradeEnabled
+import com.music.spotui.data.repository.ServiceSource
+import com.music.spotui.ui.theme.Typography
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.time.LocalDate
+import java.time.ZoneOffset
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w390dp-h844dp-port-xxhdpi", application = Application::class)
+class StatsAndTransferUiTest {
+
+    @get:Rule
+    val rule = createComposeRule()
+
+    private val today = LocalDate.of(2026, 12, 13)
+
+    @Before
+    fun setUp() {
+        val app = RuntimeEnvironment.getApplication()
+        val f = com.music.spotui.di.Graph::class.java.getDeclaredField("app")
+        f.isAccessible = true
+        f.set(com.music.spotui.di.Graph, app)
+        ListenHistory.privateSession = false
+    }
+
+    private fun event(
+        id: String,
+        day: String,
+        title: String,
+        artist: String,
+        album: String = "Album",
+        minutes: Long = 4L,
+        hour: Int = 21,
+        catalog: ListeningCatalog = ListeningCatalog.SPOTIFY,
+        offline: Boolean = false,
+        genre: String = "",
+        genreSource: GenreSource = if (genre.isNotBlank()) GenreSource.TRACK_METADATA else GenreSource.NONE,
+        clipMs: Long = 0L,
+        entryContext: EntryContext = EntryContext.HOME,
+        completed90: Boolean? = true,
+        liked: Boolean = false,
+        trackKey: String = "spotify:track:$title-$artist",
+    ): ListeningEvent {
+        val startMs = LocalDate.parse(day).atTime(hour, 0).toInstant(ZoneOffset.UTC).toEpochMilli()
+        val playedMs = minutes * 60_000L
+        return ListeningEvent(
+            eventId = id,
+            profileId = "user-1",
+            kind = EventKind.MUSIC,
+            trackKey = trackKey,
+            title = title,
+            artist = artist,
+            album = album,
+            catalog = catalog,
+            delivery = if (offline) PlaybackDelivery.OFFLINE else PlaybackDelivery.ONLINE,
+            offline = offline,
+            startedAtMs = startMs,
+            endedAtMs = startMs + playedMs,
+            localDate = day,
+            startHour = hour,
+            zoneId = "UTC",
+            durationMs = playedMs,
+            playedMs = playedMs,
+            completed90 = completed90,
+            visibleOfficialClipMs = clipMs,
+            clipVisible = clipMs > 0L,
+            clipVideoType = if (clipMs > 0L) ClipVideoType.OFFICIAL else ClipVideoType.NONE,
+            entryContext = entryContext,
+            genre = genre,
+            genreSource = genreSource,
+            liked = liked,
+        )
+    }
+
+    private fun richEvents(includePastYears: Boolean = true): List<ListeningEvent> = buildList {
+        // Current 7d (2026-12-07..2026-12-13)
+        add(event("c1", "2026-12-13", "Midnight City", "M83", "Hurry Up", minutes = 30, hour = 21, genre = "Синт-поп", entryContext = EntryContext.HOME))
+        add(event("c2", "2026-12-12", "DARE", "Gorillaz", "Demon Days", minutes = 20, hour = 22, catalog = ListeningCatalog.YTM, genre = "Электроника", clipMs = 15 * 60_000L, entryContext = EntryContext.SEARCH))
+        add(event("c3", "2026-12-11", "Fiery", "Taku Iwasaki", "GACHITRACKS", minutes = 10, hour = 19, genre = "Саундтреки", entryContext = EntryContext.AI_DJ, liked = true))
+        add(event("c4", "2026-12-12", "Fiery", "Taku Iwasaki", "GACHITRACKS", minutes = 10, hour = 20, genre = "Саундтреки", entryContext = EntryContext.AI_DJ, liked = true))
+        add(event("c5", "2026-12-10", "Myth", "Beach House", "Bloom", minutes = 8, hour = 18, offline = true, genre = "Дрим-поп", entryContext = EntryContext.LIBRARY))
+        add(event("c6", "2026-12-11", "Myth", "Beach House", "Bloom", minutes = 8, hour = 18, offline = true, genre = "Дрим-поп", entryContext = EntryContext.LIBRARY))
+        add(event("c7", "2026-12-12", "Myth", "Beach House", "Bloom", minutes = 8, hour = 18, offline = true, genre = "Дрим-поп", entryContext = EntryContext.LIBRARY))
+        add(event("c8", "2026-12-13", "Untitled", "Tycho", "Dive", minutes = 6, hour = 21, genre = "", genreSource = GenreSource.NONE))
+
+        // Prior 7d (2026-11-30..2026-12-06) for delta % and genre shift
+        add(event("p1", "2026-12-02", "Midnight City", "M83", "Hurry Up", minutes = 50, hour = 20, genre = "Электроника"))
+        add(event("p2", "2026-12-03", "DARE", "Gorillaz", "Demon Days", minutes = 20, hour = 20, genre = "Синт-поп"))
+
+        // Old history for returns (>=30d gap) and forgotten favorites (liked, >=3 prior plays, >=60d ago)
+        add(event("o1", "2026-08-01", "Myth", "Beach House", "Bloom", minutes = 5, hour = 18, genre = "Дрим-поп"))
+        add(event("f1", "2026-08-10", "Veridis Quo", "Daft Punk", "Discovery", minutes = 6, liked = true, genre = "Электроника"))
+        add(event("f2", "2026-08-11", "Veridis Quo", "Daft Punk", "Discovery", minutes = 6, liked = true, genre = "Электроника"))
+        add(event("f3", "2026-08-12", "Veridis Quo", "Daft Punk", "Discovery", minutes = 6, liked = true, genre = "Электроника"))
+
+        if (includePastYears) {
+            add(event("y25", "2025-06-15", "Instant Crush", "Daft Punk", "RAM", minutes = 120, genre = "Электроника"))
+            add(event("y24", "2024-05-10", "Space Song", "Beach House", "Depression Cherry", minutes = 90, genre = "Дрим-поп"))
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. Period selector: strictly 3 chips when no past years, 4 + dropdown when present
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun periodSelectorShowsStrictlyThreeButtonsWhenNoPastYearsExist() {
+        val report = ListeningAnalytics.buildReport(
+            events = richEvents(includePastYears = false),
+            period = StatsPeriod.Last7Days,
+            today = today,
+            profileId = "user-1",
+        )
+        assertTrue(report.availablePastYears.isEmpty())
+
+        rule.setContent {
+            MaterialTheme(typography = Typography) {
+                StatsFeedContent(
+                    report = report,
+                    selectedPeriod = StatsPeriod.Last7Days,
+                    today = today,
+                    onSelectPeriod = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        rule.onNodeWithText("7 дней").assertIsDisplayed().assertIsSelected()
+        rule.onNodeWithText("28 дней").assertIsDisplayed()
+        rule.onNodeWithText("За этот год").assertIsDisplayed()
+        rule.onNodeWithText("Прошлые годы").assertDoesNotExist()
+    }
+
+    @Test
+    fun archiveDropdownListsPastYearsNewestFirstAndUpdatesSelectedPeriodLabel() {
+        val allEvents = richEvents(includePastYears = true)
+        var period by mutableStateOf<StatsPeriod>(StatsPeriod.Last7Days)
+
+        rule.setContent {
+            val report = ListeningAnalytics.buildReport(allEvents, period, today, "user-1")
+            MaterialTheme(typography = Typography) {
+                StatsFeedContent(
+                    report = report,
+                    selectedPeriod = period,
+                    today = today,
+                    onSelectPeriod = { period = it },
+                    onBack = {},
+                )
+            }
+        }
+
+        rule.onNodeWithText("Прошлые годы").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("2025").assertIsDisplayed()
+        rule.onNodeWithText("2024").assertIsDisplayed()
+        rule.onNodeWithText("2 ч").assertIsDisplayed()
+
+        rule.onNodeWithText("2025").performClick()
+        rule.waitForIdle()
+        assertEquals(StatsPeriod.PastYear(2025), period)
+        rule.onNodeWithText("2025 ⌄").assertIsDisplayed()
+        rule.onNodeWithText("Музыка · Январь — декабрь 2025").assertIsDisplayed()
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Single-feed Stats content: Hero, Genres drill-down, Most Played, Clips, Insights
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun singleFeedRendersHeroGenresDrillDownClipsAndDynamicInsightsWithoutDoubleCounting() {
+        val report = ListeningAnalytics.buildReport(
+            events = richEvents(includePastYears = true),
+            period = StatsPeriod.Last7Days,
+            today = today,
+            profileId = "user-1",
+        )
+
+        rule.setContent {
+            MaterialTheme(typography = Typography) {
+                StatsFeedContent(
+                    report = report,
+                    selectedPeriod = StatsPeriod.Last7Days,
+                    today = today,
+                    onSelectPeriod = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        // Total music is 100 min = 1 ч 40 мин (15 min DARE clip is INSIDE those 100 min, NOT 115 min!)
+        rule.onNodeWithText("1 ч 40 мин").assertIsDisplayed()
+        rule.onNodeWithText("Музыка · 7 — 13 декабря").assertIsDisplayed()
+        // No format tabs (no separate Видео tab)
+        rule.onNodeWithText("Видео").assertDoesNotExist()
+        // No Wrapped story cards
+        rule.onNodeWithText("Итоги года").assertDoesNotExist()
+
+        // Genres section + inline drill-down
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Жанры"))
+        rule.onNodeWithText("Жанры").assertIsDisplayed()
+        rule.onNodeWithText("Синт-поп").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("stats_genre_tracks_Синт-поп").assertIsDisplayed()
+
+        // Most Played + Clips right after
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Больше всего времени"))
+        rule.onNodeWithText("Треки").assertIsDisplayed()
+        rule.onNodeWithText("Артисты").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Альбомы").performClick()
+        rule.waitForIdle()
+
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Чаще всего смотрели"))
+        rule.onNodeWithText("Клипы · 15 мин из общего времени музыки.").assertIsDisplayed()
+
+        // Dynamic insights
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Как менялся вкус"))
+        rule.onNodeWithText("Как менялся вкус").assertIsDisplayed()
+
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Первый трек · Fiery · ИИ DJ"))
+        rule.onNodeWithText("Первый трек · Fiery · ИИ DJ").assertIsDisplayed()
+
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Находки ИИ DJ"))
+        rule.onNodeWithText("Впервые услышали через DJ").assertIsDisplayed()
+
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Снова часто слушаете"))
+        rule.onNodeWithText("Снова часто слушаете").assertIsDisplayed()
+
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Забытые любимые"))
+        rule.onNodeWithText("Veridis Quo").assertIsDisplayed()
+
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Когда слушаете"))
+        rule.onNodeWithText("Когда слушаете").assertIsDisplayed()
+
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Повторные прослушивания"))
+        rule.onNodeWithText("Считаем со второго запуска каждой песни за выбранный период.").assertIsDisplayed()
+        rule.onNodeWithText("Прослушали хотя бы 90% трека").assertIsDisplayed()
+
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Из них офлайн"))
+        rule.onNodeWithText("Из них офлайн").assertIsDisplayed()
+    }
+
+    @Test
+    fun hidesGenresWhenZeroVerifiedGenresAndHidesEmptyInsightsAndOmittedDelta() {
+        val unverifiedOnly = listOf(
+            event("u1", "2026-12-13", "Track A", "Artist A", minutes = 10, genre = "", genreSource = GenreSource.NONE, completed90 = null),
+        )
+        val report = ListeningAnalytics.buildReport(unverifiedOnly, StatsPeriod.Last7Days, today, "user-1")
+
+        rule.setContent {
+            MaterialTheme(typography = Typography) {
+                StatsFeedContent(
+                    report = report,
+                    selectedPeriod = StatsPeriod.Last7Days,
+                    today = today,
+                    onSelectPeriod = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        rule.onAllNodesWithText("10 мин")[0].assertIsDisplayed()
+        rule.onNodeWithText("Жанры").assertDoesNotExist()
+        rule.onNodeWithText("Чаще всего смотрели").assertDoesNotExist()
+        rule.onNodeWithText("Как менялся вкус").assertDoesNotExist()
+        rule.onNodeWithText("Находки ИИ DJ").assertDoesNotExist()
+        rule.onNodeWithText("Снова часто слушаете").assertDoesNotExist()
+        rule.onNodeWithText("Забытые любимые").assertDoesNotExist()
+        rule.onNodeWithText("Прослушали хотя бы 90% трека").assertDoesNotExist()
+        rule.onNodeWithText("к прошлой неделе", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun emptyPeriodShowsClearEmptyState() {
+        val report = ListeningAnalytics.buildReport(emptyList(), StatsPeriod.Last7Days, today, "user-1")
+        rule.setContent {
+            MaterialTheme(typography = Typography) {
+                StatsFeedContent(
+                    report = report,
+                    selectedPeriod = StatsPeriod.Last7Days,
+                    today = today,
+                    onSelectPeriod = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        rule.onNodeWithText("За этот период данных нет.").assertIsDisplayed()
+        rule.onNodeWithText("Жанры").assertDoesNotExist()
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. ProfileScreen Stats entry & empty history explanation
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun profileStatsEntryShowsEmptyHintAndOpensStats() {
+        var openedStats = 0
+        rule.setContent {
+            MaterialTheme(typography = Typography) {
+                ProfileStatsEntry(
+                    hasHistory = false,
+                    onOpenStats = { openedStats++ },
+                )
+            }
+        }
+
+        rule.onNodeWithText("Статистика").assertIsDisplayed().performClick()
+        assertEquals(1, openedStats)
+        rule.onNodeWithText("История пока пуста", substring = true).assertIsDisplayed()
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Settings: Home Stats toggle, Private Session, FLAC Fallback, Wi-Fi Upgrade
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun homeStatsToggleDefaultsTrueAndPersistsToOrpheusHubStatsPrefs() {
+        val ctx = RuntimeEnvironment.getApplication()
+        ctx.getSharedPreferences("orpheus_hub_stats", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+
+        assertTrue("show_home_stats must default to true", HubStatsPrefs.isHomeStatsVisible(ctx))
+
+        var visible by mutableStateOf(HubStatsPrefs.isHomeStatsVisible(ctx))
+        var privateOn by mutableStateOf(ListenHistory.privateSession)
+
+        rule.setContent {
+            MaterialTheme(typography = Typography) {
+                DataAndPrivacyControls(
+                    showHomeStats = visible,
+                    onShowHomeStatsChange = {
+                        visible = it
+                        HubStatsPrefs.setHomeStatsVisible(ctx, it)
+                    },
+                    privateSession = privateOn,
+                    onPrivateSessionChange = {
+                        privateOn = it
+                        ListenHistory.privateSession = it
+                    },
+                    onOpenTransfer = {},
+                )
+            }
+        }
+
+        rule.onNodeWithText("Показывать «Моя музыка» на Главной").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        assertFalse(HubStatsPrefs.isHomeStatsVisible(ctx))
+        assertFalse(
+            ctx.getSharedPreferences("orpheus_hub_stats", android.content.Context.MODE_PRIVATE)
+                .getBoolean("show_home_stats", true),
+        )
+
+        rule.onNodeWithText("Приватная сессия").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        assertTrue(ListenHistory.privateSession)
+    }
+
+    @Test
+    fun flacFallbackAndWifiUpgradeSettingsPersistToQualityPref() {
+        val ctx = RuntimeEnvironment.getApplication()
+        var mode by mutableStateOf(getFlacFallbackMode(ctx))
+        var wifiUpgrade by mutableStateOf(isWifiFlacUpgradeEnabled(ctx))
+
+        assertEquals(FlacFallbackMode.COMPRESS_FALLBACK, mode)
+        assertFalse(wifiUpgrade)
+
+        rule.setContent {
+            MaterialTheme(typography = Typography) {
+                FlacFallbackSettingsSection(
+                    fallbackMode = mode,
+                    onSelectFallbackMode = {
+                        mode = it
+                        com.music.spotui.data.preferences.setFlacFallbackMode(ctx, it)
+                    },
+                    wifiFlacUpgrade = wifiUpgrade,
+                    onWifiFlacUpgradeChange = {
+                        wifiUpgrade = it
+                        com.music.spotui.data.preferences.setWifiFlacUpgradeEnabled(ctx, it)
+                    },
+                )
+            }
+        }
+
+        rule.onNodeWithText("Если нет FLAC").assertIsDisplayed()
+        rule.onNodeWithText("Сохранить сжатую копию").assertIsDisplayed()
+        rule.onNodeWithText("Пропустить").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        assertEquals(FlacFallbackMode.SKIP_STRICT, getFlacFallbackMode(ctx))
+
+        rule.onNodeWithText("Улучшать сжатые копии до FLAC по Wi-Fi").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        assertTrue(isWifiFlacUpgradeEnabled(ctx))
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Data Transfer flow: Export notices + Password Import + Preview + Restore/Cancel
+    // -------------------------------------------------------------------------
+
+    private class FakeBackupStorage(
+        private var profile: String = "user-1",
+        private var events: List<ListeningEvent> = emptyList(),
+    ) : BackupStorageAdapter {
+        var settings = SettingsBackupSnapshot(
+            version = "0.4.0-alpha",
+            doubleLike = true,
+            canvasAndClips = true,
+            downloadQuality = "FLAC",
+            downloadSource = "AUTO",
+            lyricTranslateLang = "system",
+            lyricsLargeFont = false,
+            lyricsWordSync = true,
+            lyricsExtraSources = true,
+            scrubberStyle = "WAVE_96",
+            collageStyle = "MOSAIC_5",
+            appLanguage = "ru",
+            aiProvider = "gemini",
+            aiBaseUrl = "https://generativelanguage.googleapis.com",
+            aiModelId = "gemini-2.5-flash",
+        )
+        var shelves = listOf(PinnedShelfRef(ServiceSource.SPOTIFY, "s1", "Indie"))
+        var themes = listOf("podcast")
+        var songs = emptyList<HiddenSong>()
+        var djJson: String? = """{"weights":{"electronic":0.9}}"""
+
+        override fun currentProfileId(): String = profile
+        override fun readSettings(): SettingsBackupSnapshot = settings
+        override fun writeSettings(snapshot: SettingsBackupSnapshot) { settings = snapshot }
+        override fun readPinnedShelves(): List<PinnedShelfRef> = shelves
+        override fun writePinnedShelves(shelves: List<PinnedShelfRef>) { this.shelves = shelves }
+        override fun readHiddenThemes(): List<String> = themes
+        override fun writeHiddenThemes(themes: List<String>) { this.themes = themes }
+        override fun readHiddenSongs(): List<HiddenSong> = songs
+        override fun writeHiddenSongs(songs: List<HiddenSong>) { this.songs = songs }
+        override fun readListeningEvents(): List<ListeningEvent> = events
+        override fun writeListeningEvents(events: List<ListeningEvent>) { this.events = events }
+        override fun readDjSignalsJson(): String? = djJson
+        override fun writeDjSignalsJson(raw: String?) { djJson = raw }
+    }
+
+    @Test
+    fun transferExportShowsExclusionNoticeAndEncryptedImportPromptsPasswordThenShowsPreview() {
+        val sourceStorage = FakeBackupStorage(events = richEvents(includePastYears = true))
+        val targetStorage = FakeBackupStorage(events = listOf(richEvents().first()))
+        val encryptedRaw = SettingsBackup.exportToString(sourceStorage, password = "secret-pass".toCharArray(), nowMs = 1_765_600_000_000L)
+
+        var state by mutableStateOf<DataTransferStep>(DataTransferStep.Home)
+        var saveCalledWithPassword: String? = null
+        var restoredNewEvents: Int? = null
+
+        fun inspectWithPassword(raw: String, filename: String, pwd: String?) {
+            val existingIds = targetStorage.readListeningEvents().map { it.eventId }.toSet()
+            when (val res = SettingsBackup.inspectBackup(raw, pwd?.toCharArray(), existingIds, targetStorage.currentProfileId())) {
+                is BackupResult.PasswordRequired -> state = DataTransferStep.PasswordPrompt(filename, raw, wrongPassword = false)
+                is BackupResult.WrongPassword -> state = DataTransferStep.PasswordPrompt(filename, raw, wrongPassword = true)
+                is BackupResult.CorruptArchive -> state = DataTransferStep.Feedback(isError = true, message = "Файл повреждён: ${res.reason}")
+                is BackupResult.Error -> state = DataTransferStep.Feedback(isError = true, message = res.message)
+                is BackupResult.Success -> state = DataTransferStep.Preview(filename, res.value)
+            }
+        }
+
+        rule.setContent {
+            MaterialTheme(typography = Typography) {
+                DataTransferContent(
+                    step = state,
+                    exportYearsSummary = "2024–2026 · 16 событий",
+                    onOpenExport = { state = DataTransferStep.Export },
+                    onStartImportPicker = { inspectWithPassword(encryptedRaw, "Orpheus-2026-12-13.orpheus", null) },
+                    onConfirmExport = { pwd ->
+                        saveCalledWithPassword = pwd
+                        state = DataTransferStep.Feedback(isError = false, message = "Копия сохранена.")
+                    },
+                    onSubmitPassword = { prompt, pwd -> inspectWithPassword(prompt.rawPayload, prompt.fileName, pwd) },
+                    onConfirmRestore = { preview ->
+                        when (val res = SettingsBackup.restoreFromPreview(preview, targetStorage)) {
+                            is BackupResult.Success -> {
+                                restoredNewEvents = res.value
+                                state = DataTransferStep.Feedback(isError = false, message = "Восстановлено. Добавлено событий: ${res.value}.")
+                            }
+                            is BackupResult.Error -> state = DataTransferStep.Feedback(isError = true, message = res.message)
+                            else -> Unit
+                        }
+                    },
+                    onCancelToHome = { state = DataTransferStep.Home },
+                )
+            }
+        }
+
+        // Home step shows transfer.png copy & exclusion notice
+        rule.onNodeWithText("Перенос данных").assertIsDisplayed()
+        rule.onNodeWithText("Экспорт данных").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+
+        // Export step shows pre-save exclusion notice and optional password field
+        rule.onNodeWithText("пароли", substring = true, ignoreCase = true).assertIsDisplayed()
+        rule.onNodeWithTag("transfer_export_password").performTextInput("my-pass")
+        rule.onNodeWithText("Сохранить копию").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        assertEquals("my-pass", saveCalledWithPassword)
+
+        // Go back to Home and test encrypted Import -> PasswordRequired -> WrongPassword -> Success -> Preview -> Restore
+        rule.onNodeWithText("Назад").performClick()
+        rule.waitForIdle()
+
+        rule.onNodeWithText("Импорт из файла").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+
+        // Wrong password shows error
+        rule.onNodeWithTag("transfer_import_password").performTextInput("wrong")
+        rule.onNodeWithText("Расшифровать").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Неверный пароль", substring = true).assertIsDisplayed()
+
+        // Correct password opens ImportPreview BEFORE applying
+        val beforeCount = targetStorage.readListeningEvents().size
+        rule.onNodeWithTag("transfer_import_password").performClick()
+        // Re-trigger inspect directly with right password through a fresh prompt or clear+input
+        inspectWithPassword(encryptedRaw, "Orpheus-2026-12-13.orpheus", "secret-pass")
+        rule.waitForIdle()
+
+        assertEquals("Preview must NOT mutate storage before confirming", beforeCount, targetStorage.readListeningEvents().size)
+        rule.onNodeWithText("Orpheus-2026-12-13.orpheus").assertIsDisplayed()
+        rule.onNodeWithText("Восстановить").assertIsDisplayed()
+        rule.onNodeWithText("Отмена").assertIsDisplayed()
+        rule.onNodeWithText("Повторов", substring = true).assertIsDisplayed()
+
+        // Confirm restore applies atomically & deduplicates existing event
+        rule.onNodeWithText("Восстановить").performClick()
+        rule.waitForIdle()
+        assertEquals(sourceStorage.readListeningEvents().size - 1, restoredNewEvents)
+        assertEquals(sourceStorage.readListeningEvents().size, targetStorage.readListeningEvents().size)
+    }
+
+    @Test
+    fun legacyV1BackupPreviewShowsPartialWarningAndCancelLeavesStateUntouched() {
+        val legacyJson = SettingsBackup.toJson(
+            SettingsBackupSnapshot(
+                version = "0.3.6-alpha",
+                schemaVersion = 1,
+                doubleLike = false,
+                canvasAndClips = false,
+                downloadQuality = "LOSSY",
+                downloadSource = "AUTO",
+                lyricTranslateLang = "system",
+                lyricsLargeFont = false,
+                lyricsWordSync = true,
+                lyricsExtraSources = true,
+                scrubberStyle = "WAVE_96",
+                collageStyle = "MOSAIC_5",
+                appLanguage = "ru",
+                aiProvider = "",
+                aiBaseUrl = "",
+                aiModelId = "",
+            ),
+        )
+        val previewRes = SettingsBackup.inspectBackup(legacyJson, null, emptySet(), "user-1")
+        assertTrue(previewRes is BackupResult.Success)
+        val preview = (previewRes as BackupResult.Success).value
+        assertTrue(preview.isLegacySettingsOnly)
+
+        var cancelled = false
+        var restored = false
+        rule.setContent {
+            MaterialTheme(typography = Typography) {
+                DataTransferContent(
+                    step = DataTransferStep.Preview("old-backup.json", preview),
+                    exportYearsSummary = "",
+                    onOpenExport = {},
+                    onStartImportPicker = {},
+                    onConfirmExport = {},
+                    onSubmitPassword = { _, _ -> },
+                    onConfirmRestore = { restored = true },
+                    onCancelToHome = { cancelled = true },
+                )
+            }
+        }
+
+        rule.onNodeWithText("Старый формат копии", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Отмена").performClick()
+        assertTrue(cancelled)
+        assertFalse(restored)
+    }
+
+    @Test
+    fun djGatewayPrefsDefaultDisabledAndRejectNonHttpsUrls() {
+        val ctx = RuntimeEnvironment.getApplication()
+        ctx.getSharedPreferences(DjGatewayPrefs.PREFS_NAME, android.content.Context.MODE_PRIVATE).edit().clear().commit()
+
+        assertFalse("Gateway must be disabled by default", DjGatewayPrefs.isEnabled(ctx))
+        assertEquals("", DjGatewayPrefs.baseUrl(ctx))
+        assertFalse("HTTP must be rejected", DjGatewayPrefs.save(ctx, true, "http://example.org"))
+        assertFalse("URL with credentials must be rejected", DjGatewayPrefs.save(ctx, true, "https://user:pass@example.org"))
+        assertTrue("Public HTTPS URL is accepted", DjGatewayPrefs.save(ctx, true, "https://dj.example.org"))
+        assertTrue(DjGatewayPrefs.isEnabled(ctx))
+        assertEquals("https://dj.example.org", DjGatewayPrefs.baseUrl(ctx))
+    }
+
+    @Test
+    fun narrowWidth300dpRendersAllFourPeriodButtonsCleanly() {
+        val report = ListeningAnalytics.buildReport(
+            events = richEvents(includePastYears = true),
+            period = StatsPeriod.Last28Days,
+            today = today,
+            profileId = "user-1",
+        )
+
+        rule.setContent {
+            MaterialTheme(typography = Typography) {
+                androidx.compose.foundation.layout.Box(
+                    modifier = androidx.compose.ui.Modifier
+                        .width(300.dp),
+                ) {
+                    StatsFeedContent(
+                        report = report,
+                        selectedPeriod = StatsPeriod.Last28Days,
+                        today = today,
+                        onSelectPeriod = {},
+                        onBack = {},
+                    )
+                }
+            }
+        }
+
+        rule.onNodeWithText("7 дней").assertIsDisplayed()
+        rule.onNodeWithText("28 дней").assertIsDisplayed().assertIsSelected()
+        rule.onNodeWithText("За этот год").assertIsDisplayed()
+        rule.onNodeWithText("Прошлые годы").assertIsDisplayed()
+    }
+}
