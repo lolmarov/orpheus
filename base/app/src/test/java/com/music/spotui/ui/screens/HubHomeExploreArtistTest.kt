@@ -134,14 +134,36 @@ class HubHomeExploreArtistTest {
             ),
         )
 
-        // Deterministic stable pair per session seed
-        val pairA = selectSessionMixCovers(state, sessionSeed = 42L)
-        val pairB = selectSessionMixCovers(state, sessionSeed = 42L)
+        // Deterministic stable pair per session seed, built only from cached liked covers
+        val likedSpCovers = listOf(
+            "https://img.example/liked-sp-1.jpg",
+            "https://img.example/liked-sp-2.jpg",
+        )
+        val likedYtmCovers = listOf(
+            "https://img.example/liked-ytm-1.jpg",
+            "https://img.example/liked-ytm-2.jpg",
+        )
+        val pairA = selectSessionMixCovers(
+            state = state,
+            sessionSeed = 42L,
+            spotifyLikedCovers = likedSpCovers,
+            ytmLikedCovers = likedYtmCovers,
+        )
+        val pairB = selectSessionMixCovers(
+            state = state,
+            sessionSeed = 42L,
+            spotifyLikedCovers = likedSpCovers,
+            ytmLikedCovers = likedYtmCovers,
+        )
         assertEquals(pairA, pairB)
         assertEquals(2, pairA.size)
         assertEquals(2, pairA.distinct().size)
+        assertTrue(pairA[0] in likedSpCovers)
+        assertTrue(pairA[1] in likedYtmCovers)
+        assertFalse(pairA.any { it == "https://img.example/cover-sp.jpg" })
+        assertFalse(pairA.any { it == "https://img.example/sp1.jpg" })
 
-        // Fallback when no covers exist
+        // Fallback when no liked caches exist
         assertTrue(selectSessionMixCovers(DualHomeState(), sessionSeed = 42L).isEmpty())
 
         // Service-adapted Mix B subtitle

@@ -15,7 +15,10 @@ import app.myspoti.api.Playlist
 import app.myspoti.api.Queue
 import app.myspoti.api.Repeat
 import app.myspoti.api.Track
+import app.myspoti.api.TrackFacts
+import app.myspoti.api.TrackFactsCache
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 
 // GraphQL entities (search, catalog, playlists) -> :api models.
 
@@ -74,12 +77,50 @@ internal fun artistRefs(node: JsonElement?): List<ArtistRef> = node.list("items"
     ArtistRef(uri, a.str("profile.name") ?: a.str("name") ?: "")
 }
 
+private val MBID_PATTERN =
+    Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+/** A list that holds plain strings or `{name}` objects (`genres`, `genres.items`), trimmed. */
+private fun genreNames(node: List<JsonElement>): List<String> = node
+    .mapNotNull { item -> item.str("name") ?: (item as? JsonPrimitive)?.takeIf { it.isString }?.content }
+    .map { it.trim() }
+    .filter { it.isNotEmpty() }
+
+/**
+ * The genre the catalog states for the track or its album: `genre`, a `genres` array (or its
+ * `items`), `albumOfTrack.genres`. An artist's genres are not the track's and are not read.
+ */
+private fun explicitGenre(d: JsonElement?): String = buildList {
+    d.str("genre")?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+    addAll(genreNames(d.list("genres")))
+    addAll(genreNames(d.list("genres.items")))
+    addAll(genreNames(d.list("albumOfTrack.genres")))
+    addAll(genreNames(d.list("albumOfTrack.genres.items")))
+}.distinct().joinToString(", ")
+
+/**
+ * The facts this answer states about the track, and only those. Each one is an explicit field:
+ * nothing is inferred from the artist, the account, a row's position or the title, and a reissue
+ * date is not a first release, so `originalYear` comes from `originalReleaseYear` alone.
+ */
+private fun trackFacts(d: JsonElement): TrackFacts = TrackFacts(
+    genre = explicitGenre(d),
+    originalYear = d.int("originalReleaseYear") ?: d.int("originalReleaseYear.year"),
+    disc = d.int("discNumber"),
+    position = d.int("trackNumber"),
+    // The catalog rates 0..100; the model keeps a 0..1 share.
+    popularity = d.double("popularity")?.takeIf { it in 0.0..100.0 }?.div(100.0),
+    recordingMbid = d.str("recordingMbid")?.trim()?.takeIf { MBID_PATTERN.matches(it) },
+    backgroundCue = d.bool("backgroundCue"),
+    hasVocals = d.bool("hasVocals"),
+)
+
 /** A `Track` entity from search, getTrack or a playlist row (`itemV2.data`). */
 internal fun track(d: JsonElement?, uid: String? = null): Track? {
     val uri = d.str("uri") ?: return null
     if (!uri.startsWith("spotify:track:")) return null
     val album = d.obj("albumOfTrack")
-    return Track(
+    val mapped = Track(
         uri = uri,
         name = d.str("name") ?: "",
         durationMs = d.long("duration.totalMilliseconds") ?: d.long("trackDuration.totalMilliseconds") ?: 0,
@@ -92,6 +133,9 @@ internal fun track(d: JsonElement?, uid: String? = null): Track? {
         uid = uid,
         hasVideo = (d.long("associationsV3.videoAssociations.totalCount") ?: 0) > 0,
     )
+    // The facts this answer carried are kept by full uri, for the screens that see only the uri.
+    d?.let { TrackFactsCache.put(uri, trackFacts(it)) }
+    return mapped
 }
 
 /** A playlist row: a track, or an episode shaped as a `Track` (show name as the artist, show/episode art as the album). */

@@ -1126,6 +1126,7 @@ object SongPlayer {
         catalog: com.music.spotui.data.local.ListeningCatalog,
         delivery: com.music.spotui.data.local.PlaybackDelivery,
         isPlaying: Boolean,
+        mediaGenre: String? = null,
         isBuffering: Boolean = false,
         positionMs: Long = getCurrentPosition(),
         durationMs: Long = this.durationMs,
@@ -1159,7 +1160,14 @@ object SongPlayer {
             provider = _nowPlaying.value.provider,
             screenHint = activeEntryContext,
         )
+        val verifiedGenre = mediaGenre ?: app.myspoti.api.TrackFactsCache.get(key)?.genre.orEmpty()
         listenTracker.onTick(
+            genre = verifiedGenre,
+            genreSource = when {
+                verifiedGenre.isBlank() -> com.music.spotui.data.local.GenreSource.NONE
+                mediaGenre != null -> com.music.spotui.data.local.GenreSource.TRACK_METADATA
+                else -> com.music.spotui.data.local.GenreSource.CATALOG_VERIFIED
+            },
             profileId = com.music.spotui.data.local.ListenHistory.currentProfileId(),
             trackKey = key,
             artistId = song.artistIds.firstOrNull().orEmpty(),
@@ -3753,6 +3761,7 @@ object SongPlayer {
                 song = song,
                 catalog = catalog,
                 delivery = delivery,
+                mediaGenre = LocalPlayer.currentGenre(t.uri),
                 isPlaying = isPlaying,
                 isBuffering = LocalPlayer.isBuffering(),
                 positionMs = pos,

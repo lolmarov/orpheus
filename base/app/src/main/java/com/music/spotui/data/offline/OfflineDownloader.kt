@@ -365,6 +365,14 @@ object OfflineDownloader {
     private val running = ConcurrentHashMap<String, Job>()
     private val recentNetworkFailures = ConcurrentHashMap<String, Pair<Long, Request>>()
     @Volatile private var started = false
+    /**
+     * The user paused the downloads ("Приостановить"): no worker runs, but the queue stays — in
+     * memory, in pending.json, and with its FLAC upgrade flags — until [resumeManually] (or the
+     * next launch) picks it up. A network change must never clear it.
+     */
+    internal val pausedState = androidx.compose.runtime.mutableStateOf(false)
+    /** Whether the Downloads screen shows "Продолжить" instead of "Приостановить". */
+    val isPaused: Boolean get() = pausedState.value
 
     private fun hasNetworkNow(): Boolean = runCatching { OfflineStore.hasNetwork(Graph.app) }.getOrDefault(true)
 
@@ -454,7 +462,7 @@ object OfflineDownloader {
                 return@launch
             }
             markQueuedOnMain(added)
-            if (isOnlineNow()) {
+            if (isOnlineNow() && !pausedState.value) {
                 start()
                 added.forEach { queue.trySend(it) }
                 syncService()
@@ -545,6 +553,11 @@ object OfflineDownloader {
         }
         if (added.isEmpty()) return alreadyActive
         markQueuedOnMain(added)
+        // Paused by the user: it joins the saved queue and waits for "Продолжить", like the rest.
+        if (pausedState.value) {
+            syncService()
+            return true
+        }
         start()
         added.forEach { queue.trySend(it) }
         syncService()
@@ -572,6 +585,7 @@ object OfflineDownloader {
      */
     internal suspend fun forgetSession() {
         synchronized(saveLock) { saveJob?.cancel(); saveJob = null }
+        pausedState.value = false
         synchronized(pending) { pending.clear() }
         val jobs = running.values.toList()
         running.clear()
@@ -605,6 +619,8 @@ object OfflineDownloader {
      * cancelled download only drops its own partial file in the temp folder.
      */
     fun stopAll() {
+        // A real stop is not a pause: the button on the screen follows the queue, not a state.
+        pausedState.value = false
         // The queue survives a restart through pending.json: clearing it here is what makes the
         // stop stick, instead of the downloads resuming at the next launch.
         val pendingIds = synchronized(pending) { pending.keys.toList().also { pending.clear(); flushPending(emptyList()) } }
@@ -628,6 +644,31 @@ object OfflineDownloader {
             }
         }
         syncService()
+    }
+
+    /**
+     * Stops the workers at once, leaving `pending` — and its file — as it is: a pause, where
+     * [stopAll] would drop the queue for good.
+     */
+    private fun haltWorkersKeepingQueue() {
+        while (queue.tryReceive().isSuccess) {}
+        val jobs = running.values.toList()
+        running.clear()
+        jobs.forEach { it.cancel() }
+    }
+
+    /** Marks the kept [ids] as `Queued` on the main thread so their rows and the badge still offer a resume. */
+    private fun markQueued(ids: List<String>) {
+        if (ids.isEmpty()) return
+        if (runCatching { android.os.Looper.getMainLooper() }.getOrNull() == null) return
+        scope.launch(Dispatchers.Main) {
+            ids.forEach { id ->
+                if (synchronized(pending) { pending.containsKey(id) }) {
+                    OfflineStore.notAnswering.remove(id)
+                    OfflineStore.status[id] = OfflineStatus.Queued
+                }
+            }
+        }
     }
 
     /**
@@ -659,29 +700,44 @@ object OfflineDownloader {
             if (requeued) scheduleSavePending()
             pending.keys.toList()
         }
-        while (queue.tryReceive().isSuccess) {}
-        val jobs = running.values.toList()
-        running.clear()
-        jobs.forEach { it.cancel() }
+        haltWorkersKeepingQueue()
         if (pendingIds.isNotEmpty()) {
             OfflineCollections.onNetworkLost()
             runCatching { app.myspoti.host.android.Logbook.log("offline: network lost -> paused ${pendingIds.size} download(s)") }
-            if (runCatching { android.os.Looper.getMainLooper() }.getOrNull() != null) {
-                scope.launch(Dispatchers.Main) {
-                    pendingIds.forEach { id ->
-                        if (synchronized(pending) { pending.containsKey(id) }) {
-                            OfflineStore.notAnswering.remove(id)
-                            OfflineStore.status[id] = OfflineStatus.Queued
-                        }
-                    }
-                }
-            }
+            markQueued(pendingIds)
         }
         syncService()
     }
 
-    /** Resumes pending downloads left paused by [pauseOnNetworkLoss] once connectivity returns. */
-    fun resumeOnNetworkRestored() {
+    /**
+     * "Приостановить" in Downloads: the user asked the downloads to wait, so they do — but this is
+     * not a stop. The queue stays (in memory and in pending.json, with its FLAC upgrade flags and
+     * its queued snapshot updates), and [resumeManually] or the next launch continues it, where
+     * [stopAll] would have thrown it away.
+     */
+    fun pauseManually() {
+        if (pausedState.value) return
+        pausedState.value = true
+        val pendingIds = synchronized(pending) {
+            pruneSatisfiedPendingLocked()
+            pending.keys.toList()
+        }
+        haltWorkersKeepingQueue()
+        runCatching {
+            app.myspoti.host.android.Logbook.log("offline: downloads paused by user, ${pendingIds.size} download(s) kept")
+        }
+        markQueued(pendingIds)
+        syncService()
+    }
+
+    /** "Продолжить": ends the pause of [pauseManually] and sends its queue back to the workers. */
+    fun resumeManually() {
+        pausedState.value = false
+        resumePendingQueue()
+    }
+
+    /** Sends the kept queue to the workers, dropping only what got satisfied while it waited. */
+    private fun resumePendingQueue() {
         if (!isOnlineNow()) return
         while (queue.tryReceive().isSuccess) {}
         var pendingEmpty = false
@@ -694,10 +750,17 @@ object OfflineDownloader {
             if (pendingEmpty) syncService()
             return
         }
-        runCatching { app.myspoti.host.android.Logbook.log("offline: network restored -> resuming ${toRun.size} download(s)") }
+        runCatching { app.myspoti.host.android.Logbook.log("offline: resuming ${toRun.size} download(s)") }
         start()
         syncService()
         toRun.forEach { queue.trySend(it) }
+    }
+
+    /** Resumes pending downloads left paused by [pauseOnNetworkLoss] once connectivity returns. */
+    fun resumeOnNetworkRestored() {
+        // A pause asked for by the user is theirs to end: connectivity must not undo it.
+        if (pausedState.value) return
+        resumePendingQueue()
     }
 
     internal fun seedPendingForTests(request: Request, flacUpgrade: Boolean = request.flacUpgrade) {
@@ -711,6 +774,7 @@ object OfflineDownloader {
     internal fun pendingKeysForTests(): Set<String> = synchronized(pending) { pending.keys.toSet() }
 
     internal fun clearQueueStateForTests() {
+        pausedState.value = false
         synchronized(pending) { pending.clear() }
         flacUpgradeTargets.clear()
         recentNetworkFailures.clear()
@@ -904,6 +968,7 @@ object OfflineDownloader {
     }
 
     fun removeAll() {
+        pausedState.value = false
         synchronized(pending) { pending.clear(); flushPending(emptyList()) }
         val jobs = running.values.toList()
         running.clear()
@@ -992,6 +1057,8 @@ object OfflineDownloader {
     private suspend fun work(r: Request) {
         // Cancelled while it waited in the queue.
         if (synchronized(pending) { !pending.containsKey(r.trackId) }) return
+        // Taken from the queue just as the user paused: it stays pending for "Продолжить".
+        if (pausedState.value) return
         if (!hasNetworkNow()) {
             pauseOnNetworkLoss()
             return

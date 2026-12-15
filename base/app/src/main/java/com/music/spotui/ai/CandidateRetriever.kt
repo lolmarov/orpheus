@@ -260,6 +260,7 @@ class DefaultCatalogGateway : CatalogGateway {
             ?: images.best(300)?.url
             ?: images.firstOrNull()?.url.orEmpty()
         val resolvedRelease = releaseId.ifBlank { album?.uri.orEmpty() }
+        val facts = app.myspoti.api.TrackFactsCache.get(uri)
         return CandidateTrack(
             id = id,
             uri = uri,
@@ -273,15 +274,19 @@ class DefaultCatalogGateway : CatalogGateway {
             explicit = explicit,
             sourceKind = sourceKind,
             playlistPosition = position,
-            popularityScore = popularity,
+            popularityScore = facts?.popularity ?: popularity,
             sourceQuery = sourceQuery,
             playable = playable,
             releaseId = resolvedRelease,
-            discNumber = discNumber,
-            trackPosition = trackPosition,
+            discNumber = facts?.disc ?: discNumber,
+            trackPosition = facts?.position ?: trackPosition,
             versionKind = inferVersionKind(name, album?.name.orEmpty()),
-            popularitySource = popularitySource,
-            popularitySignal = popularitySignal,
+            popularitySource = if (facts?.popularity != null) PopularitySource.CATALOG_RANK else popularitySource,
+            popularitySignal = facts?.popularity ?: popularitySignal,
+            originalReleaseYear = facts?.originalYear,
+            hasVocals = facts?.hasVocals,
+            isBackgroundCue = facts?.backgroundCue,
+            recordingMbid = facts?.recordingMbid,
         )
     }
 
@@ -973,7 +978,7 @@ class CandidateRetriever(
             .distinctBy { it.second.uri }
         val (selectedAlbums, hasSubjectMatchedAlbum) = selectTargetAlbums(
             candidates = candidateAlbums,
-            subjectTokens = subjectTokens,
+            subjectTokens = if (isStrictOfficialScore) constraints.workAliases.ifEmpty { subjectTokens } else subjectTokens,
             strictSubjectMatch = isStrictOfficialScore,
         )
 
@@ -1184,7 +1189,9 @@ class CandidateRetriever(
         islandSeedJob?.await()?.let { rawPool += it }
         rawPool += directTracks
 
-        val deduped = deduplicateAndEnrich(rawPool)
+        val deduped = deduplicateAndEnrich(if (isStrictOfficialScore) rawPool.filter {
+            it.isConfirmedOfficialRelease || it.releaseId in confirmedReleaseIds
+        } else rawPool)
         val merged = if (isStrictOfficialScore) {
             deduped.take(MAX_STRICT_OST_POOL)
         } else if (directive.intentMode == DjIntentMode.OPEN_FLOW) {
@@ -1219,6 +1226,15 @@ class CandidateRetriever(
         strictSubjectMatch: Boolean = false,
     ): Pair<List<Pair<String, DualCardItem>>, Boolean> {
         if (candidates.isEmpty()) return emptyList<Pair<String, DualCardItem>>() to false
+        if (strictSubjectMatch) {
+            val names = subjectTokens.map { TrackMatcher.fold(it).trim() }.filter { it.length >= 2 }
+            val matched = candidates.filter { (_, album) ->
+                val title = TrackMatcher.fold(album.title)
+                names.any { title.contains(it) } && !UNOFFICIAL_SCORE.containsMatchIn(title) &&
+                    SCORE_MARKER.containsMatchIn(title)
+            }.take(4)
+            return matched to matched.isNotEmpty()
+        }
         if (subjectTokens.isEmpty()) return candidates.take(4) to false
 
         val scored = candidates.map { pair ->
@@ -1351,6 +1367,9 @@ class CandidateRetriever(
             """(?<!\p{L})(ost|ост|осты|саундтрек\w*|soundtrack\w*|альбом\w*|album\w*|score)(?!\p{L})""",
             RegexOption.IGNORE_CASE,
         )
+
+        private val UNOFFICIAL_SCORE = Regex("""(?i)\b(fan|fanmade|tribute|unofficial|covers?|remix|karaoke|inspired|кавер|ремикс|трибьют)\b""")
+        private val SCORE_MARKER = Regex("""(?i)\b(ost|ост|soundtracks?|score|саундтрек|original sound track)\b|サウンドトラック""")
 
         private val SUBJECT_STOPWORDS = setOf(
             "ost", "ост", "осты", "саундтрек", "саундтреки", "soundtrack", "soundtracks",

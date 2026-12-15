@@ -2337,6 +2337,13 @@ object LocalPlayer {
     fun bufferedAheadMs(): Long? = if (CastPlayback.active) null else exo?.let { (it.bufferedPosition - it.currentPosition).coerceAtLeast(0L) }
     fun current(): LocalTrack? = exo?.currentMediaItemIndex?.let { tracks.getOrNull(it) }
 
+    /** Only consume a tag for the media item which owns the current playback tick. */
+    fun currentGenre(uri: android.net.Uri): String? {
+        val player = exo ?: return null
+        if (player.currentMediaItem?.localConfiguration?.uri != uri) return null
+        return player.mediaMetadata.genre?.toString()?.trim()?.takeIf { it.isNotBlank() }
+    }
+
     /**
      * For the diagnostic: what plays (an extension and how it streams, a download, a file), whether
      * its source can seek (a source that cannot plays a seek from the start), its state, and its

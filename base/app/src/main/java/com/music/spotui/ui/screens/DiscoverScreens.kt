@@ -78,6 +78,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.navigation.NavController
 import app.myspoti.api.best
 import app.myspoti.engine.R
@@ -379,6 +381,9 @@ internal object StatsFormatters {
 
     fun monthFullRu(month: Int): String = MONTH_FULL[(month - 1).coerceIn(0, 11)]
 
+    /** Lowercase month name for compact actions such as "Показать за декабрь". */
+    fun monthForDrillDownRu(month: Int): String = monthFullRu(month).lowercase()
+
     fun monthInitialRu(month: Int): String = MONTH_INITIAL[(month - 1).coerceIn(0, 11)]
 
     fun formatDateRangeRu(bounds: PeriodBounds, period: StatsPeriod, today: LocalDate): String = when (period) {
@@ -456,8 +461,18 @@ internal object StatsFormatters {
 @Composable
 fun RecapScreen(navController: NavController) {
     var selectedPeriod by remember { mutableStateOf<StatsPeriod>(StatsPeriod.Last7Days) }
-    val today = remember { LocalDate.now() }
-    val report by produceState<ListeningReport?>(null, selectedPeriod, today) {
+    var today by remember { mutableStateOf(LocalDate.now()) }
+    var resumeRevision by remember { mutableIntStateOf(0) }
+
+    // Re-resolve the day and re-read the profile-scoped history on every resume so the feed never
+    // keeps a report computed before a profile switch or a day boundary.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        val now = LocalDate.now()
+        if (now != today) today = now
+        resumeRevision++
+    }
+
+    val report by produceState<ListeningReport?>(null, selectedPeriod, today, resumeRevision) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val events = ListenHistory.allEvents(includeMigratedLegacy = true)
             val profileId = ListenHistory.currentProfileId()
@@ -617,6 +632,14 @@ internal fun StatsFeedContent(
                             fontSize = 13.sp,
                             lineHeight = 19.sp,
                         )
+                        if (selectedPeriod is StatsPeriod.CustomRange) {
+                            Spacer(Modifier.height(14.dp))
+                            StatsDrillDownAction(
+                                label = "Назад к году",
+                                tag = "stats_back_to_year_action",
+                                onClick = { onSelectPeriod(yearPeriodFor(report.period.from.year, today)) },
+                            )
+                        }
                     }
                 }
                 return@LazyColumn
@@ -631,6 +654,7 @@ internal fun StatsFeedContent(
                     today = today,
                     selectedBarIndex = selectedBarIndex.coerceIn(0, (report.bars.lastIndex).coerceAtLeast(0)),
                     onSelectBar = { selectedBarIndex = it },
+                    onSelectPeriod = onSelectPeriod,
                 )
             }
 
@@ -987,13 +1011,17 @@ private fun StatsPeriodSelector(
     }
 }
 
+/** The annual period a drilled month belongs to: the live year or its archive entry. */
+private fun yearPeriodFor(year: Int, today: LocalDate): StatsPeriod =
+    if (year == today.year) StatsPeriod.YearToDate else StatsPeriod.PastYear(year)
+
 @Composable
-private fun StatsSummaryHero(
-    report: ListeningReport,
+private fun StatsSummaryHero(    report: ListeningReport,
     selectedPeriod: StatsPeriod,
     today: LocalDate,
     selectedBarIndex: Int,
     onSelectBar: (Int) -> Unit,
+    onSelectPeriod: (StatsPeriod) -> Unit = {},
 ) {
     Text(
         text = "Музыка · ${StatsFormatters.formatDateRangeRu(report.period, selectedPeriod, today)}",
@@ -1105,6 +1133,26 @@ private fun StatsSummaryHero(
                 modifier = Modifier.testTag("stats_active_bar_caption"),
             )
 
+            // Annual months drill into the exact month; a drilled range can climb back to its year.
+            // Months without data stay non-clickable so the drill-down never lands on an empty feed.
+            if (isAnnual && activeBar.playedMs > 0L) {
+                Spacer(Modifier.height(8.dp))
+                StatsDrillDownAction(
+                    label = "Показать за ${StatsFormatters.monthForDrillDownRu(activeBar.from.monthValue)}",
+                    tag = "stats_drill_month_action",
+                    onClick = { onSelectPeriod(StatsPeriod.CustomRange(activeBar.from, activeBar.to)) },
+                )
+            } else if (selectedPeriod is StatsPeriod.CustomRange) {
+                Spacer(Modifier.height(8.dp))
+                StatsDrillDownAction(
+                    label = "Назад к году",
+                    tag = "stats_back_to_year_action",
+                    onClick = {
+                        onSelectPeriod(yearPeriodFor(report.period.from.year, today))
+                    },
+                )
+            }
+
             // For 28-day weekly bars, also show a clean 7-day breakdown for the selected week.
             if (selectedPeriod == StatsPeriod.Last28Days) {
                 Spacer(Modifier.height(8.dp))
@@ -1159,6 +1207,34 @@ private fun StatsSummaryHero(
         StatsSummaryNumber(value = report.playCount.toString(), label = "прослушиваний")
         StatsSummaryNumber(value = report.uniqueArtists.toString(), label = "артистов")
         StatsSummaryNumber(value = report.uniqueTracks.toString(), label = "треков")
+    }
+}
+
+@Composable
+private fun StatsDrillDownAction(
+    label: String,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(StatsChipInactive)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .testTag(tag),
+    ) {
+        Text(
+            text = label,
+            color = StatsCoral,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = StatsTnumStyle,
+        )
     }
 }
 

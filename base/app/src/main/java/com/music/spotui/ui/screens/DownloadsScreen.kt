@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -116,6 +117,8 @@ fun DownloadsScreen(navController: NavController) {
         }
     }
     val flacSummary by OfflineDownloader.flacSummary
+    // "Приостановить" is a pause the user owns: the queue waits on disk until "Продолжить".
+    val paused by OfflineDownloader.pausedState
     var fallbackMode by remember { mutableStateOf(getFlacFallbackMode(context)) }
     val pendingUpdates by remember {
         derivedStateOf {
@@ -135,7 +138,7 @@ fun DownloadsScreen(navController: NavController) {
     }
 
     Box(Modifier.fillMaxSize().background(AppBackground)) {
-        if (tracks.isEmpty() && waiting.isEmpty() && !flacSummary.hasAnyActivity && pendingUpdates.isEmpty()) Column(
+        if (tracks.isEmpty() && waiting.isEmpty() && !flacSummary.hasAnyActivity && pendingUpdates.isEmpty() && !paused) Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
             modifier = Modifier.fillMaxSize().padding(horizontal = 32.dp),
@@ -273,8 +276,10 @@ fun DownloadsScreen(navController: NavController) {
                         if (alert != null) {
                             ActionChip("Проверить") { OfflineDownloader.checkFlacSources() }
                         }
-                        if (stoppable > 0) {
-                            ActionChip("Приостановить") { OfflineDownloader.stopAll() }
+                        if (paused) {
+                            ActionChip("Продолжить") { OfflineDownloader.resumeManually() }
+                        } else if (stoppable > 0) {
+                            ActionChip("Приостановить") { OfflineDownloader.pauseManually() }
                         }
                         if (flacSummary.skippedTrackIds.isNotEmpty() && fallbackMode == FlacFallbackMode.SKIP_STRICT) {
                             ActionChip("Повторить для пропущенных") { OfflineDownloader.retrySkippedTracks() }
@@ -315,6 +320,24 @@ fun DownloadsScreen(navController: NavController) {
                             ActionChip("Принять неполное") { OfflineCollections.acceptIncompleteUpdate(col.uri) }
                         }
                     }
+                }
+            }
+            // Paused by the user: always here, even with no row left, so the queue can be resumed.
+            if (paused) item(key = "pause_resume") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                        .clip(RoundedCornerShape(8.dp)).background(tone(0xFF2A2A2A))
+                        .pressable(0.98f) { OfflineDownloader.resumeManually() }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Загрузки приостановлены", color = AppText, fontSize = 14.sp)
+                        Text("Очередь и настройки FLAC сохранены · нажмите, чтобы продолжить", color = AppMuted, fontSize = 12.sp)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Icon(Icons.Default.PlayArrow, "Продолжить",
+                        tint = AppText.copy(alpha = 0.7f), modifier = Modifier.size(20.dp))
                 }
             }
             // A25: one tap empties the queue; the songs already downloaded stay untouched.
@@ -362,7 +385,7 @@ fun DownloadsScreen(navController: NavController) {
                             OfflineStatus.Failed -> (OfflineStore.notAnswering[r.trackId]?.let { stringResource(R.string.download_source_not_answering, it) }
                                 ?: missLabel
                                 ?: stringResource(R.string.download_badge_error_content_description)) + " · " + stringResource(R.string.download_retry)
-                            else -> stringResource(R.string.download_notification_downloading)
+                            else -> if (paused) "Приостановлено" else stringResource(R.string.download_notification_downloading)
                         }
                         Text(line, color = if (problem) AppDestructive else AppMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }

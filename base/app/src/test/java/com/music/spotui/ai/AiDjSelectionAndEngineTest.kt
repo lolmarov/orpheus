@@ -236,6 +236,24 @@ class AiDjSelectionAndEngineTest {
     // -------------------------------------------------------------------------
 
     @Test
+    fun strictOstRejectsLooseTracksAndTributeAlbumsWhenNoScoreWasFound() = runBlocking {
+        val other = cand("wrong", "Other", "Opening", album = "Different Show", releaseId = "rel_other")
+        val tribute = DualCardItem("fan", "spotify:album:fan", "Gachiakuta fan tribute",
+            "Unofficial", "", ServiceSource.SPOTIFY, MediaKind.ALBUM)
+        for (albums in listOf(emptyList(), listOf(tribute))) {
+            val catalog = PaginatedFakeGateway(
+                albumsByQuery = mapOf("gachiakuta" to albums),
+                albumTracksMap = mapOf(tribute.uri to listOf(other)),
+                tracksByQuery = mapOf("gachiakuta" to listOf(other)),
+            )
+            val engine = AiDjEngine(configProvider = { AiConfig(apiKey = "") },
+                catalogGateway = catalog, tasteMemory = TasteMemory(), analysisLookup = { null })
+            val wave = engine.startWave("Только ОСТ аниме Гачиакута").getOrThrow()
+            assertTrue("Unexpected track for $albums", wave.tracks.isEmpty())
+        }
+    }
+
+    @Test
     fun `selectDJ reasons, priority order, strict disc-pos sort, free patterns, mode 3, and 59-track 2-disc OST`() {
         // Reasons + priority
         run {

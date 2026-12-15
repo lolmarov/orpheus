@@ -42,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -72,6 +73,7 @@ import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import app.myspoti.api.MediaKind
+import com.music.spotui.data.api.Api
 import com.music.spotui.data.api.ProfileCache
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.local.EntryContext
@@ -727,39 +729,27 @@ internal fun likedMixSubtitle(spotifyConnected: Boolean, ytmConnected: Boolean):
 }
 
 /**
- * Selects a deterministic, session-stable pair of two distinct album cover URIs for Mix B,
- * preferring one Spotify cover + one YT Music cover when both services have covers available.
- * Returns an empty list if fewer than two distinct covers exist (triggers shuffle fallback icon).
+ * Selects a deterministic, session-stable pair of two distinct album cover URIs for Mix B from
+ * the cached liked songs of the services that are enabled.
+ *
+ * Recommendations, shelves and history are deliberately not sources: the card must show what the
+ * combined liked mix is actually made of. [spotifyLikedCovers] and [ytmLikedCovers] are injected
+ * by the caller (and by previews/tests) from the cache-backed pools; no network is involved.
+ *
+ * Returns an empty list when fewer than two distinct covers exist, which keeps the existing
+ * shuffle-icon fallback. Playback is untouched: only the decoration of the launch card changes.
  */
 internal fun selectSessionMixCovers(
     state: DualHomeState,
     sessionSeed: Long,
+    spotifyLikedCovers: List<String> = emptyList(),
+    ytmLikedCovers: List<String> = emptyList(),
 ): List<String> {
-    val spPool = LinkedHashSet<String>()
-    val ytPool = LinkedHashSet<String>()
+    fun cleanPool(covers: List<String>): List<String> =
+        covers.map { it.trim() }.filter { it.isNotBlank() }.distinct()
 
-    fun addCover(service: ServiceSource, uri: String) {
-        val clean = uri.trim()
-        if (clean.isBlank()) return
-        if (service == ServiceSource.SPOTIFY) spPool += clean else ytPool += clean
-    }
-
-    state.lastHistoryTrack?.let { addCover(it.service, it.coverUri) }
-    state.mainRecommendations.forEach { addCover(it.service, it.coverUri) }
-    state.spotifyShelf.forEach { addCover(ServiceSource.SPOTIFY, it.coverUri) }
-    state.ytmShelf.forEach { addCover(ServiceSource.YTM, it.coverUri) }
-    state.recentlyPlayed.forEach { addCover(it.service, it.coverUri) }
-    state.spotifySections.forEach { s ->
-        s.cards.forEach { addCover(ServiceSource.SPOTIFY, it.coverUri) }
-        s.tracks.forEach { addCover(ServiceSource.SPOTIFY, it.coverUri) }
-    }
-    state.ytmShelves.forEach { s ->
-        s.cards.forEach { addCover(ServiceSource.YTM, it.coverUri) }
-        s.tracks.forEach { addCover(ServiceSource.YTM, it.coverUri) }
-    }
-
-    val spList = spPool.toList()
-    val ytList = ytPool.toList()
+    val spList = if (state.spotifyConnected) cleanPool(spotifyLikedCovers) else emptyList()
+    val ytList = if (state.ytmConnected) cleanPool(ytmLikedCovers) else emptyList()
     val rng = Random(sessionSeed)
 
     if (spList.isNotEmpty() && ytList.isNotEmpty()) {
@@ -774,6 +764,58 @@ internal fun selectSessionMixCovers(
     if (combined.size < 2) return emptyList()
     val shuffled = combined.shuffled(rng)
     return listOf(shuffled[0], shuffled[1])
+}
+
+/**
+ * Reads the already-cached liked covers for the enabled services only: Spotify's in-memory
+ * [Api.LikedCache], and YouTube Music's downloaded liked-songs page cache. Nothing is fetched and
+ * nothing is downloaded while the home screen renders; the disk read happens off the main thread.
+ */
+@Composable
+private fun rememberLikedMixCovers(
+    state: DualHomeState,
+    sessionSeed: Long,
+): List<String> {
+    val spotifyCache = Api.LikedCache.tracks
+    val spotifyCovers = if (state.spotifyConnected) {
+        remember(spotifyCache) {
+            spotifyCache.orEmpty()
+                .map { it.coverUri.trim() }
+                .filter { it.isNotBlank() }
+        }
+    } else {
+        emptyList()
+    }
+
+    val ytmCollection = OfflineCollections.collections["ytmusic:collection:liked"]
+    val ytmCovers by produceState(
+        initialValue = emptyList<String>(),
+        key1 = state.ytmConnected,
+        key2 = ytmCollection?.trackIds?.size ?: 0,
+    ) {
+        value = if (!state.ytmConnected) {
+            emptyList()
+        } else {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    OfflineCollections.offlinePage("ytmusic:collection:liked")
+                        ?.tracks
+                        ?.map { it.coverUri.trim() }
+                        ?.filter { it.isNotBlank() }
+                        .orEmpty()
+                }.getOrDefault(emptyList())
+            }
+        }
+    }
+
+    return remember(sessionSeed, state.spotifyConnected, state.ytmConnected, spotifyCovers, ytmCovers) {
+        selectSessionMixCovers(
+            state = state,
+            sessionSeed = sessionSeed,
+            spotifyLikedCovers = spotifyCovers,
+            ytmLikedCovers = ytmCovers,
+        )
+    }
 }
 
 @Composable
@@ -856,17 +898,13 @@ internal fun HubBentoBlock(
     onHistory: () -> Unit,
     combinedMixLoading: Boolean = false,
     onCombinedLikedMix: () -> Unit = {},
+    mixCovers: List<String>? = null,
 ) {
     val sessionMixSeed = rememberSaveable { (System.currentTimeMillis() / 60_000L) xor 0x5A17L }
-    val mixCovers = remember(
-        sessionMixSeed,
-        state.lastHistoryTrack,
-        state.mainRecommendations,
-        state.spotifyShelf,
-        state.ytmShelf,
-        state.recentlyPlayed,
-    ) {
-        selectSessionMixCovers(state, sessionMixSeed)
+    val resolvedMixCovers = if (mixCovers != null) {
+        mixCovers
+    } else {
+        rememberLikedMixCovers(state, sessionMixSeed)
     }
 
     Column(
@@ -1040,7 +1078,7 @@ internal fun HubBentoBlock(
                     .pressable(0.985f, onClick = onCombinedLikedMix)
                     .padding(horizontal = 13.dp, vertical = 10.dp),
             ) {
-                MixBLeadingArtwork(covers = mixCovers)
+                MixBLeadingArtwork(covers = resolvedMixCovers)
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Микс любимых",

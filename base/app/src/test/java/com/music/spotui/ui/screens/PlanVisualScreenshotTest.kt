@@ -277,6 +277,10 @@ class PlanVisualScreenshotTest {
                 onAiDj = {},
                 onHistory = {},
                 onCombinedLikedMix = {},
+                mixCovers = listOf(
+                    "https://img.example/liked-sp.jpg",
+                    "https://img.example/liked-ytm.jpg",
+                ),
             )
             Spacer(Modifier.height(14.dp))
             SectionHeaderRow(title = "Главные рекомендации", actionLabel = null, onAction = {})
