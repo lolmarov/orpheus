@@ -36,8 +36,11 @@ import androidx.compose.ui.unit.sp
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.music.spotui.data.entity.ContextPageModel
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.data.local.HubLibraryFacets
 import com.music.spotui.data.local.HubLibraryItem
 import com.music.spotui.data.local.HubLibraryKind
+import com.music.spotui.data.local.HubLibrarySort
+import com.music.spotui.data.local.HubLibrarySortEngine
 import com.music.spotui.data.preferences.AppMode
 import com.music.spotui.data.repository.ChartTrack
 import com.music.spotui.data.repository.DualHomeState
@@ -270,6 +273,11 @@ class HubScreenshotTest {
             HubLibraryItem("al1", "spotify:album:3", "Random Access Memories", "Daft Punk", "", ServiceSource.SPOTIFY, isPlaylist = false, isDownloaded = true, downloadedCount = 13, totalCount = 13, kind = HubLibraryKind.ALBUM),
             HubLibraryItem("ar1", "ytmusic:artist:4", "M83", "Исполнитель", "", ServiceSource.YTM, isPlaylist = false, kind = HubLibraryKind.ARTIST),
         )
+        val visibleItems = HubLibrarySortEngine.arrange(
+            items = sampleItems,
+            facets = HubLibraryFacets(service = ServiceSource.SPOTIFY, kind = HubLibraryKind.PLAYLIST),
+            sort = HubLibrarySort.RECENT,
+        )
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -312,7 +320,7 @@ class HubScreenshotTest {
                 Spacer(Modifier.weight(1f))
                 Text("Сбросить", color = OrpheusColors.AccentCoral, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.width(10.dp))
-                Text("Найдено ${sampleItems.size}", color = OrpheusColors.TextSecondary, fontSize = 12.sp)
+                Text("Найдено ${visibleItems.size}", color = OrpheusColors.TextSecondary, fontSize = 12.sp)
             }
             Spacer(Modifier.height(6.dp))
             Row(
@@ -337,7 +345,7 @@ class HubScreenshotTest {
                     Icon(Icons.Default.PlayArrow, null, tint = Color(0xFF200913), modifier = Modifier.size(18.dp))
                 }
             }
-            sampleItems.forEach { item ->
+            visibleItems.forEach { item ->
                 HubLibraryRow(item = item, onClick = {})
             }
         }

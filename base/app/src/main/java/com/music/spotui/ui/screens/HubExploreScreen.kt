@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import app.myspoti.api.Category
+import app.myspoti.api.MediaKind
 import app.myspoti.api.best
 import app.myspoti.host.android.MyspotiRuntime
 import com.bumptech.glide.integration.compose.CrossFade
@@ -87,6 +88,7 @@ import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.data.api.Features
 import com.music.spotui.data.api.ProfileCache
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.data.local.EntryContext
 import com.music.spotui.data.preferences.AppMode
 import com.music.spotui.data.preferences.AppModePref
 import com.music.spotui.data.repository.AccountRepository
@@ -94,8 +96,10 @@ import com.music.spotui.data.repository.ChartTrack
 import com.music.spotui.data.repository.DualCatalogService
 import com.music.spotui.data.repository.DualHomeMerge
 import com.music.spotui.data.repository.DualHomeRepository
+import com.music.spotui.data.repository.DualRecCard
 import com.music.spotui.data.repository.MoodItem
 import com.music.spotui.data.repository.ServiceSource
+import com.music.spotui.di.SongPlayer
 import com.music.spotui.di.YtmPlayback
 import com.music.spotui.ui.components.AiDjLaunchHost
 import com.music.spotui.ui.components.AiWaveformGlyph
@@ -225,6 +229,11 @@ fun HubExploreScreen(navController: NavController) {
         )
     }
 
+    fun openExploreCard(card: DualRecCard) {
+        if (card.kind == MediaKind.TRACK) SongPlayer.setEntryContext(EntryContext.EXPLORE)
+        YtmPlayback.openRecCard(navController, card)
+    }
+
     PullToRefreshBox(
         isRefreshing = refreshing,
         onRefresh = {
@@ -300,7 +309,7 @@ fun HubExploreScreen(navController: NavController) {
                             Column(
                                 modifier = Modifier
                                     .width(132.dp)
-                                    .pressable(0.97f) { YtmPlayback.openRecCard(navController, card) },
+                                    .pressable(0.97f) { openExploreCard(card) },
                             ) {
                                 DualCoverBox(
                                     coverUri = card.coverUri,
@@ -360,6 +369,7 @@ fun HubExploreScreen(navController: NavController) {
                         scope.launch { DualHomeRepository.loadExplore(force = true) }
                     },
                     onPlay = { track ->
+                        SongPlayer.setEntryContext(EntryContext.EXPLORE)
                         YtmPlayback.playDualTrack(
                             track = track.track,
                             queue = activeCharts.map { it.track },
@@ -461,7 +471,10 @@ fun HubExploreScreen(navController: NavController) {
                             videos = exploreVideos.take(14),
                             showCornerBadge = mixedVideos,
                             cornerRadius = 14.dp,
-                            onClick = { YtmPlayback.playVideo(it) },
+                            onClick = {
+                                SongPlayer.setEntryContext(EntryContext.EXPLORE)
+                                YtmPlayback.playVideo(it)
+                            },
                         )
                     }
                 } else {
@@ -542,12 +555,16 @@ fun HubExploreScreen(navController: NavController) {
                         headerAction = {
                             ServiceInlineIcon(service = section.service, size = 15.dp)
                         },
-                        onCardClick = { YtmPlayback.openRecCard(navController, it) },
+                        onCardClick = ::openExploreCard,
                         onTrackClick = { track ->
+                            SongPlayer.setEntryContext(EntryContext.EXPLORE)
                             YtmPlayback.playDualTrack(track, section.tracks, contextName = section.title)
                         },
                         onTrackMenu = { track -> menuSong = DualCatalogService.toSongsModel(track) },
-                        onVideoClick = { YtmPlayback.playVideo(it) },
+                        onVideoClick = {
+                            SongPlayer.setEntryContext(EntryContext.EXPLORE)
+                            YtmPlayback.playVideo(it)
+                        },
                     )
                 }
             } else if (!state.loading && state.newReleases.isEmpty() && (account.spotifyConnected || account.ytmConnected)) {
@@ -1339,7 +1356,7 @@ internal fun ChartsCardBox(
                     )
                 }
             }
-            charts.isEmpty() && loading -> {
+            all.isEmpty() && loading -> {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1357,7 +1374,7 @@ internal fun ChartsCardBox(
                     )
                 }
             }
-            charts.isEmpty() -> {
+            all.isEmpty() -> {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,

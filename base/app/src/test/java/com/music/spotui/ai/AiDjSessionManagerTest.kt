@@ -1,6 +1,10 @@
 package com.music.spotui.ai
 
 import app.myspoti.api.MediaKind
+import com.music.spotui.data.api.Api
+import com.music.spotui.data.entity.AlbumsModel
+import com.music.spotui.data.entity.LibraryEntry
+import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.repository.DualCardItem
 import com.music.spotui.data.repository.DualTrackItem
 import com.music.spotui.data.repository.ServiceSource
@@ -403,5 +407,51 @@ class AiDjSessionManagerTest {
         }
         assertFalse(controller.state.value.shifting)
         scope.cancel()
+    }
+
+    @Test
+    fun `defaultLikedAlbums reads cached Spotify and library albums cleanly without duplicates`() {
+        val prevAlbums = Api.HomeCache.albums
+        val prevRoot = Api.HomeCache.libraryRoot
+        val prevLib = Api.HomeCache.library
+        val prevLiked = Api.LikedCache.tracks
+        try {
+            Api.HomeCache.albums = listOf(
+                AlbumsModel(1, "Daft Punk", "https://img/ram.jpg", "Random Access Memories", "2013", "album", "alb_ram"),
+            )
+            Api.HomeCache.libraryRoot = listOf(
+                LibraryEntry("alb_ram", "Random Access Memories", "Альбом", "https://img/ram.jpg", isPlaylist = false, artists = "Daft Punk"),
+                LibraryEntry("pl_1", "My Playlist", "Плейлист", "https://img/pl.jpg", isPlaylist = true, artists = ""),
+                LibraryEntry("alb_huwd", "Hurry Up, We're Dreaming", "Альбом", "https://img/huwd.jpg", isPlaylist = false, artists = "M83"),
+            )
+            Api.LikedCache.tracks = listOf(
+                SongsModel(10, "Nightcall", "OutRun", "Kavinsky", "https://img/outrun.jpg", "spotify:track:t10", spotifyTrackId = "t10"),
+            )
+
+            val albums = AiDjSessionController.defaultLikedAlbums()
+            assertTrue(albums.any { it.title == "Random Access Memories" && it.artist == "Daft Punk" })
+            assertTrue(albums.any { it.title == "Hurry Up, We're Dreaming" && it.artist == "M83" })
+            assertTrue(albums.any { it.title == "OutRun" && it.artist == "Kavinsky" })
+            assertFalse(albums.any { it.title == "My Playlist" })
+            assertEquals(1, albums.count { it.title == "Random Access Memories" })
+        } finally {
+            Api.HomeCache.albums = prevAlbums
+            Api.HomeCache.libraryRoot = prevRoot
+            Api.HomeCache.library = prevLib
+            Api.LikedCache.tracks = prevLiked
+        }
+    }
+
+    @Test
+    fun `onEarlyManualSkip rotates islandRotationIndex after two early skips in free flow`() = runBlocking {
+        val (controller, _, _) = buildFixture()
+        controller.startOpenFlowSession().getOrThrow()
+        assertEquals(0, controller.state.value.islandRotationIndex)
+
+        controller.onEarlyManualSkip()
+        assertEquals(0, controller.state.value.islandRotationIndex)
+
+        controller.onEarlyManualSkip()
+        assertEquals(1, controller.state.value.islandRotationIndex)
     }
 }

@@ -28,6 +28,7 @@ enum class PlaybackDelivery {
 enum class EntryContext(val label: String) {
     AI_DJ("ИИ DJ"),
     HOME("Главная"),
+    EXPLORE("Обзор"),
     LIBRARY("Медиатека"),
     SEARCH("Поиск"),
     ARTIST("Артист"),
@@ -557,7 +558,7 @@ class ListeningSessionTracker(
         advancePosition: Boolean,
     ) {
         val deltaElapsed = (elapsedNowMs - cur.lastElapsedMs).coerceAtLeast(0L)
-        if (cur.wasPlaying && !cur.wasBuffering && deltaElapsed > 0L) {
+        if (!privateSession && cur.wasPlaying && !cur.wasBuffering && deltaElapsed > 0L) {
             cur.playedMs += deltaElapsed
             val clipDelta = if (cur.wasVisibleOfficialClip) deltaElapsed else 0L
             cur.visibleOfficialClipMs += clipDelta

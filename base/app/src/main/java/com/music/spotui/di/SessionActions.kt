@@ -100,6 +100,9 @@ object SessionActions {
         com.music.spotui.ai.PlaybackTelemetry.onAccountSwitched(flushPrevious = !forget)
         if (forget) com.music.spotui.data.local.ListenHistory.clear()
         else com.music.spotui.data.local.ListenHistory.park(key)
+        com.music.spotui.ai.AiDjSessionManager.onProfileChanged(
+            com.music.spotui.data.local.ListenHistory.currentProfileId(),
+        )
         AutoBrowser.clearSession()
         // The API's token, username and Jam, and the plan: the next account's are read.
         MyspotiRuntime.accountChanged()

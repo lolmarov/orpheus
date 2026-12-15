@@ -798,4 +798,115 @@ class ListeningAnalyticsTest {
         ListenHistory.claim("profile-A")
         assertEquals(listOf("a1"), ListenHistory.allEvents().map { it.eventId })
     }
+
+    @Test
+    fun privateSessionMidTrackSkipsAccumulatingListeningAndClipTimeWhilePreservingNonPrivateSegments() {
+        val recorded = mutableListOf<ListeningEvent>()
+        val tracker = ListeningSessionTracker(minPlayedMs = 30_000L, onRecord = { recorded += it })
+        var elapsed = 10_000L
+        var wall = 1_709_161_200_000L
+
+        // 40s public playback with official clip visible
+        tracker.onTick(
+            profileId = "p1",
+            trackKey = "ytmusic:track:priv_mid",
+            title = "Mid Private",
+            artist = "Artist",
+            artists = listOf("Artist"),
+            album = "Alb",
+            cover = "",
+            catalog = ListeningCatalog.YTM,
+            delivery = PlaybackDelivery.ONLINE,
+            durationMs = 200_000L,
+            positionMs = 0L,
+            isPlaying = true,
+            isBuffering = false,
+            visibleOfficialClip = true,
+            clipVideoType = ClipVideoType.OFFICIAL,
+            entryContext = EntryContext.EXPLORE,
+            elapsedNowMs = elapsed,
+            wallNowMs = wall,
+        )
+        elapsed += 40_000L
+        wall += 40_000L
+        tracker.onTick(
+            profileId = "p1",
+            trackKey = "ytmusic:track:priv_mid",
+            title = "Mid Private",
+            artist = "Artist",
+            artists = listOf("Artist"),
+            album = "Alb",
+            cover = "",
+            catalog = ListeningCatalog.YTM,
+            delivery = PlaybackDelivery.ONLINE,
+            durationMs = 200_000L,
+            positionMs = 40_000L,
+            isPlaying = true,
+            isBuffering = false,
+            visibleOfficialClip = true,
+            clipVideoType = ClipVideoType.OFFICIAL,
+            entryContext = EntryContext.EXPLORE,
+            elapsedNowMs = elapsed,
+            wallNowMs = wall,
+        )
+
+        // Toggle private session ON for 60s
+        tracker.privateSession = true
+        elapsed += 60_000L
+        wall += 60_000L
+        tracker.onTick(
+            profileId = "p1",
+            trackKey = "ytmusic:track:priv_mid",
+            title = "Mid Private",
+            artist = "Artist",
+            artists = listOf("Artist"),
+            album = "Alb",
+            cover = "",
+            catalog = ListeningCatalog.YTM,
+            delivery = PlaybackDelivery.ONLINE,
+            durationMs = 200_000L,
+            positionMs = 100_000L,
+            isPlaying = true,
+            isBuffering = false,
+            visibleOfficialClip = true,
+            clipVideoType = ClipVideoType.OFFICIAL,
+            entryContext = EntryContext.EXPLORE,
+            elapsedNowMs = elapsed,
+            wallNowMs = wall,
+        )
+
+        // Toggle private session OFF for 20s and flush
+        tracker.privateSession = false
+        elapsed += 20_000L
+        wall += 20_000L
+        tracker.onTick(
+            profileId = "p1",
+            trackKey = "ytmusic:track:priv_mid",
+            title = "Mid Private",
+            artist = "Artist",
+            artists = listOf("Artist"),
+            album = "Alb",
+            cover = "",
+            catalog = ListeningCatalog.YTM,
+            delivery = PlaybackDelivery.ONLINE,
+            durationMs = 200_000L,
+            positionMs = 120_000L,
+            isPlaying = true,
+            isBuffering = false,
+            visibleOfficialClip = true,
+            clipVideoType = ClipVideoType.OFFICIAL,
+            entryContext = EntryContext.EXPLORE,
+            elapsedNowMs = elapsed,
+            wallNowMs = wall,
+        )
+        tracker.flush(elapsedNowMs = elapsed, wallNowMs = wall)
+
+        assertEquals(1, recorded.size)
+        val ev = recorded.single()
+        assertEquals(60_000L, ev.playedMs)
+        assertEquals(60_000L, ev.visibleOfficialClipMs)
+        assertEquals(60_000L, ev.slices.sumOf { it.playedMs })
+        assertEquals(EntryContext.EXPLORE, ev.entryContext)
+        assertEquals("Обзор", EntryContext.EXPLORE.label)
+    }
 }
