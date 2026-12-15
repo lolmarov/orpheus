@@ -14,6 +14,8 @@ import org.junit.Test
  * "Приостановить" in Downloads is a pause, not a stop: the queue stays (on disk too), the FLAC
  * upgrade flags stay, and only "Продолжить" (or the real StopAll) ends it.
  */
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [35], application = android.app.Application::class)
 class ManualPauseTest {
     private lateinit var root: File
     private lateinit var emptyRoot: File

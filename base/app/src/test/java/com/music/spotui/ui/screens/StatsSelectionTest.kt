@@ -30,6 +30,12 @@ import java.time.ZoneOffset
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "w390dp-h844dp-port-xxhdpi", application = Application::class)
 class StatsSelectionTest {
+    @org.junit.Before
+    fun bindApplication() {
+        val field = com.music.spotui.di.Graph::class.java.getDeclaredField("app")
+        field.isAccessible = true
+        field.set(com.music.spotui.di.Graph, org.robolectric.RuntimeEnvironment.getApplication())
+    }
 
     @get:Rule
     val rule = createComposeRule()
