@@ -323,10 +323,7 @@ fun HubHomeScreen(navController: NavController) {
                         showAiSheet = true
                     },
                     onHistory = {
-                        val last = state.lastHistoryTrack
-                        if (account.spotifyConnected) navController.navigate(Routes.Recent.route)
-                        else if (last != null) YtmPlayback.playDualTrack(last)
-                        else showYtmLogin = !account.ytmConnected
+                        navController.navigate(historyCardDestination(account))
                     },
                     combinedMixLoading = combinedMixLoading,
                     onCombinedLikedMix = {

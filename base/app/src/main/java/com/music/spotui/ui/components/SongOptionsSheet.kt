@@ -56,6 +56,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,15 +78,132 @@ import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.AppMode
 import com.music.spotui.data.preferences.AppModePref
+import com.music.spotui.data.repository.AccountRepository
 import com.music.spotui.data.repository.CrossServiceSearchBridge
+import com.music.spotui.data.repository.DualCatalogService
+import com.music.spotui.data.repository.DualTrackItem
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.di.YtmPlayback
+import com.music.spotui.di.YtmSessionManager
 import com.music.spotui.ui.navigation.PlayerSheet
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.albumRoute
 import com.music.spotui.ui.navigation.navigateSingleTop
+import app.myspoti.api.best
+import app.myspoti.ytmusic.YtmParse
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
-private val MenuSheetColor: androidx.compose.ui.graphics.Color get() = tone(0xFF282828)
+/** Nocturnal Hub sheet surface (#14121B) in Hub mode; original Spotify grey (#282828) in Spotify mode. */
+internal fun hubSheetColor(mode: AppMode = AppModePref.mode): Color =
+    if (mode == AppMode.HUB) Color(0xFF14121B) else tone(0xFF282828)
+
+internal data class TrackMenuCapabilities(
+    val isYtm: Boolean,
+    val ytmVideoId: String,
+    val canonicalUri: String,
+    val artistLookupTrackId: String,
+    val extensionUri: String,
+    val useYtmRadio: Boolean,
+    val useSpotifyRadio: Boolean,
+    val showSpotifyCredits: Boolean,
+    val showSpotifyTasteActions: Boolean,
+)
+
+internal fun resolveTrackMenuCapabilities(
+    song: SongsModel,
+    spotifyConnected: Boolean,
+    isRadio: Boolean,
+): TrackMenuCapabilities {
+    val isYtm = song.url.startsWith("ytmusic:track:")
+    val ytmVideoId = if (isYtm) song.url.removePrefix("ytmusic:track:").substringBefore('|').trim() else ""
+    val spotifyId = if (isYtm) "" else song.spotifyTrackId.trim()
+    val canonicalUri = when {
+        isYtm && ytmVideoId.isNotBlank() -> "ytmusic:track:$ytmVideoId"
+        spotifyId.isNotBlank() -> "spotify:track:$spotifyId"
+        else -> ""
+    }
+    val isSpotifyTrack = !isYtm && spotifyId.isNotBlank()
+    return TrackMenuCapabilities(
+        isYtm = isYtm,
+        ytmVideoId = ytmVideoId,
+        canonicalUri = canonicalUri,
+        artistLookupTrackId = if (isYtm && ytmVideoId.isNotBlank()) "ytmusic:track:$ytmVideoId" else spotifyId,
+        extensionUri = canonicalUri,
+        useYtmRadio = !isRadio && isYtm && ytmVideoId.isNotBlank(),
+        useSpotifyRadio = !isRadio && isSpotifyTrack && spotifyConnected,
+        showSpotifyCredits = !isRadio && isSpotifyTrack && spotifyConnected,
+        showSpotifyTasteActions = !isRadio && isSpotifyTrack && spotifyConnected,
+    )
+}
+
+internal fun parseYtmUpNextTracks(
+    seedVideoId: String,
+    nextJson: JsonElement,
+    limit: Int = 25,
+): List<DualTrackItem> {
+    val cleanSeed = seedVideoId.removePrefix("ytmusic:track:").substringBefore('|').trim()
+    val panels = YtmParse.deep(nextJson, "playlistPanelVideoRenderer")
+    val seen = HashSet<String>().apply { if (cleanSeed.isNotBlank()) add(cleanSeed) }
+    val out = ArrayList<DualTrackItem>(minOf(limit, panels.size))
+    for (r in panels) {
+        val vid = (r["videoId"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        if (vid.isBlank() || !seen.add(vid)) continue
+        val title = YtmParse.text(r["title"] as? JsonObject)?.trim().orEmpty()
+        if (title.isBlank()) continue
+        val byline = r["longBylineText"] as? JsonObject
+        val bylineRuns = (byline?.get("runs") as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+        val artist = bylineRuns.firstOrNull()?.let { (it["text"] as? JsonPrimitive)?.contentOrNull }.orEmpty()
+        val durationMs = YtmParse.lengthMs(YtmParse.text(r["lengthText"] as? JsonObject)) ?: 0L
+        val imgs = YtmParse.images(r["thumbnail"] as? JsonObject)
+        val cover = app.myspoti.api.resolveYtmCoverUri(imgs.best(300)?.url ?: imgs.firstOrNull()?.url.orEmpty(), "ytmusic:track:$vid")
+        out += DualTrackItem(
+            id = vid,
+            uri = "ytmusic:track:$vid",
+            title = title,
+            artist = artist,
+            coverUri = cover,
+            durationMs = durationMs,
+            service = ServiceSource.YTM,
+            playUrl = "ytmusic:track:$vid",
+        )
+        if (out.size >= limit) break
+    }
+    return out
+}
+
+internal fun isSystemEqAvailableForMenu(
+    controllerAttached: Boolean = com.music.spotui.di.SystemEqBridge.controller.isAttached,
+    controllerEnabled: Boolean = com.music.spotui.di.SystemEqBridge.controller.isEnabled,
+    eqEnabled: Boolean = com.music.spotui.data.preferences.EqualizerPref.enabled,
+    loudnessNorm: Boolean = com.music.spotui.di.LoudnessNorm.enabled,
+    hasFlatTuning: Boolean = com.music.spotui.di.Equalizer.current?.flat != false,
+    queryHasDynamicsProcessing: () -> Boolean = {
+        runCatching {
+            android.media.audiofx.AudioEffect.queryEffects()
+                ?.any { it.type == android.media.audiofx.AudioEffect.EFFECT_TYPE_DYNAMICS_PROCESSING } == true
+        }.getOrDefault(false)
+    },
+): Boolean {
+    if (controllerAttached || controllerEnabled) return true
+    val shouldBeAttached = (eqEnabled && !hasFlatTuning) || loudnessNorm
+    if (shouldBeAttached && !controllerAttached) return false
+    return queryHasDynamicsProcessing()
+}
+
+internal fun shouldShowEqualizerShortcut(
+    nowPlaying: Boolean,
+    localPlayerActive: Boolean,
+    systemEqAvailable: Boolean,
+): Boolean = nowPlaying && (localPlayerActive || systemEqAvailable)
+
+private val MenuSheetColor: androidx.compose.ui.graphics.Color get() = hubSheetColor()
 private val MenuIconColor: androidx.compose.ui.graphics.Color get() = AppMuted
 private val MenuGreen: Color get() = com.music.spotui.ui.theme.AppAccent
 
@@ -154,10 +272,12 @@ fun SongOptionsSheet(
         SleepTimerSheet(onDismiss = { showSleep = false; onDismiss() })
         return
     }
-    val hasId = song.spotifyTrackId.isNotBlank() || (isYtm && ytmVideoId.isNotBlank())
-    // A Live Radio station playing right now: no queue, album or artist page of its own, but
-    // (unlike a track with no Spotify id) a name and homepage worth sharing.
+    val accountStatus by AccountRepository.status.collectAsState()
     val isRadio = nowPlaying && com.music.spotui.radio.RadioPlayer.current() != null
+    val caps = remember(song, accountStatus.spotifyConnected, isRadio) {
+        resolveTrackMenuCapabilities(song, accountStatus.spotifyConnected, isRadio)
+    }
+    val hasId = caps.canonicalUri.isNotBlank()
     // An episode is keyed by its url ("episode:<id>") and has no track id: the Download row
     // (and only it) follows that key, everything else in this menu stays on the track id.
     val episodeKey = com.music.spotui.data.offline.episodeKeyOf(song)
@@ -287,52 +407,101 @@ fun SongOptionsSheet(
                     onDismiss()
                 }
             }
-            MenuRow(Icons.Outlined.Radio, stringResource(R.string.context_menu_go_to_song_radio), enabled = hasId) {
-                onDismiss()
-                playerViewModel.goToSongRadio(song.spotifyTrackId, song.title,
-                    navigate = { route -> navController.navigate(route) },
-                    onFailed = { toast(context.getString(R.string.song_radio_failed)) })
+            if (caps.useYtmRadio || caps.useSpotifyRadio) {
+                MenuRow(Icons.Outlined.Radio, stringResource(R.string.context_menu_go_to_song_radio), enabled = hasId) {
+                    onDismiss()
+                    if (caps.useYtmRadio) {
+                        val seedTrack = DualCatalogService.toDualTrack(song)
+                        app.myspoti.host.android.MyspotiRuntime.scope.launch(Dispatchers.IO) {
+                            val upNext = runCatching {
+                                parseYtmUpNextTracks(caps.ytmVideoId, YtmSessionManager.api.next(caps.ytmVideoId))
+                            }.getOrDefault(emptyList())
+                            withContext(Dispatchers.Main) {
+                                if (upNext.isEmpty()) {
+                                    toast(context.getString(R.string.song_radio_failed))
+                                } else {
+                                    val queue = listOf(seedTrack) + upNext
+                                    YtmPlayback.playDualTrack(
+                                        track = queue.first(),
+                                        queue = queue,
+                                        contextName = "${context.getString(R.string.context_menu_go_to_song_radio)} · ${song.title}",
+                                        contextUri = "ytmusic:radio:${caps.ytmVideoId}",
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        playerViewModel.goToSongRadio(song.spotifyTrackId, song.title,
+                            navigate = { route -> navController.navigate(route) },
+                            onFailed = { toast(context.getString(R.string.song_radio_failed)) })
+                    }
+                }
             }
-            MenuRow(Icons.Default.Album, stringResource(R.string.context_menu_browse_album), enabled = !isRadio && (song.album.isNotBlank() || song.albumId.isNotBlank())) {
+            val canBrowseAlbum = !isRadio && (song.album.isNotBlank() || song.albumId.isNotBlank() || caps.isYtm)
+            MenuRow(Icons.Default.Album, stringResource(R.string.context_menu_browse_album), enabled = canBrowseAlbum) {
                 onDismiss()
-                navController.navigate(albumRoute(song.album, song.singer, song.albumId))
+                if (caps.isYtm) {
+                    val knownId = song.albumId.trim()
+                    if (knownId.isNotBlank()) {
+                        val ytmAlbumUri = if (knownId.startsWith("ytmusic:album:")) knownId else "ytmusic:album:$knownId"
+                        navController.navigate(albumRoute(song.album, song.singer, ytmAlbumUri))
+                    } else if (caps.canonicalUri.isNotBlank()) {
+                        app.myspoti.host.android.MyspotiRuntime.scope.launch(Dispatchers.IO) {
+                            val album = runCatching { YtmSessionManager.metadata.track(caps.canonicalUri).album }.getOrNull()
+                            withContext(Dispatchers.Main) {
+                                val uri = album?.uri?.takeIf { it.isNotBlank() }
+                                if (uri != null) {
+                                    navController.navigate(albumRoute(album.name.ifBlank { song.album }, song.singer, uri))
+                                } else if (accountStatus.spotifyConnected && song.album.isNotBlank()) {
+                                    navController.navigate(albumRoute(song.album, song.singer, ""))
+                                } else {
+                                    toast(context.getString(R.string.album_not_found))
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    navController.navigate(albumRoute(song.album, song.singer, song.albumId))
+                }
             }
             MenuRow(Icons.Outlined.Person, stringResource(R.string.context_menu_browse_artist), enabled = !isRadio && song.singer.isNotBlank()) {
                 onDismiss()
-                playerViewModel.goToArtist(song.spotifyTrackId, song.singer) { route -> navController.navigate(route) }
+                playerViewModel.goToArtist(caps.artistLookupTrackId, song.singer) { route -> navController.navigate(route) }
             }
-            MenuRow(Icons.Outlined.Info, stringResource(R.string.track_credits), enabled = hasId) { showCredits = true }
-            // Taste profile: the server says whether the track is excluded (the page's own cache can lag).
-            val trackUri = "spotify:track:${song.spotifyTrackId}"
-            val excluded by androidx.compose.runtime.produceState<Boolean?>(null, trackUri) {
-                value = if (!hasId) null else runCatching { app.myspoti.host.android.MyspotiRuntime.api.extras.isExcludedFromTaste(listOf(trackUri)).single() }.getOrNull()
+            if (caps.showSpotifyCredits) {
+                MenuRow(Icons.Outlined.Info, stringResource(R.string.track_credits), enabled = true) { showCredits = true }
             }
-            MenuRow(Icons.Outlined.Block, stringResource(if (excluded == true) R.string.include_taste else R.string.exclude_taste), enabled = hasId && excluded != null) {
-                val exclude = excluded != true
-                app.myspoti.host.android.MyspotiRuntime.scope.launch {
-                    runCatching { app.myspoti.host.android.MyspotiRuntime.api.extras.setExcludedFromTaste(trackUri, exclude) }
+            // Taste profile & artist ban are Spotify-only endpoints: never fire them with empty/YTM URIs.
+            if (caps.showSpotifyTasteActions) {
+                val trackUri = caps.canonicalUri
+                val excluded by androidx.compose.runtime.produceState<Boolean?>(null, trackUri) {
+                    value = runCatching { app.myspoti.host.android.MyspotiRuntime.api.extras.isExcludedFromTaste(listOf(trackUri)).single() }.getOrNull()
                 }
-                com.music.spotui.di.Haptics.confirm()
-                onDismiss()
-            }
-            // "Don't play this artist": the track's first artist, kept out of radios and mixes.
-            val artistBan by androidx.compose.runtime.produceState<Pair<String, Boolean>?>(null, trackUri) {
-                if (!hasId) return@produceState
-                val api = app.myspoti.host.android.MyspotiRuntime.api
-                value = runCatching {
-                    val artist = api.catalog.track(trackUri).artists.first().uri
-                    artist to api.extras.isArtistBanned(listOf(artist)).single()
-                }.getOrNull()
-            }
-            MenuRow(Icons.Outlined.Block, stringResource(if (artistBan?.second == true) R.string.artist_unban else R.string.artist_ban),
-                enabled = artistBan != null) {
-                val (artist, banned) = artistBan ?: return@MenuRow
-                app.myspoti.host.android.MyspotiRuntime.scope.launch {
-                    runCatching { app.myspoti.host.android.MyspotiRuntime.api.extras.setArtistBanned(artist, !banned) }
+                MenuRow(Icons.Outlined.Block, stringResource(if (excluded == true) R.string.include_taste else R.string.exclude_taste), enabled = excluded != null) {
+                    val exclude = excluded != true
+                    app.myspoti.host.android.MyspotiRuntime.scope.launch {
+                        runCatching { app.myspoti.host.android.MyspotiRuntime.api.extras.setExcludedFromTaste(trackUri, exclude) }
+                    }
+                    com.music.spotui.di.Haptics.confirm()
+                    onDismiss()
                 }
-                toast(context.getString(if (banned) R.string.artist_unbanned else R.string.artist_banned, song.singer.substringBefore(",").trim()))
-                com.music.spotui.di.Haptics.confirm()
-                onDismiss()
+                val artistBan by androidx.compose.runtime.produceState<Pair<String, Boolean>?>(null, trackUri) {
+                    val api = app.myspoti.host.android.MyspotiRuntime.api
+                    value = runCatching {
+                        val artist = api.catalog.track(trackUri).artists.first().uri
+                        artist to api.extras.isArtistBanned(listOf(artist)).single()
+                    }.getOrNull()
+                }
+                MenuRow(Icons.Outlined.Block, stringResource(if (artistBan?.second == true) R.string.artist_unban else R.string.artist_ban),
+                    enabled = artistBan != null) {
+                    val (artist, banned) = artistBan ?: return@MenuRow
+                    app.myspoti.host.android.MyspotiRuntime.scope.launch {
+                        runCatching { app.myspoti.host.android.MyspotiRuntime.api.extras.setArtistBanned(artist, !banned) }
+                    }
+                    toast(context.getString(if (banned) R.string.artist_unbanned else R.string.artist_banned, song.singer.substringBefore(",").trim()))
+                    com.music.spotui.di.Haptics.confirm()
+                    onDismiss()
+                }
             }
             // An episode: in or out of Your Episodes.
             if (song.url.startsWith("episode:")) {
@@ -352,8 +521,12 @@ fun SongOptionsSheet(
             if (nowPlaying && song.url.startsWith("episode:")) {
                 MenuRow(Icons.Outlined.Speed, stringResource(R.string.playback_speed)) { showSpeed = true }
             }
-            // The app's own playback (extensions, downloads, files): its equalizer, speed and silences.
-            if (nowPlaying && com.music.spotui.di.LocalPlayer.active.value) {
+            // Equalizer works via ExoPlayer (LocalPlayer) or SystemEqBridge DynamicsProcessing (Spotify mode).
+            val localActive = com.music.spotui.di.LocalPlayer.active.value
+            val systemEqAvailable = remember(nowPlaying, localActive) {
+                if (!nowPlaying || localActive) false else isSystemEqAvailableForMenu()
+            }
+            if (shouldShowEqualizerShortcut(nowPlaying, localActive, systemEqAvailable)) {
                 MenuRow(Icons.Outlined.GraphicEq, stringResource(R.string.equalizer_title)) {
                     onDismiss()
                     navController.navigate(com.music.spotui.ui.navigation.Routes.Equalizer.route)
@@ -409,8 +582,8 @@ fun SongOptionsSheet(
                 MenuRow(Icons.Outlined.Analytics, stringResource(R.string.nerd_title)) { showNerd = true }
             }
             // Entries from extensions (menu.items), after the app's own; each names its extension.
-            if (hasId) com.music.spotui.extensions.ExtensionMenuEntries(
-                app.myspoti.extensions.Surface.TRACK_MENU, "spotify:track:${song.spotifyTrackId}", song.title, song.singer, onDone = onDismiss,
+            if (caps.extensionUri.isNotBlank()) com.music.spotui.extensions.ExtensionMenuEntries(
+                app.myspoti.extensions.Surface.TRACK_MENU, caps.extensionUri, song.title, song.singer, onDone = onDismiss,
             )
             Spacer(Modifier.height(12.dp))
         }
@@ -462,10 +635,11 @@ private fun MenuRow(
 @Composable
 internal fun CreditsSheet(song: SongsModel, onDismiss: () -> Unit) {
     val credits by androidx.compose.runtime.produceState<app.myspoti.api.Credits?>(null, song.spotifyTrackId) {
-        value = runCatching { app.myspoti.host.android.MyspotiRuntime.api.extras.credits("spotify:track:${song.spotifyTrackId}") }
+        value = if (song.spotifyTrackId.isBlank()) app.myspoti.api.Credits(emptyList())
+        else runCatching { app.myspoti.host.android.MyspotiRuntime.api.extras.credits("spotify:track:${song.spotifyTrackId}") }
             .getOrDefault(app.myspoti.api.Credits(emptyList()))
     }
-    LookSheet(onDismissRequest = onDismiss, containerColor = tone(0xFF282828), sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    LookSheet(onDismissRequest = onDismiss, containerColor = hubSheetColor(), sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             Text(stringResource(R.string.track_credits), color = AppText, fontSize = 20.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                 modifier = Modifier.padding(20.dp, 8.dp))
@@ -496,7 +670,7 @@ internal fun CreditsSheet(song: SongsModel, onDismiss: () -> Unit) {
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 internal fun SpeedSheet(onDismiss: () -> Unit) {
-    LookSheet(onDismissRequest = onDismiss, containerColor = tone(0xFF282828)) {
+    LookSheet(onDismissRequest = onDismiss, containerColor = hubSheetColor()) {
         Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
             Text(stringResource(R.string.playback_speed), color = AppText, fontSize = 20.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                 modifier = Modifier.padding(20.dp, 8.dp))

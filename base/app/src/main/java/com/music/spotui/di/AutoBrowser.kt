@@ -80,6 +80,22 @@ object AutoBrowser {
     fun clearSession() = pages.clear()
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
 
+    /** Root tabs available in Android Auto for the current feature flags and connected services. */
+    internal fun rootTabIds(
+        podcastsEnabled: Boolean = com.music.spotui.data.api.Features.PODCASTS,
+        spotifyConnected: Boolean = com.music.spotui.data.repository.AccountRepository.status.value.spotifyConnected,
+    ): List<String> = buildList {
+        if (spotifyConnected) {
+            add("home")
+            add("library")
+            if (podcastsEnabled) add("podcasts")
+        }
+        add("downloads")
+    }
+
+    internal fun isPodcastNode(parentId: String): Boolean =
+        parentId == "podcasts" || parentId == "newep" || parentId.startsWith("sh:")
+
     /**
      * Browse for [parentId]. The tabs, the Library list and the Downloads answer at once (no
      * session, no network); every other node needs the session, and waits for it instead of
@@ -88,12 +104,16 @@ object AutoBrowser {
      */
     suspend fun children(context: Context, parentId: String): List<MediaItem> {
         when {
-            parentId == ROOT -> return listOf(
-                tab(context, "home", R.string.aa_home, "aa_ic_home", STYLE_GRID),
-                tab(context, "library", R.string.aa_library, "aa_ic_library", STYLE_LIST),
-                tab(context, "podcasts", R.string.recents_filter_podcasts, "aa_ic_podcasts", STYLE_LIST),
-                tab(context, "downloads", R.string.aa_downloads, "aa_ic_downloads", STYLE_LIST),
-            )
+            parentId == ROOT -> return rootTabIds().mapNotNull { id ->
+                when (id) {
+                    "home" -> tab(context, "home", R.string.aa_home, "aa_ic_home", STYLE_GRID)
+                    "library" -> tab(context, "library", R.string.aa_library, "aa_ic_library", STYLE_LIST)
+                    "podcasts" -> tab(context, "podcasts", R.string.recents_filter_podcasts, "aa_ic_podcasts", STYLE_LIST)
+                    "downloads" -> tab(context, "downloads", R.string.aa_downloads, "aa_ic_downloads", STYLE_LIST)
+                    else -> null
+                }
+            }
+            !com.music.spotui.data.api.Features.PODCASTS && isPodcastNode(parentId) -> return emptyList()
             parentId == "library" -> return libraryTab(context)
             parentId == "downloads" -> return downloadsTab(context)
             parentId == "dsongs" -> return downloadedSongs("")

@@ -37,6 +37,7 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.myspoti.engine.R
+import app.myspoti.host.android.MyspotiRuntime
 import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
@@ -62,14 +64,44 @@ import com.bumptech.glide.integration.compose.placeholder
 import com.music.spotui.data.api.EditablePlaylist
 import com.music.spotui.data.api.SpotifySync
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.data.repository.AccountRepository
 import com.music.spotui.data.repository.DualCatalogService
 import com.music.spotui.data.repository.ServicePlaylistItem
 import com.music.spotui.data.repository.ServiceSource
+import com.music.spotui.di.YtmSessionManager
 import com.music.spotui.ui.theme.AppMuted
 import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.OrpheusColors
 import com.music.spotui.ui.theme.tone
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicInteger
+
+internal data class CreatePlaylistTarget(
+    val service: ServiceSource,
+    val trackId: String,
+)
+
+/**
+ * Resolves the target service and clean track ID for creating a new playlist containing [song].
+ * Returns null if the track has no valid ID or its owning service account is not connected.
+ */
+internal fun resolveCreatePlaylistTarget(
+    song: SongsModel,
+    spotifyConnected: Boolean,
+    ytmConnected: Boolean,
+): CreatePlaylistTarget? {
+    val service = DualCatalogService.serviceOf(song)
+    val trackId = DualCatalogService.trackIdOf(song).trim()
+    if (trackId.isBlank()) return null
+    val connected = when (service) {
+        ServiceSource.SPOTIFY -> spotifyConnected
+        ServiceSource.YTM -> ytmConnected
+    }
+    if (!connected) return null
+    return CreatePlaylistTarget(service = service, trackId = trackId)
+}
 
 /**
  * Screen 04: Service-scoped "Add to playlist" sheet.
@@ -86,13 +118,17 @@ fun AddToPlaylistSheet(
     excludePlaylistId: String? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val accountStatus by AccountRepository.status.collectAsState()
     val service = remember(song) { DualCatalogService.serviceOf(song) }
+    val createTarget = remember(song, accountStatus.spotifyConnected, accountStatus.ytmConnected) {
+        resolveCreatePlaylistTarget(song, accountStatus.spotifyConnected, accountStatus.ytmConnected)
+    }
     val cleanExclude = excludePlaylistId?.removePrefix("VL")
 
     var playlists by remember(service) { mutableStateOf<List<ServicePlaylistItem>?>(null) }
     var query by remember { mutableStateOf("") }
     val selected = remember(song, service) { mutableStateMapOf<String, Boolean>() }
-    var creatingSpotify by remember { mutableStateOf(false) }
+    var creatingPlaylist by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
 
     LaunchedEffect(service) {
@@ -107,11 +143,31 @@ fun AddToPlaylistSheet(
 
     val checkedCount = selected.count { it.value }
 
-    fun createSpotifyPlaylistNow() {
+    fun createPlaylistNow() {
+        val target = createTarget ?: return
         val name = newPlaylistName.trim().ifBlank { context.getString(R.string.my_playlist) }
-        creatingSpotify = false
+        creatingPlaylist = false
         newPlaylistName = ""
-        SpotifySync.createPlaylistWithTrack(context, name, song.spotifyTrackId)
+        when (target.service) {
+            ServiceSource.SPOTIFY -> SpotifySync.createPlaylistWithTrack(context, name, target.trackId)
+            ServiceSource.YTM -> {
+                val app = context.applicationContext
+                MyspotiRuntime.scope.launch(Dispatchers.IO) {
+                    val ok = runCatching {
+                        YtmSessionManager.library.createPlaylist(
+                            title = name,
+                            privacyStatus = "PRIVATE",
+                            videoIds = listOf(target.trackId),
+                        )
+                    }.isSuccess
+                    withContext(Dispatchers.Main) {
+                        val msg = if (ok) app.getString(R.string.local_added_to, name)
+                        else app.getString(R.string.playlist_change_refused)
+                        Toast.makeText(app, msg, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
         onDismiss()
     }
 
@@ -151,7 +207,7 @@ fun AddToPlaylistSheet(
     LookSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = OrpheusColors.Surface,
+        containerColor = hubSheetColor(),
     ) {
         Column(modifier = Modifier.navigationBarsPadding().imePadding()) {
             Row(
@@ -235,15 +291,15 @@ fun AddToPlaylistSheet(
 
             Spacer(Modifier.height(12.dp))
 
-            if (service == ServiceSource.SPOTIFY) {
-                if (creatingSpotify) {
+            if (createTarget != null) {
+                if (creatingPlaylist) {
                     TextField(
                         value = newPlaylistName,
                         onValueChange = { newPlaylistName = it },
                         singleLine = true,
                         placeholder = { Text(stringResource(R.string.playlist_name), color = OrpheusColors.TextMuted) },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { createSpotifyPlaylistNow() }),
+                        keyboardActions = KeyboardActions(onDone = { createPlaylistNow() }),
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = OrpheusColors.SurfaceRaised,
                             unfocusedContainerColor = OrpheusColors.SurfaceRaised,
@@ -264,14 +320,14 @@ fun AddToPlaylistSheet(
                             color = OrpheusColors.AccentCoral,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.clickable { createSpotifyPlaylistNow() },
+                            modifier = Modifier.clickable { createPlaylistNow() },
                         )
                         Spacer(Modifier.width(24.dp))
                         Text(
                             text = stringResource(R.string.add_to_playlist_button_cancel),
                             color = OrpheusColors.TextSecondary,
                             fontSize = 14.sp,
-                            modifier = Modifier.clickable { creatingSpotify = false; newPlaylistName = "" },
+                            modifier = Modifier.clickable { creatingPlaylist = false; newPlaylistName = "" },
                         )
                     }
                 } else {
@@ -283,7 +339,7 @@ fun AddToPlaylistSheet(
                             .padding(horizontal = 20.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(OrpheusColors.SurfaceRaised)
-                            .clickable { creatingSpotify = true }
+                            .clickable { creatingPlaylist = true }
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                     ) {
                         Icon(
@@ -293,7 +349,7 @@ fun AddToPlaylistSheet(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = "Новый плейлист Spotify",
+                            text = if (createTarget.service == ServiceSource.SPOTIFY) "Новый плейлист Spotify" else "Новый плейлист YT Music",
                             color = OrpheusColors.TextPrimary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
