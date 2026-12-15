@@ -1,7 +1,9 @@
 package com.music.spotui
 
+import com.music.spotui.ai.PlaybackTelemetry
 import com.music.spotui.ai.PlaybackTelemetryTracker
 import com.music.spotui.ai.TasteMemory
+import com.music.spotui.data.local.ListenHistory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -204,5 +206,65 @@ class PlaybackTelemetryChainTest {
 
         assertTrue(memory.isRecentlyPlayed("n1", "Public Artist", "Normal Song", wall))
         assertTrue(memory.artistAffinity("Public Artist", nowMs = wall) > 0.2)
+    }
+
+    @Test
+    fun singletonPlaybackTelemetryRespectsListenHistoryPrivateSessionAndAccountSwitch() {
+        val prevPrivate = ListenHistory.privateSession
+        var elapsed = 1_000L
+        var wall = 1_700_000_000_000L
+        val accountA = TasteMemory(storageFile = null, clock = { wall })
+        val accountB = TasteMemory(storageFile = null, clock = { wall })
+        var active = accountA
+
+        val prevMemProvider = PlaybackTelemetry.tasteMemoryProvider
+        val prevElapsed = PlaybackTelemetry.elapsedClock
+        val prevWall = PlaybackTelemetry.wallClock
+        try {
+            PlaybackTelemetry.tasteMemoryProvider = { active }
+            PlaybackTelemetry.elapsedClock = { elapsed }
+            PlaybackTelemetry.wallClock = { wall }
+            PlaybackTelemetry.reset()
+
+            // Start playing in normal mode (not yet at 80%), then turn on ListenHistory.privateSession mid-track
+            ListenHistory.privateSession = false
+            PlaybackTelemetry.onPlaybackTick("spotify:track:mid1", "mid1", "Mid Artist", "Mid Song", 200_000L, true, 0L)
+            elapsed += 60_000L
+            wall += 60_000L
+            PlaybackTelemetry.onPlaybackTick("spotify:track:mid1", "mid1", "Mid Artist", "Mid Song", 200_000L, true, 60_000L)
+
+            // Private session ON -> must drop in-flight state and block ALL telemetry calls
+            ListenHistory.privateSession = true
+            elapsed += 120_000L
+            wall += 120_000L
+            PlaybackTelemetry.onPlaybackTick("spotify:track:mid1", "mid1", "Mid Artist", "Mid Song", 200_000L, true, 180_000L)
+            PlaybackTelemetry.onSeek("spotify:track:mid1", fromPositionMs = 180_000L, toPositionMs = 20_000L)
+            PlaybackTelemetry.onTrackRepeated("spotify:track:mid1")
+            PlaybackTelemetry.onUserSkip("spotify:track:mid1")
+            PlaybackTelemetry.onExplicitLike("mid1", "Mid Artist", "Mid Song", liked = true)
+            PlaybackTelemetry.flush()
+
+            assertEquals("ListenHistory.privateSession must gate PlaybackTelemetry singleton", 0.0, accountA.artistAffinity("Mid Artist", nowMs = wall), 1e-6)
+            assertFalse(accountA.isRecentlyPlayed("mid1", "Mid Artist", "Mid Song", wall))
+
+            // Private session OFF -> Account A plays 100s, switches to Account B via onAccountSwitched(flushPrevious = false)
+            ListenHistory.privateSession = false
+            PlaybackTelemetry.onPlaybackTick("spotify:track:a2", "a2", "Switched Artist", "Track A2", 200_000L, true, 0L)
+            elapsed += 100_000L
+            wall += 100_000L
+            PlaybackTelemetry.onPlaybackTick("spotify:track:a2", "a2", "Switched Artist", "Track A2", 200_000L, true, 100_000L)
+            PlaybackTelemetry.onAccountSwitched(flushPrevious = false)
+            active = accountB
+            PlaybackTelemetry.flush()
+
+            assertEquals(0.0, accountA.artistAffinity("Switched Artist", nowMs = wall), 1e-6)
+            assertEquals(0.0, accountB.artistAffinity("Switched Artist", nowMs = wall), 1e-6)
+        } finally {
+            ListenHistory.privateSession = prevPrivate
+            PlaybackTelemetry.reset()
+            PlaybackTelemetry.tasteMemoryProvider = prevMemProvider
+            PlaybackTelemetry.elapsedClock = prevElapsed
+            PlaybackTelemetry.wallClock = prevWall
+        }
     }
 }

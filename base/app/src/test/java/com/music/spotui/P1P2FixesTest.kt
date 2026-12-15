@@ -309,6 +309,32 @@ class P1P2FixesTest {
         assertTrue(mergeConfirmedMusicHistory(emptyList(), emptyList(), emptyList()).isEmpty())
     }
 
+    @Test
+    fun mergedHistoryResolvesYtmServiceForSourceYtmWithBareVideoKey() {
+        val now = 1_700_000_000_000L
+        val localBareYtm = listOf(
+            ListenHistory.Listen(
+                atMs = now,
+                key = "dQw4w9WgXcQ",
+                title = "Never Gonna Give You Up",
+                artist = "Rick Astley",
+                album = "Whenever You Need Somebody",
+                cover = "",
+                playedMs = 180_000L,
+                source = ListenHistory.Source.YTM,
+            ),
+        )
+        val merged = mergeConfirmedMusicHistory(
+            spotifyRecents = emptyList(),
+            ytmHistory = emptyList(),
+            localListens = localBareYtm,
+        )
+        assertEquals(1, merged.size)
+        assertEquals(ServiceSource.YTM, merged[0].service)
+        assertEquals("ytmusic:track:dQw4w9WgXcQ", merged[0].uri)
+        assertTrue("Expected resolved YTM cover URI", merged[0].coverUri.contains("dQw4w9WgXcQ"))
+    }
+
     // ── 3. Own Playlists & Creation ──
 
     @Test

@@ -97,6 +97,7 @@ object SessionActions {
             "LikedSongsFromSpotify", "LikedAlbums", "FollowedArtists").forEach { name ->
             app.getSharedPreferences(name, android.content.Context.MODE_PRIVATE).edit().clear().apply()
         }
+        com.music.spotui.ai.PlaybackTelemetry.onAccountSwitched(flushPrevious = !forget)
         if (forget) com.music.spotui.data.local.ListenHistory.clear()
         else com.music.spotui.data.local.ListenHistory.park(key)
         AutoBrowser.clearSession()
