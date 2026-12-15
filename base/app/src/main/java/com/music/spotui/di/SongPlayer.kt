@@ -1906,15 +1906,21 @@ object SongPlayer {
 
     /**
      * The extension answered for [trackId] after Spotify had started it for want of an answer in
-     * time ([com.music.spotui.extensions.ExtensionAudio.playList]): still that song on Spotify here,
-     * it goes to the extension from where it is, its queue after it, as picking the extension in the
-     * player does. On the main thread.
+     * time ([com.music.spotui.extensions.ExtensionAudio.playList]). By default, the late answer
+     * stays cached for the next play or resume (clearing [spotifyPlayed]) without interrupting
+     * active Spotify playback with an unsolicited mid-song source switch, position jump, or
+     * double-audio race. Only an explicit [allowMidSongSwitch] policy switches the active song.
+     * On the main thread.
      */
-    fun extensionAnsweredLate(trackId: String) {
+    fun extensionAnsweredLate(trackId: String, allowMidSongSwitch: Boolean = false) {
+        spotifyPlayed.remove(trackId)
+        if (!allowMidSongSwitch) {
+            app.myspoti.host.android.Logbook.log("audio: the extension answered late for $trackId: cached for next play/resume, keeping Spotify playback")
+            return
+        }
         val np = _nowPlaying.value
         if (LocalPlayer.active.value || routing || _activeDevice.value != null || trackIdOf(np.uri) != trackId) return
         if (com.music.spotui.data.DataSaver.active || com.music.spotui.cast.CastPlayback.active) return
-        spotifyPlayed.remove(trackId)
         val q = _queue.value
         val songs = (listOfNotNull(q.current) + (q.queued + q.nextUp).map { it.song }).takeIf { l -> l.any { it.spotifyTrackId == trackId } }
         app.myspoti.host.android.Logbook.log("audio: the extension answered late for $trackId: it plays it from ${getCurrentPosition()} ms")

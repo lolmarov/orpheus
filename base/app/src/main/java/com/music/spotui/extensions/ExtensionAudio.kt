@@ -463,8 +463,8 @@ object ExtensionAudio {
         if (!OfflineStore.isDownloaded(picked)) {
             // A tap waits [Extensions.PICK_AUDIO_MS] for the extensions, then Spotify plays the song.
             // The outer bound also covers a wait in the extension's queue or for extensions still loading.
-            // The ask itself goes on longer: an answer that comes after Spotify started the song
-            // takes it back to the extension where it is ([late]), rather than the user doing so by hand.
+            // The ask itself goes on longer: an answer that comes after Spotify started the song is
+            // kept cached for the next play or resume ([late]) instead of switching mid-song.
             picking.incrementAndGet()
             val cached = known[pickedKey]?.takeIf { it.fresh }?.stream
             // Right after a launch the extension may still be starting: its "none" then only means it
@@ -476,8 +476,7 @@ object ExtensionAudio {
                 Extensions.audio(info, timeoutMs = Extensions.AUDIO_MS)
                     ?: if (wasStarting && Extensions.awaitStarted(START_WAIT_MS)) Extensions.audio(info, timeoutMs = Extensions.AUDIO_MS) else null
             }
-            val pickBudget = if (app.myspoti.host.android.MyspotiRuntime.api.ready.value) 2_500L
-                else Extensions.PICK_AUDIO_MS + 1_000
+            val pickBudget = Extensions.PICK_AUDIO_MS + 1_000L
             val first = try {
                 cached ?: withTimeoutOrNull(pickBudget) { ask!!.await() }
             } finally { picking.decrementAndGet() } ?: run {
