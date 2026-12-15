@@ -154,6 +154,33 @@ class ContextViewModel(
         /** Signed out: the pages shown belong to the old account. */
         fun clearCache() { recent.clear(); inflight.values.forEach { it.cancel() }; inflight.clear() }
 
+        /** Clears cached YouTube Music pages while leaving Spotify pages untouched. */
+        fun clearYtmCache() {
+            synchronized(recent) {
+                val keysToRemove = recent.entries
+                    .filter { (k, v) ->
+                        k.startsWith("liked-ytm:") ||
+                            k.contains("ytmusic:") ||
+                            (v as? Response.Success)?.data?.uri?.startsWith("ytmusic:") == true
+                    }
+                    .map { it.key }
+                keysToRemove.forEach { recent.remove(it) }
+            }
+            inflight.entries.forEach { (k, job) ->
+                if (k.startsWith("liked-ytm:") || k.contains("ytmusic:")) {
+                    job.cancel()
+                    inflight.remove(k, job)
+                }
+            }
+        }
+
+        internal fun putCachedPageForTest(cacheKey: String, page: ContextPageModel) {
+            recent[cacheKey] = Response.Success(page)
+        }
+
+        internal fun cachedPageForTest(cacheKey: String): ContextPageModel? =
+            (recent[cacheKey] as? Response.Success)?.data
+
         // Look-ups started by a touch (see pressHint), joined by the page when it opens.
         private val inflight = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Deferred<Unit>>()
         private val prefetchScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
@@ -317,10 +344,12 @@ class ContextViewModel(
                 var fromDisk = false
                 ContextPageLogic.runRefreshableLoad(
                     isYtm = type == "liked-ytm" || id.startsWith("ytmusic:"),
-                    onYtm = {
+                    onYtm = ytmLoad@{
+                        val ytmEpoch = com.music.spotui.di.YtmSessionManager.sessionEpoch
                         // Touched a moment ago: join that look-up instead of sending a second one.
                         if (pending != null && _page.value !is Response.Success) {
                             runCatching { pending.await() }
+                            if (!com.music.spotui.di.YtmSessionManager.isCurrentEpoch(ytmEpoch)) return@ytmLoad
                             recent[cacheKey]?.let { _page.value = it }
                         }
                         val offlineUri = when (type) {
@@ -336,8 +365,9 @@ class ContextViewModel(
                             }
                         fresh = false
                         val ytmResult = runCatching {
-                            loadYtmContextPage(type, id)
+                            loadYtmContextPage(type, id, ytmEpoch)
                         }
+                        if (!com.music.spotui.di.YtmSessionManager.isCurrentEpoch(ytmEpoch)) return@ytmLoad
                         ytmResult.fold(
                             onSuccess = { page ->
                                 _page.value = Response.Success(page)
@@ -448,7 +478,11 @@ class ContextViewModel(
         }
     }
 
-    private suspend fun loadYtmContextPage(type: String, id: String): ContextPageModel {
+    private suspend fun loadYtmContextPage(
+        type: String,
+        id: String,
+        ytmEpoch: Long = com.music.spotui.di.YtmSessionManager.sessionEpoch,
+    ): ContextPageModel {
         val lib = com.music.spotui.di.YtmSessionManager.library
         val meta = com.music.spotui.di.YtmSessionManager.metadata
         fun ytmSongsOf(list: List<app.myspoti.api.Track>, fallbackCover: String = ""): List<SongsModel> =
@@ -476,10 +510,11 @@ class ContextViewModel(
             type == "liked-ytm" -> {
                 val (tracks, totalCount) = loadAllYtmLikedTracks(lib)
                 val songs = ytmSongsOf(tracks)
-                songs.forEach { s ->
+                val likedUris = songs.mapNotNull { s ->
                     val vid = s.url.removePrefix("ytmusic:track:")
-                    if (vid.isNotBlank()) SongPlayer.library["ytmusic:track:$vid"] = true
+                    if (vid.isNotBlank()) "ytmusic:track:$vid" else null
                 }
+                com.music.spotui.di.YtmSessionManager.markYtmTracksLikedIfCurrent(ytmEpoch, likedUris)
                 ContextPageModel(
                     uri = "ytmusic:collection:liked",
                     type = "liked",

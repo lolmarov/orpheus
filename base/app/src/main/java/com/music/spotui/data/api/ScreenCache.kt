@@ -132,6 +132,20 @@ object ScreenCache {
         }
     }
 
+    /** Removes any YouTube Music-specific cached page files while keeping Spotify caches intact. */
+    fun clearYtm() {
+        if (!Graph.isInitialized) return
+        io.launch { clearYtmIn(dir) }
+    }
+
+    internal fun clearYtmIn(targetDir: File) {
+        targetDir.listFiles { f ->
+            val n = f.name
+            (n.startsWith("page_ytmusic") || n.startsWith("album_page_ytmusic") || n.startsWith("ytm_")) &&
+                !n.startsWith("offline_page_")
+        }?.forEach { it.delete() }
+    }
+
     /** Logout / account switch. */
     fun clear() { io.launch { dir.listFiles()?.forEach { it.delete() } } }
 }

@@ -16,6 +16,7 @@ import com.music.spotui.data.repository.AccountRepository
 import com.music.spotui.data.repository.DualCatalogService
 import com.music.spotui.data.repository.DualSearchResult
 import com.music.spotui.di.CurrentSongState
+import com.music.spotui.di.YtmSessionManager
 import com.music.spotui.ui.repository.AppRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -183,6 +184,7 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
             return
         }
         val (scopeKey, includeSpotify, includeYtm, ytmFilter) = currentDualScope()
+        val ytmEpoch = YtmSessionManager.sessionEpoch
 
         dualSuggestionsJob = viewModelScope.launch(Dispatchers.IO) {
             delay(180)
@@ -196,6 +198,7 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
             }
                 .onFailure { if (it is CancellationException) throw it }
                 .getOrDefault(emptyList())
+            if (includeYtm && !YtmSessionManager.isCurrentEpoch(ytmEpoch)) return@launch
             _dualSuggestions.value = hits
         }
 
@@ -218,6 +221,10 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
                 )
             }
                 .onSuccess { res ->
+                    if (includeYtm && !YtmSessionManager.isCurrentEpoch(ytmEpoch)) {
+                        _dualLoading.value = false
+                        return@onSuccess
+                    }
                     _dualResults.value = res
                     _dualLoading.value = false
                     _dualError.value = res.hasFailure && res.spotify.isEmpty && res.ytm.isEmpty
@@ -226,7 +233,9 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
                 .onFailure {
                     if (it is CancellationException) throw it
                     _dualLoading.value = false
-                    _dualError.value = true
+                    if (!includeYtm || YtmSessionManager.isCurrentEpoch(ytmEpoch)) {
+                        _dualError.value = true
+                    }
                 }
         }
     }
@@ -237,6 +246,7 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
         fun get(scope: String, query: String): DualSearchResult? = store.get(scope, query)
         fun put(scope: String, query: String, results: DualSearchResult) = store.put(scope, query, results)
         fun remove(scope: String, query: String) = store.remove(scope, query)
+        fun clearYtm() = store.clearYtm()
         fun clear() = store.clear()
     }
 
@@ -285,6 +295,10 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
             )
         }
 
+        fun clearYtmCache() {
+            RecentDualSearches.clearYtm()
+        }
+
         fun clearCache() {
             RecentDualSearches.clear()
             RecentSearches.clear()
@@ -324,6 +338,18 @@ internal class DualSearchCache(
     fun remove(scope: String, query: String) {
         val k = cacheKey(scope, query)
         if (k.isNotBlank()) map.remove(k)
+    }
+
+    /** Removes entries containing YouTube Music results while keeping Spotify-only entries intact. */
+    @Synchronized
+    fun clearYtm() {
+        val iter = map.entries.iterator()
+        while (iter.hasNext()) {
+            val res = iter.next().value.second
+            if (res.ytmConnected || !res.ytm.isEmpty) {
+                iter.remove()
+            }
+        }
     }
 
     @Synchronized

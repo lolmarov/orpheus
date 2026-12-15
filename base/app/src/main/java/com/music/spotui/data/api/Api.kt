@@ -108,6 +108,11 @@ class Api constructor(
             ScreenCache.clear()
         }
 
+        /** Drop YouTube Music-specific cached pages while keeping Spotify caches intact. */
+        fun clearYtm() {
+            ArtistCache.map.keys.filter { it.startsWith("ytmusic:") }.forEach { ArtistCache.map.remove(it) }
+        }
+
         private val MUSIC_CATEGORY_KINDS = setOf(MediaKind.PLAYLIST, MediaKind.ALBUM)
         private val PODCAST_CATEGORY_KINDS = setOf(MediaKind.SHOW, MediaKind.EPISODE, MediaKind.AUDIOBOOK, MediaKind.CHAPTER)
 
@@ -814,6 +819,7 @@ class Api constructor(
         val isExplicitYtm = knownArtistId.startsWith("ytmusic:artist:")
         val spotifyConnected = com.music.spotui.data.repository.AccountRepository.status.value.spotifyConnected
         val useYtm = isExplicitYtm || (!spotifyConnected && com.music.spotui.di.YtmSessionManager.signedIn.value)
+        val ytmEpoch = if (useYtm) com.music.spotui.di.YtmSessionManager.sessionEpoch else 0L
         if (!useYtm && !ready()) { emit(Response.Error(notSignedIn())); return@flow }
 
         val catalog: app.myspoti.api.Catalog = if (useYtm) com.music.spotui.di.YtmSessionManager.metadata else api.catalog
@@ -848,6 +854,7 @@ class Api constructor(
             return@flow
         }
         val page = firstReleases.first
+        if (useYtm && !com.music.spotui.di.YtmSessionManager.isCurrentEpoch(ytmEpoch)) return@flow
         val model = buildArtistOverview(uri, artistName, page)
         emit(Response.Success(model))
         ArtistCache.map[uri] = System.currentTimeMillis() to model
@@ -865,6 +872,7 @@ class Api constructor(
             }
             out
         }.getOrNull().orEmpty()
+        if (useYtm && !com.music.spotui.di.YtmSessionManager.isCurrentEpoch(ytmEpoch)) return@flow
         val known = page.popularReleases.map { it.uri }.toSet()
         if (all.any { it.uri !in known }) {
             val merged = (page.popularReleases + all).distinctBy { it.uri }.sortedByDescending { it.releaseDate.orEmpty().take(10) }

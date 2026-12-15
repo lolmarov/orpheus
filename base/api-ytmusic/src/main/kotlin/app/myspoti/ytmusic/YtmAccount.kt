@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import okhttp3.OkHttpClient
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * YouTube Music as the user's account provider, on one hidden page ([host], with [cookies], the
@@ -40,16 +41,28 @@ class YtmAccount(
     /** The session holds a signed-in account (its auth cookie), as last read ([refreshSignIn]). */
     val signedIn: StateFlow<Boolean> = _signedIn
 
+    private val _generation = AtomicLong(0L)
+    /** Monotonic session generation bumped on sign-out to reject stale in-flight auth checks. */
+    val generation: Long get() = _generation.get()
+
     /** Reads the session's cookies again: true when an account is signed in. */
-    suspend fun refreshSignIn(): Boolean = Ytm.signedIn(cookies.header(Ytm.ORIGIN)).also { _signedIn.value = it }
+    suspend fun refreshSignIn(): Boolean {
+        val gen = _generation.get()
+        val ok = Ytm.signedIn(cookies.header(Ytm.ORIGIN))
+        if (_generation.get() != gen) return false
+        _signedIn.value = ok
+        return ok
+    }
 
     /** Loads the web app's home in the hidden page (nothing plays there). */
     suspend fun open() = host.navigate(Ytm.HOME_URL)
 
     /** Signs out: the session's cookies are deleted, the page is loaded again signed out. */
     suspend fun signOut() {
-        cookies.clear()
+        _generation.incrementAndGet()
         _signedIn.value = false
+        bridge.clearInfo()
+        cookies.clear()
         host.navigate(Ytm.HOME_URL)
     }
 }

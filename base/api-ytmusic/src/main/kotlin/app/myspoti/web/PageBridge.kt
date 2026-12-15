@@ -80,6 +80,12 @@ class PageBridge(private val host: PageHost, private val script: String, scope: 
         failed.forEach { it.completeExceptionally(PageException("page reloaded")) }
     }
 
+    /** Clears cached page info and fails pending calls on account sign-out / switch. */
+    fun clearInfo() {
+        _info.value = null
+        pageGone()
+    }
+
     /** Injects the script in the page now (the host calls it after each load; harmless twice). */
     suspend fun inject() {
         host.evaluate("window.__mspPageGen = $generation; window.__mspReannounce = ${!_ready.value}; $script")

@@ -1997,6 +1997,7 @@ class HomeFeed(
     },
     private val dailyCategoryCache: DailyCategoryCachePort =
         if (com.music.spotui.di.Graph.isInitialized) PrefsDailyCategoryCache else InMemoryDailyCategoryCache(),
+    private val ytmSessionEpoch: () -> Long = { 0L },
 ) {
     private val _homeState = MutableStateFlow(DualHomeState())
     val homeState: StateFlow<DualHomeState> = _homeState
@@ -2026,8 +2027,13 @@ class HomeFeed(
     private val homeLoadGate = LatestGenerationGate()
     private val exploreLoadGate = LatestGenerationGate()
     private val ytmChipLoadGate = LatestGenerationGate()
+    private val ytmHomeMoreGate = LatestGenerationGate()
+    private val samplesLoadGate = LatestGenerationGate()
     private val hubMoodLoadGate = LatestGenerationGate()
+    private val localYtmEpoch = AtomicLong(0L)
     private val hubMoodCache = ConcurrentHashMap<HubHomeMood, Pair<Long, List<DualRecSection>>>()
+
+    private fun currentYtmEpoch(): Pair<Long, Long> = localYtmEpoch.get() to ytmSessionEpoch()
 
     @Volatile private var homeLoadedAt = -1L
     @Volatile private var exploreLoadedAt = -1L
@@ -2069,12 +2075,13 @@ class HomeFeed(
         val status = accounts()
         if (!status.ytmConnected) return
         val requestToken = ytmChipLoadGate.next()
+        val startYtmEpoch = currentYtmEpoch()
         _homeState.update { it.copy(ytmActiveChipParams = chipParams, ytmChipLoading = true) }
         try {
             val ytmHome = withContext(ioDispatcher) {
                 runCatching { ytm.home(chipParams) }.getOrNull()
             }
-            if (!ytmChipLoadGate.isLatest(requestToken)) return
+            if (!ytmChipLoadGate.isLatest(requestToken) || currentYtmEpoch() != startYtmEpoch) return
             if (ytmHome == null) {
                 _homeState.update { it.copy(ytmChipLoading = false) }
                 return
@@ -2104,7 +2111,7 @@ class HomeFeed(
                 }
             }
         } finally {
-            if (ytmChipLoadGate.isLatest(requestToken) && _homeState.value.ytmChipLoading) {
+            if (ytmChipLoadGate.isLatest(requestToken) && currentYtmEpoch() == startYtmEpoch && _homeState.value.ytmChipLoading) {
                 _homeState.update { it.copy(ytmChipLoading = false) }
             }
         }
@@ -2129,6 +2136,7 @@ class HomeFeed(
         }
 
         val requestToken = homeLoadGate.next()
+        val startYtmEpoch = currentYtmEpoch()
         _homeState.update {
             it.copy(
                 loading = true,
@@ -2203,7 +2211,7 @@ class HomeFeed(
                     val ytmLikedCount = ytmLikedCountDef?.await()
                     val ytmHistory = ytmHistoryDef?.await().orEmpty()
 
-                    if (!homeLoadGate.isLatest(requestToken)) return@coroutineScope
+                    if (!homeLoadGate.isLatest(requestToken) || (ytConnected && currentYtmEpoch() != startYtmEpoch)) return@coroutineScope
                     val latest = _homeState.value
 
                     val spMfySections = if (spBundle != null) {
@@ -2270,7 +2278,7 @@ class HomeFeed(
                         previousMainRecs = latest.mainRecommendations,
                         canQuerySpotify = spConnected && spBundle != null,
                     )
-                    if (!homeLoadGate.isLatest(requestToken)) return@coroutineScope
+                    if (!homeLoadGate.isLatest(requestToken) || (ytConnected && currentYtmEpoch() != startYtmEpoch)) return@coroutineScope
                     val resolvedSpReleaseCover = mainRecs.firstOrNull(::isReleaseRadarCard)
                         ?.takeIf { !DualHomeMerge.isPlaceholderReleaseRadarCover(it.coverUri) }
                     val enrichedSpSections = if (resolvedSpReleaseCover != null) {
@@ -2314,7 +2322,10 @@ class HomeFeed(
                     } else {
                         freshRecents
                     }
-                    val lastTrack = freshLastTrack ?: latest.lastHistoryTrack
+                    val lastTrack = freshLastTrack ?: latest.lastHistoryTrack?.takeIf {
+                        (it.service == ServiceSource.SPOTIFY && spConnected) ||
+                            (it.service == ServiceSource.YTM && ytConnected)
+                    }
 
                     val dailyToday = DualHomeMerge.selectDailyTodayShelves(
                         spotifySections = enrichedSpSections,
@@ -2326,7 +2337,7 @@ class HomeFeed(
                         mainRecommendations = mainRecs,
                     )
 
-                    if (!homeLoadGate.isLatest(requestToken)) return@coroutineScope
+                    if (!homeLoadGate.isLatest(requestToken) || (ytConnected && currentYtmEpoch() != startYtmEpoch)) return@coroutineScope
                     val allConnectedReady = (!spConnected || enrichedSpSections.isNotEmpty()) &&
                         (!ytConnected || ytmSections.isNotEmpty())
                     if (allConnectedReady) {
@@ -2337,8 +2348,8 @@ class HomeFeed(
                             loading = false,
                             spotifyConnected = spConnected,
                             ytmConnected = ytConnected,
-                            spotifyLikedCount = spLikedCount ?: latestCur.spotifyLikedCount,
-                            ytmLikedCount = ytmLikedCount ?: latestCur.ytmLikedCount,
+                            spotifyLikedCount = if (spConnected) (spLikedCount ?: latestCur.spotifyLikedCount) else null,
+                            ytmLikedCount = if (ytConnected) (ytmLikedCount ?: latestCur.ytmLikedCount) else null,
                             lastHistoryTrack = lastTrack,
                             mainRecommendations = mainRecs,
                             spotifyShelf = spotifyShelf,
@@ -2381,45 +2392,54 @@ class HomeFeed(
             val current = _homeState.value
             val useChip = forChip && !current.ytmActiveChipParams.isNullOrBlank()
             val token = if (useChip) current.ytmChipContinuation else current.ytmContinuation
-            if (!current.ytmConnected || current.ytmLoadingMore || token.isNullOrBlank()) return
+            if (!accounts().ytmConnected || !current.ytmConnected || current.ytmLoadingMore || token.isNullOrBlank()) return
+            val moreToken = ytmHomeMoreGate.next()
+            val startYtmEpoch = currentYtmEpoch()
             _homeState.update { it.copy(ytmLoadingMore = true) }
 
-            val more = withContext(ioDispatcher) {
-                runCatching { ytm.homeMore(token) }.getOrNull()
-            }
-            if (more == null) {
-                _homeState.update { it.copy(ytmLoadingMore = false) }
-                return
-            }
-            val newSections = DualHomeMerge.buildYtmSections(more.shelves)
-                .let { built -> if (useChip) built else built.map { it.copy(isDeep = true) } }
-            val moreVideos = more.videos.map { v ->
-                VideoClipItem(v.videoId, v.title, v.subtitle, v.thumbnailUrl, v.durationText.orEmpty(), ServiceSource.YTM)
-            }
-            if (useChip) {
-                _homeState.update { latest ->
-                    val mergedChipSections = DualHomeMerge.mergeYtmShelves(latest.ytmChipShelves, newSections)
-                    val mergedChipVideos = (latest.ytmChipVideos + moreVideos).distinctBy { it.videoId }
-                    latest.copy(
-                        ytmChipShelves = mergedChipSections,
-                        ytmChipVideos = mergedChipVideos,
-                        ytmChipContinuation = more.continuation,
-                        ytmLoadingMore = false,
-                    )
+            try {
+                val more = withContext(ioDispatcher) {
+                    runCatching { ytm.homeMore(token) }.getOrNull()
                 }
-            } else {
-                _homeState.update { latest ->
-                    val mergedSections = DualHomeMerge.mergeYtmShelves(latest.ytmShelves, newSections)
-                    val moreCards = newSections.flatMap { it.cards }
-                    val mergedShelf = (latest.ytmShelf + moreCards).distinctBy { it.uri.ifBlank { it.id } }
-                    val mergedVideos = (latest.ytmVideos + moreVideos).distinctBy { it.videoId }
-                    latest.copy(
-                        ytmShelves = mergedSections,
-                        ytmShelf = mergedShelf,
-                        ytmVideos = mergedVideos,
-                        ytmContinuation = more.continuation,
-                        ytmLoadingMore = false,
-                    )
+                if (!ytmHomeMoreGate.isLatest(moreToken) || currentYtmEpoch() != startYtmEpoch) return
+                if (more == null) {
+                    _homeState.update { it.copy(ytmLoadingMore = false) }
+                    return
+                }
+                val newSections = DualHomeMerge.buildYtmSections(more.shelves)
+                    .let { built -> if (useChip) built else built.map { it.copy(isDeep = true) } }
+                val moreVideos = more.videos.map { v ->
+                    VideoClipItem(v.videoId, v.title, v.subtitle, v.thumbnailUrl, v.durationText.orEmpty(), ServiceSource.YTM)
+                }
+                if (useChip) {
+                    _homeState.update { latest ->
+                        val mergedChipSections = DualHomeMerge.mergeYtmShelves(latest.ytmChipShelves, newSections)
+                        val mergedChipVideos = (latest.ytmChipVideos + moreVideos).distinctBy { it.videoId }
+                        latest.copy(
+                            ytmChipShelves = mergedChipSections,
+                            ytmChipVideos = mergedChipVideos,
+                            ytmChipContinuation = more.continuation,
+                            ytmLoadingMore = false,
+                        )
+                    }
+                } else {
+                    _homeState.update { latest ->
+                        val mergedSections = DualHomeMerge.mergeYtmShelves(latest.ytmShelves, newSections)
+                        val moreCards = newSections.flatMap { it.cards }
+                        val mergedShelf = (latest.ytmShelf + moreCards).distinctBy { it.uri.ifBlank { it.id } }
+                        val mergedVideos = (latest.ytmVideos + moreVideos).distinctBy { it.videoId }
+                        latest.copy(
+                            ytmShelves = mergedSections,
+                            ytmShelf = mergedShelf,
+                            ytmVideos = mergedVideos,
+                            ytmContinuation = more.continuation,
+                            ytmLoadingMore = false,
+                        )
+                    }
+                }
+            } finally {
+                if (ytmHomeMoreGate.isLatest(moreToken) && currentYtmEpoch() == startYtmEpoch && _homeState.value.ytmLoadingMore) {
+                    _homeState.update { it.copy(ytmLoadingMore = false) }
                 }
             }
         }
@@ -2449,6 +2469,7 @@ class HomeFeed(
         }
 
         val requestToken = exploreLoadGate.next()
+        val startYtmEpoch = currentYtmEpoch()
         val publishMutex = Mutex()
         val prevSpReleases = current.newReleases.filter { it.service == ServiceSource.SPOTIFY }
         val prevSpShelves = current.spotifyExploreShelves
@@ -2472,7 +2493,7 @@ class HomeFeed(
         var anchoredExploreShelves = emptyList<DualRecSection>()
 
         fun publishLocked(stillLoading: Boolean) {
-            if (!exploreLoadGate.isLatest(requestToken)) return
+            if (!exploreLoadGate.isLatest(requestToken) || (ytConnected && currentYtmEpoch() != startYtmEpoch)) return
             val newReleases = DualHomeMerge.interleaveCards(curSpReleases, curYtReleases)
             val mergedMoods = DualHomeMerge.mergeExploreMoods(
                 spotifyCategories = curSpCategories,
@@ -2559,6 +2580,7 @@ class HomeFeed(
                     if (ytConnected) {
                         launch {
                             val ytmExplore = runCatching { ytm.explore() }.getOrNull()
+                            if (!exploreLoadGate.isLatest(requestToken) || currentYtmEpoch() != startYtmEpoch) return@launch
                             val freshYtReleases = ytmExplore?.newReleases.orEmpty().mapIndexed { i, a ->
                                 DualHomeMerge.ytmAlbumToDual(a, if (i % 2 == 0) 0xFF2A1820L else 0xFF1E1B2EL)
                             }
@@ -2684,7 +2706,7 @@ class HomeFeed(
                 }
 
                 publishMutex.withLock {
-                    if (!exploreLoadGate.isLatest(requestToken)) return@withLock
+                    if (!exploreLoadGate.isLatest(requestToken) || (ytConnected && currentYtmEpoch() != startYtmEpoch)) return@withLock
                     val spDataOk = !spConnected || spHasData
                     val ytDataOk = !ytConnected || ytHasData
                     if (spDataOk && ytDataOk) {
@@ -2703,24 +2725,34 @@ class HomeFeed(
     suspend fun loadSamples(force: Boolean = false) {
         if (!accounts().ytmConnected) return
         samplesMutex.withLock {
+            if (!accounts().ytmConnected) return
             val current = _samplesState.value
             val stale = samplesLoadedAt < 0L || clockMs() - samplesLoadedAt > FRESH_MS
             if (!force && !stale && current.items.isNotEmpty()) return
+            val samplesToken = samplesLoadGate.next()
+            val startYtmEpoch = currentYtmEpoch()
             _samplesState.value = current.copy(loading = true)
-            val page = withContext(ioDispatcher) {
-                runCatching { ytm.samples() }.getOrNull()
-            }
-            if (page != null) {
-                samplesLoadedAt = clockMs()
-                _samplesState.value = DualSamplesState(
-                    loading = false,
-                    loadingMore = false,
-                    items = page.items,
-                    continuation = page.continuation,
-                    isFallback = page.isFallback,
-                )
-            } else {
-                _samplesState.value = _samplesState.value.copy(loading = false)
+            try {
+                val page = withContext(ioDispatcher) {
+                    runCatching { ytm.samples() }.getOrNull()
+                }
+                if (!samplesLoadGate.isLatest(samplesToken) || currentYtmEpoch() != startYtmEpoch) return
+                if (page != null) {
+                    samplesLoadedAt = clockMs()
+                    _samplesState.value = DualSamplesState(
+                        loading = false,
+                        loadingMore = false,
+                        items = page.items,
+                        continuation = page.continuation,
+                        isFallback = page.isFallback,
+                    )
+                } else {
+                    _samplesState.value = _samplesState.value.copy(loading = false)
+                }
+            } finally {
+                if (samplesLoadGate.isLatest(samplesToken) && currentYtmEpoch() == startYtmEpoch && _samplesState.value.loading) {
+                    _samplesState.value = _samplesState.value.copy(loading = false)
+                }
             }
         }
     }
@@ -2728,22 +2760,32 @@ class HomeFeed(
     suspend fun loadMoreSamples() {
         if (!accounts().ytmConnected) return
         samplesMutex.withLock {
+            if (!accounts().ytmConnected) return
             val current = _samplesState.value
             val token = current.continuation
             if (current.loadingMore || token.isNullOrBlank()) return
+            val samplesToken = samplesLoadGate.next()
+            val startYtmEpoch = currentYtmEpoch()
             _samplesState.value = current.copy(loadingMore = true)
-            val page = withContext(ioDispatcher) {
-                runCatching { ytm.samples(token) }.getOrNull()
-            }
-            val latest = _samplesState.value
-            if (page != null) {
-                _samplesState.value = latest.copy(
-                    loadingMore = false,
-                    items = (latest.items + page.items).distinctBy { it.videoId },
-                    continuation = page.continuation,
-                )
-            } else {
-                _samplesState.value = latest.copy(loadingMore = false)
+            try {
+                val page = withContext(ioDispatcher) {
+                    runCatching { ytm.samples(token) }.getOrNull()
+                }
+                if (!samplesLoadGate.isLatest(samplesToken) || currentYtmEpoch() != startYtmEpoch) return
+                val latest = _samplesState.value
+                if (page != null) {
+                    _samplesState.value = latest.copy(
+                        loadingMore = false,
+                        items = (latest.items + page.items).distinctBy { it.videoId },
+                        continuation = page.continuation,
+                    )
+                } else {
+                    _samplesState.value = latest.copy(loadingMore = false)
+                }
+            } finally {
+                if (samplesLoadGate.isLatest(samplesToken) && currentYtmEpoch() == startYtmEpoch && _samplesState.value.loadingMore) {
+                    _samplesState.value = _samplesState.value.copy(loadingMore = false)
+                }
             }
         }
     }
@@ -2954,6 +2996,7 @@ class HomeFeed(
         }
 
         val token = hubMoodLoadGate.next()
+        val startYtmEpoch = currentYtmEpoch()
         _homeState.update {
             it.copy(
                 hubActiveMood = mood,
@@ -3055,7 +3098,7 @@ class HomeFeed(
                     combined.distinctBy { it.service to it.id }.take(12)
                 }
             }
-            if (!hubMoodLoadGate.isLatest(token)) return
+            if (!hubMoodLoadGate.isLatest(token) || (ytConnected && currentYtmEpoch() != startYtmEpoch)) return
             if (loaded.isNotEmpty()) {
                 hubMoodCache[mood] = clockMs() to loaded
             }
@@ -3073,11 +3116,125 @@ class HomeFeed(
         }
     }
 
+    private fun clearYtmState() {
+        _homeState.update { cur ->
+            cur.copy(
+                loading = false,
+                ytmConnected = false,
+                ytmLikedCount = null,
+                lastHistoryTrack = cur.lastHistoryTrack?.takeIf { it.service != ServiceSource.YTM },
+                mainRecommendations = cur.mainRecommendations.filter { it.service != ServiceSource.YTM },
+                ytmShelf = emptyList(),
+                ytmShelves = emptyList(),
+                ytmListenAgain = emptyList(),
+                ytmContinuation = null,
+                ytmLoadingMore = false,
+                recentlyPlayed = cur.recentlyPlayed.filter { it.service != ServiceSource.YTM },
+                ytmChips = emptyList(),
+                ytmQuickPicks = emptyList(),
+                ytmVideos = emptyList(),
+                dailyTodayShelves = cur.dailyTodayShelves.filter { it.service != ServiceSource.YTM },
+                ytmActiveChipParams = null,
+                ytmChipLoading = false,
+                ytmChipShelves = emptyList(),
+                ytmChipQuickPicks = emptyList(),
+                ytmChipListenAgain = emptyList(),
+                ytmChipVideos = emptyList(),
+                ytmChipContinuation = null,
+                hubMoodLoading = false,
+                hubMoodShelves = cur.hubMoodShelves.filter { it.service != ServiceSource.YTM },
+            )
+        }
+        _exploreState.update { cur ->
+            cur.copy(
+                loading = false,
+                ytmConnected = false,
+                newReleases = cur.newReleases.filter { it.service != ServiceSource.YTM },
+                moods = cur.moods.filter { it.service != ServiceSource.YTM },
+                ytmCharts = emptyList(),
+                videosAndLives = emptyList(),
+                ytmExploreSections = emptyList(),
+                ytmNavButtons = emptyList(),
+                exploreShelves = cur.exploreShelves.filter { it.service != ServiceSource.YTM },
+                ytmMoods = emptyList(),
+                allCategories = cur.allCategories.filter { it.service != ServiceSource.YTM },
+                dailySixCategories = cur.dailySixCategories.filter { it.service != ServiceSource.YTM },
+            )
+        }
+        _samplesState.value = DualSamplesState()
+    }
+
+    private fun clearSpotifyState() {
+        _homeState.update { cur ->
+            cur.copy(
+                loading = false,
+                spotifyConnected = false,
+                spotifyLikedCount = null,
+                lastHistoryTrack = cur.lastHistoryTrack?.takeIf { it.service != ServiceSource.SPOTIFY },
+                mainRecommendations = cur.mainRecommendations.filter { it.service != ServiceSource.SPOTIFY },
+                spotifyShelf = emptyList(),
+                spotifySections = emptyList(),
+                recentlyPlayed = cur.recentlyPlayed.filter { it.service != ServiceSource.SPOTIFY },
+                dailyTodayShelves = cur.dailyTodayShelves.filter { it.service != ServiceSource.SPOTIFY },
+                hubMoodLoading = false,
+                hubMoodShelves = cur.hubMoodShelves.filter { it.service != ServiceSource.SPOTIFY },
+            )
+        }
+        _exploreState.update { cur ->
+            cur.copy(
+                loading = false,
+                spotifyConnected = false,
+                newReleases = cur.newReleases.filter { it.service != ServiceSource.SPOTIFY },
+                moods = cur.moods.filter { it.service != ServiceSource.SPOTIFY },
+                spotifyCharts = emptyList(),
+                spotifyCategories = emptyList(),
+                exploreShelves = cur.exploreShelves.filter { it.service != ServiceSource.SPOTIFY },
+                spotifyExploreShelves = emptyList(),
+                allCategories = cur.allCategories.filter { it.service != ServiceSource.SPOTIFY },
+                dailySixCategories = cur.dailySixCategories.filter { it.service != ServiceSource.SPOTIFY },
+            )
+        }
+    }
+
+    /**
+     * Drops all YouTube Music home, explore, chip, mood, and samples state and advances YTM epoch
+     * and load gates so in-flight responses from a previous YTM session are rejected, while keeping
+     * Spotify shelves and stats completely intact.
+     */
+    fun invalidateYtm() {
+        localYtmEpoch.incrementAndGet()
+        homeLoadedAt = -1L
+        exploreLoadedAt = -1L
+        samplesLoadedAt = -1L
+        hubMoodCache.clear()
+        homeLoadGate.next()
+        exploreLoadGate.next()
+        ytmChipLoadGate.next()
+        ytmHomeMoreGate.next()
+        samplesLoadGate.next()
+        hubMoodLoadGate.next()
+        clearYtmState()
+    }
+
     fun invalidate() {
         homeLoadedAt = -1L
         exploreLoadedAt = -1L
         samplesLoadedAt = -1L
         hubMoodCache.clear()
+        homeLoadGate.next()
+        exploreLoadGate.next()
+        ytmChipLoadGate.next()
+        ytmHomeMoreGate.next()
+        samplesLoadGate.next()
+        hubMoodLoadGate.next()
+        val status = accounts()
+        if (!status.ytmConnected) {
+            localYtmEpoch.incrementAndGet()
+            clearYtmState()
+        }
+        if (!status.spotifyConnected) {
+            clearSpotifyState()
+        }
     }
 
     private fun mergeYtmMixedShelf(

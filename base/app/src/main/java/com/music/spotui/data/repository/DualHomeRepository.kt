@@ -175,6 +175,7 @@ object DualHomeRepository {
         epochDay = { todayRotationSlot() },
         pinnedKeys = { HubFeedPrefs.pinned.value.mapTo(HashSet()) { it.key.trim().lowercase() } },
         pinnedRefs = { HubFeedPrefs.pinned.value },
+        ytmSessionEpoch = { YtmSessionManager.sessionEpoch },
     )
 
     val homeState: StateFlow<DualHomeState> get() = feed.homeState
@@ -216,6 +217,8 @@ object DualHomeRepository {
         service: ServiceSource,
         state: DualHomeState = homeState.value,
     ): List<DualRecSection> = feed.sectionsFor(service, state)
+
+    fun invalidateYtm() = feed.invalidateYtm()
 
     fun invalidate() = feed.invalidate()
 }

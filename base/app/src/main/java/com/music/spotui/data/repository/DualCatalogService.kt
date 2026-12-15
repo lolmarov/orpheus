@@ -571,34 +571,45 @@ object DualCatalogService {
         phase
     }
 
-    private suspend fun setYtmTrackLikedAwait(
+    internal suspend fun setYtmTrackLikedAwait(
         videoId: String,
         title: String = "",
         artist: String = "",
         durationMs: Long = 0L,
         liked: Boolean,
+        performLike: suspend (String, Boolean) -> Unit = { id, on ->
+            if (on) YtmSessionManager.library.like(id)
+            else YtmSessionManager.library.removeLike(id)
+        },
+        postMain: (() -> Unit) -> Unit = { block -> main.post(block) },
     ): Boolean {
         val cleanId = DoubleLikePolicy.cleanTrackId(ServiceSource.YTM, videoId)
         if (cleanId.isBlank()) return false
+        val epoch = YtmSessionManager.sessionEpoch
+        if (!YtmSessionManager.signedIn.value) return false
         com.music.spotui.ai.PlaybackTelemetry.onExplicitLike(cleanId, artist, title, liked)
         val uri = "ytmusic:track:$cleanId"
-        main.post {
-            SongPlayer.library[uri] = liked
-            if (SongPlayer.nowPlaying.value.uri == uri || LocalPlayer.ytmVideoIdOf(LocalPlayer.current()) == cleanId) {
-                SongPlayer.updateCurrentLikeVisual(liked)
+        postMain {
+            if (YtmSessionManager.isCurrentEpoch(epoch) && YtmSessionManager.signedIn.value) {
+                SongPlayer.library[uri] = liked
+                if (SongPlayer.nowPlaying.value.uri == uri || LocalPlayer.ytmVideoIdOf(LocalPlayer.current()) == cleanId) {
+                    SongPlayer.updateCurrentLikeVisual(liked)
+                }
             }
         }
         val ok = runCatching {
-            if (liked) YtmSessionManager.library.like(cleanId)
-            else YtmSessionManager.library.removeLike(cleanId)
+            performLike(cleanId, liked)
         }.onFailure {
             Logbook.log("ytmusic: like($cleanId, $liked) failed: ${it.message}")
         }.isSuccess
+        if (!YtmSessionManager.isCurrentEpoch(epoch) || !YtmSessionManager.signedIn.value) return false
         if (!ok) {
-            main.post {
-                SongPlayer.library[uri] = !liked
-                if (SongPlayer.nowPlaying.value.uri == uri || LocalPlayer.ytmVideoIdOf(LocalPlayer.current()) == cleanId) {
-                    SongPlayer.updateCurrentLikeVisual(!liked)
+            postMain {
+                if (YtmSessionManager.isCurrentEpoch(epoch) && YtmSessionManager.signedIn.value) {
+                    SongPlayer.library[uri] = !liked
+                    if (SongPlayer.nowPlaying.value.uri == uri || LocalPlayer.ytmVideoIdOf(LocalPlayer.current()) == cleanId) {
+                        SongPlayer.updateCurrentLikeVisual(!liked)
+                    }
                 }
             }
         }
@@ -649,8 +660,14 @@ object DualCatalogService {
         when (service) {
             ServiceSource.SPOTIFY -> SpotifySync.addTrackToPlaylist(context, playlistId, trackId, onDone)
             ServiceSource.YTM -> scope.launch(Dispatchers.IO) {
+                val epoch = YtmSessionManager.sessionEpoch
+                if (!YtmSessionManager.signedIn.value) {
+                    withContext(Dispatchers.Main) { onDone(false) }
+                    return@launch
+                }
                 val ok = runCatching { YtmSessionManager.library.addToPlaylist(playlistId, trackId) }.isSuccess
-                withContext(Dispatchers.Main) { onDone(ok) }
+                val valid = ok && YtmSessionManager.isCurrentEpoch(epoch) && YtmSessionManager.signedIn.value
+                withContext(Dispatchers.Main) { onDone(valid) }
             }
         }
     }
