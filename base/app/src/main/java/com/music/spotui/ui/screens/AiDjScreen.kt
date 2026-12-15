@@ -2,10 +2,12 @@ package com.music.spotui.ui.screens
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -38,11 +40,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -69,8 +69,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -95,24 +97,17 @@ import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.ai.AiDjSessionManager
 import com.music.spotui.ai.AiDjSessionState
-import com.music.spotui.ai.DjIntentMode
-import com.music.spotui.ai.TasteMemoryStore
-import com.music.spotui.data.api.ProfileCache
-import com.music.spotui.data.local.ListenHistory
-import com.music.spotui.data.preferences.HiddenSongs
+import com.music.spotui.ai.DjCharacterMode
+import com.music.spotui.ai.DjSessionPhase
 import com.music.spotui.data.repository.DualTrackItem
 import com.music.spotui.di.Graph
-import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.components.bottomBarsSpace
 import com.music.spotui.ui.components.spotifyImageUrl
 import com.music.spotui.ui.look.rememberReduceMotion
 import com.music.spotui.ui.navigation.PlayerSheet
 import com.music.spotui.ui.theme.AppSans
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.time.LocalDate
-import java.time.LocalTime
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
@@ -217,6 +212,7 @@ data class AiDjUiState(
     val isStrictQuery: Boolean = false,
     val isFullOrderOst: Boolean = false,
     val statusNotice: String? = null,
+    val modeNote: String? = null,
     val errorMessage: String? = null,
     val initialInput: String = "",
 ) {
@@ -229,11 +225,73 @@ data class AiDjUiActions(
     val onSelectMode: (AiDjCharacterMode) -> Unit = {},
     val onSubmitPrompt: (String) -> Unit = {},
     val onSelectIdea: (AiDjIdeaItem) -> Unit = {},
+    val onDismissIdea: (String) -> Unit = {},
     val onRefreshIdeas: () -> Unit = {},
     val onSwitchToPersonalFlow: () -> Unit = {},
     val onOpenPlayer: () -> Unit = {},
     val onReset: () -> Unit = {},
 )
+
+internal fun DjCharacterMode.toUiMode(): AiDjCharacterMode = when (this) {
+    DjCharacterMode.FAMILIAR -> AiDjCharacterMode.FAMILIAR
+    DjCharacterMode.BALANCE -> AiDjCharacterMode.BALANCE
+    DjCharacterMode.DISCOVERY -> AiDjCharacterMode.DISCOVERY
+    DjCharacterMode.POPULAR -> AiDjCharacterMode.POPULAR
+}
+
+internal fun AiDjCharacterMode.toEngineMode(): DjCharacterMode = when (this) {
+    AiDjCharacterMode.FAMILIAR -> DjCharacterMode.FAMILIAR
+    AiDjCharacterMode.BALANCE -> DjCharacterMode.BALANCE
+    AiDjCharacterMode.DISCOVERY -> DjCharacterMode.DISCOVERY
+    AiDjCharacterMode.POPULAR -> DjCharacterMode.POPULAR
+}
+
+internal fun AiDjSessionState.toUiState(initialInput: String = ""): AiDjUiState {
+    val isLiveAiDj = active && !isStaticMix
+    val orbitalSource = if (isLiveAiDj) activeOrbitalCovers else dailyOrbitalCovers
+    val mappedCovers = orbitalSource.map { art ->
+        AiDjCoverItem(
+            key = art.albumKey,
+            title = art.title,
+            artist = art.artist,
+            coverUri = art.coverUri,
+            reason = art.reason,
+        )
+    }
+    val mappedIdeas = personalIdeas.map { idea ->
+        AiDjIdeaItem(
+            id = idea.id,
+            title = idea.title,
+            subtitle = idea.subtitle,
+            queryPrompt = idea.queryPrompt,
+            coverUri = idea.coverUri,
+            isDiscovery = idea.isDiscovery,
+        )
+    }
+    val effectivelyPlaying = isLiveAiDj &&
+        isPlaying &&
+        phase != DjSessionPhase.PAUSED &&
+        phase != DjSessionPhase.STOPPED
+
+    return AiDjUiState(
+        active = isLiveAiDj,
+        isPlaying = effectivelyPlaying,
+        loading = loading || phase == DjSessionPhase.LOADING,
+        shifting = shifting,
+        characterMode = characterMode.toUiMode(),
+        covers = mappedCovers,
+        ideas = mappedIdeas,
+        currentTrackTitle = if (isLiveAiDj) currentTrack?.title.orEmpty() else "",
+        currentTrackArtist = if (isLiveAiDj) currentTrack?.artist.orEmpty() else "",
+        prompt = if (isLiveAiDj) prompt else "",
+        isStrictQuery = isLiveAiDj && isStrictQuery,
+        isFullOrderOst = isLiveAiDj && isFullOrderOst,
+        statusNotice = statusNotice,
+        modeNote = modeAppliesAfterCurrentNote,
+        errorMessage = lastError,
+        initialInput = initialInput,
+    )
+}
 
 // -----------------------------------------------------------------------------
 // Pure Orbital Math & Occluded Texture-Swap Controller
@@ -513,84 +571,6 @@ internal fun buildStatusBannerText(state: AiDjUiState): String? {
     return base.ifBlank { null }
 }
 
-private fun buildLocalDailyIdeas(
-    topArtists: List<String>,
-    coverPool: List<AiDjCoverItem>,
-    rotationStep: Int,
-): List<AiDjIdeaItem> {
-    val hourSlot = LocalTime.now().hour / 8 // 0 = morning/night, 1 = day, 2 = evening
-    val baseIdx = (LocalDate.now().dayOfMonth + hourSlot + rotationStep)
-
-    val tastePool = if (topArtists.isNotEmpty()) {
-        topArtists.take(3).mapIndexed { i, artist ->
-            val cover = coverPool.firstOrNull { it.artist.contains(artist, ignoreCase = true) }?.coverUri.orEmpty()
-            AiDjIdeaItem(
-                id = "taste-$i-$artist",
-                title = "В духе $artist",
-                subtitle = "Опирается на ваши прослушивания",
-                queryPrompt = "Поток в духе $artist",
-                coverUri = cover,
-                isDiscovery = false,
-            )
-        }
-    } else {
-        listOf(
-            AiDjIdeaItem(
-                id = "general-a-0",
-                title = "Спокойная электроника",
-                subtitle = "Для фокуса и вечера",
-                queryPrompt = "Спокойная электроника и эмбиент",
-                isDiscovery = false,
-            ),
-            AiDjIdeaItem(
-                id = "general-a-1",
-                title = "Ночной синтвейв",
-                subtitle = "Плавный ритм без резких переходов",
-                queryPrompt = "Ночной синтвейв",
-                isDiscovery = false,
-            ),
-            AiDjIdeaItem(
-                id = "general-a-2",
-                title = "Кино и игровые саундтреки",
-                subtitle = "Выразительные темы без лишнего шума",
-                queryPrompt = "Лучшие игровые и кино-саундтреки",
-                isDiscovery = false,
-            ),
-        )
-    }
-
-    val discoveryPool = listOf(
-        AiDjIdeaItem(
-            id = "disc-0",
-            title = "Инструментальный трип-хоп",
-            subtitle = "Попробуйте новое",
-            queryPrompt = "Инструментальный трип-хоп и даунтемпо",
-            coverUri = coverPool.getOrNull(1)?.coverUri.orEmpty(),
-            isDiscovery = true,
-        ),
-        AiDjIdeaItem(
-            id = "disc-1",
-            title = "Французская электроника",
-            subtitle = "Попробуйте новое",
-            queryPrompt = "Французская электроника и хаус",
-            coverUri = coverPool.getOrNull(2)?.coverUri.orEmpty(),
-            isDiscovery = true,
-        ),
-        AiDjIdeaItem(
-            id = "disc-2",
-            title = "Японский джаз-фьюжн",
-            subtitle = "Свежее направление",
-            queryPrompt = "Японский джаз-фьюжн и сити-поп",
-            coverUri = coverPool.getOrNull(3)?.coverUri.orEmpty(),
-            isDiscovery = true,
-        ),
-    )
-
-    val first = tastePool[Math.floorMod(baseIdx, tastePool.size)]
-    val second = discoveryPool[Math.floorMod(baseIdx, discoveryPool.size)]
-    return listOf(first, second)
-}
-
 // -----------------------------------------------------------------------------
 // Screen Entry Point (wires AiDjSessionManager without auto-starting playback)
 // -----------------------------------------------------------------------------
@@ -600,7 +580,6 @@ fun AiDjScreen(
     navController: NavController,
     initialPrompt: String = "",
 ) {
-    val scope = rememberCoroutineScope()
     val session by AiDjSessionManager.state.collectAsStateWithLifecycle()
     val globalPlaying = Graph.currentSongState.playingState.value
     val reduceMotion = rememberReduceMotion()
@@ -620,177 +599,41 @@ fun AiDjScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    var characterMode by remember { mutableStateOf(AiDjCharacterMode.BALANCE) }
-    var ideaRotation by remember { mutableIntStateOf(0) }
-    var localError by remember { mutableStateOf<String?>(null) }
-    var previewCovers by remember { mutableStateOf<List<AiDjCoverItem>>(emptyList()) }
-    var topArtists by remember { mutableStateOf<List<String>>(emptyList()) }
-
-    val profileId = ProfileCache.id.orEmpty().ifBlank { "default" }
-    val todayKey = remember { LocalDate.now().toString() }
-
-    LaunchedEffect(profileId, todayKey) {
-        val (covers, artists) = withContext(Dispatchers.IO) {
-            val hiddenKeys = HiddenSongs.songs.mapTo(HashSet()) { it.id }
-            val listens = runCatching { ListenHistory.all() }.getOrDefault(emptyList())
-            val samples = listens.map { l ->
-                val albumKey = AiDjDeckBuilder.normalizeAlbumKey(l.album, l.artist, l.key)
-                AiDjListenSample(
-                    albumKey = albumKey,
-                    title = l.album.ifBlank { l.title },
-                    artist = l.artist,
-                    coverUri = l.cover,
-                    playedMs = l.playedMs,
-                    atMs = l.atMs,
-                )
-            }
-            val builtCovers = AiDjDeckBuilder.buildDailyPreviewCovers(
-                listens = samples,
-                liked = emptyList(),
-                hiddenKeys = hiddenKeys,
-                profileId = profileId,
-                localDate = todayKey,
-            )
-            val artistWeights = LinkedHashMap<String, Long>()
-            for (l in listens) {
-                val primaryArtist = l.artist.substringBefore(",").trim()
-                if (primaryArtist.isNotBlank()) {
-                    artistWeights[primaryArtist] = (artistWeights[primaryArtist] ?: 0L) + l.playedMs
-                }
-            }
-            val tasteTop = runCatching {
-                TasteMemoryStore.get().computeIslands().flatMap { it.topArtists }
-            }.getOrDefault(emptyList())
-            val rankedArtists = (tasteTop + artistWeights.entries.sortedByDescending { it.value }.map { it.key })
-                .distinct()
-                .take(5)
-            builtCovers to rankedArtists
-        }
-        previewCovers = covers
-        topArtists = artists
+    // Non-destructive view-only init: loads daily covers & 2 personal ideas, NEVER starts/restarts playback.
+    LaunchedEffect(Unit) {
+        AiDjSessionManager.openDjViewOnly()
     }
 
-    val isLiveAiDj = session.active && !session.isStaticMix
-    val displayedCovers = remember(isLiveAiDj, session.currentTrack, session.upcomingEntries, previewCovers) {
-        if (isLiveAiDj && session.currentTrack != null) {
-            AiDjDeckBuilder.buildActiveCovers(
-                currentTrack = session.currentTrack,
-                upcomingTracks = session.upcomingEntries.map { it.track },
-            )
-        } else {
-            previewCovers
+    // Keep controller pause/play phase aligned with external media-button / player toggles.
+    LaunchedEffect(session.active, session.isStaticMix, globalPlaying) {
+        if (session.active && !session.isStaticMix) {
+            AiDjSessionManager.setPlaybackPlaying(globalPlaying)
         }
     }
-    val ideas = remember(topArtists, previewCovers, ideaRotation) {
-        buildLocalDailyIdeas(topArtists = topArtists, coverPool = previewCovers, rotationStep = ideaRotation)
+
+    val uiState = remember(session, initialPrompt) {
+        session.toUiState(initialInput = initialPrompt)
     }
 
-    val isStrict = isLiveAiDj && (
-        session.prompt.isNotBlank() ||
-            session.lastDirective?.intentMode == DjIntentMode.FRANCHISE_OST
-        )
-    val isFullOst = isStrict && Regex("целиком|по порядку|весь|полный", RegexOption.IGNORE_CASE)
-        .containsMatchIn(session.prompt)
-
-    val uiState = AiDjUiState(
-        active = isLiveAiDj,
-        isPlaying = isLiveAiDj && globalPlaying,
-        loading = session.loading,
-        shifting = session.shifting,
-        characterMode = characterMode,
-        covers = displayedCovers,
-        ideas = ideas,
-        currentTrackTitle = if (isLiveAiDj) session.currentTrack?.title.orEmpty() else "",
-        currentTrackArtist = if (isLiveAiDj) session.currentTrack?.artist.orEmpty() else "",
-        prompt = if (isLiveAiDj) session.prompt else "",
-        isStrictQuery = isStrict,
-        isFullOrderOst = isFullOst,
-        statusNotice = null,
-        errorMessage = localError ?: session.lastError,
-        initialInput = initialPrompt,
-    )
-
-    val actions = remember(isLiveAiDj, globalPlaying, navController) {
+    val actions = remember(session.personalIdeas, navController) {
         AiDjUiActions(
-            onPlayPause = {
-                localError = null
-                if (!isLiveAiDj) {
-                    scope.launch {
-                        val res = AiDjSessionManager.startOpenFlowSession()
-                        if (res.isFailure) {
-                            localError = res.exceptionOrNull()?.message ?: "Не удалось запустить поток"
-                        }
-                    }
-                } else if (globalPlaying) {
-                    SongPlayer.pause(by = "ai-dj-ui")
+            onPlayPause = { AiDjSessionManager.togglePlayPause() },
+            onSkip = { AiDjSessionManager.playNext() },
+            onSelectMode = { mode -> AiDjSessionManager.setCharacterMode(mode.toEngineMode()) },
+            onSubmitPrompt = { prompt -> AiDjSessionManager.launchSubmitPrompt(prompt) },
+            onSelectIdea = { uiIdea ->
+                val engineIdea = session.personalIdeas.firstOrNull { it.id == uiIdea.id }
+                if (engineIdea != null) {
+                    AiDjSessionManager.launchStartIdea(engineIdea)
                 } else {
-                    SongPlayer.play(by = "ai-dj-ui")
+                    AiDjSessionManager.launchSubmitPrompt(uiIdea.queryPrompt)
                 }
             },
-            onSkip = {
-                localError = null
-                AiDjSessionManager.playNext()
-            },
-            onSelectMode = { mode ->
-                characterMode = mode
-            },
-            onSubmitPrompt = { prompt ->
-                localError = null
-                val clean = prompt.trim()
-                if (clean.isNotEmpty()) {
-                    scope.launch {
-                        val res = if (isLiveAiDj) {
-                            AiDjSessionManager.redirectSession(clean)
-                        } else {
-                            AiDjSessionManager.startPromptSession(clean)
-                        }
-                        if (res.isFailure) {
-                            localError = res.exceptionOrNull()?.message ?: "Не удалось подобрать треки по запросу"
-                        }
-                    }
-                }
-            },
-            onSelectIdea = { idea ->
-                localError = null
-                scope.launch {
-                    val res = if (isLiveAiDj) {
-                        AiDjSessionManager.redirectSession(idea.queryPrompt)
-                    } else {
-                        AiDjSessionManager.startPromptSession(idea.queryPrompt)
-                    }
-                    if (res.isFailure) {
-                        localError = res.exceptionOrNull()?.message ?: "Не удалось запустить идею"
-                    }
-                }
-            },
-            onRefreshIdeas = {
-                ideaRotation += 1
-            },
-            onSwitchToPersonalFlow = {
-                localError = null
-                scope.launch {
-                    val res = if (isLiveAiDj) {
-                        AiDjSessionManager.redirectSession("")
-                    } else {
-                        AiDjSessionManager.startOpenFlowSession()
-                    }
-                    if (res.isFailure) {
-                        localError = res.exceptionOrNull()?.message ?: "Не удалось включить личный поток"
-                    }
-                }
-            },
-            onOpenPlayer = {
-                PlayerSheet.show()
-            },
-            onReset = {
-                localError = null
-                characterMode = AiDjCharacterMode.BALANCE
-                ideaRotation = 0
-                if (isLiveAiDj) {
-                    SongPlayer.pause(by = "ai-dj-reset")
-                    AiDjSessionManager.deactivate()
-                }
-            },
+            onDismissIdea = { ideaId -> AiDjSessionManager.dismissIdea(ideaId) },
+            onRefreshIdeas = { AiDjSessionManager.refreshIdeas() },
+            onSwitchToPersonalFlow = { AiDjSessionManager.launchSwitchToPersonalFlow() },
+            onOpenPlayer = { PlayerSheet.show() },
+            onReset = { AiDjSessionManager.resetSession() },
         )
     }
 
@@ -929,7 +772,23 @@ fun AiDjScreenContent(
             onSelectMode = actions.onSelectMode,
         )
 
-        Spacer(Modifier.height(18.dp))
+        if (!state.modeNote.isNullOrBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = state.modeNote,
+                color = AiDjTokens.InkMuted,
+                fontFamily = AppSans,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                lineHeight = 16.sp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+            )
+            Spacer(Modifier.height(10.dp))
+        } else {
+            Spacer(Modifier.height(18.dp))
+        }
 
         // 5. Status Banner + "Включить личный поток" when in strict mode
         val statusText = buildStatusBannerText(state)
@@ -1000,6 +859,7 @@ fun AiDjScreenContent(
             AiDjIdeasSection(
                 ideas = state.ideas.take(2),
                 onSelectIdea = actions.onSelectIdea,
+                onDismissIdea = actions.onDismissIdea,
                 onRefreshIdeas = actions.onRefreshIdeas,
             )
         }
@@ -1314,11 +1174,12 @@ private fun AiDjPromptInput(
     }
 }
 
-@OptIn(ExperimentalGlideComposeApi::class)
+@OptIn(ExperimentalGlideComposeApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun AiDjIdeasSection(
     ideas: List<AiDjIdeaItem>,
     onSelectIdea: (AiDjIdeaItem) -> Unit,
+    onDismissIdea: (String) -> Unit,
     onRefreshIdeas: () -> Unit,
 ) {
     Column(
@@ -1369,7 +1230,19 @@ private fun AiDjIdeasSection(
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 67.dp)
                     .testTag("ai_dj_idea_row")
-                    .clickable(role = Role.Button, onClick = { onSelectIdea(idea) })
+                    .semantics {
+                        customActions = listOf(
+                            CustomAccessibilityAction(label = "Скрыть идею") {
+                                onDismissIdea(idea.id)
+                                true
+                            },
+                        )
+                    }
+                    .combinedClickable(
+                        role = Role.Button,
+                        onClick = { onSelectIdea(idea) },
+                        onLongClick = { onDismissIdea(idea.id) },
+                    )
                     .padding(vertical = 10.dp),
             ) {
                 Box(

@@ -10,13 +10,20 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import com.music.spotui.ai.AiDjQueueEntry
 import com.music.spotui.ai.AiDjSessionState
+import com.music.spotui.ai.DjCharacterMode
+import com.music.spotui.ai.DjIdea
+import com.music.spotui.ai.DjSessionPhase
+import com.music.spotui.ai.OrbitalAlbumArt
 import com.music.spotui.data.repository.DualTrackItem
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.ui.theme.Typography
@@ -558,5 +565,134 @@ class AiDjUiTest {
             .assertContentDescriptionEquals("Открыть ИИ DJ")
             .performClick()
         assertEquals(1, badgeClicks)
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Wave 2 dj-engine binding tests (#42 / #43 contract)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun sessionStateToUiStateBindsAllEngineFieldsAndIsolatesStaticMix() {
+        DjCharacterMode.entries.forEach { engineMode ->
+            assertEquals(engineMode, engineMode.toUiMode().toEngineMode())
+        }
+
+        val track1 = DualTrackItem(
+            id = "ost-1",
+            uri = "spotify:track:ost-1",
+            title = "Fiery",
+            artist = "Taku Iwasaki",
+            album = "Gachiakuta OST",
+            coverUri = "https://ex/gachi.jpg",
+            service = ServiceSource.SPOTIFY,
+            playUrl = "spotify:track:ost-1",
+        )
+        val dailyCovers = listOf(
+            OrbitalAlbumArt("daily-1", "Daily 1", "Art 1", "https://ex/d1.jpg", "40 мин за неделю"),
+        )
+        val ideas = listOf(
+            DjIdea("id-1", "Ночной синт", "В вашем вкусе", "Ночной синтвейв", "https://ex/i1.jpg", false),
+            DjIdea("id-2", "Открытия джаза", "Попробуйте новое", "Японский джаз", "https://ex/i2.jpg", true),
+        )
+
+        val liveState = AiDjSessionState(
+            active = true,
+            isStaticMix = false,
+            phase = DjSessionPhase.STRICT_QUERY,
+            isPlaying = true,
+            characterMode = DjCharacterMode.DISCOVERY,
+            prompt = "ОСТ Гачиакуты целиком",
+            currentIndex = 0,
+            entries = listOf(AiDjQueueEntry(track = track1, waveNumber = 1, djLine = "", sessionTitle = "ОСТ")),
+            statusNotice = "Часть треков недоступна",
+            modeAppliesAfterCurrentNote = "Характер применится к личной волне после этого OST",
+            personalIdeas = ideas,
+            dailyOrbitalCovers = dailyCovers,
+            isStrictQuery = true,
+            isFullOrderOst = true,
+        )
+
+        val ui = liveState.toUiState(initialInput = "")
+        assertTrue(ui.active)
+        assertTrue(ui.isPlaying)
+        assertEquals(AiDjCharacterMode.DISCOVERY, ui.characterMode)
+        assertEquals("Fiery", ui.currentTrackTitle)
+        assertEquals("Taku Iwasaki", ui.currentTrackArtist)
+        assertEquals("Часть треков недоступна", ui.statusNotice)
+        assertEquals("Характер применится к личной волне после этого OST", ui.modeNote)
+        assertTrue(ui.isStrictQuery)
+        assertTrue(ui.isFullOrderOst)
+        assertEquals(1, ui.covers.size)
+        assertEquals("https://ex/gachi.jpg", ui.covers.first().coverUri)
+        assertEquals(listOf("id-1", "id-2"), ui.ideas.map { it.id })
+
+        // PAUSED phase must report isPlaying == false even if boolean was stale.
+        val pausedUi = liveState.copy(phase = DjSessionPhase.PAUSED, isPlaying = true).toUiState()
+        assertFalse(pausedUi.isPlaying)
+        assertTrue(pausedUi.hasTrack)
+
+        // Static mix must NOT appear as an active AI DJ session; falls back to daily covers.
+        val staticMixUi = liveState.copy(isStaticMix = true).toUiState()
+        assertFalse(staticMixUi.active)
+        assertFalse(staticMixUi.hasTrack)
+        assertEquals(listOf("daily-1"), staticMixUi.covers.map { it.key })
+    }
+
+    @Test
+    fun boundScreenShowsModeAppliesAfterCurrentNoteAndSupportsIdeaLongPressDismiss() {
+        val engineState = AiDjSessionState(
+            active = true,
+            isStaticMix = false,
+            phase = DjSessionPhase.STRICT_QUERY,
+            isPlaying = true,
+            characterMode = DjCharacterMode.POPULAR,
+            prompt = "ОСТ Гачиакуты целиком",
+            currentIndex = 0,
+            entries = listOf(
+                AiDjQueueEntry(
+                    track = DualTrackItem(
+                        id = "t1",
+                        uri = "spotify:track:t1",
+                        title = "The Purge Directive",
+                        artist = "Taku Iwasaki",
+                        album = "Gachiakuta OST",
+                        coverUri = "https://ex/g.jpg",
+                        service = ServiceSource.SPOTIFY,
+                        playUrl = "spotify:track:t1",
+                    ),
+                    waveNumber = 1,
+                    djLine = "",
+                    sessionTitle = "ОСТ",
+                ),
+            ),
+            modeAppliesAfterCurrentNote = "Характер применится после окончания OST",
+            personalIdeas = listOf(
+                DjIdea("idea-taste", "В духе M83", "По истории", "В духе M83", "", false),
+                DjIdea("idea-disc", "Джаз-фьюжн", "Попробуйте новое", "Джаз-фьюжн", "", true),
+            ),
+            isStrictQuery = true,
+            isFullOrderOst = true,
+        )
+
+        val dismissed = mutableListOf<String>()
+        val selected = mutableListOf<String>()
+        rule.setContent {
+            MaterialTheme(typography = Typography) {
+                AiDjScreenContent(
+                    state = engineState.toUiState(),
+                    actions = AiDjUiActions(
+                        onSelectIdea = { selected += it.id },
+                        onDismissIdea = { dismissed += it },
+                    ),
+                    reduceMotion = true,
+                )
+            }
+        }
+
+        rule.onNodeWithText("Характер применится после окончания OST").assertIsDisplayed()
+        rule.onNodeWithText("В духе M83").performTouchInput { longClick() }
+        rule.waitForIdle()
+        assertEquals(listOf("idea-taste"), dismissed)
+        assertTrue("Long-press dismiss must not launch the idea", selected.isEmpty())
     }
 }
