@@ -169,8 +169,12 @@ fun MyNavHost(
         }
 
         // Settings: sound quality, downloads, data, display, language.
-        page(Routes.Settings.route){
-            com.music.spotui.ui.screens.SettingsScreen(navHostController)
+        page(
+            "${Routes.Settings.route}?sub={sub}",
+            arguments = listOf(navArgument("sub") { defaultValue = "" }),
+        ) { entry ->
+            val initialSub = entry.arguments?.getString("sub")?.takeIf { it.isNotBlank() }
+            com.music.spotui.ui.screens.SettingsScreen(navHostController, initialSub = initialSub)
         }
         page(Routes.SettingsAiApi.route){
             com.music.spotui.ui.screens.SettingsAiApiScreen(onBack = { navHostController.popBackStack() })

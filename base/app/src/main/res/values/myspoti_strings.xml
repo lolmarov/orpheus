@@ -231,8 +231,8 @@
     <string name="setup_ext_download_mornye_detail">Downloads and other audio sources come from extensions. Install Mornye on the next page to download songs and listen offline. Songs stay encrypted in Orpheus.</string>
     <string name="setup_ext_home">Skip to Home</string>
     <string name="player_source_spotify">Spotify · %1$s</string>
-    <string name="downloads_need_source_title">Downloads need an extension</string>
-    <string name="downloads_need_source_detail">Songs are downloaded by extensions. None is installed yet: open the Extensions store and install Mornye to download.</string>
+    <string name="downloads_need_source_title">Download sources unavailable</string>
+    <string name="downloads_need_source_detail">The download module is off or needs to be restored. Open Settings → Downloads to check or restore sources.</string>
     <string name="setup_ext_more_title">And more</string>
     <string name="setup_ext_more_detail">Home sections, pages and tools added by their authors.</string>
     <string name="setup_ext_safe_title">You stay in control</string>
@@ -271,7 +271,7 @@
     <string name="quality_download_off">Off</string>
     <string name="quality_download_off_detail">No downloads</string>
     <string name="quality_download_flac">FLAC</string>
-    <string name="quality_download_flac_detail">The best master a source has: 24-bit first, then 16-bit; about 30 MB a song</string>
+    <string name="quality_download_flac_detail">Lossless high quality · 24-bit and 16-bit, about 30 MB a song</string>
     <string name="setup_quality_title">Sound quality</string>
     <string name="setup_quality_subtitle">Choose how Orpheus plays and saves your music. You can change it later in Settings.</string>
     <string name="setup_look_title">Choose your look</string>
@@ -292,8 +292,8 @@
     <string name="look_demo_section">Made for you</string>
     <string name="downloads_off_toast">Downloads are off. Turn them on in Settings.</string>
     <string name="quality_streaming_high_detail">160 kbit/s</string>
-    <string name="quality_download_lossy">AAC · 96–320 kbit/s</string>
-    <string name="quality_download_lossy_detail">The best rate in that range: 320 when a source has it, then lower; about 11 MB a song</string>
+    <string name="quality_download_lossy">AAC (low quality)</string>
+    <string name="quality_download_lossy_detail">Saves storage &amp; mobile data · about 11 MB a song</string>
     <string name="settings_solid_nav_title">Solid bottom bar</string>
     <string name="settings_solid_nav_detail">Black behind the tabs, instead of a fade over the list</string>
     <string name="quality_sheet_title">Sound quality</string>
@@ -588,7 +588,7 @@
     <string name="pip_play">Play</string>
     <string name="pip_pause">Pause</string>
     <string name="pip_next">Next</string>
-    <string name="downloads_need_source">Downloads need a source extension. Install one in Settings, Extensions.</string>
+    <string name="downloads_need_source">Download sources are unavailable. Check Settings → Downloads.</string>
     <string name="downloads_source_row_title">Download source</string>
     <string name="downloads_source_row_on">An extension gives the files. Tap to manage extensions.</string>
     <string name="downloads_source_row_off">None yet: install a download-source extension.</string>
@@ -877,14 +877,14 @@
     <string name="settings_group_ai">AI Selection</string>
     <string name="settings_group_playback_video">Playback &amp; audio</string>
     <string name="settings_group_appearance">Appearance</string>
-    <string name="settings_group_downloads_sources">Downloads &amp; sources</string>
+    <string name="settings_group_downloads_sources">Downloads</string>
     <string name="settings_group_lyrics">Lyrics</string>
     <string name="settings_group_appearance_system">System</string>
     <string name="settings_group_about">About</string>
     <string name="settings_section_sound_look_ai">Sound, appearance &amp; AI</string>
     <string name="settings_section_library_system">Library &amp; system</string>
     <string name="settings_appearance_row_detail">Sound bar, mini player, playlist covers</string>
-    <string name="settings_downloads_sources_detail">Download quality, extensions &amp; cache</string>
+    <string name="settings_downloads_sources_detail">Quality, sources &amp; cache</string>
     <string name="settings_double_like_on_short">Double Like: On</string>
     <string name="settings_double_like_off_short">Double Like: Off</string>
 

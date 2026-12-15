@@ -190,8 +190,10 @@ private fun NeedSourceDialog() {
         confirmButton = {
             androidx.compose.material3.TextButton(onClick = {
                 close()
-                DownloadAsk.openRoute.tryEmit(com.music.spotui.ui.navigation.Routes.Extensions.route)
-            }) { Text(stringResource(R.string.setup_ext_browse), color = AppAccent, fontWeight = FontWeight.Bold) }
+                DownloadAsk.openRoute.tryEmit(
+                    "${com.music.spotui.ui.navigation.Routes.Settings.route}?sub=${com.music.spotui.ui.screens.SettingsSearch.SUB_DOWNLOADS}",
+                )
+            }) { Text(stringResource(R.string.downloads_open_settings), color = AppAccent, fontWeight = FontWeight.Bold) }
         },
         dismissButton = {
             androidx.compose.material3.TextButton(onClick = close) { Text(stringResource(R.string.add_to_playlist_button_cancel), color = AppText) }
