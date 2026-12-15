@@ -2,13 +2,18 @@ package com.music.spotui.ui.screens
 
 import android.app.Application
 import android.content.Context
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.height
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -261,6 +266,44 @@ class HubHomeExploreArtistTest {
         }
         rule.onNodeWithText("Электроника и длинное название").assertIsDisplayed()
         assertEquals(0, rule.onAllNodesWithTag("genre_tile_glyph").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun moodGenreCardKeepsElektronikaSingleLineAt360dpAnd320dpAndChartsHeaderStacksAt320dp() {
+        rule.setContent {
+            MaterialTheme(typography = Typography) {
+                Column {
+                    // 360dp viewport -> 2 columns with 20dp side padding & 10dp gap = 155dp tile
+                    Box(modifier = Modifier.width(155.dp)) {
+                        MoodGenreCard(
+                            mood = MoodItem("Электроника", 0xFF33205AL, "electronic"),
+                            onClick = {},
+                        )
+                    }
+                    // 320dp viewport -> 2 columns with 20dp side padding & 10dp gap = 135dp tile
+                    Box(modifier = Modifier.width(135.dp)) {
+                        MoodGenreCard(
+                            mood = MoodItem("Электроника ", 0xFF33205AL, "electronic"),
+                            onClick = {},
+                        )
+                    }
+                    Box(modifier = Modifier.width(320.dp)) {
+                        ChartsHeaderRow(selected = ServiceSource.SPOTIFY, onSelect = {})
+                    }
+                    Box(modifier = Modifier.width(360.dp)) {
+                        ChartsHeaderRow(selected = ServiceSource.SPOTIFY, onSelect = {})
+                    }
+                }
+            }
+        }
+        val b360 = rule.onNodeWithText("Электроника", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue("Expected single-line height <= 24dp at 360dp, got ${b360.height}", b360.height <= 24.dp)
+
+        val b320 = rule.onNodeWithText("Электроника ", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue("Expected single-line height <= 24dp at 320dp, got ${b320.height}", b320.height <= 24.dp)
+
+        rule.onNodeWithTag("charts_header_stacked").assertIsDisplayed()
+        rule.onNodeWithTag("charts_header_inline").assertIsDisplayed()
     }
 
     @Test
