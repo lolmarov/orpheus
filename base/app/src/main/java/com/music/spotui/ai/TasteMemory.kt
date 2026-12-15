@@ -841,6 +841,12 @@ class TasteMemory(
     private fun normalizeArtistKey(name: String): String =
         TrackMatcher.normalizeArtists(name).firstOrNull().orEmpty()
 
+    internal fun reloadFromDisk() = synchronized(lock) {
+        state = TasteMemoryState()
+        antiRepeat.restore(emptyList(), clock())
+        loadFromDisk()
+    }
+
     private fun loadFromDisk() {
         val f = storageFile?.takeIf { it.isFile } ?: return
         runCatching {
@@ -961,8 +967,7 @@ object TasteMemoryStore {
         synchronized(this) {
             activeProfileId = clean
             return byProfile.getOrPut(clean) {
-                val safeName = clean.replace(Regex("[^A-Za-z0-9_-]"), "_")
-                val fileName = if (clean == "default") "taste_memory.json" else "taste_memory_$safeName.json"
+                val fileName = fileNameForProfile(clean)
                 TasteMemory(
                     storageFile = File(context.applicationContext.filesDir, fileName),
                     isPrivateSession = { com.music.spotui.data.local.ListenHistory.privateSession },
@@ -971,5 +976,16 @@ object TasteMemoryStore {
         }
     }
 
-    fun get(context: Context = Graph.app): TasteMemory = forProfile(activeProfileId, context)
+    internal fun fileNameForProfile(profileId: String): String {
+        val clean = profileId.trim().ifEmpty { "default" }
+        val safeName = clean.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        return if (clean == "default") "taste_memory.json" else "taste_memory_${safeName}.json"
+    }
+
+    fun reloadProfile(profileId: String) = synchronized(this) {
+        byProfile[profileId.trim().ifEmpty { "default" }]?.reloadFromDisk()
+    }
+
+    fun get(context: Context = Graph.app): TasteMemory =
+        forProfile(com.music.spotui.data.local.ListenHistory.currentProfileId(), context)
 }

@@ -285,6 +285,7 @@ object MusicVideoController {
         onSeekSong = { ms -> SongPlayer.seekTo(ms) },
         onHapticClick = { Haptics.click() },
         onLogWarning = { msg, _ -> Log.w(TAG, msg) },
+        onVisibleClipStateChanged = { key, visible -> SongPlayer.onVisibleClipStateChanged(key, visible) },
         initialPreferredMode = PlayerPreferences.preferredModeFlow.value,
         initialClipQuality = PlayerPreferences.clipQualityFlow.value,
         initialClipSound = false,

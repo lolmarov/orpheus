@@ -32,6 +32,7 @@ object Graph {
         com.music.spotui.data.preferences.EqualizerPref.init(application)
         SystemEqBridge.sync(localActive = LocalPlayer.active.value)
         com.music.spotui.data.local.ListenHistory.init(application)
+        com.music.spotui.ai.DjGatewayPrefs.reload(application)
         // Downloaded songs (private storage), and the downloads left unfinished last time.
         com.music.spotui.data.offline.OfflineStore.init(application)
         com.music.spotui.data.offline.OfflineCollections.init(application)

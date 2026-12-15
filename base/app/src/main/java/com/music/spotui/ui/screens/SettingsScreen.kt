@@ -115,7 +115,7 @@ import app.myspoti.host.android.PlaybackService
 import app.myspoti.power.BatteryExemption
 import app.myspoti.power.EnergySettings
 import com.music.spotui.ai.AiConfigStore
-import com.music.spotui.ai.ListenBrainzGatewayClient
+import com.music.spotui.ai.DjGatewayPrefs
 import com.music.spotui.automix.AutoMix
 import com.music.spotui.data.AppLanguage
 import com.music.spotui.data.AppStorage
@@ -220,36 +220,6 @@ internal object HubStatsPrefs {
             .edit()
             .putBoolean(KEY_SHOW_HOME_STATS, visible)
             .apply()
-    }
-}
-
-/** Optional secret-free configuration for the read-only ListenBrainz DJ gateway (strictly disabled by default). */
-internal object DjGatewayPrefs {
-    const val PREFS_NAME = "orpheus_dj_gateway"
-    const val KEY_ENABLED = "gateway_enabled"
-    const val KEY_BASE_URL = "gateway_base_url"
-
-    fun isEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_ENABLED, false)
-
-    fun baseUrl(context: Context): String =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_BASE_URL, "")
-            .orEmpty()
-
-    fun save(context: Context, enabled: Boolean, rawUrl: String): Boolean {
-        val clean = if (enabled) {
-            ListenBrainzGatewayClient.validateHttpsBaseUrl(rawUrl) ?: return false
-        } else {
-            ListenBrainzGatewayClient.validateHttpsBaseUrl(rawUrl).orEmpty()
-        }
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_ENABLED, enabled)
-            .putString(KEY_BASE_URL, clean)
-            .apply()
-        return true
     }
 }
 
@@ -1495,12 +1465,13 @@ private fun SettingsSubPage(
                         },
                         privateSession = privateSession,
                         onPrivateSessionChange = {
+                            com.music.spotui.di.SongPlayer.flushListenSession()
                             privateSession = it
                             ListenHistory.privateSession = it
                         },
                         onOpenTransfer = { onOpenSub(SUB_TRANSFER) },
                     )
-                    ListenBrainzGatewaySettingsCard(
+                    if (DjGatewayPrefs.allowCustom || gatewayUrl.isNotEmpty()) ListenBrainzGatewaySettingsCard(
                         enabled = gatewayEnabled,
                         baseUrl = gatewayUrl,
                         errorMessage = gatewayError,
@@ -3145,7 +3116,7 @@ private fun ListenBrainzGatewaySettingsCard(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "Необязательный шлюз ListenBrainz без ключей и токенов. По умолчанию выключен; базовый DJ работает без него.",
+                    text = "Для оценки популярности DJ отправляет шлюзу ListenBrainz название, исполнителя и альбом или идентификатор записи. Без этого поток тоже работает.",
                     color = OrpheusColors.TextSecondary,
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
@@ -3163,13 +3134,13 @@ private fun ListenBrainzGatewaySettingsCard(
                 ),
             )
         }
-        if (enabled) {
+        if (enabled && DjGatewayPrefs.allowCustom) {
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(
                 value = baseUrl,
                 onValueChange = onUrlChange,
                 singleLine = true,
-                label = { Text("HTTPS-адрес шлюза (необязательно)", fontSize = 12.sp) },
+                label = { Text("Публичный HTTPS-адрес шлюза", fontSize = 12.sp) },
                 placeholder = { Text("https://example.org", color = OrpheusColors.TextMuted, fontSize = 13.sp) },
                 shape = RoundedCornerShape(12.dp),
                 colors = OutlinedTextFieldDefaults.colors(

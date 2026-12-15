@@ -13,6 +13,39 @@ import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 
 class ListenBrainzGatewayClientTest {
+    @Test
+    fun lookupOnlyEnrichesExactMatchesOnLaterPassWithoutBlockingPlayback() = runBlocking {
+        val mbid = "11111111-1111-1111-1111-111111111111"
+        val transport = FakeTransport { req ->
+            when {
+                req.url.endsWith("/session") -> GatewayHttpResponse(200, """{"access_token":"tok_abcdefghijklmnopqrstuvwxyz012345","expires_in":3600}""")
+                req.url.endsWith("/lookup") -> GatewayHttpResponse(200, """{"recording_mbid":"$mbid","recording_name":"DARE","artist_credit_name":"Gorillaz","release_name":"Demon Days"}""")
+                else -> GatewayHttpResponse(200, """{"items":[{"recording_mbid":"$mbid","total_user_count":51}]}""")
+            }
+        }
+        val engine = AiDjEngine(tasteMemory = TasteMemory(), prefetchScope = this,
+            listenBrainzClient = ListenBrainzGatewayClient("https://dj.example.org", transport))
+        val song = CandidateTrack("one", "spotify:track:one", "DARE", "Gorillaz", "Demon Days",
+            service = com.music.spotui.data.repository.ServiceSource.SPOTIFY, playUrl = "play:one")
+        val tracks = listOf(song, song.copy(id = "two", title = "DARE (live)"))
+        assertEquals(tracks, engine.enrichWithListenBrainzIfEnabled(tracks, true))
+        assertEquals(tracks, engine.enrichWithListenBrainzIfEnabled(tracks, false))
+        assertTrue("network must not be awaited before playback", transport.requests.isEmpty())
+        kotlinx.coroutines.yield()
+        val enriched = engine.enrichWithListenBrainzIfEnabled(tracks, false)
+        assertEquals(PopularitySource.LISTENBRAINZ, enriched.first().popularitySource)
+        assertNull(enriched.last().popularitySignal)
+        assertEquals(tracks, engine.enrichWithListenBrainzIfEnabled(tracks, true))
+    }
+
+    @Test
+    fun rejectsNonPublicGatewayDestinations() {
+        for (host in listOf("localhost", "localhost.", "10.1.2.3", "172.20.1.2", "192.168.10.20",
+            "127.1", "2130706433", "169.254.1.1", "100.100.100.100", "[::1]", "[fd00::1]", "device.local")) {
+            assertNull(host, ListenBrainzGatewayClient.validateHttpsBaseUrl("https://$host"))
+        }
+        assertEquals("https://dj.example.org:8443", ListenBrainzGatewayClient.validateHttpsBaseUrl("https://dj.example.org:8443/"))
+    }
 
     private class FakeTransport(
         private val handler: (req: GatewayHttpRequest) -> GatewayHttpResponse,
@@ -93,7 +126,7 @@ class ListenBrainzGatewayClientTest {
 
         val now = 1_700_000_000_000L
         val client = ListenBrainzGatewayClient(
-            baseUrl = "https://dj.example.test:8443",
+            baseUrl = "https://dj.example.org:8443",
             transport = transport,
             clock = { now },
         )
@@ -138,7 +171,7 @@ class ListenBrainzGatewayClientTest {
             }
         }
 
-        val client = ListenBrainzGatewayClient(baseUrl = "https://dj.example.test:8443", transport = transport)
+        val client = ListenBrainzGatewayClient(baseUrl = "https://dj.example.org:8443", transport = transport)
         val res = client.fetchPopularity(listOf(mbid))
         assertEquals(49, res[mbid]?.totalUserCount)
         assertEquals(2, sessionCalls.get())
@@ -156,7 +189,7 @@ class ListenBrainzGatewayClientTest {
                 GatewayHttpResponse(401, """{"error":"unauthorized"}""")
             }
         }
-        val failingClient = ListenBrainzGatewayClient(baseUrl = "https://dj.example.test:8443", transport = transport401)
+        val failingClient = ListenBrainzGatewayClient(baseUrl = "https://dj.example.org:8443", transport = transport401)
         assertTrue(failingClient.fetchPopularity(listOf(mbid)).isEmpty())
         assertEquals("Must retry at most once on 401", 2, always401Pop.get())
     }
@@ -186,7 +219,7 @@ class ListenBrainzGatewayClientTest {
         }
 
         val client = ListenBrainzGatewayClient(
-            baseUrl = "https://dj.example.test:8443",
+            baseUrl = "https://dj.example.org:8443",
             transport = transport,
             clock = { now },
         )
@@ -210,7 +243,7 @@ class ListenBrainzGatewayClientTest {
 
         // Network IOException / timeout -> returns empty/null silently without throwing
         val ioClient = ListenBrainzGatewayClient(
-            baseUrl = "https://dj.example.test:8443",
+            baseUrl = "https://dj.example.org:8443",
             transport = FakeTransport { throw IOException("simulated timeout") },
             clock = { now },
         )

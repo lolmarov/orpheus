@@ -120,6 +120,22 @@ class SettingsBackupTest {
     }
 
     @Test
+    fun restoringAnotherProfileMakesEventsVisibleToTargetAndStaysIdempotent() {
+        val source = InMemoryBackupStorage(profileId = "source", events = listOf(event("portable", "2025-05-10", 4, "source")))
+        val target = InMemoryBackupStorage(profileId = "target", events = listOf(event("other", "2025-05-11", 4, "other")))
+        val raw = SettingsBackup.exportToString(source, password = null, nowMs = 1_770_000_000_000L)
+        fun restore(): Int {
+            val inspected = SettingsBackup.inspectBackup(raw, null, target.events.map { it.eventId }.toSet(), target.profileId)
+            val preview = (inspected as BackupResult.Success).value
+            return (SettingsBackup.restoreFromPreview(preview, target) as BackupResult.Success).value
+        }
+        assertEquals(1, restore())
+        assertEquals("target", target.events.single { it.eventId == "portable" }.profileId)
+        assertEquals("other", target.events.single { it.eventId == "other" }.profileId)
+        assertEquals(0, restore())
+    }
+
+    @Test
     fun backupUsesBuildConfigVersionAndSchemaVersionAndExcludesSecretsAndPrivateUrls() {
         val storage = InMemoryBackupStorage(
             settings = sampleSettings(aiBaseUrl = "http://user:secret@192.168.1.50:8080/v1?api_key=sk-123"),
@@ -323,5 +339,48 @@ class SettingsBackupTest {
         val preview = (SettingsBackup.inspectBackup(raw, null, emptySet(), currentProfileId = "profile-B") as BackupResult.Success).value
         assertTrue(preview.profileMismatch)
         assertEquals("profile-A", preview.sourceProfileId)
+    }
+
+    private fun modernArchiveJson(): String = SettingsBackup.archiveToJson(
+        SettingsBackup.createArchive(InMemoryBackupStorage(
+            pinnedShelves = listOf(PinnedShelfRef(ServiceSource.SPOTIFY, "focus", "Focus")),
+            hiddenThemes = listOf("theme_sleep"),
+            events = listOf(event("modern-1", "2026-03-01", 5)),
+        ), nowMs = 1L),
+    )
+
+    @Test
+    fun modernArchiveRequiresCompleteArraysBeforePreview() {
+        val raw = modernArchiveJson()
+        for (key in listOf("pinnedShelves", "hiddenThemes", "hiddenSongs", "listeningEvents")) {
+            for (invalid in listOf(null, "wrong type", org.json.JSONObject())) {
+                val json = org.json.JSONObject(raw).apply {
+                    if (invalid == null) remove(key) else put(key, invalid)
+                }
+                val result = SettingsBackup.inspectBackup(json.toString(), null, emptySet(), "profile-1")
+                assertFalse("Accepted invalid $key = $invalid", result is BackupResult.Success)
+            }
+        }
+    }
+
+    @Test
+    fun unsupportedFutureSchemaVersionFailsPreview() {
+        val raw = org.json.JSONObject(modernArchiveJson())
+            .put("schemaVersion", SettingsBackup.CURRENT_SCHEMA_VERSION + 1)
+        val res = SettingsBackup.inspectBackup(raw.toString(), null, emptySet(), "profile-1")
+        assertFalse("Future schema must fail preview", res is BackupResult.Success)
+    }
+
+    @Test
+    fun restoreFailingBothApplyAndRollbackReportsRollbackIncompleteInRussian() {
+        val storage = InMemoryBackupStorage(failOnStep = "settings")
+        val raw = modernArchiveJson()
+        val preview = (SettingsBackup.inspectBackup(raw, null, emptySet(), "profile-1") as BackupResult.Success).value
+        val result = SettingsBackup.restoreFromPreview(preview, storage)
+        assertTrue("Expected Error, got $result", result is BackupResult.Error)
+        val message = (result as BackupResult.Error).message
+        val lower = message.lowercase()
+        assertTrue("Message should mention rollback incomplete in Russian: $message", lower.contains("откат"))
+        assertTrue("Message should state rollback is incomplete in Russian: $message", lower.contains("неполн") || lower.contains("не удалось"))
     }
 }

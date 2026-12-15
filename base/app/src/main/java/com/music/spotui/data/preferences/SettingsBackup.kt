@@ -9,6 +9,7 @@ import app.myspoti.power.EnergySettings
 import com.music.spotui.ai.AiConfig
 import com.music.spotui.ai.AiConfigStore
 import com.music.spotui.ai.AiProvider
+import com.music.spotui.ai.TasteMemoryStore
 import com.music.spotui.data.AppLanguage
 import com.music.spotui.data.local.ListenHistory
 import com.music.spotui.data.local.ListeningEvent
@@ -119,6 +120,8 @@ interface BackupStorageAdapter {
     fun writeListeningEvents(events: List<ListeningEvent>)
     fun readDjSignalsJson(): String?
     fun writeDjSignalsJson(raw: String?)
+    /** Runs [block] directly by default; adapters sharing a store with concurrent writers override to serialize. */
+    fun <T> withRestoreLock(block: () -> T): T = block()
 }
 
 /** Android-backed [BackupStorageAdapter] reading/writing live Orpheus preferences and profile ledger. */
@@ -127,7 +130,7 @@ class AndroidBackupStorageAdapter(private val context: Context) : BackupStorageA
     private val hiddenThemesPrefs get() = app.getSharedPreferences(PREF_HIDDEN_THEMES, Context.MODE_PRIVATE)
     private val hiddenSongsPrefs get() = app.getSharedPreferences("HiddenSongs", Context.MODE_PRIVATE)
     private val hubFeedPrefs get() = app.getSharedPreferences("hub_feed_prefs", Context.MODE_PRIVATE)
-    private val djFile get() = File(app.filesDir, "taste_memory.json")
+    private val djFile get() = File(app.filesDir, TasteMemoryStore.fileNameForProfile(currentProfileId()))
 
     override fun currentProfileId(): String = ListenHistory.currentProfileId()
 
@@ -212,6 +215,7 @@ class AndroidBackupStorageAdapter(private val context: Context) : BackupStorageA
     override fun writeDjSignalsJson(raw: String?) {
         if (raw.isNullOrBlank()) {
             djFile.delete()
+            TasteMemoryStore.reloadProfile(currentProfileId())
             return
         }
         val tmp = File(djFile.parentFile, "${djFile.name}.tmp")
@@ -220,7 +224,10 @@ class AndroidBackupStorageAdapter(private val context: Context) : BackupStorageA
             djFile.writeText(raw, Charsets.UTF_8)
             tmp.delete()
         }
+        TasteMemoryStore.reloadProfile(currentProfileId())
     }
+
+    override fun <T> withRestoreLock(block: () -> T): T = ListenHistory.withHistoryLock(block)
 
     companion object {
         private const val PREF_HIDDEN_THEMES = "orpheus_hidden_themes"
@@ -652,6 +659,11 @@ object SettingsBackup {
     fun restoreFromPreview(
         preview: ImportPreview,
         storage: BackupStorageAdapter,
+    ): BackupResult<Int> = storage.withRestoreLock { restoreFromPreviewLocked(preview, storage) }
+
+    private fun restoreFromPreviewLocked(
+        preview: ImportPreview,
+        storage: BackupStorageAdapter,
     ): BackupResult<Int> {
         val rollbackSettings = storage.readSettings()
         val rollbackShelves = storage.readPinnedShelves()
@@ -673,7 +685,7 @@ object SettingsBackup {
                 val targetProfile = storage.currentProfileId()
                 val newEvents = archive.listeningEvents
                     .filter { it.eventId.isNotBlank() && existingIds.add(it.eventId) }
-                    .map { if (it.profileId.isBlank()) it.copy(profileId = targetProfile) else it }
+                    .map { it.copy(profileId = targetProfile) }
                 storage.writeListeningEvents(rollbackEvents + newEvents)
 
                 if (archive.djSignalsJson != null) {
@@ -684,14 +696,20 @@ object SettingsBackup {
                 BackupResult.Success(0)
             }
         } catch (t: Throwable) {
-            // Roll back EVERY modified store to its pre-restore snapshot.
-            runCatching { storage.writeSettings(rollbackSettings) }
-            runCatching { storage.writePinnedShelves(rollbackShelves) }
-            runCatching { storage.writeHiddenThemes(rollbackThemes) }
-            runCatching { storage.writeHiddenSongs(rollbackSongs) }
-            runCatching { storage.writeListeningEvents(rollbackEvents) }
-            runCatching { storage.writeDjSignalsJson(rollbackDj) }
-            BackupResult.Error("Restore failed and was rolled back: ${t.message}", t)
+            // Roll back EVERY modified store to its pre-restore snapshot, reporting any failed rollback write.
+            val rollbackFailed = listOf(
+                runCatching { storage.writeSettings(rollbackSettings) },
+                runCatching { storage.writePinnedShelves(rollbackShelves) },
+                runCatching { storage.writeHiddenThemes(rollbackThemes) },
+                runCatching { storage.writeHiddenSongs(rollbackSongs) },
+                runCatching { storage.writeListeningEvents(rollbackEvents) },
+                runCatching { storage.writeDjSignalsJson(rollbackDj) },
+            ).any { it.isFailure }
+            if (rollbackFailed) {
+                BackupResult.Error("Ошибка восстановления, откат неполный: ${t.message}", t)
+            } else {
+                BackupResult.Error("Восстановление не удалось, изменение отменено, данные восстановлены: ${t.message}", t)
+            }
         }
     }
 
@@ -701,10 +719,13 @@ object SettingsBackup {
             return@runCatching null
         }
         val settings = fromJson(raw) ?: return@runCatching null
-        val isV2 = root.optString("format") == ARCHIVE_FORMAT || root.has("listeningEvents") || root.optInt("schemaVersion", 1) >= 2
+        val isV2 = root.optString("format") == ARCHIVE_FORMAT || root.has("listeningEvents") || root.has("pinnedShelves") ||
+            root.has("hiddenThemes") || root.has("hiddenSongs")
         if (!isV2) {
+            val legacySchema = root.optInt("schemaVersion", 1)
+            if (legacySchema > CURRENT_SCHEMA_VERSION) return@runCatching null
             return@runCatching OrpheusBackupArchive(
-                schemaVersion = root.optInt("schemaVersion", 1),
+                schemaVersion = legacySchema,
                 appVersion = settings.version,
                 exportedAtMs = root.optLong("exportedAtMs", 0L),
                 profileId = "",
@@ -712,26 +733,29 @@ object SettingsBackup {
                 isLegacySettingsOnly = true,
             )
         }
-        val shelves = root.optJSONArray("pinnedShelves")?.let { HubFeedStore.parse(it.toString()) }.orEmpty()
-        val themes = root.optJSONArray("hiddenThemes")?.let { arr ->
-            (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
-        }.orEmpty()
-        val songs = root.optJSONArray("hiddenSongs")?.let { arr ->
-            (0 until arr.length()).mapNotNull { idx ->
-                val o = arr.optJSONObject(idx) ?: return@mapNotNull null
-                val id = o.optString("id").ifBlank { return@mapNotNull null }
-                HiddenSong(id, o.optString("title"), o.optString("singer"), o.optString("cover"))
-            }
-        }.orEmpty()
-        val events = root.optJSONArray("listeningEvents")?.let { arr ->
-            (0 until arr.length()).mapNotNull { idx ->
-                arr.optJSONObject(idx)?.let { ListeningEvent.fromJson(it) }
-            }
-        }.orEmpty()
+        val schemaVersion = root.optInt("schemaVersion", -1)
+        if (schemaVersion != CURRENT_SCHEMA_VERSION || root.optJSONObject("settings") == null) return@runCatching null
+        val shelvesArr = root.optJSONArray("pinnedShelves") ?: return@runCatching null
+        val themesArr = root.optJSONArray("hiddenThemes") ?: return@runCatching null
+        val songsArr = root.optJSONArray("hiddenSongs") ?: return@runCatching null
+        val eventsArr = root.optJSONArray("listeningEvents") ?: return@runCatching null
+        val shelves = HubFeedStore.parse(shelvesArr.toString())
+        val themes = (0 until themesArr.length()).mapNotNull { themesArr.optString(it).takeIf { s -> s.isNotBlank() } }
+        val songs = (0 until songsArr.length()).mapNotNull { idx ->
+            val o = songsArr.optJSONObject(idx) ?: return@mapNotNull null
+            val id = o.optString("id").ifBlank { return@mapNotNull null }
+            HiddenSong(id, o.optString("title"), o.optString("singer"), o.optString("cover"))
+        }
+        val events = (0 until eventsArr.length()).mapNotNull { idx ->
+            eventsArr.optJSONObject(idx)?.let { ListeningEvent.fromJson(it) }
+        }
+        if (shelves.size != shelvesArr.length() || themes.size != themesArr.length() ||
+            songs.size != songsArr.length() || events.size != eventsArr.length()
+        ) return@runCatching null
         val djSignals = root.optJSONObject("djSignals")?.let { sanitizeDjSignalsJson(it.toString()) }
 
         OrpheusBackupArchive(
-            schemaVersion = root.optInt("schemaVersion", CURRENT_SCHEMA_VERSION),
+            schemaVersion = schemaVersion,
             appVersion = root.optString("appVersion", settings.version),
             exportedAtMs = root.optLong("exportedAtMs", 0L),
             profileId = root.optString("profileId", ""),

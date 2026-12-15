@@ -217,7 +217,7 @@ data class ListeningEvent(
     val effectiveClipMs: Long
         get() = when {
             !isOfficialVisibleClip -> 0L
-            visibleOfficialClipMs > 0L -> visibleOfficialClipMs.coerceAtMost(playedMs.coerceAtLeast(visibleOfficialClipMs))
+            visibleOfficialClipMs > 0L -> visibleOfficialClipMs.coerceAtMost(playedMs.coerceAtLeast(0L))
             kind == EventKind.CLIP -> playedMs
             else -> 0L
         }
@@ -519,6 +519,11 @@ class ListeningSessionTracker(
         cur.lastPositionMs = toPositionMs.coerceAtLeast(0L)
     }
 
+    fun onClipVisibilityChanged(trackKey: String, visible: Boolean, elapsedNowMs: Long, wallNowMs: Long) =
+        synchronized(lock) {
+            if (active?.trackKey != trackKey) return@synchronized
+            onClipVisibilityChanged(visible, elapsedNowMs = elapsedNowMs, wallNowMs = wallNowMs)
+        }
     /** Called when visible official clip state toggles (audio <-> clip / fullscreen / background). */
     fun onClipVisibilityChanged(
         visibleOfficialClip: Boolean,

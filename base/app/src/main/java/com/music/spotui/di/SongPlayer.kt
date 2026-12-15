@@ -478,6 +478,7 @@ object SongPlayer {
         override fun playFromSearch(query: String) { scope.launch { AutoBrowser.playFromSearch(query) } }
         override fun setRemoteVolume(volume: Int) = SongPlayer.setRemoteVolume(volume)
         override fun setShuffle(on: Boolean) = SongPlayer.setShuffle(on)
+        override fun flushHistory() = SongPlayer.flushListenSession()
         override val isEpisode: Boolean get() = SongPlayer.isEpisode
         override fun skipBy(deltaMs: Long) {
             // Past the end of the episode a +15 s is the normal end: on to the next item.
@@ -1102,6 +1103,14 @@ object SongPlayer {
         onRecord = { event -> com.music.spotui.data.local.ListenHistory.recordEvent(event) },
     )
 
+    private var listenMediaKey = ""
+    private var listenTrackKey = ""
+
+    fun onVisibleClipStateChanged(mediaKey: String, visible: Boolean) {
+        if (mediaKey.isBlank() || mediaKey != listenMediaKey) return
+        listenTracker.privateSession = com.music.spotui.data.local.ListenHistory.privateSession
+        listenTracker.onClipVisibilityChanged(listenTrackKey, visible, SystemClock.elapsedRealtime(), System.currentTimeMillis())
+    }
     /** Closes and flushes the active listening event (call on app exit, background stop, or profile switch). */
     fun flushListenSession() {
         listenTracker.privateSession = com.music.spotui.data.local.ListenHistory.privateSession
@@ -1133,7 +1142,12 @@ object SongPlayer {
         val isEpisode = song.isEpisode || key.startsWith("spotify:episode:")
         val effectiveDuration = song.durationMs.toLong().takeIf { it > 0L } ?: durationMs
         val clipState = runCatching { com.music.spotui.video.MusicVideoController.session.state.value }.getOrNull()
-        val visibleClip = clipState?.isVisibleOfficialClipPlaying == true && !isEpisode
+        val mediaKey = if (catalog == com.music.spotui.data.local.ListeningCatalog.YTM) {
+            key.removePrefix("ytmusic:track:").let { "ytm:$it" }
+        } else song.spotifyTrackId
+        listenMediaKey = mediaKey
+        listenTrackKey = key
+        val visibleClip = mediaKey.isNotBlank() && clipState?.trackKey == mediaKey && clipState.isVisibleOfficialClipPlaying && !isEpisode
         val entry = com.music.spotui.data.local.EntryContext.resolve(
             isAiDj = com.music.spotui.ai.AiDjSessionManager.isActiveSession(),
             contextUri = contextUri,

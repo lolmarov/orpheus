@@ -1,5 +1,6 @@
 package com.music.spotui.ui.screens
 
+import com.music.spotui.ai.DjGatewayPrefs
 import android.app.Application
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
@@ -643,6 +644,13 @@ class StatsAndTransferUiTest {
         assertTrue("Public HTTPS URL is accepted", DjGatewayPrefs.save(ctx, true, "https://dj.example.org"))
         assertTrue(DjGatewayPrefs.isEnabled(ctx))
         assertEquals("https://dj.example.org", DjGatewayPrefs.baseUrl(ctx))
+        assertTrue(DjGatewayPrefs.client.isEnabled)
+        assertTrue(DjGatewayPrefs.save(ctx, false, ""))
+        assertFalse(DjGatewayPrefs.client.isEnabled)
+        assertEquals("", DjGatewayPrefs.resolveUrl("", "https://custom.example.org", allowCustom = false))
+        assertEquals("https://dj.example.org", DjGatewayPrefs.resolveUrl(
+            "https://dj.example.org/", "https://custom.example.org", allowCustom = true,
+        ))
     }
 
     @Test

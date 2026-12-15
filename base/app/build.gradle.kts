@@ -49,6 +49,12 @@ android {
         // CI release builds pass the tag's version (-PappVersionName / -PappVersionCode).
         versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 210
         versionName = version
+        // Public origin only. Never put credentials or a user-specific endpoint in the APK.
+        val djOrigin = providers.gradleProperty("djGatewayUrl").orNull.orEmpty().trim().trimEnd('/')
+        require(djOrigin.isEmpty() || djOrigin.matches(Regex("https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?"))) {
+            "djGatewayUrl must be a public HTTPS origin"
+        }
+        buildConfigField("String", "DJ_GATEWAY_URL", "\"$djOrigin\"")
         // -Pabis=arm64-v8a: one APK for one phone (the test builds). Without it, the ABI splits below.
         (findProperty("abis") as String?)?.let { ndk { abiFilters += it.split(",") } }
         // On-device tests (codecs): ./gradlew connectedDebugAndroidTest

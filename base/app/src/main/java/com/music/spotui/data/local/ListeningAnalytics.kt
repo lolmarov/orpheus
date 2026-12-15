@@ -306,7 +306,7 @@ object ListeningAnalytics {
 
         // Visible official clips inside period
         val clips = uniq
-            .filter { it.isOfficialVisibleClip && it.localDate >= fromStr && it.localDate <= toStr }
+            .filter { e -> e.isOfficialVisibleClip && effectiveSlices(e).any { it.localDate >= fromStr && it.localDate <= toStr && it.visibleOfficialClipMs > 0L } }
             .sortedWith(compareBy<ListeningEvent> { it.localDate }.thenBy { it.startedAtMs })
 
         // Returns ("Снова часто слушаете")
@@ -541,7 +541,10 @@ object ListeningAnalytics {
         data class ClipAcc(val key: String, val title: String, val artist: String, val cover: String, var count: Int = 0, var ms: Long = 0L)
         val clipMap = LinkedHashMap<String, ClipAcc>()
         for (c in core.clips) {
-            val clipMs = c.effectiveClipMs
+            val clipMs = effectiveSlices(c)
+                .filter { it.localDate >= fromStr && it.localDate <= toStr }
+                .sumOf { it.visibleOfficialClipMs.coerceIn(0L, it.playedMs.coerceAtLeast(0L)) }
+                .coerceAtMost(c.effectiveClipMs)
             if (clipMs <= 0L) continue
             totalClipMs += clipMs
             val k = trackIdentity(c)

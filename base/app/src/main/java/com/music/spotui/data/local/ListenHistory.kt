@@ -121,6 +121,9 @@ object ListenHistory {
         toAdd.size
     }
 
+    /** Runs [block] while holding the history lock so read-merge-replace cannot lose a concurrent append. */
+    internal inline fun <T> withHistoryLock(block: () -> T): T = synchronized(lock) { block() }
+
     /** Replaces v2 events atomically (used for backup rollback). */
     fun replaceEvents(events: List<ListeningEvent>) = synchronized(lock) {
         val f = eventsFile ?: return@synchronized

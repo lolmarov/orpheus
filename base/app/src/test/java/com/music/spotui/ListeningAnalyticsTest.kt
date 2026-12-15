@@ -521,6 +521,38 @@ class ListeningAnalyticsTest {
     }
 
     @Test
+    fun clipVisibilityTransitionsAccumulateAtTheirActualTimeAndMatchTrack() {
+        val recorded = mutableListOf<ListeningEvent>()
+        val tracker = ListeningSessionTracker(onRecord = { recorded += it })
+        val start = 1_000L
+        tracker.onTick(profileId = "u", trackKey = "spotify:track:dare", title = "DARE", artist = "Gorillaz",
+            artists = listOf("Gorillaz"), album = "", cover = "", catalog = ListeningCatalog.SPOTIFY,
+            delivery = PlaybackDelivery.ONLINE, durationMs = 240_000L, positionMs = 0L,
+            isPlaying = true, isBuffering = false, visibleOfficialClip = false,
+            elapsedNowMs = start, wallNowMs = start)
+        tracker.onClipVisibilityChanged("other", true, start + 60_000L, start + 60_000L)
+        tracker.onClipVisibilityChanged("spotify:track:dare", true, start + 120_000L, start + 120_000L)
+        tracker.onClipVisibilityChanged("spotify:track:dare", false, start + 180_000L, start + 180_000L)
+        tracker.flush(start + 180_000L, start + 180_000L)
+        assertEquals(180_000L, recorded.single().playedMs)
+        assertEquals(60_000L, recorded.single().visibleOfficialClipMs)
+    }
+
+    @Test
+    fun clipMinutesFollowPeriodSlicesAndCannotExceedMusic() {
+        val event = ev(day = "2024-02-28", hour = 23, mins = 4, kind = EventKind.CLIP).copy(
+            slices = listOf(
+                com.music.spotui.data.local.TimeSlice("2024-02-28", 23, 120_000L, 120_000L),
+                com.music.spotui.data.local.TimeSlice("2024-02-29", 0, 120_000L, 120_000L),
+            ),
+        )
+        fun report(day: LocalDate) = ListeningAnalytics.buildReport(
+            listOf(event), StatsPeriod.CustomRange(day, day), today = LocalDate.of(2024, 2, 29))
+        assertEquals(120_000L, report(LocalDate.of(2024, 2, 28)).totalClipMs)
+        assertEquals(120_000L, report(LocalDate.of(2024, 2, 29)).totalClipMs)
+        assertEquals(240_000L, event.copy(visibleOfficialClipMs = 300_000L).effectiveClipMs)
+    }
+    @Test
     fun audioToClipSwitchKeepsSingleEventIdAndDoesNotDoubleCountOrMultiplyThreshold() {
         val recorded = mutableListOf<ListeningEvent>()
         val tracker = ListeningSessionTracker(onRecord = { recorded += it })

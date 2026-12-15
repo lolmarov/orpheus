@@ -16,6 +16,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -23,6 +24,10 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.UnknownHostException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -314,6 +319,7 @@ class ListenBrainzGatewayClient(
          * redirects strictly disabled, and short timeouts so enrichment never stalls playback.
          */
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .dns(PublicOnlyDns)
             .followRedirects(false)
             .followSslRedirects(false)
             .connectTimeout(4, TimeUnit.SECONDS)
@@ -330,8 +336,110 @@ class ListenBrainzGatewayClient(
             if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
             if (parsed.query != null || parsed.fragment != null) return null
             if (parsed.host.isBlank()) return null
+            if (isUnsafeHostName(parsed.host)) return null
             return trimmed
         }
+
+        /** True for IP literals (any notation), local names and malformed labels. */
+        private fun isUnsafeHostName(rawHost: String): Boolean {
+            val normalized = rawHost.trim().trimEnd('.').lowercase(Locale.ROOT)
+            if (normalized.isEmpty() || normalized.length > 253) return true
+            if (normalized.startsWith("[") || normalized.contains(':') || normalized.contains('%')) return true
+            val labels = normalized.split('.')
+            if (labels.size < 2) return true
+            if (labels.any { it.isEmpty() || it.length > 63 || !DNS_LABEL_RE.matches(it) }) return true
+            val tld = labels.last()
+            if (tld.all { it.isDigit() } || NO_PUBLIC_DNS_TLDS.contains(tld)) return true
+            if (!tld.all { it in 'a'..'z' } && !PUNYCODE_TLD_RE.matches(tld)) return true
+            if (labels.any { it.startsWith("xn--") && !PUNYCODE_TLD_RE.matches(it) }) return true
+            return false
+        }
+
+        internal fun validateResolvedAddresses(addresses: List<InetAddress>): List<InetAddress> {
+            if (addresses.isEmpty()) return emptyList()
+            return addresses.filter { isPublicAddress(it) }
+        }
+
+        private fun isPublicAddress(address: InetAddress): Boolean {
+            val bytes = address.address
+            if (address.isAnyLocalAddress || address.isLoopbackAddress || address.isLinkLocalAddress ||
+                address.isSiteLocalAddress || address.isMulticastAddress
+            ) {
+                return false
+            }
+            return if (address is Inet4Address && bytes.size == 4) {
+                isPublicIpv4(bytes)
+            } else if (address is Inet6Address && bytes.size == 16) {
+                isPublicIpv6(bytes)
+            } else {
+                false
+            }
+        }
+
+        private fun isPublicIpv4(b: ByteArray): Boolean {
+            val a0 = b[0].toInt() and 0xFF
+            val a1 = b[1].toInt() and 0xFF
+            val a2 = b[2].toInt() and 0xFF
+            return when (a0) {
+                0 -> false // unspecified / "this" network
+                10 -> false // private
+                100 -> a1 !in 64..127 // CGNAT 100.64.0.0/10
+                127 -> false // loopback
+                169 -> a1 != 254 // link-local 169.254.0.0/16
+                172 -> a1 !in 16..31 // private 172.16.0.0/12
+                192 -> when {
+                    a1 == 0 && a2 == 0 -> false // IETF protocol assignments
+                    a1 == 0 && a2 == 2 -> false // TEST-NET-1 192.0.2.0/24
+                    a1 == 168 -> false // private 192.168.0.0/16
+                    a1 == 88 && a2 == 99 -> false // 6to4 relay anycast 192.88.99.0/24
+                    else -> true
+                }
+                198 -> when {
+                    a1 == 18 || a1 == 19 -> false // benchmarking 198.18.0.0/15
+                    a1 == 51 && a2 == 100 -> false // TEST-NET-2 198.51.100.0/24
+                    else -> true
+                }
+                203 -> !(a1 == 0 && a2 == 113) // TEST-NET-3 203.0.113.0/24
+                in 224..255 -> false // multicast, reserved, broadcast
+                else -> true
+            }
+        }
+
+        private fun isPublicIpv6(b: ByteArray): Boolean {
+            fun u(i: Int): Int = b[i].toInt() and 0xFF
+            // Only globally routable unicast (2000::/3) is acceptable.
+            if (u(0) and 0xE0 != 0x20) return false
+            // 2001:db8::/32 documentation
+            if (u(0) == 0x20 && u(1) == 0x01 && u(2) == 0x0D && u(3) == 0xB8) return false
+            // Exclude the special-purpose 2001::/23 block.
+            if (u(0) == 0x20 && u(1) == 0x01 && u(2) < 2) return false
+            // 2002::/16 6to4 embeds arbitrary IPv4 (possibly private)
+            if (u(0) == 0x20 && u(1) == 0x02) return false
+            // 3fff::/20 documentation
+            if (u(0) == 0x3F && u(1) == 0xFF && u(2) and 0xF0 == 0x00) return false
+            return true
+        }
+
+        /**
+         * DNS resolver for the default OkHttp client: resolves via [Dns.SYSTEM] and only
+         * returns globally routable addresses. No connection if the list is empty.
+         */
+        internal object PublicOnlyDns : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                if (isUnsafeHostName(hostname)) throw UnknownHostException("Rejected host")
+                val all = Dns.SYSTEM.lookup(hostname)
+                val safe = validateResolvedAddresses(all)
+                if (safe.isEmpty()) throw UnknownHostException("Non-public or empty DNS answer")
+                return safe
+            }
+        }
+
+        private val DNS_LABEL_RE = Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+        private val PUNYCODE_TLD_RE = Regex("^xn--[a-z0-9-]{1,59}$")
+        private val NO_PUBLIC_DNS_TLDS = setOf(
+            "localhost", "local", "localdomain", "internal", "intranet", "lan", "home", "corp",
+            "test", "invalid", "example", "arpa",
+        )
 
         internal class OkHttpListenBrainzTransport(
             private val http: OkHttpClient,

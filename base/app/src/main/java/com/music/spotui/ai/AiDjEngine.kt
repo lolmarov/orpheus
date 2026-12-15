@@ -8,11 +8,9 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.withTimeoutOrNull
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.math.ln
 
 /**
  * Retained for compatibility; keyless local mode no longer throws this exception during wave generation.
@@ -92,14 +90,15 @@ class AiDjEngine(
     private val llmClient: LlmClient = LlmClient.shared,
     private val configProvider: () -> AiConfig = { AiConfigStore.current() },
     private val catalogGateway: CatalogGateway = DefaultCatalogGateway(),
-    private val tasteMemory: TasteMemory = TasteMemoryStore.get(),
+    private val tasteMemory: TasteMemory? = null,
     private val analysisLookup: (String) -> TrackAudioProfile? = CandidateRetriever.DefaultAnalysisLookup,
     private val clock: () -> Long = System::currentTimeMillis,
     private val timeZone: TimeZone = TimeZone.getDefault(),
     private val prefetchScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val isOfflineProvider: () -> Boolean = { false },
-    private val listenBrainzClient: ListenBrainzGatewayClient = ListenBrainzGatewayClient.disabled(),
+    listenBrainzClient: ListenBrainzGatewayClient = ListenBrainzGatewayClient.disabled(),
     private val hiddenTrackIdsProvider: () -> Set<String> = { emptySet() },
+    private val gatewayProvider: () -> ListenBrainzGatewayClient? = { listenBrainzClient },
 ) {
     private val retriever = CandidateRetriever(catalogGateway, analysisLookup)
     private val verifier = CandidateVerifier(llmClient)
@@ -113,7 +112,11 @@ class AiDjEngine(
     @Volatile
     private var lastLibrarySyncMs: Long = 0L
 
-    internal fun activeTasteMemory(): TasteMemory = tasteMemory
+    @Volatile
+    private var lastSyncedMemory: TasteMemory? = null
+    private val popularity = DjPopularity(prefetchScope, clock, gatewayProvider)
+
+    internal fun activeTasteMemory(): TasteMemory = tasteMemory ?: TasteMemoryStore.get()
 
     suspend fun startWave(
         prompt: String = "",
@@ -208,9 +211,9 @@ class AiDjEngine(
                         confirmedReleaseIds = session.confirmedReleaseIds,
                     )
                     synchronized(prefetchLock) {
-                        if (prefetchedForWaveNumber == targetWaveNumber) {
+                        if (prefetchedForWaveNumber == targetWaveNumber && inFlightPrefetch === deferred) {
                             res.onSuccess { prefetchedWave = it }
-                            if (inFlightPrefetch === deferred) inFlightPrefetch = null
+                            inFlightPrefetch = null
                         }
                     }
                     deferred.complete(res)
@@ -225,7 +228,7 @@ class AiDjEngine(
         val wave = prefetchedWave ?: return@synchronized null
         prefetchedWave = null
         prefetchedForWaveNumber = -1
-        tasteMemory.recordWaveEmitted(wave.tracks, clock())
+        activeTasteMemory().recordWaveEmitted(wave.tracks, clock())
         wave
     }
 
@@ -267,13 +270,16 @@ class AiDjEngine(
         lockedDirective: DjDirective? = null,
         confirmedReleaseIds: Set<String> = emptySet(),
     ): Result<AiDjWave> = runCatching {
+        val tasteMemory = activeTasteMemory()
         val startedMs = clock()
         val config = configProvider()
         val isOffline = isOfflineProvider()
         val isKeylessLocal = !config.isConfigured || isOffline
 
         val nowMs = startedMs
-        if (!isOffline && syncLibraryIfNeeded && nowMs - lastLibrarySyncMs > LIBRARY_SYNC_TTL_MS) {
+        if (!isOffline && syncLibraryIfNeeded &&
+            (lastSyncedMemory !== tasteMemory || nowMs - lastLibrarySyncMs > LIBRARY_SYNC_TTL_MS)
+        ) {
             val snapshot = runCatching { catalogGateway.readLibrarySnapshot() }.getOrNull()
             if (snapshot != null && (
                     snapshot.spotifyLikedTracks.isNotEmpty() ||
@@ -284,6 +290,7 @@ class AiDjEngine(
             ) {
                 tasteMemory.syncLibrarySnapshot(snapshot, nowMs)
             }
+            lastSyncedMemory = tasteMemory
             lastLibrarySyncMs = nowMs
         }
 
@@ -446,33 +453,13 @@ class AiDjEngine(
         )
     }
 
-    private suspend fun enrichWithListenBrainzIfEnabled(
+    internal fun enrichWithListenBrainzIfEnabled(
         candidates: List<CandidateTrack>,
         isOffline: Boolean,
     ): List<CandidateTrack> {
-        if (isOffline || !listenBrainzClient.isEnabled) return candidates
-        val mbids = candidates.mapNotNull { it.recordingMbid?.takeIf(String::isNotBlank) }.distinct()
-        if (mbids.isEmpty()) return candidates
-        val stats = withTimeoutOrNull(LISTENBRAINZ_BUDGET_MS) {
-            listenBrainzClient.fetchPopularity(mbids)
-        } ?: return candidates
-        if (stats.isEmpty()) return candidates
-
-        return candidates.map { cand ->
-            val mbid = cand.recordingMbid?.lowercase()
-            val users = mbid?.let { stats[it]?.totalUserCount }
-            if (users != null && users >= MIN_LB_USERS_FOR_SIGNAL) {
-                // Compress listener counts logarithmically into 0.25..0.98 without over-weighting tiny samples
-                val norm = (ln(1.0 + users.toDouble()) / ln(1.0 + 150.0)).coerceIn(0.25, 0.98)
-                cand.copy(
-                    popularitySignal = norm,
-                    popularityScore = norm,
-                    popularitySource = PopularitySource.LISTENBRAINZ,
-                )
-            } else {
-                cand
-            }
-        }
+        if (isOffline) return candidates
+        val client = gatewayProvider()?.takeIf { it.isEnabled } ?: return candidates
+        return popularity.enrich(candidates, client)
     }
 
     private fun keysForCandidate(cand: CandidateTrack): Set<String> = buildSet {
@@ -541,9 +528,17 @@ class AiDjEngine(
     companion object {
         const val PREFETCH_THRESHOLD_TRACKS = 2
         private const val LIBRARY_SYNC_TTL_MS = 30 * 60_000L
-        private const val LISTENBRAINZ_BUDGET_MS = 450L
-        private const val MIN_LB_USERS_FOR_SIGNAL = 5
 
-        val shared: AiDjEngine by lazy { AiDjEngine() }
+        val shared: AiDjEngine by lazy {
+            AiDjEngine(
+                isOfflineProvider = { !com.music.spotui.data.offline.NetworkMonitor.online.value },
+                hiddenTrackIdsProvider = { com.music.spotui.data.preferences.HiddenSongs.songs.map { it.id }.toSet() },
+                gatewayProvider = {
+                    if (com.music.spotui.data.local.ListenHistory.privateSession ||
+                        com.music.spotui.data.DataSaver.active
+                    ) null else DjGatewayPrefs.client
+                },
+            )
+        }
     }
 }
