@@ -140,4 +140,14 @@ object HubFeedPrefs {
     fun move(context: Context, fromIndex: Int, toIndex: Int) {
         save(context, HubFeedStore.move(_pinned.value, fromIndex, toIndex))
     }
+
+    fun replaceAll(context: Context, items: List<PinnedShelfRef>) {
+        save(context, items)
+    }
+
+    fun reload(context: Context = com.music.spotui.di.Graph.app) {
+        _pinned.value = runCatching {
+            HubFeedStore.parse(prefs(context).getString(KEY_PINNED, null))
+        }.getOrDefault(emptyList())
+    }
 }

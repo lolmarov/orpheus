@@ -173,7 +173,7 @@ class AndroidBackupStorageAdapter(private val context: Context) : BackupStorageA
         HubFeedStore.parse(hubFeedPrefs.getString("pinned_shelves_v1", null))
 
     override fun writePinnedShelves(shelves: List<PinnedShelfRef>) {
-        hubFeedPrefs.edit().putString("pinned_shelves_v1", HubFeedStore.serialize(shelves)).apply()
+        HubFeedPrefs.replaceAll(app, shelves)
     }
 
     override fun readHiddenThemes(): List<String> =
@@ -196,11 +196,7 @@ class AndroidBackupStorageAdapter(private val context: Context) : BackupStorageA
     }
 
     override fun writeHiddenSongs(songs: List<HiddenSong>) {
-        val arr = JSONArray()
-        songs.forEach {
-            arr.put(JSONObject().put("id", it.id).put("title", it.title).put("singer", it.singer).put("cover", it.coverUri))
-        }
-        hiddenSongsPrefs.edit().putString("songs", arr.toString()).apply()
+        HiddenSongs.replaceAll(app, songs)
     }
 
     override fun readListeningEvents(): List<ListeningEvent> = ListenHistory.allEvents(includeMigratedLegacy = true)

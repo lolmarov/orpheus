@@ -368,4 +368,171 @@ class OfflineCollectionsTwoSnapshotTest {
         assertTrue(OfflineCollections.isKept("single_saved"))
         assertTrue(OfflineCollections.isKept("shared_col"))
     }
+
+    @Test
+    fun removePageDefersDeletionUntilSnapshotSaveSucceeds() {
+        val uri = "spotify:playlist:remove_save_fail"
+        seedDownloaded("keep_me")
+        seedDownloaded("pending_only")
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(
+                uri = uri,
+                type = "playlist",
+                name = "Remove Fail",
+                trackIds = setOf("keep_me"),
+                syncedAt = 1L,
+                pendingSnapshot = PendingCollectionSnapshot(
+                    name = "Remove Fail",
+                    trackIds = setOf("keep_me", "pending_only"),
+                    completeSnapshot = true,
+                    status = SnapshotUpdateStatus.IN_PROGRESS,
+                ),
+            ),
+        )
+        OfflineCollections.snapshotSaveForTests = { false }
+        val removed = mutableListOf<String>()
+        OfflineCollections.removePageWithHook(uri, emptyList()) { removed += it }
+        assertTrue("No files may be deleted when persistence fails", removed.isEmpty())
+    }
+
+    @Test
+    fun onTrackDownloadSettledWithoutStagedMetadataDoesNotStallInProgress() {
+        val uri = "spotify:playlist:restart_batch"
+        val oldIds = (1..25).map { "old_$it" }
+        val newIds = (1..25).map { "new_$it" }
+        oldIds.forEach(::seedDownloaded)
+        // Batch 1 (20 tracks) finished downloading after a process restart; stagedSongs is empty!
+        newIds.take(20).forEach(::seedDownloaded)
+
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(
+                uri = uri,
+                type = "playlist",
+                name = "Big Rotation",
+                trackIds = oldIds.toSet(),
+                syncedAt = 1L,
+                pendingSnapshot = PendingCollectionSnapshot(
+                    name = "Big Rotation",
+                    trackIds = newIds.toSet(),
+                    completeSnapshot = true,
+                    status = SnapshotUpdateStatus.IN_PROGRESS,
+                    totalBatches = 2,
+                    queuedBatchEnd = 20,
+                ),
+            ),
+        )
+
+        // When offline/unable to refresh after restart, pendingSnapshot must transition to PAUSED_NETWORK instead of stalling IN_PROGRESS.
+        OfflineCollections.onTrackDownloadSettled(
+            trackId = "new_20",
+            succeeded = true,
+            unavailable = false,
+            allowNetwork = true,
+            hasStorageSpace = true,
+            enqueueBatch = { _, _ -> true },
+            removeFile = {},
+        )
+        assertEquals(
+            SnapshotUpdateStatus.PAUSED_NETWORK,
+            OfflineCollections.collections[uri]?.pendingSnapshot?.status,
+        )
+    }
+
+    @Test
+    fun onTrackDownloadSettledTriggersRefreshAfterProcessRestartWhenOnline() {
+        val uri = "spotify:playlist:restart_batch_online"
+        val oldIds = (1..25).map { "old_$it" }
+        val newSongs = (1..25).map { song("new_$it") }
+        oldIds.forEach(::seedDownloaded)
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(uri = uri, type = "playlist", name = "Discover", trackIds = oldIds.toSet(), syncedAt = 1L),
+        )
+
+        OfflineCollections.syncWithHooks(
+            page = page(uri, newSongs, complete = true),
+            allowNetwork = true,
+            hasStorageSpace = true,
+            enqueueBatch = { _, _ -> true },
+            removeFile = {},
+        )
+        assertTrue(OfflineCollections.hasStagedStateForTests(uri))
+
+        // Simulate process restart clearing in-memory staged metadata after batch 1 completes.
+        OfflineCollections.clearStagedStateForTests()
+        (1..20).forEach { seedDownloaded("new_$it") }
+
+        val refreshed = mutableListOf<String>()
+        OfflineCollections.onTrackDownloadSettled(
+            trackId = "new_20",
+            succeeded = true,
+            unavailable = false,
+            allowNetwork = true,
+            hasStorageSpace = true,
+            enqueueBatch = { _, _ -> true },
+            removeFile = {},
+            refreshMissing = { refreshed += it; true },
+        )
+        assertEquals(listOf(uri), refreshed)
+        assertEquals(SnapshotUpdateStatus.IN_PROGRESS, OfflineCollections.collections[uri]?.pendingSnapshot?.status)
+
+        // When offline, marks PAUSED_NETWORK and does not attempt online refresh.
+        val refreshedOffline = mutableListOf<String>()
+        OfflineCollections.onTrackDownloadSettled(
+            trackId = "new_20",
+            succeeded = true,
+            unavailable = false,
+            allowNetwork = false,
+            hasStorageSpace = true,
+            enqueueBatch = { _, _ -> true },
+            removeFile = {},
+            refreshMissing = { refreshedOffline += it; true },
+        )
+        assertTrue(refreshedOffline.isEmpty())
+        assertEquals(SnapshotUpdateStatus.PAUSED_NETWORK, OfflineCollections.collections[uri]?.pendingSnapshot?.status)
+    }
+
+    @Test
+    fun removeClearsStagedStateIncludesPendingOrphansAndPreservesKeptTracks() {
+        val uri = "spotify:playlist:remove_staged"
+        val otherUri = "spotify:playlist:other_keeps"
+        listOf("old_only", "pending_only", "shared_pending", "single_kept").forEach(::seedDownloaded)
+
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(uri = uri, type = "playlist", name = "Staged", trackIds = setOf("old_only", "single_kept"), syncedAt = 1L),
+        )
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(
+                uri = otherUri,
+                type = "playlist",
+                name = "Other",
+                trackIds = setOf("other_t"),
+                syncedAt = 1L,
+                pendingSnapshot = PendingCollectionSnapshot(
+                    name = "Other",
+                    trackIds = setOf("other_t", "shared_pending"),
+                    completeSnapshot = true,
+                    status = SnapshotUpdateStatus.IN_PROGRESS,
+                ),
+            ),
+        )
+        OfflineCollections.seedSingleForTests("single_kept")
+
+        OfflineCollections.syncWithHooks(
+            page = page(uri, listOf(song("pending_only"), song("shared_pending"), song("pending_missing")), complete = true),
+            allowNetwork = true,
+            hasStorageSpace = true,
+            enqueueBatch = { _, _ -> true },
+            removeFile = {},
+        )
+        assertTrue(OfflineCollections.hasStagedStateForTests(uri))
+
+        val removed = mutableListOf<String>()
+        OfflineCollections.removeWithHook(uri) { removed += it }
+
+        assertFalse("remove must clear stagedPages/stagedSongs/activeBatchIds", OfflineCollections.hasStagedStateForTests(uri))
+        assertFalse(OfflineCollections.isDownloaded(uri))
+        assertEquals(setOf("old_only", "pending_only", "pending_missing"), removed.toSet())
+        assertTrue(OfflineCollections.isKept("shared_pending"))
+        assertTrue(OfflineCollections.isKept("single_kept"))
+    }
 }

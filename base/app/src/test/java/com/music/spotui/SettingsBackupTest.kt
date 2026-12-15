@@ -383,4 +383,35 @@ class SettingsBackupTest {
         assertTrue("Message should mention rollback incomplete in Russian: $message", lower.contains("откат"))
         assertTrue("Message should state rollback is incomplete in Russian: $message", lower.contains("неполн") || lower.contains("не удалось"))
     }
+
+    @Test
+    fun hiddenSongsAndPinnedShelvesRoundTripAndRollbackAtomically() {
+        val origHidden = listOf(HiddenSong("orig-song", "Orig Title", "Orig Artist", "https://img/orig"))
+        val newHidden = listOf(HiddenSong("new-song", "New Title", "New Artist", "https://img/new"))
+        val origShelves = listOf(PinnedShelfRef(ServiceSource.SPOTIFY, "orig", "Orig"))
+        val newShelves = listOf(PinnedShelfRef(ServiceSource.YTM, "restored", "Restored"))
+
+        val incoming = InMemoryBackupStorage(
+            pinnedShelves = newShelves,
+            hiddenSongs = newHidden,
+        )
+        val raw = SettingsBackup.exportToString(incoming, password = null, nowMs = 1_770_000_000_000L)
+        val preview = (SettingsBackup.inspectBackup(raw, null, emptySet(), "profile-1") as BackupResult.Success).value
+
+        // Happy path restores both pinned shelves and hidden songs.
+        val target = InMemoryBackupStorage(pinnedShelves = origShelves, hiddenSongs = origHidden)
+        assertTrue(SettingsBackup.restoreFromPreview(preview, target) is BackupResult.Success)
+        assertEquals(newShelves, target.pinnedShelves)
+        assertEquals(newHidden, target.hiddenSongs)
+
+        // Failure after hiddenSongs rolls back both pinned shelves and hidden songs.
+        val failingTarget = InMemoryBackupStorage(
+            pinnedShelves = origShelves,
+            hiddenSongs = origHidden,
+            failOnStep = "events",
+        )
+        assertTrue(SettingsBackup.restoreFromPreview(preview, failingTarget) is BackupResult.Error)
+        assertEquals(origShelves, failingTarget.pinnedShelves)
+        assertEquals(origHidden, failingTarget.hiddenSongs)
+    }
 }

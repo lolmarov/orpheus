@@ -888,6 +888,36 @@ object OfflineDownloader {
         if (s == null) OfflineStore.status.remove(id) else OfflineStore.status[id] = s
     }
 
+    /**
+     * Publishes a failed/unavailable outcome on the main thread.
+     * When [isUpgradeAttempt] is true or [trackId] is already downloaded in [OfflineStore.tracks],
+     * preserves the existing playable copy's state instead of overwriting [OfflineStore.status]
+     * with [OfflineStatus.Unavailable] / [OfflineStatus.Failed], clearing any transient
+     * Queued/Downloading status left by the upgrade attempt.
+     * Returns true when an existing downloaded copy's state was preserved.
+     */
+    internal fun applyFailedOutcomeOnMain(
+        trackId: String,
+        outcome: OfflineStatus,
+        by: List<String> = emptyList(),
+        missReason: FlacMissReason = FlacMissReason.UNKNOWN,
+        isUpgradeAttempt: Boolean = false,
+    ): Boolean {
+        OfflineStore.missReasons[trackId] = missReason
+        if (isUpgradeAttempt || OfflineStore.tracks[trackId] != null) {
+            OfflineStore.notAnswering.remove(trackId)
+            val current = OfflineStore.status[trackId]
+            if (current != null && current != OfflineStatus.Done) {
+                OfflineStore.status.remove(trackId)
+            }
+            requests.remove(trackId)
+            return true
+        }
+        if (by.isEmpty()) OfflineStore.notAnswering.remove(trackId) else OfflineStore.notAnswering[trackId] = by.joinToString(", ")
+        OfflineStore.status[trackId] = outcome
+        return false
+    }
+
     private suspend fun work(r: Request) {
         // Cancelled while it waited in the queue.
         if (synchronized(pending) { !pending.containsKey(r.trackId) }) return
@@ -1063,8 +1093,15 @@ object OfflineDownloader {
             }
             if (!stillPending) return@launch
             if (outcome != null) {
-                withContext(Dispatchers.Main) { OfflineStore.missReasons[r.trackId] = lastMissReason }
-                setStatus(r.trackId, outcome, by)
+                val preservedExisting = withContext(Dispatchers.Main) {
+                    applyFailedOutcomeOnMain(
+                        trackId = r.trackId,
+                        outcome = outcome,
+                        by = by,
+                        missReason = lastMissReason,
+                        isUpgradeAttempt = isUpgradeAttempt,
+                    )
+                }
                 if (qualityOf(r) == com.music.spotui.data.preferences.DownloadQuality.FLAC) {
                     val existingCompressed = OfflineStore.tracks[r.trackId]?.takeIf { !it.isFlac }
                     val update = healthMonitor.record(
@@ -1082,11 +1119,13 @@ object OfflineDownloader {
                         postFlacAlertNotificationOnce(update.alert, update.summary)
                     }
                 }
-                OfflineCollections.onTrackDownloadSettled(
-                    trackId = r.trackId,
-                    succeeded = false,
-                    unavailable = outcome == OfflineStatus.Unavailable,
-                )
+                if (!preservedExisting) {
+                    OfflineCollections.onTrackDownloadSettled(
+                        trackId = r.trackId,
+                        succeeded = false,
+                        unavailable = outcome == OfflineStatus.Unavailable,
+                    )
+                }
             }
         }
         if (running.putIfAbsent(r.trackId, job) != null) {
@@ -1929,8 +1968,8 @@ object OfflineDownloader {
         (reason == FlacMissReason.TIMEOUT || reason == FlacMissReason.RATE_LIMITED)
 
     /** A compressed copy is never marked as an upgraded FLAC (especially in strict mode). */
-    internal fun canMarkAsUpgradedFlac(savedIsFlac: Boolean, strictMode: Boolean): Boolean =
-        savedIsFlac && (strictMode || true)
+    internal fun canMarkAsUpgradedFlac(savedIsFlac: Boolean, @Suppress("UNUSED_PARAMETER") strictMode: Boolean): Boolean =
+        savedIsFlac
 
     /**
      * The files of a round's [offers] (best first, as [Extensions.download] gave them) in the

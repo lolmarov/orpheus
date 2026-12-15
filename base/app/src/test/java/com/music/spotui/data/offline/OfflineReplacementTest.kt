@@ -4,6 +4,7 @@ import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -38,5 +39,142 @@ class OfflineReplacementTest {
             assertEquals("old", old.readText())
             assertEquals("new", destination.readText())
         } finally { dir.deleteRecursively() }
+    }
+
+    private fun sampleTrack(trackId: String, file: String, formatLabel: String) = OfflineTrack(
+        trackId = trackId,
+        title = "Song $trackId",
+        artist = "Artist",
+        album = "Album",
+        albumId = "alb",
+        durationMs = 180_000L,
+        coverUrl = "",
+        file = file,
+        cover = "",
+        source = "Test",
+        verified = true,
+        bytes = 1024L,
+        addedAt = 1_000L,
+        formatLabel = formatLabel,
+    )
+
+    @Test fun storeAddDeletesPreviousFileAfterSuccessfulIndexCommit() {
+        val root = Files.createTempDirectory("offline-store-upgrade").toFile()
+        val emptyRoot = Files.createTempDirectory("offline-store-empty").toFile()
+        try {
+            File(root, "audio").mkdirs()
+            File(root, "covers").mkdirs()
+            OfflineStore.load(root)
+
+            val oldFile = File(OfflineStore.audioDir, "t1.m4a").apply { writeText("aac-bytes") }
+            val newFile = File(OfflineStore.audioDir, "t1.flac").apply { writeText("flac-bytes") }
+
+            OfflineStore.add(sampleTrack("t1", "t1.m4a", "AAC"))
+            assertTrue(oldFile.exists())
+
+            OfflineStore.add(sampleTrack("t1", "t1.flac", "FLAC"))
+            assertFalse("Replaced compressed file must be deleted after index commit", oldFile.exists())
+            assertTrue("New FLAC file must remain on disk", newFile.exists())
+            assertEquals("t1.flac", OfflineStore.tracks["t1"]?.file)
+        } finally {
+            OfflineStore.load(emptyRoot)
+            root.deleteRecursively()
+            emptyRoot.deleteRecursively()
+        }
+    }
+
+    @Test fun storeAddKeepsSameFileAndPreservesPreviousFileWhenIndexWriteFails() {
+        val root = Files.createTempDirectory("offline-store-upgrade-fail").toFile()
+        val emptyRoot = Files.createTempDirectory("offline-store-empty-fail").toFile()
+        try {
+            File(root, "audio").mkdirs()
+            File(root, "covers").mkdirs()
+            OfflineStore.load(root)
+
+            val oldFile = File(OfflineStore.audioDir, "t2.m4a").apply { writeText("aac-bytes") }
+            OfflineStore.add(sampleTrack("t2", "t2.m4a", "AAC"))
+
+            // Re-adding with identical file name must NOT delete the file.
+            OfflineStore.add(sampleTrack("t2", "t2.m4a", "AAC"))
+            assertTrue("Re-adding same filename must preserve file", oldFile.exists())
+
+            // Simulate writeIndex() failure by making index.json.tmp a directory so FileOutputStream fails.
+            val tmpBlocker = File(root, "index.json.tmp")
+            tmpBlocker.delete()
+            tmpBlocker.mkdirs()
+
+            val newFile = File(OfflineStore.audioDir, "t2.flac").apply { writeText("flac-bytes") }
+            OfflineStore.add(sampleTrack("t2", "t2.flac", "FLAC"))
+            assertTrue("Old file must stay intact when index write fails", oldFile.exists())
+            assertTrue(newFile.exists())
+        } finally {
+            OfflineStore.load(emptyRoot)
+            root.deleteRecursively()
+            emptyRoot.deleteRecursively()
+        }
+    }
+
+    @Test fun failedFlacUpgradePreservesExistingCompressedCopyState() {
+        val root = Files.createTempDirectory("offline-upgrade-status").toFile()
+        val emptyRoot = Files.createTempDirectory("offline-upgrade-status-empty").toFile()
+        try {
+            File(root, "audio").mkdirs()
+            File(root, "covers").mkdirs()
+            OfflineStore.load(root)
+
+            val compressedFile = File(OfflineStore.audioDir, "t3.m4a").apply { writeText("aac-bytes") }
+            OfflineStore.add(sampleTrack("t3", "t3.m4a", "AAC"))
+            OfflineStore.status["t3"] = OfflineStatus.Downloading(0.5f)
+
+            val preservedOnUnavailable = OfflineDownloader.applyFailedOutcomeOnMain(
+                trackId = "t3",
+                outcome = OfflineStatus.Unavailable,
+                missReason = FlacMissReason.NO_OFFER,
+                isUpgradeAttempt = true,
+            )
+            assertTrue(preservedOnUnavailable)
+            assertNull("Upgrade failure must not leave Unavailable or Downloading status", OfflineStore.status["t3"])
+            assertEquals(OfflineStatus.Done, OfflineStore.statusOf("t3"))
+            assertEquals("t3.m4a", OfflineStore.tracks["t3"]?.file)
+            assertTrue(compressedFile.exists())
+            assertEquals(FlacMissReason.NO_OFFER, OfflineStore.missReasons["t3"])
+
+            // Even without isUpgradeAttempt flag, an already-downloaded track must never be overwritten with Failed.
+            OfflineStore.status["t3"] = OfflineStatus.Queued
+            val preservedOnFailed = OfflineDownloader.applyFailedOutcomeOnMain(
+                trackId = "t3",
+                outcome = OfflineStatus.Failed,
+                by = listOf("Tidal"),
+                missReason = FlacMissReason.TIMEOUT,
+                isUpgradeAttempt = false,
+            )
+            assertTrue(preservedOnFailed)
+            assertNull(OfflineStore.status["t3"])
+            assertNull(OfflineStore.notAnswering["t3"])
+            assertEquals(OfflineStatus.Done, OfflineStore.statusOf("t3"))
+
+            // Brand-new (non-downloaded) track still records Unavailable / Failed normally.
+            val preservedNew = OfflineDownloader.applyFailedOutcomeOnMain(
+                trackId = "t_brand_new",
+                outcome = OfflineStatus.Unavailable,
+                missReason = FlacMissReason.NO_OFFER,
+                isUpgradeAttempt = false,
+            )
+            assertFalse(preservedNew)
+            assertEquals(OfflineStatus.Unavailable, OfflineStore.status["t_brand_new"])
+
+            // Simplified canMarkAsUpgradedFlac depends strictly on savedIsFlac.
+            assertTrue(OfflineDownloader.canMarkAsUpgradedFlac(savedIsFlac = true, strictMode = false))
+            assertTrue(OfflineDownloader.canMarkAsUpgradedFlac(savedIsFlac = true, strictMode = true))
+            assertFalse(OfflineDownloader.canMarkAsUpgradedFlac(savedIsFlac = false, strictMode = false))
+            assertFalse(OfflineDownloader.canMarkAsUpgradedFlac(savedIsFlac = false, strictMode = true))
+        } finally {
+            OfflineStore.status.clear()
+            OfflineStore.notAnswering.clear()
+            OfflineStore.missReasons.clear()
+            OfflineStore.load(emptyRoot)
+            root.deleteRecursively()
+            emptyRoot.deleteRecursively()
+        }
     }
 }

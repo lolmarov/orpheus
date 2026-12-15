@@ -414,12 +414,18 @@ object OfflineStore {
 
     fun add(t: OfflineTrack) {
         synchronized(lock) {
+            val previous = tracks[t.trackId]
             tracks[t.trackId] = t
             status.remove(t.trackId)
             if (t.flacMissReason == FlacMissReason.NONE) missReasons.remove(t.trackId)
             else missReasons[t.trackId] = t.flacMissReason
             rebuildIndexLocked()
-            writeIndex()
+            val saved = writeIndex()
+            if (saved && previous != null && previous.file.isNotBlank() && previous.file != t.file && ::root.isInitialized) {
+                if (tracks.values.none { it.file == previous.file }) {
+                    File(audioDir, previous.file).delete()
+                }
+            }
         }
     }
 
@@ -615,17 +621,22 @@ object OfflineStore {
         }.getOrNull()
     }
 
-    private fun writeIndex() {
+    private fun writeIndex(): Boolean {
+        if (!::root.isInitialized) return false
         val a = JSONArray()
         tracks.values.forEach { a.put(it.toJson()) }
-        if (indexFile.exists() && (indexKnownValid || readIndex(indexFile)?.complete == true)) indexFile.copyTo(backupFile, overwrite = true)
+        if (indexFile.exists() && (indexKnownValid || readIndex(indexFile)?.complete == true)) {
+            runCatching { indexFile.copyTo(backupFile, overwrite = true) }
+        }
         // A failed write keeps the last good index (and its backup) rather than a half-moved one.
-        runCatching {
+        return runCatching {
             com.music.spotui.data.writeTextSafely(indexFile, a.toString())
             indexKnownValid = true
-        }.onFailure {
+            true
+        }.getOrElse {
             indexKnownValid = false
-            app.myspoti.host.android.Logbook.log("offline: index not saved: ${it.message}")
+            runCatching { app.myspoti.host.android.Logbook.log("offline: index not saved: ${it.message}") }
+            false
         }
     }
 }

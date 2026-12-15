@@ -20,7 +20,7 @@ object HiddenSongs {
     private const val PREF = "HiddenSongs"
     private const val KEY = "songs"
 
-    var songs by mutableStateOf(load(com.music.spotui.di.Graph.app))
+    var songs by mutableStateOf(runCatching { load(com.music.spotui.di.Graph.app) }.getOrDefault(emptyList()))
         private set
     private var ids by mutableStateOf(songs.map { it.id }.toSet())
 
@@ -37,6 +37,18 @@ object HiddenSongs {
     }
 
     fun show(context: Context, trackId: String) = set(context, songs.filterNot { it.id == trackId })
+
+    fun replaceAll(context: Context, list: List<HiddenSong>) {
+        set(context, list)
+        justHidden = null
+    }
+
+    fun reload(context: Context = com.music.spotui.di.Graph.app) {
+        val loaded = runCatching { load(context) }.getOrDefault(emptyList())
+        songs = loaded
+        ids = loaded.map { it.id }.toSet()
+        justHidden = null
+    }
 
     private fun set(context: Context, list: List<HiddenSong>) {
         songs = list

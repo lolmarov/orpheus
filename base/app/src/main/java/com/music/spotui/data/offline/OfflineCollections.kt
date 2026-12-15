@@ -154,6 +154,17 @@ object OfflineCollections {
         synchronized(lock) { singles += trackId }
     }
 
+    internal fun hasStagedStateForTests(uri: String): Boolean {
+        val key = canonicalUri(uri)
+        return stagedPages.containsKey(key) || stagedSongs.containsKey(key) || activeBatchIds.containsKey(key)
+    }
+
+    internal fun clearStagedStateForTests() {
+        stagedPages.clear()
+        stagedSongs.clear()
+        activeBatchIds.clear()
+    }
+
     internal fun canonicalUri(rawUri: String): String {
         val trimmed = rawUri.trim()
         return when {
@@ -357,13 +368,13 @@ object OfflineCollections {
 
     /** Stop keeping a list: its songs go, unless another reason keeps them. */
     fun remove(uri: String) {
-        val canonical = canonicalUri(uri)
-        syncing.remove(canonical)
-        val c = synchronized(lock) { collections.remove(canonical) } ?: return
-        save()
-        com.music.spotui.data.api.ScreenCache.dropOfflinePage(canonical.substringAfterLast(':'))
-        c.trackIds.filterNot { isKept(it) }.forEach { OfflineDownloader.remove(it) }
+        removeWithHook(uri) { id -> OfflineDownloader.remove(id) }
     }
+
+    internal fun removeWithHook(
+        uri: String,
+        removeFile: (String) -> Unit,
+    ): Int = removePageWithHook(uri, emptyList(), removeFile)
 
     /**
      * Forget a list and delete its songs' files, without needing a record of the list.
@@ -409,8 +420,6 @@ object OfflineCollections {
                 }
             }
         }
-        save()
-        runCatching { com.music.spotui.data.api.ScreenCache.dropOfflinePage(canonical.substringAfterLast(':')) }
         val gone = ids - keptElsewhere
         val files = gone.count { OfflineStore.isDownloaded(it) }
         runCatching {
@@ -419,7 +428,17 @@ object OfflineCollections {
                     if (keptElsewhere.isEmpty()) "" else ", ${keptElsewhere.size} kept by another list or single save",
             )
         }
-        gone.forEach(removeFile)
+        save {
+            runCatching { com.music.spotui.data.api.ScreenCache.dropOfflinePage(canonical.substringAfterLast(':')) }
+            val stillOrphaned = synchronized(lock) {
+                gone.filterNot { id ->
+                    id in singles || collections.values.any {
+                        id in it.trackIds || id in (it.pendingSnapshot?.trackIds ?: emptySet())
+                    }
+                }
+            }
+            stillOrphaned.forEach(removeFile)
+        }
         return files
     }
 
@@ -648,6 +667,17 @@ object OfflineCollections {
             true
         },
         removeFile: (String) -> Unit = { id -> OfflineDownloader.remove(id) },
+        refreshMissing: (String) -> Boolean = { uri ->
+            runCatching {
+                val app = Graph.app
+                if (!OfflineStore.isOnline(app) || com.music.spotui.data.DataSaver.metered) {
+                    false
+                } else {
+                    refreshOne(app, uri)
+                    true
+                }
+            }.getOrDefault(false)
+        },
     ) {
         val affected = synchronized(lock) {
             collections.values.filter { it.pendingSnapshot?.trackIds?.contains(trackId) == true }.map { it.uri }
@@ -749,6 +779,37 @@ object OfflineCollections {
                 }
                 save()
                 enqueueBatch(nextBatch, com.music.spotui.data.preferences.DownloadQuality.saved(col.quality))
+            } else {
+                // Staged song metadata was lost (e.g., after a process restart): re-fetch the
+                // collection so >20-track batch rotation recovers instead of stalling IN_PROGRESS.
+                syncing.remove(uri)
+                activeBatchIds.remove(uri)
+                val refreshed = refreshMissing(uri)
+                if (!refreshed) {
+                    waitForWifi()
+                    synchronized(lock) {
+                        val latest = collections[uri] ?: return@synchronized
+                        collections[uri] = latest.copy(
+                            pendingSnapshot = pending.copy(
+                                status = SnapshotUpdateStatus.PAUSED_NETWORK,
+                                unavailableTrackIds = unavailableSet,
+                                updatedAt = System.currentTimeMillis(),
+                            ),
+                        )
+                    }
+                    save()
+                } else if (unavailableSet != pending.unavailableTrackIds) {
+                    synchronized(lock) {
+                        val latest = collections[uri] ?: return@synchronized
+                        collections[uri] = latest.copy(
+                            pendingSnapshot = pending.copy(
+                                unavailableTrackIds = unavailableSet,
+                                updatedAt = System.currentTimeMillis(),
+                            ),
+                        )
+                    }
+                    save()
+                }
             }
         }
     }
