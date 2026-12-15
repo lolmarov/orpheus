@@ -2,22 +2,41 @@ package com.music.spotui.data.preferences
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.core.content.FileProvider
+import app.myspoti.engine.BuildConfig
 import app.myspoti.power.EnergySettings
 import com.music.spotui.ai.AiConfig
 import com.music.spotui.ai.AiConfigStore
+import com.music.spotui.ai.AiProvider
 import com.music.spotui.data.AppLanguage
+import com.music.spotui.data.local.ListenHistory
+import com.music.spotui.data.local.ListeningEvent
+import com.music.spotui.data.repository.ServiceSource
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
+import java.net.URI
+import java.security.SecureRandom
+import java.util.Base64
+import javax.crypto.AEADBadTagException
+import javax.crypto.Cipher
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * Snapshot of non-secret Orpheus preferences used for settings backup export.
- * Secret credentials (OAuth cookies, BYOK API keys) are intentionally excluded.
+ * Secret credentials (passwords, OAuth cookies, tokens, BYOK API keys, private URLs) are excluded.
  */
 data class SettingsBackupSnapshot(
     val version: String,
@@ -39,16 +58,202 @@ data class SettingsBackupSnapshot(
     val singleCoverStyle: String = SingleCoverStyle.FULL_BLEED.name,
     val lyricsHumanTranslate: Boolean = true,
     val lyricsAiTranslate: Boolean = true,
+    val schemaVersion: Int = SettingsBackup.CURRENT_SCHEMA_VERSION,
 )
 
+/** Full portable v2 backup archive (strictly non-secret; excludes cache & downloaded audio files). */
+data class OrpheusBackupArchive(
+    val schemaVersion: Int = SettingsBackup.CURRENT_SCHEMA_VERSION,
+    val appVersion: String = BuildConfig.VERSION_NAME,
+    val exportedAtMs: Long,
+    val profileId: String,
+    val settings: SettingsBackupSnapshot,
+    val pinnedShelves: List<PinnedShelfRef> = emptyList(),
+    val hiddenThemes: List<String> = emptyList(),
+    val hiddenSongs: List<HiddenSong> = emptyList(),
+    val listeningEvents: List<ListeningEvent> = emptyList(),
+    val djSignalsJson: String? = null,
+    val isLegacySettingsOnly: Boolean = false,
+)
+
+/** Preview shown before applying any backup restore so the user can review or cancel. */
+data class ImportPreview(
+    val schemaVersion: Int,
+    val appVersion: String,
+    val exportedAtMs: Long?,
+    val sourceProfileId: String?,
+    val profileMismatch: Boolean,
+    val yearsCovered: List<Int>,
+    val totalEventsInArchive: Int,
+    val newEventsCount: Int,
+    val duplicateEventsCount: Int,
+    val replacedSettingsSummary: List<String>,
+    val includesPinnedShelves: Boolean,
+    val includesHiddenThemes: Boolean,
+    val includesDjSignals: Boolean,
+    val isLegacySettingsOnly: Boolean,
+    val partialWarning: String?,
+    val archive: OrpheusBackupArchive,
+)
+
+sealed class BackupResult<out T> {
+    data class Success<T>(val value: T) : BackupResult<T>()
+    data object PasswordRequired : BackupResult<Nothing>()
+    data object WrongPassword : BackupResult<Nothing>()
+    data class CorruptArchive(val reason: String) : BackupResult<Nothing>()
+    data class Error(val message: String, val cause: Throwable? = null) : BackupResult<Nothing>()
+}
+
+/** Storage abstraction enabling atomic staged restore with rollback and pure JVM testing. */
+interface BackupStorageAdapter {
+    fun currentProfileId(): String
+    fun readSettings(): SettingsBackupSnapshot
+    fun writeSettings(snapshot: SettingsBackupSnapshot)
+    fun readPinnedShelves(): List<PinnedShelfRef>
+    fun writePinnedShelves(shelves: List<PinnedShelfRef>)
+    fun readHiddenThemes(): List<String>
+    fun writeHiddenThemes(themes: List<String>)
+    fun readHiddenSongs(): List<HiddenSong>
+    fun writeHiddenSongs(songs: List<HiddenSong>)
+    fun readListeningEvents(): List<ListeningEvent>
+    fun writeListeningEvents(events: List<ListeningEvent>)
+    fun readDjSignalsJson(): String?
+    fun writeDjSignalsJson(raw: String?)
+}
+
+/** Android-backed [BackupStorageAdapter] reading/writing live Orpheus preferences and profile ledger. */
+class AndroidBackupStorageAdapter(private val context: Context) : BackupStorageAdapter {
+    private val app = context.applicationContext
+    private val hiddenThemesPrefs get() = app.getSharedPreferences(PREF_HIDDEN_THEMES, Context.MODE_PRIVATE)
+    private val hiddenSongsPrefs get() = app.getSharedPreferences("HiddenSongs", Context.MODE_PRIVATE)
+    private val hubFeedPrefs get() = app.getSharedPreferences("hub_feed_prefs", Context.MODE_PRIVATE)
+    private val djFile get() = File(app.filesDir, "taste_memory.json")
+
+    override fun currentProfileId(): String = ListenHistory.currentProfileId()
+
+    override fun readSettings(): SettingsBackupSnapshot = SettingsBackup.capture(app)
+
+    override fun writeSettings(snapshot: SettingsBackupSnapshot) {
+        DoubleLikePref.set(app, snapshot.doubleLike)
+        EnergySettings.setCanvasEnabled(snapshot.canvasAndClips)
+        MusicVideoPref.set(app, snapshot.canvasAndClips)
+        runCatching { DownloadQuality.valueOf(snapshot.downloadQuality) }.getOrNull()?.let { setDownloadQuality(app, it) }
+        runCatching { DownloadSource.valueOf(snapshot.downloadSource) }.getOrNull()?.let { setDownloadSource(app, it) }
+        setLyricTranslateLang(app, snapshot.lyricTranslateLang)
+        LyricsLargeFontPref.set(app, snapshot.lyricsLargeFont)
+        setLyricsWordSync(app, snapshot.lyricsWordSync)
+        setLyricsExtraSources(app, snapshot.lyricsExtraSources)
+        setLyricsHumanTranslate(app, snapshot.lyricsHumanTranslate)
+        setLyricsAiTranslate(app, snapshot.lyricsAiTranslate)
+        ScrubberStylePref.set(app, ScrubberStyle.parse(snapshot.scrubberStyle))
+        CollageStylePref.set(app, CollageStyle.parse(snapshot.collageStyle))
+        MiniPlayerStylePref.set(app, MiniPlayerStyle.parse(snapshot.miniPlayerStyle))
+        SingleCoverStylePref.set(app, SingleCoverStyle.parse(snapshot.singleCoverStyle))
+        AppLanguage.apply(app, snapshot.appLanguage)
+        // Preserve existing on-device secret API key; only restore non-secret provider/model/safe public URL.
+        val currentAi = AiConfigStore.current(app)
+        val provider = AiProvider.fromId(snapshot.aiProvider.ifBlank { currentAi.provider.id })
+        val safeUrl = SettingsBackup.sanitizeExportUrl(snapshot.aiBaseUrl).ifBlank { provider.defaultBaseUrl }
+        val modelId = snapshot.aiModelId.ifBlank { provider.defaultModel }
+        AiConfigStore.save(
+            app,
+            AiConfig(
+                provider = provider,
+                baseUrl = safeUrl,
+                apiKey = currentAi.apiKey,
+                modelId = modelId,
+            ),
+        )
+    }
+
+    override fun readPinnedShelves(): List<PinnedShelfRef> =
+        HubFeedStore.parse(hubFeedPrefs.getString("pinned_shelves_v1", null))
+
+    override fun writePinnedShelves(shelves: List<PinnedShelfRef>) {
+        hubFeedPrefs.edit().putString("pinned_shelves_v1", HubFeedStore.serialize(shelves)).apply()
+    }
+
+    override fun readHiddenThemes(): List<String> =
+        hiddenThemesPrefs.getStringSet(KEY_HIDDEN_THEMES, emptySet()).orEmpty().sorted()
+
+    override fun writeHiddenThemes(themes: List<String>) {
+        hiddenThemesPrefs.edit().putStringSet(KEY_HIDDEN_THEMES, themes.toSet()).apply()
+    }
+
+    override fun readHiddenSongs(): List<HiddenSong> {
+        val raw = hiddenSongsPrefs.getString("songs", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { idx ->
+                val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+                val id = o.optString("id").ifBlank { return@mapNotNull null }
+                HiddenSong(id, o.optString("title"), o.optString("singer"), o.optString("cover"))
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    override fun writeHiddenSongs(songs: List<HiddenSong>) {
+        val arr = JSONArray()
+        songs.forEach {
+            arr.put(JSONObject().put("id", it.id).put("title", it.title).put("singer", it.singer).put("cover", it.coverUri))
+        }
+        hiddenSongsPrefs.edit().putString("songs", arr.toString()).apply()
+    }
+
+    override fun readListeningEvents(): List<ListeningEvent> = ListenHistory.allEvents(includeMigratedLegacy = true)
+
+    override fun writeListeningEvents(events: List<ListeningEvent>) {
+        ListenHistory.replaceEvents(events)
+    }
+
+    override fun readDjSignalsJson(): String? =
+        djFile.takeIf { it.isFile }?.let { runCatching { it.readText(Charsets.UTF_8) }.getOrNull() }
+
+    override fun writeDjSignalsJson(raw: String?) {
+        if (raw.isNullOrBlank()) {
+            djFile.delete()
+            return
+        }
+        val tmp = File(djFile.parentFile, "${djFile.name}.tmp")
+        tmp.writeText(raw, Charsets.UTF_8)
+        if (!tmp.renameTo(djFile)) {
+            djFile.writeText(raw, Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
+
+    companion object {
+        private const val PREF_HIDDEN_THEMES = "orpheus_hidden_themes"
+        private const val KEY_HIDDEN_THEMES = "hidden_themes_v1"
+    }
+}
+
 object SettingsBackup {
+    const val CURRENT_SCHEMA_VERSION = 2
+    private const val ENCRYPTED_FORMAT = "orpheus-encrypted-backup"
+    private const val ARCHIVE_FORMAT = "orpheus-backup"
+    private const val KDF_ALGO = "PBKDF2WithHmacSHA256"
+    private const val KDF_ITERATIONS = 120_000
+    private const val KEY_BITS = 256
+    private const val SALT_BYTES = 16
+    private const val IV_BYTES = 12
+    private const val GCM_TAG_BITS = 128
+    private val ENVELOPE_AAD = "orpheus-backup-v2".toByteArray(Charsets.UTF_8)
+
     private val prettyJson = Json { prettyPrint = true }
+    private val secureRandom = SecureRandom()
+
+    private val SECRET_KEY_TOKENS = listOf(
+        "apikey", "api_key", "password", "passwd", "token", "cookie",
+        "secret", "authorization", "auth", "session", "credential", "privateurl",
+    )
 
     fun capture(context: Context): SettingsBackupSnapshot {
         val energy = EnergySettings.state.value
         val ai: AiConfig = AiConfigStore.current(context)
         return SettingsBackupSnapshot(
-            version = "0.3.6-alpha",
+            version = BuildConfig.VERSION_NAME,
+            schemaVersion = CURRENT_SCHEMA_VERSION,
             doubleLike = DoubleLikePref.on,
             canvasAndClips = energy.canvasEnabled && MusicVideoPref.on,
             downloadQuality = getDownloadQuality(context).name,
@@ -61,7 +266,7 @@ object SettingsBackup {
             collageStyle = CollageStylePref.style.name,
             appLanguage = AppLanguage.current(context),
             aiProvider = ai.provider.id,
-            aiBaseUrl = ai.baseUrl,
+            aiBaseUrl = sanitizeExportUrl(ai.baseUrl),
             aiModelId = ai.modelId,
             miniPlayerStyle = MiniPlayerStylePref.style.name,
             singleCoverStyle = SingleCoverStylePref.style.name,
@@ -70,10 +275,75 @@ object SettingsBackup {
         )
     }
 
+    /**
+     * Strips credentials, query params, non-HTTPS schemes, localhost, RFC1918/Tailscale/CGNAT IPs,
+     * and local/internal hostnames so private URLs are never leaked into backups.
+     */
+    fun sanitizeExportUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return ""
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return ""
+        if (!uri.scheme.equals("https", ignoreCase = true)) return ""
+        if (!uri.userInfo.isNullOrBlank()) return ""
+        if (!uri.query.isNullOrBlank() || !uri.fragment.isNullOrBlank()) return ""
+        val host = uri.host?.lowercase()?.trimEnd('.') ?: return ""
+        if (host.isEmpty() || host == "localhost" || host == "::1" || host == "[::1]") return ""
+        if (host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".lan") || host.endsWith(".ts.net") || host.endsWith(".home")) {
+            return ""
+        }
+        if (isPrivateOrLoopbackIpv4(host)) return ""
+        return trimmed
+    }
+
+    private fun isPrivateOrLoopbackIpv4(host: String): Boolean {
+        val parts = host.split('.')
+        if (parts.size != 4) return false
+        val octets = parts.map { it.toIntOrNull() ?: return false }
+        if (octets.any { it !in 0..255 }) return false
+        val (a, b) = octets[0] to octets[1]
+        return a == 127 ||
+            a == 10 ||
+            a == 0 ||
+            (a == 192 && b == 168) ||
+            (a == 172 && b in 16..31) ||
+            (a == 169 && b == 254) ||
+            (a == 100 && b in 64..127)
+    }
+
+    /** Strips any secret-looking JSON keys from DJ signals before export. */
+    fun sanitizeDjSignalsJson(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        stripSecrets(obj)
+        return obj.toString()
+    }
+
+    private fun stripSecrets(node: Any?) {
+        when (node) {
+            is JSONObject -> {
+                val keys = node.keys().asSequence().toList()
+                for (k in keys) {
+                    val lower = k.lowercase()
+                    if (SECRET_KEY_TOKENS.any { lower.contains(it) }) {
+                        node.remove(k)
+                    } else {
+                        stripSecrets(node.opt(k))
+                    }
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    stripSecrets(node.opt(i))
+                }
+            }
+        }
+    }
+
     fun toJson(snapshot: SettingsBackupSnapshot): String = prettyJson.encodeToString(
-        kotlinx.serialization.json.JsonObject.serializer(),
+        JsonObject.serializer(),
         buildJsonObject {
             put("app", "Orpheus")
+            put("schemaVersion", snapshot.schemaVersion)
             put("version", snapshot.version)
             put("doubleLike", snapshot.doubleLike)
             put("canvasAndClips", snapshot.canvasAndClips)
@@ -94,7 +364,7 @@ object SettingsBackup {
                 "ai",
                 buildJsonObject {
                     put("provider", snapshot.aiProvider)
-                    put("baseUrl", snapshot.aiBaseUrl)
+                    put("baseUrl", sanitizeExportUrl(snapshot.aiBaseUrl))
                     put("modelId", snapshot.aiModelId)
                 },
             )
@@ -102,44 +372,389 @@ object SettingsBackup {
     )
 
     /**
-     * Parses a JSON backup exported by Orpheus, falling back to safe defaults for any
-     * fields added in newer versions (such as `miniPlayerStyle` and `singleCoverStyle`).
+     * Parses a settings JSON backup exported by Orpheus (v1 or v2), falling back to safe defaults
+     * for any fields added in newer versions.
      */
     fun fromJson(raw: String): SettingsBackupSnapshot? = runCatching {
         val root = prettyJson.parseToJsonElement(raw).jsonObject
-        val ai = root["ai"]?.jsonObject
+        val settingsNode = root["settings"]?.jsonObject ?: root
+        val ai = settingsNode["ai"]?.jsonObject
+        val schemaVersion = root["schemaVersion"]?.jsonPrimitive?.intOrNull
+            ?: settingsNode["schemaVersion"]?.jsonPrimitive?.intOrNull
+            ?: 1
         SettingsBackupSnapshot(
-            version = root["version"]?.jsonPrimitive?.content ?: "0.3.2-alpha",
-            doubleLike = root["doubleLike"]?.jsonPrimitive?.booleanOrNull ?: true,
-            canvasAndClips = root["canvasAndClips"]?.jsonPrimitive?.booleanOrNull ?: true,
-            downloadQuality = root["downloadQuality"]?.jsonPrimitive?.content ?: DownloadQuality.FLAC.name,
-            downloadSource = root["downloadSource"]?.jsonPrimitive?.content ?: DownloadSource.AUTO.name,
-            lyricTranslateLang = root["lyricTranslateLang"]?.jsonPrimitive?.content ?: AppLanguage.SYSTEM,
-            lyricsLargeFont = root["lyricsLargeFont"]?.jsonPrimitive?.booleanOrNull ?: false,
-            lyricsWordSync = root["lyricsWordSync"]?.jsonPrimitive?.booleanOrNull ?: true,
-            lyricsExtraSources = root["lyricsExtraSources"]?.jsonPrimitive?.booleanOrNull ?: true,
-            scrubberStyle = ScrubberStyle.parse(root["scrubberStyle"]?.jsonPrimitive?.content).name,
-            collageStyle = CollageStyle.parse(root["collageStyle"]?.jsonPrimitive?.content).name,
-            appLanguage = root["appLanguage"]?.jsonPrimitive?.content ?: AppLanguage.SYSTEM,
+            version = root["appVersion"]?.jsonPrimitive?.content
+                ?: settingsNode["version"]?.jsonPrimitive?.content
+                ?: "0.3.2-alpha",
+            schemaVersion = schemaVersion,
+            doubleLike = settingsNode["doubleLike"]?.jsonPrimitive?.booleanOrNull ?: true,
+            canvasAndClips = settingsNode["canvasAndClips"]?.jsonPrimitive?.booleanOrNull ?: true,
+            downloadQuality = settingsNode["downloadQuality"]?.jsonPrimitive?.content ?: DownloadQuality.FLAC.name,
+            downloadSource = settingsNode["downloadSource"]?.jsonPrimitive?.content ?: DownloadSource.AUTO.name,
+            lyricTranslateLang = settingsNode["lyricTranslateLang"]?.jsonPrimitive?.content ?: AppLanguage.SYSTEM,
+            lyricsLargeFont = settingsNode["lyricsLargeFont"]?.jsonPrimitive?.booleanOrNull ?: false,
+            lyricsWordSync = settingsNode["lyricsWordSync"]?.jsonPrimitive?.booleanOrNull ?: true,
+            lyricsExtraSources = settingsNode["lyricsExtraSources"]?.jsonPrimitive?.booleanOrNull ?: true,
+            scrubberStyle = ScrubberStyle.parse(settingsNode["scrubberStyle"]?.jsonPrimitive?.content).name,
+            collageStyle = CollageStyle.parse(settingsNode["collageStyle"]?.jsonPrimitive?.content).name,
+            appLanguage = settingsNode["appLanguage"]?.jsonPrimitive?.content ?: AppLanguage.SYSTEM,
             aiProvider = ai?.get("provider")?.jsonPrimitive?.content ?: "",
-            aiBaseUrl = ai?.get("baseUrl")?.jsonPrimitive?.content ?: "",
+            aiBaseUrl = sanitizeExportUrl(ai?.get("baseUrl")?.jsonPrimitive?.content ?: ""),
             aiModelId = ai?.get("modelId")?.jsonPrimitive?.content ?: "",
-            miniPlayerStyle = MiniPlayerStyle.parse(root["miniPlayerStyle"]?.jsonPrimitive?.content).name,
-            singleCoverStyle = SingleCoverStyle.parse(root["singleCoverStyle"]?.jsonPrimitive?.content).name,
-            lyricsHumanTranslate = root["lyricsHumanTranslate"]?.jsonPrimitive?.booleanOrNull ?: true,
-            lyricsAiTranslate = root["lyricsAiTranslate"]?.jsonPrimitive?.booleanOrNull ?: true,
+            miniPlayerStyle = MiniPlayerStyle.parse(settingsNode["miniPlayerStyle"]?.jsonPrimitive?.content).name,
+            singleCoverStyle = SingleCoverStyle.parse(settingsNode["singleCoverStyle"]?.jsonPrimitive?.content).name,
+            lyricsHumanTranslate = settingsNode["lyricsHumanTranslate"]?.jsonPrimitive?.booleanOrNull ?: true,
+            lyricsAiTranslate = settingsNode["lyricsAiTranslate"]?.jsonPrimitive?.booleanOrNull ?: true,
         )
     }.getOrNull()
 
+    /** Captures a sanitized, profile-scoped v2 backup archive from [storage]. */
+    fun createArchive(
+        storage: BackupStorageAdapter,
+        nowMs: Long = System.currentTimeMillis(),
+    ): OrpheusBackupArchive {
+        val profileId = storage.currentProfileId()
+        val rawSettings = storage.readSettings()
+        val sanitizedSettings = rawSettings.copy(
+            version = BuildConfig.VERSION_NAME,
+            schemaVersion = CURRENT_SCHEMA_VERSION,
+            aiBaseUrl = sanitizeExportUrl(rawSettings.aiBaseUrl),
+        )
+        val profileEvents = storage.readListeningEvents()
+            .filter { it.profileId == profileId }
+            .distinctBy { it.eventId }
+        return OrpheusBackupArchive(
+            schemaVersion = CURRENT_SCHEMA_VERSION,
+            appVersion = BuildConfig.VERSION_NAME,
+            exportedAtMs = nowMs,
+            profileId = profileId,
+            settings = sanitizedSettings,
+            pinnedShelves = storage.readPinnedShelves(),
+            hiddenThemes = storage.readHiddenThemes().distinct(),
+            hiddenSongs = storage.readHiddenSongs().distinctBy { it.id },
+            listeningEvents = profileEvents,
+            djSignalsJson = sanitizeDjSignalsJson(storage.readDjSignalsJson()),
+            isLegacySettingsOnly = false,
+        )
+    }
+
+    fun archiveToJson(archive: OrpheusBackupArchive): String {
+        val root = JSONObject().apply {
+            put("app", "Orpheus")
+            put("format", ARCHIVE_FORMAT)
+            put("schemaVersion", archive.schemaVersion)
+            put("appVersion", archive.appVersion)
+            put("exportedAtMs", archive.exportedAtMs)
+            put("profileId", archive.profileId)
+            put("settings", JSONObject(toJson(archive.settings)))
+            put("pinnedShelves", JSONArray(HubFeedStore.serialize(archive.pinnedShelves)))
+            put("hiddenThemes", JSONArray(archive.hiddenThemes))
+            put(
+                "hiddenSongs",
+                JSONArray().apply {
+                    archive.hiddenSongs.forEach {
+                        put(JSONObject().put("id", it.id).put("title", it.title).put("singer", it.singer).put("cover", it.coverUri))
+                    }
+                },
+            )
+            put(
+                "listeningEvents",
+                JSONArray().apply {
+                    archive.listeningEvents.forEach { put(it.toJson()) }
+                },
+            )
+            val safeDj = sanitizeDjSignalsJson(archive.djSignalsJson)
+            if (safeDj != null) put("djSignals", JSONObject(safeDj))
+        }
+        return root.toString(2)
+    }
+
+    fun isEncryptedArchive(raw: String): Boolean = runCatching {
+        JSONObject(raw).optString("format") == ENCRYPTED_FORMAT
+    }.getOrDefault(false)
+
+    /** Portable password-based encryption (PBKDF2WithHmacSHA256 + AES-256-GCM) independent of install keystore. */
+    fun encryptArchive(plainJson: String, password: CharArray): String {
+        require(password.isNotEmpty()) { "Backup password must not be empty" }
+        val salt = ByteArray(SALT_BYTES).also(secureRandom::nextBytes)
+        val iv = ByteArray(IV_BYTES).also(secureRandom::nextBytes)
+        val key = deriveKey(password, salt, KDF_ITERATIONS)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            updateAAD(ENVELOPE_AAD)
+        }
+        val ciphertext = cipher.doFinal(plainJson.toByteArray(Charsets.UTF_8))
+        val b64 = Base64.getEncoder()
+        return JSONObject().apply {
+            put("app", "Orpheus")
+            put("format", ENCRYPTED_FORMAT)
+            put("schemaVersion", CURRENT_SCHEMA_VERSION)
+            put("kdf", KDF_ALGO)
+            put("iterations", KDF_ITERATIONS)
+            put("cipher", "AES-256-GCM")
+            put("salt", b64.encodeToString(salt))
+            put("iv", b64.encodeToString(iv))
+            put("ciphertext", b64.encodeToString(ciphertext))
+        }.toString(2)
+    }
+
+    fun decryptArchive(encryptedJson: String, password: CharArray): BackupResult<String> {
+        val obj = runCatching { JSONObject(encryptedJson) }.getOrNull()
+            ?: return BackupResult.CorruptArchive("Invalid JSON envelope")
+        if (obj.optString("format") != ENCRYPTED_FORMAT) {
+            return BackupResult.CorruptArchive("Not an encrypted Orpheus backup")
+        }
+        val iterations = obj.optInt("iterations", KDF_ITERATIONS)
+        if (iterations < 10_000 || iterations > 2_000_000) {
+            return BackupResult.CorruptArchive("Invalid KDF iteration count")
+        }
+        val b64 = Base64.getDecoder()
+        val salt = runCatching { b64.decode(obj.getString("salt")) }.getOrNull()
+            ?: return BackupResult.CorruptArchive("Corrupt salt")
+        val iv = runCatching { b64.decode(obj.getString("iv")) }.getOrNull()
+            ?: return BackupResult.CorruptArchive("Corrupt IV")
+        val ciphertext = runCatching { b64.decode(obj.getString("ciphertext")) }.getOrNull()
+            ?: return BackupResult.CorruptArchive("Corrupt ciphertext")
+        if (salt.size < 8 || iv.size != IV_BYTES || ciphertext.size < 16) {
+            return BackupResult.CorruptArchive("Truncated encrypted payload")
+        }
+        return try {
+            val key = deriveKey(password, salt, iterations)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+                init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+                updateAAD(ENVELOPE_AAD)
+            }
+            val plain = String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+            BackupResult.Success(plain)
+        } catch (_: AEADBadTagException) {
+            BackupResult.WrongPassword
+        } catch (t: Throwable) {
+            BackupResult.CorruptArchive(t.message ?: "Decryption failed")
+        }
+    }
+
+    private fun deriveKey(password: CharArray, salt: ByteArray, iterations: Int): SecretKeySpec {
+        val spec = PBEKeySpec(password, salt, iterations, KEY_BITS)
+        val factory = SecretKeyFactory.getInstance(KDF_ALGO)
+        return try {
+            SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
+        } finally {
+            spec.clearPassword()
+        }
+    }
+
+    /** Exports archive to a serialized string (optionally password-encrypted). */
+    fun exportToString(
+        storage: BackupStorageAdapter,
+        password: CharArray? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ): String {
+        val plain = archiveToJson(createArchive(storage, nowMs))
+        return if (password != null && password.isNotEmpty()) encryptArchive(plain, password) else plain
+    }
+
+    /** Exports archive directly to a user-chosen SAF [Uri] outside the app's private directory. */
+    fun exportToUri(
+        context: Context,
+        uri: Uri,
+        password: CharArray? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ): BackupResult<Unit> = runCatching {
+        val payload = exportToString(AndroidBackupStorageAdapter(context), password, nowMs)
+        val out = context.contentResolver.openOutputStream(uri)
+            ?: return BackupResult.Error("Unable to open destination URI for writing")
+        out.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+        BackupResult.Success(Unit)
+    }.getOrElse { BackupResult.Error(it.message ?: "Export failed", it) }
+
+    /** Reads a backup payload from a user-chosen SAF [Uri]. */
+    fun readFromUri(context: Context, uri: Uri): BackupResult<String> = runCatching {
+        val input = context.contentResolver.openInputStream(uri)
+            ?: return BackupResult.Error("Unable to open backup URI for reading")
+        val text = input.use { it.readBytes().toString(Charsets.UTF_8) }
+        BackupResult.Success(text)
+    }.getOrElse { BackupResult.Error(it.message ?: "Read failed", it) }
+
+    /** Validates, optionally decrypts, and builds an [ImportPreview] without modifying any device state. */
+    fun inspectBackup(
+        raw: String,
+        password: CharArray?,
+        existingEventIds: Set<String>,
+        currentProfileId: String,
+    ): BackupResult<ImportPreview> {
+        val rootObj = runCatching { JSONObject(raw) }.getOrNull()
+            ?: return BackupResult.CorruptArchive("File is not valid JSON")
+
+        val plainRaw = if (rootObj.optString("format") == ENCRYPTED_FORMAT) {
+            if (password == null || password.isEmpty()) return BackupResult.PasswordRequired
+            when (val dec = decryptArchive(raw, password)) {
+                is BackupResult.Success -> dec.value
+                is BackupResult.WrongPassword -> return BackupResult.WrongPassword
+                is BackupResult.CorruptArchive -> return dec
+                is BackupResult.PasswordRequired -> return dec
+                is BackupResult.Error -> return dec
+            }
+        } else {
+            raw
+        }
+
+        val archive = parseArchive(plainRaw)
+            ?: return BackupResult.CorruptArchive("Unrecognized or damaged Orpheus backup archive")
+
+        val uniqueIncoming = archive.listeningEvents.distinctBy { it.eventId }
+        val newEvents = uniqueIncoming.count { it.eventId !in existingEventIds }
+        val dupEvents = uniqueIncoming.size - newEvents
+        val years = uniqueIncoming.mapNotNull { it.localDate.take(4).toIntOrNull() }.distinct().sortedDescending()
+        val mismatch = !archive.isLegacySettingsOnly &&
+            archive.profileId.isNotBlank() &&
+            currentProfileId.isNotBlank() &&
+            archive.profileId != currentProfileId
+
+        val replaced = buildList {
+            add("Настройки воспроизведения и отображения")
+            add("Качество загрузок и язык")
+            if (archive.pinnedShelves.isNotEmpty()) add("Мои категории (${archive.pinnedShelves.size})")
+            if (archive.hiddenThemes.isNotEmpty()) add("Скрытые темы (${archive.hiddenThemes.size})")
+            if (archive.hiddenSongs.isNotEmpty()) add("Скрытые треки (${archive.hiddenSongs.size})")
+            if (!archive.djSignalsJson.isNullOrBlank()) add("Предпочтения ИИ DJ")
+        }
+
+        val warning = if (archive.isLegacySettingsOnly) {
+            "Старый формат копии (схема v${archive.schemaVersion}): содержит только настройки, без истории прослушиваний, категорий и сигналов ИИ DJ."
+        } else null
+
+        return BackupResult.Success(
+            ImportPreview(
+                schemaVersion = archive.schemaVersion,
+                appVersion = archive.appVersion,
+                exportedAtMs = archive.exportedAtMs.takeIf { it > 0L },
+                sourceProfileId = archive.profileId.ifBlank { null },
+                profileMismatch = mismatch,
+                yearsCovered = years,
+                totalEventsInArchive = uniqueIncoming.size,
+                newEventsCount = newEvents,
+                duplicateEventsCount = dupEvents,
+                replacedSettingsSummary = replaced,
+                includesPinnedShelves = archive.pinnedShelves.isNotEmpty(),
+                includesHiddenThemes = archive.hiddenThemes.isNotEmpty(),
+                includesDjSignals = !archive.djSignalsJson.isNullOrBlank(),
+                isLegacySettingsOnly = archive.isLegacySettingsOnly,
+                partialWarning = warning,
+                archive = archive.copy(listeningEvents = uniqueIncoming),
+            ),
+        )
+    }
+
+    /**
+     * Atomically applies [preview] into [storage] with idempotent `eventId` deduplication and
+     * full staged rollback if any write step fails.
+     */
+    fun restoreFromPreview(
+        preview: ImportPreview,
+        storage: BackupStorageAdapter,
+    ): BackupResult<Int> {
+        val rollbackSettings = storage.readSettings()
+        val rollbackShelves = storage.readPinnedShelves()
+        val rollbackThemes = storage.readHiddenThemes()
+        val rollbackSongs = storage.readHiddenSongs()
+        val rollbackEvents = storage.readListeningEvents()
+        val rollbackDj = storage.readDjSignalsJson()
+
+        val archive = preview.archive
+        return try {
+            storage.writeSettings(archive.settings)
+            if (!archive.isLegacySettingsOnly) {
+                storage.writePinnedShelves(archive.pinnedShelves)
+                storage.writeHiddenThemes(archive.hiddenThemes)
+                storage.writeHiddenSongs(archive.hiddenSongs)
+
+                // Idempotent merge by eventId: existing events preserved, only unseen eventIds appended
+                val existingIds = rollbackEvents.map { it.eventId }.toHashSet()
+                val targetProfile = storage.currentProfileId()
+                val newEvents = archive.listeningEvents
+                    .filter { it.eventId.isNotBlank() && existingIds.add(it.eventId) }
+                    .map { if (it.profileId.isBlank()) it.copy(profileId = targetProfile) else it }
+                storage.writeListeningEvents(rollbackEvents + newEvents)
+
+                if (archive.djSignalsJson != null) {
+                    storage.writeDjSignalsJson(sanitizeDjSignalsJson(archive.djSignalsJson))
+                }
+                BackupResult.Success(newEvents.size)
+            } else {
+                BackupResult.Success(0)
+            }
+        } catch (t: Throwable) {
+            // Roll back EVERY modified store to its pre-restore snapshot.
+            runCatching { storage.writeSettings(rollbackSettings) }
+            runCatching { storage.writePinnedShelves(rollbackShelves) }
+            runCatching { storage.writeHiddenThemes(rollbackThemes) }
+            runCatching { storage.writeHiddenSongs(rollbackSongs) }
+            runCatching { storage.writeListeningEvents(rollbackEvents) }
+            runCatching { storage.writeDjSignalsJson(rollbackDj) }
+            BackupResult.Error("Restore failed and was rolled back: ${t.message}", t)
+        }
+    }
+
+    private fun parseArchive(raw: String): OrpheusBackupArchive? = runCatching {
+        val root = JSONObject(raw)
+        if (root.optString("app") != "Orpheus" && !root.has("settings") && !root.has("downloadQuality")) {
+            return@runCatching null
+        }
+        val settings = fromJson(raw) ?: return@runCatching null
+        val isV2 = root.optString("format") == ARCHIVE_FORMAT || root.has("listeningEvents") || root.optInt("schemaVersion", 1) >= 2
+        if (!isV2) {
+            return@runCatching OrpheusBackupArchive(
+                schemaVersion = root.optInt("schemaVersion", 1),
+                appVersion = settings.version,
+                exportedAtMs = root.optLong("exportedAtMs", 0L),
+                profileId = "",
+                settings = settings,
+                isLegacySettingsOnly = true,
+            )
+        }
+        val shelves = root.optJSONArray("pinnedShelves")?.let { HubFeedStore.parse(it.toString()) }.orEmpty()
+        val themes = root.optJSONArray("hiddenThemes")?.let { arr ->
+            (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+        }.orEmpty()
+        val songs = root.optJSONArray("hiddenSongs")?.let { arr ->
+            (0 until arr.length()).mapNotNull { idx ->
+                val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+                val id = o.optString("id").ifBlank { return@mapNotNull null }
+                HiddenSong(id, o.optString("title"), o.optString("singer"), o.optString("cover"))
+            }
+        }.orEmpty()
+        val events = root.optJSONArray("listeningEvents")?.let { arr ->
+            (0 until arr.length()).mapNotNull { idx ->
+                arr.optJSONObject(idx)?.let { ListeningEvent.fromJson(it) }
+            }
+        }.orEmpty()
+        val djSignals = root.optJSONObject("djSignals")?.let { sanitizeDjSignalsJson(it.toString()) }
+
+        OrpheusBackupArchive(
+            schemaVersion = root.optInt("schemaVersion", CURRENT_SCHEMA_VERSION),
+            appVersion = root.optString("appVersion", settings.version),
+            exportedAtMs = root.optLong("exportedAtMs", 0L),
+            profileId = root.optString("profileId", ""),
+            settings = settings,
+            pinnedShelves = shelves,
+            hiddenThemes = themes,
+            hiddenSongs = songs,
+            listeningEvents = events,
+            djSignalsJson = djSignals,
+            isLegacySettingsOnly = false,
+        )
+    }.getOrNull()
+
+    /** Legacy share-sheet export retained for backwards compatibility with existing SettingsScreen callers. */
     fun exportAndShare(context: Context): Boolean = runCatching {
         val outDir = File(context.cacheDir, "backups").apply { mkdirs() }
         val file = File(outDir, "orpheus-settings-backup.json")
-        file.writeText(toJson(capture(context)), Charsets.UTF_8)
+        file.writeText(exportToString(AndroidBackupStorageAdapter(context)), Charsets.UTF_8)
 
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "application/json"
-            putExtra(Intent.EXTRA_SUBJECT, "Orpheus settings backup")
+            putExtra(Intent.EXTRA_SUBJECT, "Orpheus backup")
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
