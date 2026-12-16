@@ -73,7 +73,7 @@ object AudioAlign {
         var threadToStop: android.os.HandlerThread? = null
         // Set on the codec's own thread when it is released: a callback still queued then
         // must not touch a buffer of the released codec.
-        var closing = false
+        val closing = java.util.concurrent.atomic.AtomicBoolean(false)
         try {
             ex.setDataSource(file.absolutePath)
             val track = (0 until ex.trackCount).first { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)!!.startsWith("audio/") }
@@ -96,10 +96,11 @@ object AudioAlign {
             val t0 = System.nanoTime()
             codec.setCallback(object : MediaCodec.Callback() {
                 override fun onInputBufferAvailable(c: MediaCodec, index: Int) {
-                    if (inputDone || closing) return
+                    if (inputDone || closing.get()) return
                     if (maxSeconds > 0 && out.size() >= maxSeconds * SR) {
                         // Enough audio for a first alignment: stop here.
                         inputDone = true
+                        closing.set(true)
                         done.countDown()
                         return
                     }
@@ -116,7 +117,7 @@ object AudioAlign {
                 }
     
                 override fun onOutputBufferAvailable(c: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
-                    if (closing) return
+                    if (closing.get()) return
                     try {
                         val bb = c.getOutputBuffer(index)!!.order(ByteOrder.nativeOrder())
                         bb.position(info.offset).limit(info.offset + info.size)
@@ -132,7 +133,13 @@ object AudioAlign {
                             out.pushInterleaved(pcm, count, channels)
                         }
                         c.releaseOutputBuffer(index, false)
-                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) done.countDown()
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0 ||
+                            (maxSeconds > 0 && out.size() >= maxSeconds * SR)
+                        ) {
+                            inputDone = true
+                            closing.set(true)
+                            done.countDown()
+                        }
                     } catch (t: Throwable) { failure = t; done.countDown() }
                 }
     
@@ -159,19 +166,37 @@ object AudioAlign {
             val looper = threadToStop?.looper
             if (decoder != null && looper != null) {
                 val released = java.util.concurrent.CountDownLatch(1)
-                android.os.Handler(looper).post {
-                    closing = true
+                val posted = android.os.Handler(looper).post {
+                    closing.set(true)
                     runCatching { decoder.stop() }
                     runCatching { decoder.release() }
                     released.countDown()
                 }
-                released.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                if (posted) {
+                    var interrupted = Thread.interrupted()
+                    val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5)
+                    while (true) {
+                        val remainingNs = deadline - System.nanoTime()
+                        if (remainingNs <= 0L) break
+                        try {
+                            if (released.await(remainingNs, java.util.concurrent.TimeUnit.NANOSECONDS)) break
+                        } catch (_: InterruptedException) {
+                            interrupted = true
+                        }
+                    }
+                    if (interrupted) Thread.currentThread().interrupt()
+                } else {
+                    closing.set(true)
+                    runCatching { decoder.stop() }
+                    runCatching { decoder.release() }
+                }
             } else if (decoder != null) {
+                closing.set(true)
                 runCatching { decoder.stop() }
                 runCatching { decoder.release() }
             }
             runCatching { ex.release() }
-            threadToStop?.quitSafely()
+            runCatching { threadToStop?.quitSafely() }
         }
     }
 
@@ -199,13 +224,13 @@ object AudioAlign {
         private var inIndex = 0L
         private var nextOut = 0.0
         init { setRate(rate) }
-        fun setRate(rate: Int) {
+        @Synchronized fun setRate(rate: Int) {
             step = rate.toDouble() / SR
             k = max(1, step.toInt())
             ring = FloatArray(k); ringPos = 0; sum = 0f
         }
         /** Interleaved 16-bit frames → mono → box low-pass → resampled, in one tight loop. */
-        fun pushInterleaved(s: ShortArray, count: Int, channels: Int) {
+        @Synchronized fun pushInterleaved(s: ShortArray, count: Int, channels: Int) {
             val scale = 1f / (channels * 32768f)
             var i = 0
             var rp = ringPos; var sm = sum; var idx = inIndex; var nx = nextOut
@@ -227,7 +252,7 @@ object AudioAlign {
             ringPos = rp; sum = sm; inIndex = idx; nextOut = nx
         }
 
-        fun pushInterleavedFloat(s: FloatArray, count: Int, channels: Int) {
+        @Synchronized fun pushInterleavedFloat(s: FloatArray, count: Int, channels: Int) {
             val scale = 1f / channels
             var i = 0
             while (i + channels <= count) {
@@ -238,7 +263,7 @@ object AudioAlign {
             }
         }
 
-        fun push(v: Float) {
+        @Synchronized fun push(v: Float) {
             sum += v - ring[ringPos]
             ring[ringPos] = v
             ringPos++; if (ringPos == k) ringPos = 0
@@ -249,8 +274,8 @@ object AudioAlign {
             }
             inIndex++
         }
-        fun result() = a.copyOf(n)
-        fun size() = n
+        @Synchronized fun result() = a.copyOf(n)
+        @Synchronized fun size() = n
     }
 
     // ── FFT (in place, radix 2) ──

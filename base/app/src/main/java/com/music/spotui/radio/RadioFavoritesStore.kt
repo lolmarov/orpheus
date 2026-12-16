@@ -24,15 +24,31 @@ object RadioFavoritesStore {
     private var file: File? = null
     private val lock = Any()
     private var started = false
+    @Volatile private var loaded = false
 
     /** stationUuid → the station, as it was when favorited (the directory's own copy may change). */
     val favorites: SnapshotStateMap<String, RadioFavorite> = mutableStateMapOf()
 
     fun init(context: Context) {
-        if (started) return
-        started = true
         val f = File(context.filesDir, "radio_favorites.json")
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { load(f) }
+        synchronized(lock) {
+            if (started) return
+            started = true
+            file = f
+            loaded = false
+        }
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { ensureLoaded() }
+    }
+
+    private fun ensureLoaded() {
+        if (loaded) return
+        synchronized(lock) {
+            val f = file ?: return
+            if (loaded) return
+            loaded = true
+            favorites.clear()
+            if (f.exists()) runCatching { read(f.readText()) }
+        }
     }
 
     /** The favorites become [f]'s, and every change is saved to it from then on; [init] does it off the main thread. */
@@ -41,13 +57,28 @@ object RadioFavoritesStore {
             favorites.clear()
             if (f.exists()) runCatching { read(f.readText()) }
             file = f
+            loaded = true
         }
     }
 
-    fun isFavorite(stationUuid: String): Boolean = favorites.containsKey(stationUuid)
+    internal fun resetForTest() {
+        synchronized(lock) {
+            started = false
+            loaded = false
+            file = null
+            favorites.clear()
+        }
+    }
+
+    fun isFavorite(stationUuid: String): Boolean = synchronized(lock) {
+        ensureLoaded()
+        favorites.containsKey(stationUuid)
+    }
 
     fun toggle(station: RadioStation) {
-        if (favorites.containsKey(station.stationUuid)) remove(station.stationUuid) else add(station)
+        synchronized(lock) {
+            if (isFavorite(station.stationUuid)) remove(station.stationUuid) else add(station)
+        }
     }
 
     /** A station this app cannot play (see [RadioBrowserApi.playable]) is not kept. */
@@ -59,10 +90,14 @@ object RadioFavoritesStore {
     fun remove(stationUuid: String) = update { favorites.remove(stationUuid) }
 
     /** Newest-added first (a SnapshotStateMap keeps no insertion order, so by when each was saved). */
-    fun list(): List<RadioStation> = favorites.values.sortedByDescending { it.addedAt }.map { it.station }
+    fun list(): List<RadioStation> = synchronized(lock) {
+        ensureLoaded()
+        favorites.values.sortedByDescending { it.addedAt }.map { it.station }
+    }
 
     private fun update(change: () -> Unit) {
         synchronized(lock) {
+            ensureLoaded()
             change()
             val f = file ?: return
             runCatching { writeTextSafely(f, write(), sync = false) }
@@ -92,21 +127,23 @@ object RadioFavoritesStore {
         return RadioFavorite(station, o.optLong("added"))
     }
 
-    internal fun write(): String {
+    internal fun write(): String = synchronized(lock) {
         val arr = JSONArray()
         favorites.values.forEach { arr.put(favoriteJson(it)) }
-        return JSONObject().put("version", VERSION).put("favorites", arr).toString()
+        JSONObject().put("version", VERSION).put("favorites", arr).toString()
     }
 
     /** Adds the favorites of [text]; one that is unreadable or no longer playable is left out. */
     internal fun read(text: String) {
-        val o = JSONObject(text)
-        if (o.optInt("version") != VERSION) return
-        val arr = o.optJSONArray("favorites") ?: JSONArray()
-        for (i in 0 until arr.length()) {
-            runCatching { favoriteOf(arr.getJSONObject(i)) }.getOrNull()
-                ?.takeIf { RadioBrowserApi.playable(it.station.streamUrl) }
-                ?.let { favorites[it.station.stationUuid] = it }
+        synchronized(lock) {
+            val o = JSONObject(text)
+            if (o.optInt("version") != VERSION) return
+            val arr = o.optJSONArray("favorites") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                runCatching { favoriteOf(arr.getJSONObject(i)) }.getOrNull()
+                    ?.takeIf { RadioBrowserApi.playable(it.station.streamUrl) }
+                    ?.let { favorites[it.station.stationUuid] = it }
+            }
         }
     }
 }

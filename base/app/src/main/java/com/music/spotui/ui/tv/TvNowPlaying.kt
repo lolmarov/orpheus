@@ -122,8 +122,9 @@ internal fun TvNowPlaying(onArtist: (id: String, name: String) -> Unit) {
         state, bridge.actions, rememberArtworkColors(state.coverUrl.ifBlank { null }),
         onArtist = {
             scope.launch {
-                val a = ArtistChooser.artistsOf(state.trackId, state.artist).firstOrNull { it.uri.isNotBlank() } ?: return@launch
-                onArtist(a.uri.substringAfterLast(':'), a.name)
+                val artists = ArtistChooser.artistsOf(state.trackId, state.artist)
+                val a = artists.firstOrNull { it.uri.isNotBlank() } ?: artists.firstOrNull() ?: return@launch
+                onArtist(ArtistChooser.artistIdOf(a), a.name)
             }
         },
         onDevices = { devices = true },
@@ -146,20 +147,26 @@ private fun TvLyricsPanel(modifier: Modifier) {
             Text(stringResource(R.string.tv_lyrics_none), color = TvSubtle, fontSize = 22.sp)
         }
         is LyricsViewModel.State.Loaded -> {
+            val synced = state.lyrics.synced
             val lines = state.lyrics.lines
             val listState = rememberLazyListState()
             var posMs by remember { mutableLongStateOf(SongPlayer.getCurrentPosition()) }
             LaunchedEffect(state.lyrics) {
+                if (!synced) return@LaunchedEffect
                 while (isActive) {
                     posMs = SongPlayer.getCurrentPosition()
                     delay(120)
                 }
             }
-            val activeIndex = remember(lines, posMs) {
-                lines.indexOfLast { it.timeMs <= posMs }.coerceAtLeast(0)
+            val activeIndex = remember(lines, posMs, synced) {
+                if (!synced) -1 else lines.indexOfLast { it.timeMs <= posMs }.coerceAtLeast(0)
             }
-            LaunchedEffect(activeIndex) {
-                if (activeIndex in lines.indices) listState.animateScrollToItem((activeIndex - 1).coerceAtLeast(0))
+            LaunchedEffect(activeIndex, state.lyrics) {
+                if (synced && activeIndex in lines.indices) {
+                    listState.animateScrollToItem((activeIndex - 1).coerceAtLeast(0))
+                } else if (!synced && lines.isNotEmpty()) {
+                    listState.scrollToItem(0)
+                }
             }
             LazyColumn(
                 state = listState,
@@ -171,13 +178,13 @@ private fun TvLyricsPanel(modifier: Modifier) {
                     val active = index == activeIndex
                     Text(
                         text = line.text,
-                        color = if (active) Color.White else Color.White.copy(alpha = 0.45f),
+                        color = if (!synced || active) Color.White else Color.White.copy(alpha = 0.45f),
                         fontSize = if (active) 28.sp else 24.sp,
                         fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
                         lineHeight = 34.sp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { SongPlayer.seekTo(line.timeMs) }
+                            .then(if (synced) Modifier.clickable { SongPlayer.seekTo(line.timeMs) } else Modifier)
                             .padding(vertical = 4.dp),
                     )
                 }

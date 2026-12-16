@@ -23,6 +23,16 @@ import com.music.spotui.automix.MixPreparation
 internal fun indicesToSwapForReplacement(uris: List<String>, currentIndex: Int, oldUri: String): List<Int> =
     uris.indices.filter { i -> i != currentIndex && uris[i] == oldUri }
 
+internal fun shouldResumeAfterError(wasPlaying: Boolean, currentPlayWhenReady: Boolean): Boolean =
+    wasPlaying && currentPlayWhenReady
+
+internal fun preserveCatalogKey(replacement: LocalTrack, existingCatalogKey: String?): LocalTrack =
+    if (replacement.catalogKey == null && !existingCatalogKey.isNullOrBlank()) {
+        replacement.copy(catalogKey = existingCatalogKey)
+    } else {
+        replacement
+    }
+
 object LocalPlayer {
     /** Local playback is the current source. */
     val active = mutableStateOf(false)
@@ -229,11 +239,11 @@ object LocalPlayer {
             applyRepeat(p)
             // The song kept from fading out is left behind: the next one fades as usual.
             if (p.currentMediaItemIndex != noFadeFor) noFadeFor = -1
-            val prevId = spotifyId(tracks.getOrNull(p.previousMediaItemIndex))
+            val prevId = playbackKeyOf(tracks.getOrNull(p.previousMediaItemIndex))
             // A song to play again that the player went past by itself: put back, never followed.
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && wentPastRepeat(p, p.previousMediaItemIndex)) return
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) startsAtZero(p)
-            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && OfflineSwitchController.onLocalAutoAdvanced(prevId, spotifyId(current()))) return
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && OfflineSwitchController.onLocalAutoAdvanced(prevId, playbackKeyOf(current()))) return
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && com.music.spotui.ai.AiDjSessionManager.isActiveSession()) {
                 val curTrack = current()
                 val curAiId = ytmVideoIdOf(curTrack) ?: spotifyId(curTrack)
@@ -256,13 +266,15 @@ object LocalPlayer {
                 val t = current() ?: return
                 val videoId = YtmAudioResolver.videoIdFromUri(item)
                 val exactKey = if (videoId.isNotBlank()) "${com.music.spotui.data.offline.YTM_PREFIX}$videoId" else ""
-                val dl = com.music.spotui.data.offline.OfflineStore.findDownloaded(t.title, t.artist, t.durationMs, exactKey)
+                val dl = com.music.spotui.data.offline.OfflineStore.findDownloaded(t.title, t.artist, t.durationMs, exactKey, t.album)
                 if (dl != null && !com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)) {
+                    val wasPlaying = p.playWhenReady
                     val atIdx = tracks.indexOfFirst { it.uri == item }.coerceAtLeast(0)
-                    val replacement = com.music.spotui.data.offline.OfflineStore.toLocalTrack(dl)
+                    val replacement = com.music.spotui.data.offline.OfflineStore.toLocalTrack(dl.forPlayback(exactKey))
                     tracks[atIdx] = replacement
                     p.replaceMediaItem(atIdx, item(replacement))
-                    p.prepare(); p.seekTo(p.currentPosition); p.play()
+                    p.prepare(); p.seekTo(p.currentPosition)
+                    if (shouldResumeAfterError(wasPlaying, p.playWhenReady)) p.play()
                     return
                 }
                 val again = errors.alreadyRetried(item.toString())
@@ -283,9 +295,11 @@ object LocalPlayer {
                 }
                 when (errors.failed(item.toString(), p.hasNextMediaItem())) {
                     StreamErrors.Step.SKIP -> {
+                        val wasPlaying = p.playWhenReady
                         log("skipped ${t.title}: ytmusic stream unavailable")
                         android.widget.Toast.makeText(Graph.app, Graph.app.getString(app.myspoti.engine.R.string.song_unavailable_skipped, t.title), android.widget.Toast.LENGTH_SHORT).show()
-                        p.seekToNextMediaItem(); p.prepare(); p.play()
+                        p.seekToNextMediaItem(); p.prepare()
+                        if (shouldResumeAfterError(wasPlaying, p.playWhenReady)) p.play()
                     }
                     else -> {
                         log("stopped on ${t.title}: ytmusic stream unavailable")
@@ -301,9 +315,11 @@ object LocalPlayer {
                 if (SongPlayer.playUnavailableOnSpotify(t, p.currentPosition)) return
                 when (errors.failed(item.toString(), p.hasNextMediaItem())) {
                     StreamErrors.Step.SKIP -> {
+                        val wasPlaying = p.playWhenReady
                         log("skipped ${t.title}: local file failed to play")
                         android.widget.Toast.makeText(Graph.app, Graph.app.getString(app.myspoti.engine.R.string.song_unavailable_skipped, t.title), android.widget.Toast.LENGTH_SHORT).show()
-                        p.seekToNextMediaItem(); p.prepare(); p.play()
+                        p.seekToNextMediaItem(); p.prepare()
+                        if (shouldResumeAfterError(wasPlaying, p.playWhenReady)) p.play()
                     }
                     else -> {
                         log("stopped on ${t.title}: local file failed to play")
@@ -313,13 +329,15 @@ object LocalPlayer {
                 return
             }
             val id = spotifyId(t)
-            val dl = com.music.spotui.data.offline.OfflineStore.findDownloaded(t.title, t.artist, t.durationMs, id)
+            val dl = com.music.spotui.data.offline.OfflineStore.findDownloaded(t.title, t.artist, t.durationMs, id, t.album)
             if (dl != null && !com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)) {
+                val wasPlaying = p.playWhenReady
                 val at = tracks.indexOfFirst { spotifyId(it) == id }.coerceAtLeast(0)
-                val replacement = com.music.spotui.data.offline.OfflineStore.toLocalTrack(dl)
+                val replacement = com.music.spotui.data.offline.OfflineStore.toLocalTrack(dl.forPlayback(id))
                 tracks[at] = replacement
                 p.replaceMediaItem(at, item(replacement))
-                p.prepare(); p.seekTo(p.currentPosition); p.play()
+                p.prepare(); p.seekTo(p.currentPosition)
+                if (shouldResumeAfterError(wasPlaying, p.playWhenReady)) p.play()
                 return
             }
             val noAudio = com.music.spotui.extensions.AudioRoute.isNoAudio(error)
@@ -328,20 +346,28 @@ object LocalPlayer {
             if (!noAudio && !again) {
                 log("${t.title}: the stream failed, the extensions are asked again once")
                 val at = p.currentPosition
+                val wasPlaying = p.playWhenReady
                 prefetch.launch {
                     runCatching { com.music.spotui.extensions.ExtensionAudio.resolve(item, again = true) }
-                    handler.post { if (exo === p && p.currentMediaItem?.localConfiguration?.uri == item) { p.prepare(); p.seekTo(at); p.play() } }
+                    handler.post {
+                        if (exo === p && p.currentMediaItem?.localConfiguration?.uri == item) {
+                            val shouldPlay = shouldResumeAfterError(wasPlaying, p.playWhenReady)
+                            p.prepare(); p.seekTo(at)
+                            if (shouldPlay) p.play()
+                        }
+                    }
                 }
                 return
             }
             if (SongPlayer.playUnavailableOnSpotify(t, p.currentPosition)) return
             when (errors.failed(item.toString(), p.hasNextMediaItem())) {
                 StreamErrors.Step.SKIP -> {
+                    val wasPlaying = p.playWhenReady
                     log("skipped ${t.title}: no extension had it and Spotify cannot play it now")
                     android.widget.Toast.makeText(Graph.app, Graph.app.getString(app.myspoti.engine.R.string.song_unavailable_skipped, t.title), android.widget.Toast.LENGTH_SHORT).show()
                     p.seekToNextMediaItem()
                     p.prepare()
-                    p.play()
+                    if (shouldResumeAfterError(wasPlaying, p.playWhenReady)) p.play()
                 }
                 else -> {
                     log("stopped on ${t.title}: it cannot be played, and the songs after it failed too or none follows")
@@ -467,10 +493,11 @@ object LocalPlayer {
     fun downloadReplaced(oldUri: String, replacement: LocalTrack) {
         val p = exo ?: return
         if (!active.value || tracks.isEmpty()) return
-        replacedDownloads[oldUri] = replacement
+        val existingKey = tracks.firstOrNull { it.uri.toString() == oldUri && !it.catalogKey.isNullOrBlank() }?.catalogKey
+        replacedDownloads[oldUri] = preserveCatalogKey(replacement, existingKey)
         val toSwap = indicesToSwapForReplacement(tracks.map { it.uri.toString() }, p.currentMediaItemIndex, oldUri)
         if (toSwap.isEmpty()) return
-        for (i in toSwap) swap(p, i, replacement)
+        for (i in toSwap) swap(p, i, preserveCatalogKey(replacement, tracks[i].catalogKey))
         log("download replaced while playing: updated ${toSwap.size} queued item(s) to ${replacement.title}")
         prefetchNext(p)
         publish()
@@ -528,12 +555,14 @@ object LocalPlayer {
     private fun fileGone(p: ExoPlayer, uri: android.net.Uri) {
         val i = p.currentMediaItemIndex
         val t = tracks.getOrNull(i) ?: return
-        val upgraded = replacedDownloads[uri.toString()]
+        val wasPlaying = p.playWhenReady
+        val upgraded = replacedDownloads[uri.toString()]?.let { preserveCatalogKey(it, t.catalogKey) }
         if (upgraded != null) {
             log("${t.title}: its download was upgraded, switching to new file")
             val at = p.currentPosition
             swap(p, i, upgraded)
-            p.seekTo(i, at); p.prepare(); p.play()
+            p.seekTo(i, at); p.prepare()
+            if (shouldResumeAfterError(wasPlaying, p.playWhenReady)) p.play()
             return
         }
         val song = deletedDownloads[uri.toString()]
@@ -543,7 +572,8 @@ object LocalPlayer {
             // From where it was (a seek into a song whose file went reopens it).
             val at = p.currentPosition
             swap(p, i, com.music.spotui.extensions.ExtensionAudio.localTrack(song))
-            p.seekTo(i, at); p.prepare(); p.play()
+            p.seekTo(i, at); p.prepare()
+            if (shouldResumeAfterError(wasPlaying, p.playWhenReady)) p.play()
             return
         }
         // No retry: a file that is not there will not be on a second open.
@@ -552,7 +582,8 @@ object LocalPlayer {
             StreamErrors.Step.SKIP -> {
                 log("skipped ${t.title}: its file is gone")
                 android.widget.Toast.makeText(Graph.app, Graph.app.getString(app.myspoti.engine.R.string.song_unavailable_skipped, t.title), android.widget.Toast.LENGTH_SHORT).show()
-                p.seekToNextMediaItem(); p.prepare(); p.play()
+                p.seekToNextMediaItem(); p.prepare()
+                if (shouldResumeAfterError(wasPlaying, p.playWhenReady)) p.play()
             }
             else -> {
                 log("stopped on ${t.title}: its file is gone, and the songs after it failed too or none follows")
@@ -1215,7 +1246,7 @@ object LocalPlayer {
         // The focus moves with the main role: given up by the old player first, so it does not pause.
         a.setAudioAttributes(audioAttributes, false); a.setHandleAudioBecomingNoisy(false)
         d.setAudioAttributes(audioAttributes, !mirrorActive); d.setHandleAudioBecomingNoisy(true)
-        val prevTrackId = spotifyId(tracks.getOrNull(a.currentMediaItemIndex))
+        val prevTrackId = playbackKeyOf(tracks.getOrNull(a.currentMediaItemIndex))
         mainListener = listenerFor(d).also(d::addListener)
         exo = d
         outgoing = a
@@ -1226,7 +1257,7 @@ object LocalPlayer {
         SongPlayer.onLocalFade(true)
         com.music.spotui.automix.AutoMix.journal(String.format("mix started (%s), deck %+.0f ms from its place%s", run.plan.style, err, if (run.locked) ", locked" else ""))
         // What a transition of the main player does (not the move to 0:00: the deck starts where the plan says).
-        if (OfflineSwitchController.onLocalAutoAdvanced(prevTrackId, spotifyId(current()))) {
+        if (OfflineSwitchController.onLocalAutoAdvanced(prevTrackId, playbackKeyOf(current()))) {
             endFade()
             return
         }
@@ -1776,8 +1807,8 @@ object LocalPlayer {
             log("skip during the crossfade: the song coming in plays")
             return endFade()
         }
-        val curId = spotifyId(current())
-        val nextId = neighbourIds().second
+        val curId = playbackKeyOf(current())
+        val nextId = neighbourKeys().second
         if (OfflineSwitchController.onLocalNext(curId, nextId)) {
             endFade()
             cancelOnce("next")
@@ -1810,8 +1841,8 @@ object LocalPlayer {
             } else if (com.music.spotui.ai.AiDjSessionManager.isActiveSession()) {
                 com.music.spotui.ai.AiDjSessionManager.playPrevious()
             } else {
-                val curId = spotifyId(current())
-                val prevId = neighbourIds().first
+                val curId = playbackKeyOf(current())
+                val prevId = neighbourKeys().first
                 if (OfflineSwitchController.onLocalPrevious(curId, prevId)) {
                     com.music.spotui.extensions.Extensions.skipAsked("backward")
                     return
@@ -1826,8 +1857,8 @@ object LocalPlayer {
         endFade()
         cancelOnce("previous")
         exo?.let {
-            val curId = spotifyId(current())
-            val prevId = neighbourIds().first
+            val curId = playbackKeyOf(current())
+            val prevId = neighbourKeys().first
             if (OfflineSwitchController.onLocalPrevious(curId, prevId)) {
                 com.music.spotui.extensions.Extensions.skipAsked("backward")
                 return
@@ -1842,6 +1873,13 @@ object LocalPlayer {
         val prev = tracks.getOrNull(i - 1) ?: if (repeat == LocalRepeat.ALL && tracks.size > 1) tracks.lastOrNull() else null
         val next = tracks.getOrNull(i + 1) ?: if (repeat == LocalRepeat.ALL && tracks.size > 1) tracks.firstOrNull() else null
         return spotifyId(prev) to spotifyId(next)
+    }
+
+    private fun neighbourKeys(): Pair<String, String> {
+        val i = exo?.currentMediaItemIndex ?: return "" to ""
+        val prev = tracks.getOrNull(i - 1) ?: if (repeat == LocalRepeat.ALL && tracks.size > 1) tracks.lastOrNull() else null
+        val next = tracks.getOrNull(i + 1) ?: if (repeat == LocalRepeat.ALL && tracks.size > 1) tracks.firstOrNull() else null
+        return playbackKeyOf(prev) to playbackKeyOf(next)
     }
 
     fun seekTo(ms: Long) {
@@ -1905,7 +1943,7 @@ object LocalPlayer {
         if (index !in tracks.indices) return
         endFade()
         if (index != p.currentMediaItemIndex) cancelOnce("another song picked in the queue")
-        val pickedId = spotifyId(tracks[index])
+        val pickedId = playbackKeyOf(tracks[index])
         if (index != p.currentMediaItemIndex && pickedId.isNotBlank() && OfflineSwitchController.onLocalTrackSelected(pickedId)) {
             return
         }
@@ -2050,6 +2088,9 @@ object LocalPlayer {
     /** The Spotify id of a song an extension streams or of a downloaded one, "" for a file of the device. */
     private fun spotifyId(t: LocalTrack?): String = t?.let(::spotifyIdOf).orEmpty()
 
+    private fun playbackKeyOf(t: LocalTrack?): String =
+        ytmVideoIdOf(t)?.let { "${com.music.spotui.data.offline.YTM_PREFIX}$it" } ?: spotifyId(t)
+
     /**
      * The last song of a queue the extensions play started: its song radio (what Spotify's autoplay
      * goes on with) is asked now, in the background, and added after it, each song asked to the
@@ -2095,7 +2136,7 @@ object LocalPlayer {
      * comes, or Spotify goes on when it had none. False: the queue just ends (see AudioRoute.continues).
      */
     private fun atEnd(p: ExoPlayer): Boolean {
-        if (OfflineSwitchController.onLocalFinished(spotifyId(current()))) return true
+        if (OfflineSwitchController.onLocalFinished(playbackKeyOf(current()))) return true
         if (com.music.spotui.ai.AiDjSessionManager.isActiveSession() && com.music.spotui.ai.AiDjSessionManager.onLocalSliceEnded()) return true
         continueIfLast(p)
         if (radioOf == null || radioOf != spotifyId(current())) return false

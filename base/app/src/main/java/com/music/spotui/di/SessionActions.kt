@@ -47,10 +47,11 @@ object SessionActions {
             removeAccount(context, list.active)
             return
         }
-        leaveAccount(context.applicationContext, forget = true)
-        addingAccount = false
-        _signedOut.value = true
-        host.logout()
+        leaveAccount(context.applicationContext, forget = true) {
+            addingAccount = false
+            _signedOut.value = true
+            host.logout()
+        }
     }
 
     /**
@@ -59,7 +60,11 @@ object SessionActions {
      * or a removal, its listen history goes; otherwise (a switch) it is put aside under it too.
      * Extensions are the app's and keep running; their settings and the quality are the account's (ProfilePrefs).
      */
-    private fun leaveAccount(app: android.content.Context, forget: Boolean) {
+    private fun leaveAccount(
+        app: android.content.Context,
+        forget: Boolean,
+        switchProfile: () -> Unit = {},
+    ) {
         // This account's downloads go aside: the next account on the phone sees none of them.
         val account = com.music.spotui.data.api.ProfileCache.id
         val key = account?.let { com.music.spotui.data.offline.OfflineAccounts.keyOf(it) } ?: MyspotiRuntime.host.accounts.list.value.current?.key
@@ -104,6 +109,8 @@ object SessionActions {
             com.music.spotui.data.local.ListenHistory.currentProfileId(),
         )
         AutoBrowser.clearSession()
+        // Switch profile before accountChanged() so MyspotiRuntime reads the incoming active profile.
+        switchProfile()
         // The API's token, username and Jam, and the plan: the next account's are read.
         MyspotiRuntime.accountChanged()
     }
@@ -119,9 +126,10 @@ object SessionActions {
         val list = host.accounts.list.value
         if (profile == list.active || list.accounts.none { it.profile == profile }) return
         Logbook.log("account: switching to another account kept on the phone")
-        leaveAccount(context.applicationContext, forget = false)
-        _switching.value = true
-        host.switchProfile(profile)
+        leaveAccount(context.applicationContext, forget = false) {
+            _switching.value = true
+            host.switchProfile(profile)
+        }
     }
 
     /** "Add account": this one stays kept, and Spotify's sign-in page opens in a new profile. Without profiles: signs out. */
@@ -129,10 +137,11 @@ object SessionActions {
         val host = MyspotiRuntime.host
         if (!host.multiProfile) { logout(context); return }
         Logbook.log("account: adding an account")
-        leaveAccount(context.applicationContext, forget = false)
-        addingAccount = true
-        _signedOut.value = true
-        host.addProfile()
+        leaveAccount(context.applicationContext, forget = false) {
+            addingAccount = true
+            _signedOut.value = true
+            host.addProfile()
+        }
     }
 
     /**
@@ -163,15 +172,17 @@ object SessionActions {
         if (profile == list.active) {
             val next = list.others.firstOrNull()
             if (!host.multiProfile || next == null) {
-                leaveAccount(context.applicationContext, forget = true)
-                _signedOut.value = true
-                host.logout()
+                leaveAccount(context.applicationContext, forget = true) {
+                    _signedOut.value = true
+                    host.logout()
+                }
                 return
             }
             Logbook.log("account: removing the active account, the one used last takes over")
-            leaveAccount(context.applicationContext, forget = true)
-            _switching.value = true
-            host.switchProfile(next.profile)
+            leaveAccount(context.applicationContext, forget = true) {
+                _switching.value = true
+                host.switchProfile(next.profile)
+            }
         } else {
             Logbook.log("account: removing an account kept on the phone")
             gone.key?.let { com.music.spotui.data.local.ListenHistory.forget(it) }
@@ -192,6 +203,25 @@ object SessionActions {
         com.music.spotui.data.api.ProfileCache.clearSession()
         com.music.spotui.data.LibraryOutbox.signedOut()
         com.music.spotui.data.repository.AccountRepository.onSpotifyDisconnected()
+        com.music.spotui.data.repository.DualHomeRepository.invalidate()
+        com.music.spotui.ui.screens.ContextViewModel.clearCache()
+        com.music.spotui.data.api.Api.LikedCache.tracks = null
+        com.music.spotui.data.api.TopStats.clear()
+        if (Graph.isInitialized) {
+            Graph.app.getSharedPreferences("myspoti_prefs", android.content.Context.MODE_PRIVATE)
+                .edit().putBoolean("LoggedIn", false).remove("CurrentAccountName").apply()
+            com.music.spotui.data.api.Api.HomeCache.clear()
+            com.music.spotui.data.api.EditablePlaylists.clear()
+        } else {
+            com.music.spotui.data.api.Api.HomeCache.albums = null
+            com.music.spotui.data.api.Api.HomeCache.artists = null
+            com.music.spotui.data.api.Api.HomeCache.home = null
+            com.music.spotui.data.api.Api.HomeCache.library = null
+            com.music.spotui.data.api.Api.HomeCache.libraryRoot = null
+            com.music.spotui.data.api.Api.HomeCache.folders.clear()
+            com.music.spotui.data.api.Api.HomeCache.newEpisodes = null
+            com.music.spotui.data.api.Api.HomeCache.facets.clear()
+        }
     }
 
     /** The new account is signed in. */

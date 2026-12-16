@@ -742,19 +742,31 @@ class ContextViewModel(
             val ordered = sort.apply(p.tracks)
             val app = Graph.app
             val store = com.music.spotui.data.offline.OfflineStore
+            SongPlayer.registerContextName(p.uri, p.name)
+            com.music.spotui.di.OfflineSwitchController.registerContextTracks(p.uri, ordered)
             val offline = !store.isOnline(app) || com.music.spotui.data.DataSaver.active
-            // Keep the original positions when connected, including the online
-            // neighbours of a downloaded song. YtmPlayback resolves files per item.
-            val queue = com.music.spotui.data.offline.LocalPlayPlan.ytmQueue(ordered, offline) {
-                store.isDownloaded(it)
-            }
-            val idx = queue.indexOfFirst { it === song }.takeIf { it >= 0 }
-                ?: queue.indexOfFirst { it.url == song.url }
-            if (idx < 0) {
-                android.widget.Toast.makeText(app, app.getString(R.string.offline_track_not_downloaded), android.widget.Toast.LENGTH_SHORT).show()
+            val preferOffline = com.music.spotui.data.preferences.OfflineModePref.isPreferOffline(p.uri)
+            if (offline) {
+                val queue = com.music.spotui.data.offline.LocalPlayPlan.ytmQueue(ordered, true) {
+                    store.isDownloaded(it)
+                }
+                val idx = queue.indexOfFirst { it === song }.takeIf { it >= 0 }
+                    ?: queue.indexOfFirst { it.url == song.url }
+                if (idx < 0) {
+                    android.widget.Toast.makeText(app, app.getString(R.string.offline_track_not_downloaded), android.widget.Toast.LENGTH_SHORT).show()
+                    return
+                }
+                com.music.spotui.di.YtmPlayback.playYtmSongs(queue, idx, p.name, p.uri, preferOffline = true)
                 return
             }
-            com.music.spotui.di.YtmPlayback.playYtmSongs(queue, idx, p.name, p.uri)
+            val idx = ordered.indexOfFirst { it === song }.takeIf { it >= 0 }
+                ?: ordered.indexOfFirst { it.url == song.url }
+            if (idx < 0) return
+            if (preferOffline) {
+                com.music.spotui.di.OfflineSwitchController.startHybridPlaylist(ordered, ordered[idx], p.name, p.uri, shuffle = false)
+            } else {
+                com.music.spotui.di.YtmPlayback.playYtmSongs(ordered, idx, p.name, p.uri, preferOffline = false)
+            }
             return
         }
         // Local files of the playlist (Spotify holds their tags only): one found on this device

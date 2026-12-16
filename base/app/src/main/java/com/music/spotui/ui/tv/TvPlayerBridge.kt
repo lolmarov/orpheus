@@ -114,10 +114,14 @@ internal fun rememberTvPlayer(navController: NavController): TvPlayerBridge {
     val outgoing = blend?.takeIf { it.outgoingWords }
     val mixCue = com.music.spotui.ui.components.rememberMixCue()
     val mixPulse = com.music.spotui.ui.components.rememberMixPulse(mixCue)
+    val ytmTrackId = (if (com.music.spotui.di.LocalPlayer.active.value) {
+        com.music.spotui.di.LocalPlayer.ytmVideoIdOf(com.music.spotui.di.LocalPlayer.current())
+    } else null)?.let { "ytmusic:track:$it" }
+        ?: np.uri.takeIf { it.startsWith("ytmusic:track:") }
     val state = TvPlayerState(
         title = outgoing?.song?.title ?: title,
         artist = outgoing?.song?.artist ?: singer,
-        trackId = com.music.spotui.ui.viewmodel.confirmedTrackIdForDisplay(np.uri, songId),
+        trackId = ytmTrackId ?: com.music.spotui.ui.viewmodel.confirmedTrackIdForDisplay(np.uri, songId),
         album = album,
         coverUrl = app.myspoti.host.android.Covers.large(cover),
         playing = playing,
@@ -185,8 +189,11 @@ internal fun rememberTvPlayer(navController: NavController): TvPlayerBridge {
                 com.music.spotui.ui.screens.openNowPlayingAlbum(vm, vm.currentSongSinger.value, smartScope) { navController.navigate(it) }
             },
             openArtist = {
-                val trackKey = com.music.spotui.di.LocalPlayer.ytmVideoIdOf(com.music.spotui.di.LocalPlayer.current())
-                    ?.let { "ytmusic:track:$it" } ?: SongPlayer.currentTrackId
+                val trackKey = (if (com.music.spotui.di.LocalPlayer.active.value) {
+                    com.music.spotui.di.LocalPlayer.ytmVideoIdOf(com.music.spotui.di.LocalPlayer.current())
+                } else null)?.let { "ytmusic:track:$it" }
+                    ?: np.uri.takeIf { it.startsWith("ytmusic:track:") }
+                    ?: SongPlayer.currentTrackId
                 vm.goToArtist(trackKey, vm.currentSongSinger.value) { route -> navController.navigate(route) }
             },
             openArtistRef = { a -> navController.navigate(com.music.spotui.ui.components.ArtistChooser.routeOf(a)) },

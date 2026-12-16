@@ -6,7 +6,7 @@ import sys
 import time
 
 
-def configure(value, validate, read, write, restart):
+def configure(value, validate, read, write, restart, on_error=None):
     previous = read()
     candidate = previous if value is None else value
     if candidate is None:
@@ -22,17 +22,53 @@ def configure(value, validate, read, write, restart):
         write(candidate)
         try:
             restart()
-        except Exception:
+        except Exception as update_err:
             try:
                 write(previous)
-            except Exception:
+            except Exception as rollback_err:
+                if on_error is not None:
+                    on_error("ROLLBACK_WRITE_FAILED", update_err, rollback_err)
                 return "ROLLBACK_WRITE_FAILED"
             try:
                 restart()
-            except Exception:
+            except Exception as rollback_err:
+                if on_error is not None:
+                    on_error("ROLLBACK_RESTART_FAILED", update_err, rollback_err)
                 return "ROLLBACK_RESTART_FAILED"
+            if on_error is not None:
+                on_error("ERROR", update_err, None)
             return "ERROR"
     return "READY"
+
+
+def run_configure(value, validate, read, write, restart, healthy, err=None):
+    diagnostics = []
+
+    def on_error(status, update_err, rollback_err):
+        diagnostics.append((status, update_err, rollback_err))
+
+    result = configure(value, validate, read, write, restart, on_error=on_error)
+    if result in ("READY", "EMPTY"):
+        try:
+            is_healthy = bool(healthy())
+        except Exception:
+            is_healthy = False
+        return result if is_healthy else "ERROR"
+    if diagnostics:
+        status, update_err, rollback_err = diagnostics[-1]
+        try:
+            is_healthy = bool(healthy())
+        except Exception:
+            is_healthy = False
+        if err is not None:
+            rb = type(rollback_err).__name__ if rollback_err is not None else "none"
+            err.write(
+                f"rollback={status} update_error={type(update_err).__name__} "
+                f"rollback_error={rb} process_healthy={str(is_healthy).lower()}\n"
+            )
+        if result in ("ROLLBACK_WRITE_FAILED", "ROLLBACK_RESTART_FAILED"):
+            return f"{result}:{'HEALTHY' if is_healthy else 'UNHEALTHY'}"
+    return result
 
 
 def validate(value):
@@ -89,8 +125,7 @@ def main():
     data = sys.stdin.buffer.readline(256).decode("ascii").strip()
     with (manage.root / ".account.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        result = configure(data or None, validate, read, write, restart)
-        return "ERROR" if result in ("READY", "EMPTY") and not healthy() else result
+        return run_configure(data or None, validate, read, write, restart, healthy, err=sys.stderr)
 
 
 if __name__ == "__main__":

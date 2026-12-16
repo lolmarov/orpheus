@@ -50,24 +50,31 @@ def step_build(out):
     r = subprocess.run(["./gradlew", ":app:assembleDebug", "--console=plain", "-q"], cwd=os.path.join(ROOT, "base"),
                        capture_output=True, text=True)
     errors = [l for l in (r.stdout + r.stderr).splitlines() if l.startswith("e: ") and "Incremental" not in l and "Daemon" not in l]
-    if r.returncode != 0 and errors:
-        out["build"] = "FAILED: " + " | ".join(errors[:3])
-        return False
+    if r.returncode != 0:
+        tail = errors[:3] or [l for l in (r.stdout + r.stderr).splitlines() if l.strip()][-3:] or [f"exit {r.returncode}"]
+        out["build"] = "FAILED: " + " | ".join(tail)
+        return r.returncode
     inst = adb("install", "-r", os.path.join(ROOT, "base/app/build/outputs/apk/debug/app-debug.apk"))
     out["build"] = "ok, installed" if "Success" in inst else "built, install failed: " + inst.strip()[-120:]
-    return "Success" in inst
+    return 0 if "Success" in inst else 1
 
 
 def step_unit(out):
-    subprocess.run(["./gradlew", ":app:testDebugUnitTest", ":api-spotify:test", ":host-cdp:test",
-                    ":host-android:testDebugUnitTest", "--console=plain", "-q"], cwd=os.path.join(ROOT, "base"),
-                   capture_output=True, text=True)
+    r = subprocess.run(["./gradlew", ":app:testDebugUnitTest", ":api-spotify:test", ":host-cdp:test",
+                        ":host-android:testDebugUnitTest", "--console=plain", "-q"], cwd=os.path.join(ROOT, "base"),
+                       capture_output=True, text=True)
     t = f = 0
     for p in glob.glob(os.path.join(ROOT, "base/*/build/test-results/*/*.xml")):
         m = re.search(r'tests="(\d+)" skipped="\d+" failures="(\d+)" errors="(\d+)"', open(p).read())
         if m:
             t += int(m[1]); f += int(m[2]) + int(m[3])
-    out["unit"] = {"tests": t, "failed": f}
+    unit = {"tests": t, "failed": f, "returncode": r.returncode}
+    if r.returncode != 0 and f == 0:
+        tail = [l for l in (r.stdout + r.stderr).splitlines() if l.strip()][-3:]
+        if tail:
+            unit["error"] = " | ".join(tail)
+    out["unit"] = unit
+    return r.returncode if r.returncode != 0 else (1 if f > 0 else 0)
 
 
 def ensure_app():
@@ -242,9 +249,13 @@ def main():
     if pt.HEADLESS and (a.perf or a.anim):
         sys.exit("PT_HEADLESS=1: --perf and --anim tap the screen; refused")
     if a.unit:
-        step_unit(out)
-    if a.build and not step_build(out):
-        print(json.dumps(out, ensure_ascii=False, indent=1)); sys.exit(1)
+        rc = step_unit(out)
+        if rc != 0:
+            print(json.dumps(out, ensure_ascii=False, indent=1)); sys.exit(rc)
+    if a.build:
+        rc = step_build(out)
+        if rc != 0:
+            print(json.dumps(out, ensure_ascii=False, indent=1)); sys.exit(rc)
     phone = a.battery or a.perf or a.notif or a.anim
     if phone:
         adb("logcat", "-c")

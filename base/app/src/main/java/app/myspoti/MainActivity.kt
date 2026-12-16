@@ -490,6 +490,7 @@ class MainActivity : AppCompatActivity() {
             com.music.spotui.di.SessionActions.switching.collect { on ->
                 if (!on) return@collect
                 spotifySignedIn = false
+                enteredApp = false
                 showingLogin = false
                 loginProblem = false
                 connecting = true

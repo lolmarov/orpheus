@@ -64,7 +64,7 @@ fun ExtensionsScreen(navController: NavController) {
     val lossless = registry.find(Extensions.BUNDLED_LOSSLESS_ID)
     val others = registry.extensions.filter { it.id != Extensions.BUNDLED_LOSSLESS_ID }
 
-    Page(R.string.lossless_sources_title, navController) {
+    Page(R.string.sources_download_title, navController) {
         if (lossless != null) {
             LosslessSection(
                 e = lossless,
@@ -130,7 +130,7 @@ private fun LosslessSection(
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = stringResource(R.string.lossless_toggle_title),
+                        text = stringResource(R.string.downloads_source_row_title),
                         color = if (e.enabled) AppText else AppMuted,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,

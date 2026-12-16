@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,6 +61,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -80,6 +82,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -100,6 +106,7 @@ import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.components.PlayPauseIcon
 import com.music.spotui.ui.components.QueueDragMath
 import com.music.spotui.ui.components.RepeatIcons
+import com.music.spotui.ui.components.SleepTimerSheet
 import com.music.spotui.ui.components.orpheusCoverBackdrop
 import com.music.spotui.ui.components.pressable
 import com.music.spotui.ui.components.rememberCoverBackdropColor
@@ -315,6 +322,13 @@ fun QueueScreen(onClose: () -> Unit) {
     val playing = songState.playingState.value
     val shuffle = songState.shuffle.value
     val repeatMode = SongPlayer.repeatMode.value
+    val sleepEndsAt by SongPlayer.sleepEndsAt
+    val sleepTimerLabel = rememberSleepTimerLabel(sleepEndsAt)
+    var showSleepTimer by rememberSaveable { mutableStateOf(false) }
+
+    if (showSleepTimer) {
+        SleepTimerSheet(onDismiss = { showSleepTimer = false })
+    }
 
     var queued by remember(q.queued) { mutableStateOf(q.queued) }
     var nextUp by remember(q.nextUp) { mutableStateOf(q.nextUp) }
@@ -443,10 +457,9 @@ fun QueueScreen(onClose: () -> Unit) {
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // ── Header: [↓] [Очередь] [Очистить] ──
+        // ── Header: [↓] [Очередь] [Таймер] [Очистить] ──
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 10.dp),
@@ -466,44 +479,59 @@ fun QueueScreen(onClose: () -> Unit) {
                 )
             }
 
+            Spacer(Modifier.width(8.dp))
+
             Text(
                 text = "Очередь",
                 color = OrpheusColors.TextPrimary,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
 
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .height(30.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF141824))
-                    .border(1.dp, Color(0xFF232A3D), RoundedCornerShape(12.dp))
-                    .pressable(0.94f) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        val isAiDj = com.music.spotui.ai.AiDjSessionManager.isActiveSession()
-                        val hadQueued = queued.isNotEmpty() || (isAiDj && nextUp.isNotEmpty())
-                        // Clearing invalidates any pending swipe-removal undo so a stale token cannot resurrect a track.
-                        undoGeneration = QueueUndoLogic.invalidate(undoGeneration)
-                        pendingUndo = null
-                        queued = emptyList()
-                        if (isAiDj) nextUp = emptyList()
-                        SongPlayer.clearQueue()
-                        Toast.makeText(
-                            context,
-                            if (hadQueued) "Очередь очищена" else "Очередь обновлена",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                    }
-                    .padding(horizontal = 12.dp),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = "Очистить",
-                    color = OrpheusColors.TextSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
+                QueueSleepTimerButton(
+                    sleepTimerLabel = sleepTimerLabel,
+                    onClick = { showSleepTimer = true },
                 )
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF141824))
+                        .border(1.dp, Color(0xFF232A3D), RoundedCornerShape(12.dp))
+                        .pressable(0.94f) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            val isAiDj = com.music.spotui.ai.AiDjSessionManager.isActiveSession()
+                            val hadQueued = queued.isNotEmpty() || (isAiDj && nextUp.isNotEmpty())
+                            // Clearing invalidates any pending swipe-removal undo so a stale token cannot resurrect a track.
+                            undoGeneration = QueueUndoLogic.invalidate(undoGeneration)
+                            pendingUndo = null
+                            queued = emptyList()
+                            if (isAiDj) nextUp = emptyList()
+                            SongPlayer.clearQueue()
+                            Toast.makeText(
+                                context,
+                                if (hadQueued) "Очередь очищена" else "Очередь обновлена",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                        .padding(horizontal = 12.dp),
+                ) {
+                    Text(
+                        text = "Очистить",
+                        color = OrpheusColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
         }
 
@@ -1181,6 +1209,52 @@ private fun OrpheusQueueBottomControls(
                     modifier = Modifier.size(19.dp),
                 )
             }
+        }
+    }
+}
+
+/** Compact sleep timer trigger and active countdown pill for the queue top bar. */
+@Composable
+internal fun QueueSleepTimerButton(
+    sleepTimerLabel: String?,
+    onClick: () -> Unit,
+) {
+    val active = sleepTimerLabel != null
+    val baseDesc = stringResource(R.string.np_content_desc_sleep_timer)
+    val contentDesc = if (sleepTimerLabel != null) "$baseDesc: $sleepTimerLabel" else baseDesc
+    val tint = if (active) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary
+    val bg = if (active) OrpheusColors.AccentCoral.copy(alpha = 0.14f) else Color(0xFF141824)
+    val border = if (active) OrpheusColors.AccentCoral.copy(alpha = 0.45f) else Color(0xFF232A3D)
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = Modifier
+            .height(30.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(12.dp))
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = contentDesc
+            }
+            .pressable(0.94f, onClick = onClick)
+            .padding(horizontal = if (active) 10.dp else 8.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Timer,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(15.dp),
+        )
+        if (sleepTimerLabel != null) {
+            Text(
+                text = sleepTimerLabel,
+                color = tint,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
         }
     }
 }

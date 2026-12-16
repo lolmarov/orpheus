@@ -92,6 +92,7 @@ import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.di.Graph
 import com.music.spotui.di.YtmSessionManager
 import com.music.spotui.ui.components.LookSheet
+import com.music.spotui.ui.components.OrpheusProfileAvatar
 import com.music.spotui.ui.components.SearchClearButton
 import com.music.spotui.ui.components.bottomBarsSpace
 import com.music.spotui.ui.components.pressable
@@ -604,27 +605,11 @@ fun HubLibraryScreen(navController: NavController) {
             val initial = ProfileCache.name?.trim()?.firstOrNull()?.uppercase()
                 ?: account.ytmUser?.trim()?.firstOrNull()?.uppercase()
                 ?: "M"
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(OrpheusColors.SurfaceRaised)
-                    .pressable(0.92f) { navController.navigate(Routes.Settings.route) },
-            ) {
-                val avatarUrl = ProfileCache.imageUrl
-                if (!avatarUrl.isNullOrBlank()) {
-                    GlideImage(
-                        transition = CrossFade,
-                        model = avatarUrl,
-                        contentDescription = "Настройки",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize().clip(CircleShape),
-                    )
-                } else {
-                    Text(initial, color = OrpheusColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
+            OrpheusProfileAvatar(
+                avatarUrl = ProfileCache.imageUrl,
+                initial = initial,
+                onClick = { navController.navigate(Routes.Settings.route) },
+            )
         }
 
         // 3 combinable facet pills: Скачанное · Сервис ⌄ · Тип ⌄

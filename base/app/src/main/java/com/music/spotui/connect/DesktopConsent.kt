@@ -133,8 +133,9 @@ private fun ConsentPage(o: DesktopConsent.Open) {
 
 @SuppressLint("SetJavaScriptEnabled")
 private fun consentView(ctx: android.content.Context, o: DesktopConsent.Open, onHost: (String) -> Unit): WebView {
-    // The default profile, on purpose: its cookies are the Web Player's, so the account is signed in already.
+    // The active account's WebView profile, before anything else: its cookies are the Web Player's, so the account is signed in already.
     val view = WebView(ctx)
+    MyspotiRuntime.host.useProfile(view)
     view.settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true

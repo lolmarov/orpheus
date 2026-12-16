@@ -177,11 +177,11 @@ object TrackDecoder {
     private class ByteSource(private val uri: Uri, private val cancelled: () -> Boolean) : MediaDataSource() {
         // Through the media cache for an extension's song: the bytes read for the analysis are the
         // ones the song then plays from, not asked a second time (see ExtStreamCache).
-        private val data = com.music.spotui.data.offline.ExtStreamCache.Factory(Graph.app).createDataSource()
-        private var size = -1L
-        private var sizeKnown = false
-        /** [data] is open at 0 from [getSize], not read yet: the first read from 0 goes on from it. */
-        private var openAtStart = false
+        private val factory = com.music.spotui.data.offline.ExtStreamCache.Factory(Graph.app)
+        @Volatile private var size = -1L
+        @Volatile private var sizeKnown = false
+        /** Open DataSource at 0 from [getSize], not read yet: the first read from 0 takes ownership of it. */
+        private var openData: androidx.media3.datasource.DataSource? = null
         private var ahead: Ahead? = null
 
         /** Time the decoder waited for bytes (ns), the bytes read, and the reads elsewhere (each starts again). */
@@ -231,8 +231,12 @@ object TrackDecoder {
                 if (a == null || a.pos != position) {
                     if (a != null) restarts++
                     a?.close()
-                    a = Ahead(position, openAtStart && position == 0L).also { ahead = it }
-                    openAtStart = false
+                    val reuse = if (position == 0L) openData.also { openData = null } else {
+                        openData?.let { runCatching { it.close() } }
+                        openData = null
+                        null
+                    }
+                    a = Ahead(position, reuse).also { ahead = it }
                 }
                 val n = a.read(buffer, offset, length)
                 if (n > 0) readBytes += n
@@ -243,23 +247,32 @@ object TrackDecoder {
         @Synchronized override fun getSize(): Long {
             if (!sizeKnown) {
                 ahead?.close(); ahead = null
-                if (openAtStart) runCatching { data.close() }
-                val total = data.open(DataSpec.Builder().setUri(uri).build())
-                size = if (total >= 0) total else -1
-                sizeKnown = true; openAtStart = true
+                openData?.let { runCatching { it.close() }; openData = null }
+                val d = factory.createDataSource()
+                try {
+                    val total = d.open(DataSpec.Builder().setUri(uri).build())
+                    size = if (total >= 0) total else -1
+                    sizeKnown = true
+                    openData = d
+                } catch (t: Throwable) {
+                    runCatching { d.close() }
+                    throw t
+                }
             }
             return size
         }
 
         @Synchronized override fun close() {
             ahead?.close(); ahead = null
-            if (openAtStart) { runCatching { data.close() }; openAtStart = false }
+            openData?.let { runCatching { it.close() }; openData = null }
         }
 
         /** The bytes from [start] on, fetched by a thread of its own into a bounded queue of chunks. */
-        private inner class Ahead(start: Long, private val alreadyOpen: Boolean) {
+        private inner class Ahead(start: Long, initialData: androidx.media3.datasource.DataSource?) {
             /** Where the next byte handed to the decoder is. */
             var pos = start
+            private val data = initialData ?: factory.createDataSource()
+            private val alreadyOpen = initialData != null
             private val chunks = java.util.concurrent.LinkedBlockingQueue<ByteArray>(AHEAD_BYTES / CHUNK)
             @Volatile private var stopped = false
             @Volatile private var failure: Throwable? = null
@@ -269,7 +282,7 @@ object TrackDecoder {
                 try {
                     if (!alreadyOpen) {
                         val remaining = data.open(DataSpec.Builder().setUri(uri).setPosition(start).build())
-                        if (!sizeKnown) { size = if (remaining >= 0) start + remaining else -1; sizeKnown = true }
+                        if (!stopped && !sizeKnown) { size = if (remaining >= 0) start + remaining else -1; sizeKnown = true }
                     }
                     while (!stopped) {
                         val buf = ByteArray(CHUNK)

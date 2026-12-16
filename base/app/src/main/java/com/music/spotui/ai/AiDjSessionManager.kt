@@ -356,6 +356,9 @@ class AiDjSessionController(
         )
         // Only drop unconsumed prefetched wave if we are in FREE_FLOW so next refill reflects the new character mode
         if (cur.active && !cur.isStrictQuery && !cur.isStaticMix) {
+            prefetchJob?.cancel()
+            prefetchJob = null
+            prefetchTargetWave = -1
             engine.invalidatePrefetch()
         }
     }
@@ -1668,20 +1671,45 @@ class AiDjSessionController(
             val curWave = cur.currentEntry?.waveNumber ?: cur.waveNumber
             val targetWave = curWave + 1
 
-            val (ctx, snapshotExhausted, snapshotRetries) = withContext(mainDispatcher) {
-                if (isEpochValid(key)) {
-                    mutableState.value = mutableState.value.copy(shifting = true)
-                }
-                Triple(
-                    buildSessionContext(mutableState.value, waveNumOverride = curWave),
-                    strictExhaustedTransitioned,
-                    strictTransientRetries,
-                )
-            }
             try {
+                val activePrefetch = withContext(mainDispatcher) {
+                    if (isEpochValid(key)) {
+                        mutableState.value = mutableState.value.copy(shifting = true)
+                    }
+                    prefetchJob?.takeIf { it.isActive && prefetchTargetWave == targetWave }
+                }
+                activePrefetch?.join()
+                if (!isEpochValid(key)) return@withLock
+
+                val postPrefetch = mutableState.value
+                if (!postPrefetch.active) return@withLock
+                val readyIdx = postPrefetch.currentIndex + 1
+                if (readyIdx in postPrefetch.entries.indices) {
+                    withContext(mainDispatcher) {
+                        if (isEpochValid(key) && mutableState.value.active) {
+                            moveToIndex(readyIdx)
+                        }
+                    }
+                    return@withLock
+                }
+                if ((postPrefetch.entries.lastOrNull()?.waveNumber ?: 0) >= targetWave) {
+                    return@withLock
+                }
+
+                val (latestCur, ctx, snapshotExhausted, snapshotRetries) = withContext(mainDispatcher) {
+                    val snapshot = mutableState.value
+                    val postWave = snapshot.currentEntry?.waveNumber ?: snapshot.waveNumber
+                    QuadSnapshot(
+                        cur = snapshot,
+                        ctx = buildSessionContext(snapshot, waveNumOverride = postWave),
+                        exhausted = strictExhaustedTransitioned,
+                        retries = strictTransientRetries,
+                    )
+                }
+
                 val fetched = withContext(ioDispatcher) {
                     fetchNextOrPersonalFallback(
-                        cur = cur,
+                        cur = latestCur,
                         ctx = ctx,
                         alreadyExhaustedTransitioned = snapshotExhausted,
                         currentTransientRetries = snapshotRetries,
@@ -1695,6 +1723,14 @@ class AiDjSessionController(
                 withContext(mainDispatcher) {
                     val latest = mutableState.value
                     if (!latest.active || !isEpochValid(key)) return@withContext
+                    val alreadyNext = latest.currentIndex + 1
+                    if (alreadyNext in latest.entries.indices) {
+                        moveToIndex(alreadyNext)
+                        return@withContext
+                    }
+                    if ((latest.entries.lastOrNull()?.waveNumber ?: 0) >= targetWave) {
+                        return@withContext
+                    }
                     if (fetched != null) {
                         applyFetchResultDeltaOnMain(fetched)
                     }
@@ -1756,6 +1792,13 @@ class AiDjSessionController(
         }
     }
 
+    private data class QuadSnapshot(
+        val cur: AiDjSessionState,
+        val ctx: AiDjSessionContext,
+        val exhausted: Boolean,
+        val retries: Int,
+    )
+
     private data class NextWaveFetchResult(
         val wave: AiDjWave?,
         val nextPhase: DjSessionPhase,
@@ -1788,7 +1831,7 @@ class AiDjSessionController(
         val isStrictActive = cur.isStrictQuery && !alreadyExhaustedTransitioned
 
         if (isStrictActive) {
-            val res = engine.prepareNextWave(
+            engine.prepareNextWave(
                 session = ctx,
                 remainingTracksInWave = remaining,
                 force = force,
@@ -1796,7 +1839,6 @@ class AiDjSessionController(
                 prefetchThreshold = threshold,
             )
             val strictWave = engine.consumePrefetchedWave(expectedWaveNumber = targetWave)
-                ?: res?.getOrNull()
 
             if (strictWave != null && strictWave.tracks.isNotEmpty()) {
                 return NextWaveFetchResult(
@@ -1860,7 +1902,7 @@ class AiDjSessionController(
             )
         }
 
-        val res = engine.prepareNextWave(
+        engine.prepareNextWave(
             session = ctx.copy(prompt = if (alreadyExhaustedTransitioned) "" else ctx.prompt),
             remainingTracksInWave = remaining,
             force = force,
@@ -1868,7 +1910,6 @@ class AiDjSessionController(
             prefetchThreshold = threshold,
         )
         val wave = engine.consumePrefetchedWave(expectedWaveNumber = targetWave)
-            ?: res?.getOrNull()
         if (wave != null && wave.tracks.isNotEmpty()) {
             return NextWaveFetchResult(
                 wave = wave,

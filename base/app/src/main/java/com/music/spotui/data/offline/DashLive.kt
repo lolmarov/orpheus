@@ -40,9 +40,10 @@ internal class DashLive(
     /** The segments being fetched: a read of one waits for that fetch instead of starting another. */
     private val loading = HashMap<Int, FutureTask<ByteArray>>()
 
-    /** Fetches the first segment ahead, so the song starts without waiting for it. */
+    /** Fetches the first non-empty segment ahead, so the song starts without waiting for it. */
     fun warm() {
-        if (segmentUrls.isNotEmpty() && synchronized(lock) { cached.isEmpty() }) segment(0)
+        val first = segmentSizes.indexOfFirst { it > 0L }
+        if (first >= 0 && synchronized(lock) { cached.isEmpty() }) segment(first)
     }
 
     /**
@@ -82,6 +83,7 @@ internal class DashLive(
 
     /** Copies up to [length] bytes from [position] into [buffer]; -1 at the end. */
     fun read(position: Long, buffer: ByteArray, offset: Int, length: Int): Int {
+        if (length <= 0) return 0
         if (position >= this.length) return -1
         if (position < head.size) {
             val n = minOf(length.toLong(), head.size - position).toInt()
@@ -90,6 +92,9 @@ internal class DashLive(
         }
         var i = starts.binarySearch(position).let { if (it >= 0) it else -it - 2 }
         if (i < 0) i = 0
+        // Skip 0-byte segments (duplicate start offsets) so read never returns 0 bytes before EOF.
+        while (i < segmentSizes.size && (segmentSizes[i] <= 0L || position >= starts[i] + segmentSizes[i])) i++
+        if (i >= segmentSizes.size) return -1
         val seg = segment(i)
         val inSeg = (position - starts[i]).toInt()
         val n = minOf(length, seg.size - inSeg)
@@ -193,16 +198,25 @@ internal class DashLive(
             }
 
         /** A segment's length: HEAD, else the total of a one-byte range. */
-        private fun size(url: String, headers: Map<String, String>, userAgent: String): Long {
-            connect(url, "HEAD", headers, userAgent).use { h ->
+        internal fun size(
+            url: String,
+            headers: Map<String, String>,
+            userAgent: String,
+            open: (method: String, range: String?) -> app.myspoti.extensions.ExtensionMediaHttp.Opened = { method, range ->
+                connect(url, method, headers, userAgent, range)
+            },
+        ): Long {
+            open("HEAD", null).use { h ->
                 val n = h.response.header("Content-Length")?.toLongOrNull() ?: -1L
-                if (h.response.code == 200 && n > 0 && !h.response.header("Content-Type").orEmpty().startsWith("text/", true)) return n
+                if (h.response.code == 200 && n >= 0 && !h.response.header("Content-Type").orEmpty().startsWith("text/", true)) return n
             }
-            connect(url, "GET", headers, userAgent, range = "bytes=0-0").use { r ->
+            open("GET", "bytes=0-0").use { r ->
+                val contentType = r.response.header("Content-Type").orEmpty()
+                if (contentType.startsWith("text/", true)) throw IOException("invalid segment range")
                 val range = r.response.header("Content-Range").orEmpty()
-                if (r.response.code != 206 || !range.startsWith("bytes 0-0/") ||
-                    r.response.header("Content-Type").orEmpty().startsWith("text/", true)
-                ) throw IOException("invalid segment range")
+                if (r.response.code == 416 && range.trim() == "bytes */0") return 0L
+                if (r.response.code == 200 && r.response.header("Content-Length")?.toLongOrNull() == 0L) return 0L
+                if (r.response.code != 206 || !range.startsWith("bytes 0-0/")) throw IOException("invalid segment range")
                 return range.substringAfter('/').toLongOrNull()?.takeIf { it > 0 }
                     ?: throw IOException("segment size unknown")
             }

@@ -39,6 +39,8 @@ object SponsorSkip {
     private const val CACHE_SIZE = 48
     /** A failed lookup (no network) is tried again after that. */
     private const val RETRY_MS = 60_000L
+    /** Strict cap on consecutive failed lookups per episode so failures cannot loop indefinitely. */
+    internal const val MAX_CONSECUTIVE_RETRIES = 3
 
     /** The last skip, for the Undo; null once it is shown or dismissed. */
     internal class Skipped(val segment: SponsorSegments.Segment, val from: Long)
@@ -50,7 +52,7 @@ object SponsorSkip {
     }
     private var lookup: Job? = null
     private var lookupUri = ""
-    private var failedAt = 0L
+    private val lookupRetry = SponsorLookupRetry(MAX_CONSECUTIVE_RETRIES, RETRY_MS, CACHE_SIZE)
     private var trackerUri = ""
     private var trackerKey = ""
     private var tracker: SkipTracker? = null
@@ -108,7 +110,7 @@ object SponsorSkip {
 
     private fun startLookup(uri: String, durationMs: Long) {
         if (lookup?.isActive == true && lookupUri == uri) return
-        if (uri == lookupUri && System.currentTimeMillis() - failedAt < RETRY_MS) return
+        if (lookupRetry.shouldSkip(uri, System.currentTimeMillis())) return
         if (com.music.spotui.data.DataSaver.active) return
         // The length decides the YouTube match: wait for it.
         if (durationMs <= 0) return
@@ -117,15 +119,22 @@ object SponsorSkip {
         val show = state.album.value.ifBlank { state.singer.value }
         lookup?.cancel()
         lookupUri = uri
-        failedAt = 0L
         lookup = MyspotiRuntime.scope.launch(Dispatchers.IO) {
             val id = uri.substringAfterLast(':')
-            val found = runCatching { segmentsFor(id, title, show, durationMs) }
-                .onFailure { Log.w(TAG, "lookup failed: ${it.message}") }
-                .getOrNull()
+            val found = try {
+                segmentsFor(id, title, show, durationMs)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w(TAG, "lookup failed: ${t.message}")
+                null
+            }
             withContext(Dispatchers.Main) {
-                if (found == null) failedAt = System.currentTimeMillis()
-                else synchronized(cache) { cache[uri] = found }
+                if (found == null) lookupRetry.recordFailure(uri, System.currentTimeMillis())
+                else {
+                    lookupRetry.recordSuccess(uri)
+                    synchronized(cache) { cache[uri] = found }
+                }
             }
         }
     }
@@ -169,4 +178,41 @@ object SponsorSkip {
             }
         }
     }
+}
+
+/**
+ * Bounded per-episode retry gate for [SponsorSkip]: enforces a cooldown between failed lookups
+ * and stops permanently once consecutive failures reach [maxConsecutiveFailures].
+ */
+internal class SponsorLookupRetry(
+    private val maxConsecutiveFailures: Int = SponsorSkip.MAX_CONSECUTIVE_RETRIES,
+    private val retryMs: Long = 60_000L,
+    private val maxTrackedUris: Int = 48,
+) {
+    private data class Failure(val count: Int, val atMs: Long)
+
+    private val failures = object : LinkedHashMap<String, Failure>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Failure>?) = size > maxTrackedUris
+    }
+
+    @Synchronized
+    fun shouldSkip(uri: String, nowMs: Long): Boolean {
+        val state = failures[uri] ?: return false
+        if (state.count >= maxConsecutiveFailures) return true
+        return nowMs - state.atMs < retryMs
+    }
+
+    @Synchronized
+    fun recordFailure(uri: String, nowMs: Long) {
+        val prev = failures[uri]?.count ?: 0
+        failures[uri] = Failure(prev + 1, nowMs)
+    }
+
+    @Synchronized
+    fun recordSuccess(uri: String) {
+        failures.remove(uri)
+    }
+
+    @Synchronized
+    fun failureCount(uri: String): Int = failures[uri]?.count ?: 0
 }

@@ -22,6 +22,8 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAppWidgetManager
+import java.io.File
+import java.io.FileOutputStream
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = android.app.Application::class)
@@ -32,10 +34,10 @@ class NowPlayingWidgetTest {
     @Before
     fun setUp() {
         ShadowAppWidgetManager.reset()
+        NowPlayingWidget.resetForTest()
         testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         NowPlayingWidget.coverScope = testScope
         NowPlayingWidget.coverDecoder = { _, _ -> Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888) }
-        NowPlayingWidget.resetForTest()
     }
 
     @After
@@ -73,5 +75,40 @@ class NowPlayingWidgetTest {
         assertEquals("Rendered widget cover should be the loaded 4x4 bitmap", 4, drawable.intrinsicWidth)
         assertEquals(4, drawable.intrinsicHeight)
         assertFalse(NowPlayingWidget.isLoadingCoverForTest())
+    }
+
+    @Test
+    fun calculateInSampleSizeDownsamplesLargeImagesInPowersOfTwo() {
+        assertEquals(1, NowPlayingWidget.calculateInSampleSize(160, 160, 160, 160))
+        assertEquals(1, NowPlayingWidget.calculateInSampleSize(240, 240, 160, 160))
+        assertEquals(2, NowPlayingWidget.calculateInSampleSize(400, 400, 160, 160))
+        assertEquals(4, NowPlayingWidget.calculateInSampleSize(640, 640, 160, 160))
+        assertEquals(8, NowPlayingWidget.calculateInSampleSize(1280, 1280, 160, 160))
+        assertEquals(16, NowPlayingWidget.calculateInSampleSize(3000, 3000, 160, 160))
+    }
+
+    @Test
+    fun decodeCoverDownsamplesLargeFileTo160x160AndKeepsResultUnrecycled() {
+        val context = RuntimeEnvironment.getApplication()
+        val file = File(context.cacheDir, "large_widget_cover_test.png")
+        val large = Bitmap.createBitmap(1024, 1024, Bitmap.Config.ARGB_8888)
+        try {
+            FileOutputStream(file).use { out ->
+                large.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+        } finally {
+            large.recycle()
+        }
+
+        val decoded = try {
+            NowPlayingWidget.decodeCover(context, "file://${file.absolutePath}")
+        } finally {
+            file.delete()
+        }
+
+        assertNotNull(decoded)
+        assertFalse(decoded!!.isRecycled)
+        assertEquals(160, decoded.width)
+        assertEquals(160, decoded.height)
     }
 }

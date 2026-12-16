@@ -61,12 +61,22 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
         val opened = CompletableDeferred<Unit>()
         private val loads = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
         val pageLoads: SharedFlow<Unit> = loads
+        @Volatile private var closedError: Throwable? = null
 
         suspend fun send(ws: WebSocket, method: String, params: JsonObject): JsonObject {
+            closedError?.let { throw it }
             val id = ids.incrementAndGet()
             val waiter = CompletableDeferred<JsonObject>()
             pending[id] = waiter
-            ws.send(buildJsonObject { put("id", id); put("method", method); put("params", params) }.toString())
+            closedError?.let { err ->
+                pending.remove(id)
+                throw err
+            }
+            val payload = buildJsonObject { put("id", id); put("method", method); put("params", params) }.toString()
+            if (!ws.send(payload)) {
+                pending.remove(id)
+                throw closedError ?: IllegalStateException("CDP WebSocket send failed")
+            }
             return try { withTimeout(30_000) { waiter.await() } } finally { pending.remove(id) }
         }
 
@@ -101,9 +111,27 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
             }
         }
 
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            val detail = if (reason.isNotBlank()) " ($reason)" else ""
+            failPending(IllegalStateException("CDP WebSocket closing: $code$detail"))
+            runCatching { webSocket.close(code, reason) }
+        }
+
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            val detail = if (reason.isNotBlank()) " ($reason)" else ""
+            failPending(IllegalStateException("CDP WebSocket closed: $code$detail"))
+        }
+
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            failPending(t)
+        }
+
+        private fun failPending(t: Throwable) {
+            if (closedError == null) closedError = t
             opened.completeExceptionally(t)
-            pending.values.forEach { it.completeExceptionally(t) }
+            pending.keys.toList().forEach { id ->
+                pending.remove(id)?.completeExceptionally(t)
+            }
         }
     }
 

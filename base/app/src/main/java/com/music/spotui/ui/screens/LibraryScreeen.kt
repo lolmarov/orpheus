@@ -594,7 +594,7 @@ fun SumUpLibraryScreen(
                         if (entry.pinned) Icon(Icons.Default.PushPin, null, tint = com.music.spotui.ui.theme.AppAccent,
                             modifier = Modifier.padding(end = 4.dp).size(12.dp))
                         val entryColUri = libraryEntryCollectionUri(entry)
-                        if (entryColUri != null && com.music.spotui.data.offline.OfflineCollections.isDownloaded(entryColUri)) {
+                        if (entryColUri != null && com.music.spotui.data.offline.OfflineCollections.summary(entryColUri).isFullyDownloaded) {
                             com.music.spotui.ui.components.DownloadBadge(com.music.spotui.data.offline.OfflineStatus.Done, size = 14.dp)
                             Spacer(modifier = Modifier.width(4.dp))
                         }
@@ -856,7 +856,7 @@ fun LibraryGridScreen(
                 Text(text = entry.name, color = AppText, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val entryColUri = libraryEntryCollectionUri(entry)
-                    if (entryColUri != null && com.music.spotui.data.offline.OfflineCollections.isDownloaded(entryColUri)) {
+                    if (entryColUri != null && com.music.spotui.data.offline.OfflineCollections.summary(entryColUri).isFullyDownloaded) {
                         com.music.spotui.ui.components.DownloadBadge(com.music.spotui.data.offline.OfflineStatus.Done, size = 12.dp)
                         Spacer(modifier = Modifier.width(4.dp))
                     }

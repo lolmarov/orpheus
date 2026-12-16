@@ -332,13 +332,16 @@ object OfflineStore {
     /**
      * Looks up a downloaded track by exact [exactKey], or falls back to a cross-service metadata
      * match (normalized title + primary artist + `±4s` duration tolerance, rejecting mismatched
-     * variants/editions). Reads [tracks] so Compose observers recompose on changes.
+     * variants/editions). When multiple candidates remain, normalized [album] disambiguates if
+     * unique; otherwise ambiguous ties are rejected (`null`). Reads [tracks] so Compose observers
+     * recompose on changes.
      */
     fun findDownloaded(
         title: String,
         artist: String,
         durationMs: Long,
         exactKey: String = "",
+        album: String = "",
     ): OfflineTrack? {
         if (tracks.isEmpty()) return null
         if (exactKey.isNotBlank()) {
@@ -360,13 +363,13 @@ object OfflineStore {
             id = exactKey,
             title = title,
             artist = artist,
+            album = album,
             durationMs = durationMs,
         )
         val srcFolded = com.music.spotui.data.repository.TrackMatcher.fold("$title $artist")
+        val srcAlbum = com.music.spotui.data.repository.TrackMatcher.normalizeTitle(album)
 
-        var best: OfflineTrack? = null
-        var bestDiff = Long.MAX_VALUE
-        var ambiguous = false
+        val validCandidates = ArrayList<OfflineTrack>(2)
         for (c in candidates) {
             if (c.isEpisode) continue
             if (durationMs > 0L && c.durationMs > 0L && kotlin.math.abs(durationMs - c.durationMs) > CROSS_SERVICE_DURATION_TOLERANCE_MS) {
@@ -393,16 +396,20 @@ object OfflineStore {
             }
             if (variantMismatch) continue
 
-            val diff = if (durationMs > 0L && c.durationMs > 0L) kotlin.math.abs(durationMs - c.durationMs) else 1_000L
-            if (best == null || diff < bestDiff) {
-                best = c
-                bestDiff = diff
-                ambiguous = false
-            } else if (diff == bestDiff && best.trackId != c.trackId) {
-                ambiguous = true
+            if (validCandidates.none { it.trackId == c.trackId }) {
+                validCandidates.add(c)
             }
         }
-        return best.takeUnless { ambiguous }
+        if (validCandidates.isEmpty()) return null
+        if (validCandidates.size == 1) return validCandidates[0]
+        if (srcAlbum.isNotBlank()) {
+            val albumMatches = validCandidates.filter { cand ->
+                val candAlbum = com.music.spotui.data.repository.TrackMatcher.normalizeTitle(cand.album)
+                candAlbum.isNotBlank() && candAlbum == srcAlbum
+            }
+            if (albumMatches.size == 1) return albumMatches[0]
+        }
+        return null
     }
 
     fun findDownloaded(song: SongsModel): OfflineTrack? {
@@ -412,6 +419,7 @@ object OfflineStore {
             artist = song.singer,
             durationMs = song.durationMs.toLong(),
             exactKey = exactKey,
+            album = song.album,
         )
     }
 

@@ -267,6 +267,7 @@ object CastPlayback {
     private fun ready(gen: Int, reload: Boolean) {
         schedulePoll(gen)
         if (reload) {
+            main.post { if (gen == generation) connecting.value = false }
             loaded = null
             val t = track ?: return
             startMs = position()

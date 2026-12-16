@@ -16,6 +16,7 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** A Spotify Connect device found on the network, with what it said on its ZeroConf port. */
 data class LanDevice(val service: String, val host: InetAddress, val port: Int, val cpath: String, val info: ZeroconfInfo)
@@ -38,6 +39,8 @@ object LanDiscovery {
     /** Before Android 14 NsdManager resolves one service at a time: the others wait here. */
     private val waiting = ArrayDeque<NsdServiceInfo>()
     private var resolving = false
+    private var resolveGen = 0
+    private var resolveTimeout: Runnable? = null
 
     /** Starts looking (each [start] wants one [stop]). Main thread. */
     fun start(context: Context) {
@@ -51,15 +54,15 @@ object LanDiscovery {
             override fun onDiscoveryStopped(serviceType: String) = Unit
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) = main.post {
                 log("discovery failed to start (error $errorCode)")
-                if (listener === this) { listener = null; users = 0 }
+                if (listener === this) { resetResolve(); listener = null; users = 0; waiting.clear() }
             }.let { }
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
-            override fun onServiceFound(info: NsdServiceInfo) = main.post { waiting.addLast(info); next() }.let { }
+            override fun onServiceFound(info: NsdServiceInfo) = main.post { if (listener != null) { waiting.addLast(info); next() } }.let { }
             override fun onServiceLost(info: NsdServiceInfo) = main.post { devices.removeAll { it.service == info.serviceName } }.let { }
         }
         listener = l
         runCatching { m.discoverServices(Zeroconf.SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, l) }
-            .onFailure { log("discovery not available: ${it.javaClass.simpleName}"); listener = null; users = 0 }
+            .onFailure { log("discovery not available: ${it.javaClass.simpleName}"); resetResolve(); listener = null; users = 0; waiting.clear() }
     }
 
     fun stop() {
@@ -67,6 +70,14 @@ object LanDiscovery {
         listener?.let { l -> runCatching { nsd?.stopServiceDiscovery(l) } }
         listener = null
         waiting.clear()
+        resetResolve()
+    }
+
+    private fun resetResolve() {
+        resolveTimeout?.let(main::removeCallbacks)
+        resolveTimeout = null
+        resolveGen++
+        resolving = false
     }
 
     @Suppress("DEPRECATION")
@@ -75,11 +86,38 @@ object LanDiscovery {
         val info = waiting.removeFirstOrNull() ?: return
         val m = nsd ?: return
         resolving = true
-        val done = { main.post { resolving = false; next() }; Unit }
+        val gen = ++resolveGen
+        val finished = AtomicBoolean(false)
+        val timeout = Runnable {
+            if (finished.compareAndSet(false, true) && gen == resolveGen) {
+                log("resolve timed out for ${info.serviceName}")
+                if (resolveTimeout != null) resolveTimeout = null
+                resolving = false
+                next()
+            }
+        }
+        resolveTimeout = timeout
+        main.postDelayed(timeout, RESOLVE_TIMEOUT_MS)
+        val done = {
+            if (finished.compareAndSet(false, true)) {
+                main.post {
+                    main.removeCallbacks(timeout)
+                    if (resolveTimeout === timeout) resolveTimeout = null
+                    if (gen == resolveGen) {
+                        resolving = false
+                        next()
+                    }
+                }
+            }
+        }
         runCatching {
             m.resolveService(info, object : NsdManager.ResolveListener {
                 override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = done()
-                override fun onServiceResolved(s: NsdServiceInfo) { found(s); done() }
+                override fun onServiceResolved(s: NsdServiceInfo) {
+                    if (finished.get() || gen != resolveGen) return
+                    found(s)
+                    done()
+                }
             })
         }.onFailure { done() }
     }
@@ -130,6 +168,7 @@ object LanDiscovery {
         }.getOrNull()
 
     private const val MAX_ANSWER = 64 * 1024
+    private const val RESOLVE_TIMEOUT_MS = 8_000L
 
     private fun log(line: String) = app.myspoti.host.android.Logbook.log("lan: $line")
 }

@@ -49,8 +49,15 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import app.myspoti.engine.R
 import com.music.spotui.ai.AiConfigStore
 import com.music.spotui.ai.AiDjSessionManager
 import com.music.spotui.ai.AiNotConfiguredException
@@ -186,30 +193,65 @@ fun OrpheusHeader(
                     )
                 }
             }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(avatarBg)
-                    .pressable(0.92f, onClick = onAvatarClick),
-            ) {
-                if (!avatarUrl.isNullOrBlank()) {
-                    GlideImage(
-                        transition = CrossFade,
-                        model = avatarUrl,
-                        contentDescription = "Настройки",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize().clip(CircleShape),
-                    )
-                } else {
-                    Text(
-                        text = initial.ifBlank { "M" }.take(1).uppercase(),
-                        color = textColor,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
+            OrpheusProfileAvatar(
+                avatarUrl = avatarUrl,
+                initial = initial,
+                onClick = onAvatarClick,
+                avatarBg = avatarBg,
+                textColor = textColor,
+            )
+        }
+    }
+}
+
+/**
+ * Circular profile/settings avatar button: exposes [Role.Button] and a localized
+ * profile label for TalkBack even when [avatarUrl] is null or blank.
+ */
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+fun OrpheusProfileAvatar(
+    avatarUrl: String?,
+    initial: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    avatarBg: Color = OrpheusColors.SurfaceRaised,
+    textColor: Color = OrpheusColors.TextPrimary,
+) {
+    val profileLabel = stringResource(R.string.recently_played_user_profile)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .background(avatarBg)
+            .semantics {
+                role = Role.Button
+                contentDescription = profileLabel
+            }
+            .pressable(0.92f, onClick = onClick),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .clearAndSetSemantics {},
+        ) {
+            if (!avatarUrl.isNullOrBlank()) {
+                GlideImage(
+                    transition = CrossFade,
+                    model = avatarUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().clip(CircleShape),
+                )
+            } else {
+                Text(
+                    text = initial.ifBlank { "M" }.take(1).uppercase(),
+                    color = textColor,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
     }

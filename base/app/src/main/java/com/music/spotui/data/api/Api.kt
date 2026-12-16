@@ -1036,7 +1036,13 @@ class Api constructor(
     private suspend fun allLiked(onPage: suspend (List<SongsModel>) -> Unit): List<SongsModel> {
         fun songs(p: app.myspoti.api.Page<app.myspoti.api.SavedTrack>) = p.items.map { songOf(it.track).copy(addedAt = it.addedAt.orEmpty()) }
         val first = api.library.likedTracks(0, LIKED_PAGE)
-        return PagedFetch.inOrder(songs(first), first.total, LIKED_PAGE, fetch = { o -> songs(api.library.likedTracks(o, LIKED_PAGE)) }, onBatch = onPage)
+        return fetchAllPagesInOrder(
+            first = first,
+            pageSize = LIKED_PAGE,
+            mapItems = ::songs,
+            fetchPage = { o -> api.library.likedTracks(o, LIKED_PAGE) },
+            onBatch = onPage,
+        )
     }
 
     /**
@@ -1227,9 +1233,15 @@ class Api constructor(
 
     private suspend fun libraryLevel(folderUri: String?, filter: LibraryFilter = LibraryFilter.ALL): List<app.myspoti.api.LibraryItem> {
         val first = api.library.items(filter = filter, folderUri = folderUri, offset = 0, limit = 50)
-        // 40 pages at most, as before (2,000 items); the rest four at a time instead of one by one.
-        return PagedFetch.inOrder(first.items, minOf(first.total, 40 * 50), 50,
-            fetch = { o -> api.library.items(filter = filter, folderUri = folderUri, offset = o, limit = 50).items })
+        // 40 pages at most, as before (2,000 items); four at a time when total is known, or via nextOffset when omitted.
+        return fetchAllPagesInOrder(
+            first = first,
+            pageSize = 50,
+            maxItems = 40 * 50,
+            maxPages = 40,
+            mapItems = { it.items },
+            fetchPage = { o -> api.library.items(filter = filter, folderUri = folderUri, offset = o, limit = 50) },
+        )
     }
 
     /** Flat library (Android Auto, pickers): Liked Songs, playlists, then albums. */
@@ -1407,4 +1419,61 @@ internal fun compactSpotifyHomeSections(sections: List<HomeSection>): List<HomeS
         titledMerged.values.toList()
     }
     return untitled + collapsed
+}
+
+/**
+ * Fetches all pages in order: uses [PagedFetch.inOrder] parallel batching when [first.total]
+ * indicates remaining pages, and falls back to sequential `nextOffset` pagination on non-empty
+ * pages when `totalCount` was omitted by the backend.
+ */
+internal suspend fun <P, R> fetchAllPagesInOrder(
+    first: app.myspoti.api.Page<P>,
+    pageSize: Int,
+    maxItems: Int = Int.MAX_VALUE,
+    maxPages: Int = Int.MAX_VALUE,
+    parallel: Int = 4,
+    mapItems: (app.myspoti.api.Page<P>) -> List<R>,
+    fetchPage: suspend (offset: Int) -> app.myspoti.api.Page<P>,
+    onBatch: suspend (List<R>) -> Unit = {},
+): List<R> {
+    val firstMapped = mapItems(first)
+    if (first.total > first.offset + first.items.size && first.items.size >= pageSize) {
+        return PagedFetch.inOrder(
+            first = firstMapped,
+            total = minOf(first.total, maxItems),
+            pageSize = pageSize,
+            parallel = parallel,
+            fetch = { o -> mapItems(fetchPage(o)) },
+            onBatch = onBatch,
+        )
+    }
+
+    val out = ArrayList<R>(firstMapped.size).apply {
+        if (firstMapped.size > maxItems) addAll(firstMapped.take(maxItems)) else addAll(firstMapped)
+    }
+    onBatch(out.toList())
+
+    var nextOffset = first.nextOffset
+    if (nextOffset == null || first.items.isEmpty() || maxPages <= 1 || out.size >= maxItems) {
+        return out
+    }
+
+    var pagesFetched = 1
+    var prevOffset = first.offset
+    while (nextOffset != null && nextOffset > prevOffset && pagesFetched < maxPages && out.size < maxItems) {
+        val page = fetchPage(nextOffset)
+        pagesFetched++
+        if (page.items.isEmpty()) break
+        val mapped = mapItems(page)
+        val remaining = maxItems - out.size
+        if (mapped.size > remaining) {
+            out += mapped.take(remaining)
+        } else {
+            out += mapped
+        }
+        onBatch(out.toList())
+        prevOffset = nextOffset
+        nextOffset = page.nextOffset
+    }
+    return out
 }

@@ -2814,60 +2814,92 @@ object SongPlayer {
 
     suspend fun setTrackSavedConfirmed(trackId: String, on: Boolean): Boolean {
         if (trackId.isBlank()) return false
+        if (!com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)) return false
         val ack = kotlinx.coroutines.CompletableDeferred<Boolean>()
-        withContext(Dispatchers.Main.immediate) {
+        val job = withContext(Dispatchers.Main.immediate) {
             submitSaved(SPOTIFY_TRACK_PREFIX + trackId, on, ack)
         }
-        return kotlinx.coroutines.withTimeoutOrNull(15_000L) { ack.await() } == true
+        val ok = kotlinx.coroutines.withTimeoutOrNull(15_000L) { ack.await() } == true
+        if (!ok) job?.cancel()
+        return ok
     }
 
-    private fun submitSaved(uri: String, on: Boolean, ack: kotlinx.coroutines.CompletableDeferred<Boolean>?) {
-        intentUri = uri
-        intentValue = on
-        intentUntil = SystemClock.elapsedRealtime() + 3000
-        onLibraryItem(uri, on)
-        val track = uri.startsWith(SPOTIFY_TRACK_PREFIX)
-        if (track) likedTaps.tryEmit(trackIdOf(uri) to on)
+    private fun recordLikeTelemetry(uri: String, on: Boolean) {
         listenTracker.onLikedChanged(uri, on, System.currentTimeMillis())
-        if (track) {
-            val st = boundState
-            val curId = trackIdOf(uri)
-            val match = st?.takeIf { currentTrackId == curId || _nowPlaying.value.uri == uri }
-            val songMatch = match?.let { it.singer.value to it.title.value }
-                ?: (_queue.value.current?.takeIf { it.spotifyTrackId == curId }?.let { it.singer to it.title })
-            if (songMatch != null) {
-                com.music.spotui.ai.PlaybackTelemetry.onExplicitLike(curId, songMatch.first, songMatch.second, on)
-            }
+        if (!uri.startsWith(SPOTIFY_TRACK_PREFIX)) return
+        val st = boundState
+        val curId = trackIdOf(uri)
+        val match = st?.takeIf { currentTrackId == curId || _nowPlaying.value.uri == uri }
+        val songMatch = match?.let { it.singer.value to it.title.value }
+            ?: (_queue.value.current?.takeIf { it.spotifyTrackId == curId }?.let { it.singer to it.title })
+        if (songMatch != null) {
+            com.music.spotui.ai.PlaybackTelemetry.onExplicitLike(curId, songMatch.first, songMatch.second, on)
+        }
+    }
+
+    private fun submitSaved(
+        uri: String,
+        on: Boolean,
+        ack: kotlinx.coroutines.CompletableDeferred<Boolean>?,
+    ): kotlinx.coroutines.Job? {
+        val track = uri.startsWith(SPOTIFY_TRACK_PREFIX)
+        val confirmedOnly = ack != null
+        if (!confirmedOnly) {
+            intentUri = uri
+            intentValue = on
+            intentUntil = SystemClock.elapsedRealtime() + 3000
+            onLibraryItem(uri, on)
+            if (track) likedTaps.tryEmit(trackIdOf(uri) to on)
         }
         val write = libraryWrites.getOrPut(uri) { java.util.concurrent.atomic.AtomicInteger() }.incrementAndGet()
         // No connection: the change stays on screen and is sent when the network is back.
         if (!com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)) {
             ack?.complete(false)
-            com.music.spotui.data.LibraryOutbox.put(uri, on)
-            app.myspoti.host.android.Logbook.log("library: $uri ${if (on) "saved" else "removed"} kept for later (offline${if (com.music.spotui.data.DataSaver.active) ", data saver" else ""})")
+            if (!confirmedOnly) {
+                com.music.spotui.data.LibraryOutbox.put(uri, on)
+                app.myspoti.host.android.Logbook.log("library: $uri ${if (on) "saved" else "removed"} kept for later (offline${if (com.music.spotui.data.DataSaver.active) ", data saver" else ""})")
+            }
             // Sent as soon as Spotify answers (put asks for it), not only when Android reports a
             // network coming up: a network already there (or the data saver turned off) never reports one.
-            return
+            return null
         }
         // An artist unfollowed, an album or a show removed: out of the Library's list at once.
         // Spotify's list (libraryV3) trails the write by seconds, so the artist stayed there and a
         // reload brought it back, as if the button did nothing (reported); playlists already did this.
-        val listEdit = if (!track && !on) com.music.spotui.data.api.LibraryEdits.Remove(uri).also(com.music.spotui.data.api.LibraryEdits::begin) else null
-        if (!track && on) com.music.spotui.data.api.LibraryEdits.dropRemovals(uri)
-        scope.launch {
+        val listEdit = if (!confirmedOnly && !track && !on) com.music.spotui.data.api.LibraryEdits.Remove(uri).also(com.music.spotui.data.api.LibraryEdits::begin) else null
+        if (!confirmedOnly && !track && on) com.music.spotui.data.api.LibraryEdits.dropRemovals(uri)
+        return scope.launch {
             // One write at a time; a refused one is undone on screen if no newer tap replaced it.
             libraryLock.withLock {
                 runCatching { writeLibrary(uri, on) }.onSuccess {
+                    kotlinx.coroutines.currentCoroutineContext().let { ctx ->
+                        if (ctx[kotlinx.coroutines.Job]?.isActive == false) {
+                            throw kotlinx.coroutines.CancellationException()
+                        }
+                    }
                     app.myspoti.host.android.Logbook.log("library: $uri ${if (on) "saved" else "removed"} on Spotify")
+                    if (confirmedOnly && write == libraryWrites[uri]?.get()) {
+                        intentUri = uri
+                        intentValue = on
+                        intentUntil = SystemClock.elapsedRealtime() + 3000
+                        onLibraryItem(uri, on)
+                        if (track) likedTaps.tryEmit(trackIdOf(uri) to on)
+                    }
                     if (track) likedChanges.value++
+                    recordLikeTelemetry(uri, on)
                     ack?.complete(write == libraryWrites[uri]?.get())
                     listEdit?.let(com.music.spotui.data.api.LibraryEdits::confirm)
                     // Followed or saved: the Library reads its list again once Spotify has it.
-                    if (!track && on) com.music.spotui.data.api.LibraryEdits.reloadSoon()
+                    if (!confirmedOnly && !track && on) com.music.spotui.data.api.LibraryEdits.reloadSoon()
                 }.onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
                     listEdit?.let(com.music.spotui.data.api.LibraryEdits::cancel)
                     Log.w(TAG, "library change failed: ${it.message}")
                     app.myspoti.host.android.Logbook.log("library: $uri change failed: ${it.javaClass.simpleName} ${it.message}")
+                    if (confirmedOnly) {
+                        ack?.complete(false)
+                        return@withLock
+                    }
                     // The connection went while it was sent: kept for later, like an offline tap.
                     if (it is java.io.IOException && !com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)) {
                         com.music.spotui.data.LibraryOutbox.put(uri, on)
@@ -2881,7 +2913,7 @@ object SongPlayer {
                     }
                 }
             }
-        }.invokeOnCompletion { ack?.complete(false) }
+        }.also { job -> job.invokeOnCompletion { ack?.complete(false) } }
     }
     private val libraryLock = kotlinx.coroutines.sync.Mutex()
     private val libraryWrites = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
@@ -3814,9 +3846,13 @@ object SongPlayer {
         val q = _queue.value
         val songs = listOfNotNull(q.current) + q.nextUp.map { it.song }
         val store = com.music.spotui.data.offline.OfflineStore
-        val downloads = store.list().associateBy { it.trackId }
-        if (songs.firstOrNull()?.spotifyTrackId?.let(downloads::containsKey) != true) return false
-        val list = songs.mapNotNull { downloads[it.spotifyTrackId] }.map(store::toLocalTrack)
+        val firstSong = songs.firstOrNull() ?: return false
+        val firstDl = store.forPlayback(firstSong)?.takeIf { store.audioFile(it).isFile } ?: return false
+        val list = songs.mapIndexedNotNull { idx, song ->
+            val dl = if (idx == 0) firstDl else store.forPlayback(song)?.takeIf { store.audioFile(it).isFile }
+            dl?.let(store::toLocalTrack)
+        }
+        if (list.isEmpty()) return false
         // In the list it was played in, as the extensions' resume does.
         val np = _nowPlaying.value
         LocalPlayer.play(list, 0, startMs = getCurrentPosition(), context = np.contextName.ifBlank { null }, contextUri = np.contextUri)

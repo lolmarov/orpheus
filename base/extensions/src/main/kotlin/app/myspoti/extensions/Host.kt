@@ -2,11 +2,16 @@ package app.myspoti.extensions
 
 import kotlinx.serialization.Serializable
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InterruptedIOException
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.SocketTimeoutException
 import java.net.URI
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * What the app gives the sandbox. Every call arrives here already checked against the rights the
@@ -186,7 +191,7 @@ object BasicHttp {
         require(method in METHODS) { "method $method is not allowed" }
         val url = request.url.toHttpUrlOrNull() ?: throw IllegalArgumentException("not a URL: ${request.url}")
         SafeNet.checkUrlHost(url.host)
-        val timeout = request.timeout.coerceIn(1_000, 20_000).toLong()
+        val timeout = request.timeout.coerceIn(1, 20_000).toLong()
         val headers = okhttp3.Headers.Builder().add("User-Agent", userAgent)
         var contentType: String? = null
         request.headers.forEach { (k, v) ->
@@ -200,23 +205,65 @@ object BasicHttp {
             method == "DELETE" -> null
             else -> ByteArray(0).toRequestBody(null)
         }
+        if (Thread.currentThread().isInterrupted) throw InterruptedIOException("request cancelled")
         val call = client.newBuilder()
-            .connectTimeout(timeout, TimeUnit.MILLISECONDS).readTimeout(timeout, TimeUnit.MILLISECONDS).callTimeout(timeout * 2, TimeUnit.MILLISECONDS)
+            .connectTimeout(timeout, TimeUnit.MILLISECONDS)
+            .readTimeout(timeout, TimeUnit.MILLISECONDS)
+            .callTimeout(timeout, TimeUnit.MILLISECONDS)
             .build()
             .newCall(okhttp3.Request.Builder().url(url).headers(headers.build()).method(method, body).build())
-        call.execute().use { r ->
-            val out = ByteArrayOutputStream()
-            r.body.source().let { src ->
-                val buf = ByteArray(16 * 1024)
-                while (true) {
-                    val n = src.read(buf)
-                    if (n < 0) break
-                    out.write(buf, 0, n)
-                    if (out.size() > MAX_BODY) throw IllegalStateException("response larger than ${MAX_BODY / 1024 / 1024} MB")
+        return executeCall(call, timeout)
+    }
+
+    internal fun executeCall(call: okhttp3.Call, timeoutMs: Long): HttpResponse {
+        if (Thread.currentThread().isInterrupted) {
+            call.cancel()
+            throw InterruptedIOException("request cancelled")
+        }
+        val done = CountDownLatch(1)
+        val result = AtomicReference<Result<HttpResponse>?>(null)
+        call.enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: IOException) {
+                result.compareAndSet(null, Result.failure(e))
+                done.countDown()
+            }
+
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                try {
+                    val reply = response.use { r ->
+                        if (call.isCanceled()) throw InterruptedIOException("request cancelled")
+                        val out = ByteArrayOutputStream()
+                        r.body.source().let { src ->
+                            val buf = ByteArray(16 * 1024)
+                            while (true) {
+                                if (call.isCanceled()) throw InterruptedIOException("request cancelled")
+                                val n = src.read(buf)
+                                if (n < 0) break
+                                out.write(buf, 0, n)
+                                if (out.size() > MAX_BODY) throw IllegalStateException("response larger than ${MAX_BODY / 1024 / 1024} MB")
+                            }
+                        }
+                        val responseHeaders = r.headers.names().associate { it.lowercase() to r.headers.values(it).joinToString(", ") }
+                        HttpResponse(r.code, responseHeaders, out.toString(Charsets.UTF_8.name()))
+                    }
+                    result.compareAndSet(null, Result.success(reply))
+                } catch (t: Throwable) {
+                    result.compareAndSet(null, Result.failure(t))
+                } finally {
+                    done.countDown()
                 }
             }
-            val responseHeaders = r.headers.names().associate { it.lowercase() to r.headers.values(it).joinToString(", ") }
-            return HttpResponse(r.code, responseHeaders, out.toString(Charsets.UTF_8.name()))
+        })
+        try {
+            if (!done.await(timeoutMs, TimeUnit.MILLISECONDS)) {
+                call.cancel()
+                throw SocketTimeoutException("timeout")
+            }
+        } catch (e: InterruptedException) {
+            call.cancel()
+            Thread.currentThread().interrupt()
+            throw InterruptedIOException("request cancelled").apply { initCause(e) }
         }
+        return (result.get() ?: throw IOException("request finished without a response")).getOrThrow()
     }
 }

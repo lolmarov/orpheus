@@ -1,9 +1,17 @@
 package com.music.spotui.data.offline
 
+import app.myspoti.extensions.ExtensionMediaHttp
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.fail
 import org.junit.Test
+import java.io.IOException
 import java.nio.ByteBuffer
 
 class DashLiveTest {
@@ -108,5 +116,113 @@ class DashLiveTest {
         assertEquals(5, live.read(2, buf, 0, 5))
         assertArrayEquals(segs.getValue("s1"), buf)
         assertEquals(listOf("s1"), fetched)
+    }
+
+    @Test fun zeroByteSegmentsAreSkippedWithoutFetchingOrLooping() {
+        val fetched = mutableListOf<String>()
+        val segs = mapOf(
+            "s0" to ByteArray(0),
+            "s1" to byteArrayOf(10, 11, 12),
+            "s2" to ByteArray(0),
+            "s3" to ByteArray(0),
+            "s4" to byteArrayOf(20, 21),
+            "s5" to ByteArray(0),
+        )
+        val live = DashLive(
+            head = byteArrayOf(1, 2),
+            segmentUrls = listOf("s0", "s1", "s2", "s3", "s4", "s5"),
+            segmentSizes = longArrayOf(0, 3, 0, 0, 2, 0),
+        ) { url ->
+            fetched += url
+            segs.getValue(url)
+        }
+        assertEquals(7L, live.length)
+        live.warm()
+        assertEquals(listOf("s1"), fetched)
+
+        val all = ByteArray(7)
+        var at = 0L
+        var reads = 0
+        while (true) {
+            reads++
+            require(reads <= 20) { "read looped infinitely at $at" }
+            val n = live.read(at, all, at.toInt(), 4)
+            if (n < 0) break
+            require(n > 0) { "read returned 0 before EOF at $at" }
+            at += n
+        }
+        assertEquals(7L, at)
+        assertArrayEquals(byteArrayOf(1, 2, 10, 11, 12, 20, 21), all)
+        assertEquals(listOf("s1", "s4"), fetched)
+
+        // Seeking directly to the offset shared by s2/s3/s4 reads s4 without fetching empty segments.
+        val tail = ByteArray(2)
+        assertEquals(2, live.read(5, tail, 0, 2))
+        assertArrayEquals(byteArrayOf(20, 21), tail)
+        assertEquals(listOf("s1", "s4"), fetched)
+
+        // All-zero segments after head terminate cleanly at EOF.
+        val emptyOnly = DashLive(byteArrayOf(9), listOf("e0", "e1"), longArrayOf(0, 0)) {
+            error("0-byte segment $it should not be fetched")
+        }
+        emptyOnly.warm()
+        assertEquals(-1, emptyOnly.read(1, ByteArray(4), 0, 4))
+    }
+
+    @Test fun sizeHandlesZeroByteAndRangeFallbackResponses() {
+        val url = "https://cdn.example.com/seg.mp4"
+        fun opened(code: Int, headers: Map<String, String> = emptyMap()): ExtensionMediaHttp.Opened {
+            val rb = Response.Builder()
+                .request(Request.Builder().url(url).build())
+                .protocol(Protocol.HTTP_1_1)
+                .code(code)
+                .message("HTTP $code")
+                .body(ByteArray(0).toResponseBody())
+            headers.forEach { (k, v) -> rb.header(k, v) }
+            return ExtensionMediaHttp.Opened(rb.build(), url.toHttpUrl(), 0, 0L)
+        }
+
+        // HEAD 200 with Content-Length: 0 is accepted cleanly instead of failing range GET.
+        assertEquals(0L, DashLive.size(url, emptyMap(), "ua") { method, _ ->
+            if (method == "HEAD") opened(200, mapOf("Content-Length" to "0"))
+            else error("GET range fallback should not be called when HEAD reports 0")
+        })
+
+        // HEAD 200 with positive Content-Length.
+        assertEquals(1234L, DashLive.size(url, emptyMap(), "ua") { method, _ ->
+            if (method == "HEAD") opened(200, mapOf("Content-Length" to "1234", "Content-Type" to "audio/mp4"))
+            else error("unexpected $method")
+        })
+
+        // HEAD 405 falls back to GET bytes=0-0 -> 206 Content-Range bytes 0-0/4096.
+        assertEquals(4096L, DashLive.size(url, emptyMap(), "ua") { method, range ->
+            if (method == "HEAD") opened(405)
+            else {
+                assertEquals("bytes=0-0", range)
+                opened(206, mapOf("Content-Range" to "bytes 0-0/4096", "Content-Type" to "audio/mp4"))
+            }
+        })
+
+        // HEAD 405 -> GET bytes=0-0 returns 416 with bytes */0 for empty chunk.
+        assertEquals(0L, DashLive.size(url, emptyMap(), "ua") { method, _ ->
+            if (method == "HEAD") opened(405)
+            else opened(416, mapOf("Content-Range" to "bytes */0"))
+        })
+
+        // HEAD 405 -> GET bytes=0-0 returns 200 with Content-Length: 0 for empty chunk.
+        assertEquals(0L, DashLive.size(url, emptyMap(), "ua") { method, _ ->
+            if (method == "HEAD") opened(405)
+            else opened(200, mapOf("Content-Length" to "0"))
+        })
+
+        // text/* error page is rejected.
+        try {
+            DashLive.size(url, emptyMap(), "ua") { method, _ ->
+                if (method == "HEAD") opened(200, mapOf("Content-Length" to "100", "Content-Type" to "text/html"))
+                else opened(206, mapOf("Content-Range" to "bytes 0-0/100", "Content-Type" to "text/html"))
+            }
+            fail("Expected text/* response to be rejected")
+        } catch (_: IOException) {
+        }
     }
 }

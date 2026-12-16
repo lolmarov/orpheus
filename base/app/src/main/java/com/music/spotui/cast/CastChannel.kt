@@ -33,6 +33,7 @@ class CastChannel(
     private lateinit var socket: SSLSocket
     private lateinit var out: BufferedOutputStream
     @Volatile private var closed = false
+    private val closeLock = Any()
     @Volatile private var lastHeard = 0L
     private val beat = Executors.newSingleThreadScheduledExecutor { Thread(it, "cast-heartbeat").apply { isDaemon = true } }
     private var beating: ScheduledFuture<*>? = null
@@ -95,12 +96,14 @@ class CastChannel(
 
     /** Closes the connection; [onClosed] hears it once ([why] null: asked by Orpheus). */
     fun close(why: Throwable? = null) {
-        if (closed) return
-        closed = true
+        synchronized(closeLock) {
+            if (closed) return
+            closed = true
+        }
         beating?.cancel(false)
         beat.shutdown()
-        if (why == null) runCatching { synchronized(this) { CastMessage.write(out, CastMessage(sender, CastProtocol.RECEIVER, CastProtocol.NS_CONNECTION, CastProtocol.type("CLOSE").toString())) } }
-        runCatching { socket.close() }
+        if (why == null && ::out.isInitialized) runCatching { synchronized(this) { CastMessage.write(out, CastMessage(sender, CastProtocol.RECEIVER, CastProtocol.NS_CONNECTION, CastProtocol.type("CLOSE").toString())) } }
+        if (::socket.isInitialized) runCatching { socket.close() }
         onClosed(why)
     }
 

@@ -432,8 +432,18 @@ class ExtensionRuntime(
         val r = runCatching { ExtJson.decodeFromString(HttpRequest.serializer(), json) }.getOrElse { throw error("http: unreadable request") }
         refusal(r)?.let { throw error(it) }
         throttle()
-        val response = runCatching { host.http(id, r.copy(timeout = r.timeout.coerceAtMost(remainingMs()))) }
-            .getOrElse { throw error("http: ${it.message ?: it.javaClass.simpleName}") }
+        val response = try {
+            host.http(id, r.copy(timeout = r.timeout.coerceIn(1, remainingMs())))
+        } catch (e: TimeLimit) {
+            throw e
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw TimeLimit()
+        } catch (e: Throwable) {
+            if (Thread.currentThread().isInterrupted) throw TimeLimit()
+            throw error("http: ${e.message ?: e.javaClass.simpleName}")
+        }
+        leftMs()
         return ExtJson.encodeToString(HttpResponse.serializer(), response)
     }
 
@@ -472,7 +482,7 @@ class ExtensionRuntime(
                 ?: return@map Result.failure<java.util.concurrent.Future<HttpResponse>>(IllegalArgumentException("http: unreadable request"))
             val why = refusal(r) ?: if (!allowRequest()) "more than ${limits.requestsPerMinute} requests in a minute" else null
             if (why != null) return@map Result.failure(IllegalArgumentException(why))
-            val sent = r.copy(timeout = r.timeout.coerceAtMost(remainingMs()))
+            val sent = r.copy(timeout = r.timeout.coerceIn(1, remainingMs()))
             Result.success(parallel().submit<HttpResponse> { host.http(id, sent) })
         }
         try {
@@ -511,7 +521,7 @@ class ExtensionRuntime(
             override fun http(extensionId: String, request: HttpRequest): HttpResponse {
                 refusal(request)?.let { throw IllegalArgumentException(it) }
                 if (!allowRequest()) throw IllegalArgumentException("HTTP quota exceeded")
-                return host.http(extensionId, request)
+                return host.http(extensionId, request.copy(timeout = request.timeout.coerceIn(1, remainingMs())))
             }
             override fun notify(extensionId: String, text: String) {
                 if (allowRequest(notifyTimes, MAX_NOTIFY_PER_HOUR, 3_600_000L)) host.notify(extensionId,text)
@@ -533,7 +543,7 @@ class ExtensionRuntime(
                 if (hook == Hook.DOWNLOAD_SOURCE) {
                     val files = DownloadFile.parseList(out)
                     val lossless = (input["quality"] as? JsonPrimitive)?.content != "small"
-                    if (files.isEmpty() || (lossless && files.any { !it.lossless })) null else out
+                    if (files.isEmpty() || (lossless && files.none { it.lossless })) null else out
                 } else if (AudioStream.parse(out) == null) null else out
             } catch (_: Exception) { null } finally { child.close() }
         }) }

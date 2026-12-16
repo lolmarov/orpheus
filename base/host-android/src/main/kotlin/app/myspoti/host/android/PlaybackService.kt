@@ -174,6 +174,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
     override fun onDestroy() {
         controls?.flushHistory()
         instance = null
+        handler.removeCallbacksAndMessages(null)
         holdLocks(false)
         session.release()
         scope.cancel()
@@ -453,9 +454,9 @@ class PlaybackService : MediaBrowserServiceCompat() {
                     .apply { setReferenceCounted(false) }.also { wifiLock = it }
                 if (!wifi.isHeld) wifi.acquire()
             } else {
-                ScreenWatch.stop(this)
-                cpuLock?.takeIf { it.isHeld }?.release()
-                wifiLock?.takeIf { it.isHeld }?.release()
+                runCatching { ScreenWatch.stop(this) }
+                runCatching { cpuLock?.takeIf { it.isHeld }?.release() }
+                runCatching { wifiLock?.takeIf { it.isHeld }?.release() }
             }
         }
     }
@@ -778,6 +779,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
             instance?.let { svc ->
                 svc.applyQueue()
                 svc.handler.removeCallbacksAndMessages(null)
+                svc.holdLocks(false)
                 ServiceCompat.stopForeground(svc, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 svc.foreground = false
                 svc.session.isActive = false

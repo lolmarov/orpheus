@@ -196,7 +196,12 @@ object DoubleLikeOverlayController {
                 DualCatalogService.performDoubleLike(request)
             }.getOrElse {
                 if (it is kotlinx.coroutines.CancellationException) throw it
-                DoubleLikePhase.PartialNotFound(request.service, DoubleLikePolicy.partnerOf(request.service), writeFailed = true)
+                DoubleLikePhase.PartialNotFound(
+                    request.service,
+                    DoubleLikePolicy.partnerOf(request.service),
+                    writeFailed = true,
+                    isUnlike = request.currentlyLiked,
+                )
             }
             if (sessionId != lastChargingSessionId) return@launch
             _state.value = DoubleLikeOverlayState(
@@ -685,21 +690,40 @@ private fun DualLikedPillContent() {
 
 @Composable
 private fun PartialNotFoundPillContent(phase: DoubleLikePhase.PartialNotFound) {
+    val isRu = java.util.Locale.getDefault().language.equals("ru", ignoreCase = true)
     if (phase.writeFailed) {
-        Text("Не удалось подтвердить изменение в обоих сервисах", color = Color(0xFFFBBF24), fontSize = 12.sp)
+        Text(
+            text = partialNotFoundWriteFailedText(phase.isUnlike, isRu),
+            color = Color(0xFFFBBF24),
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         return
     }
     val nativeLabel = serviceDisplayName(phase.nativeService)
     val partnerLabel = serviceDisplayName(phase.partnerService)
+    val labelText = if (phase.isUnlike) {
+        partialNotFoundUnlikeText(nativeLabel, partnerLabel, isRu)
+    } else {
+        stringResource(R.string.double_like_partial_not_found, nativeLabel, partnerLabel)
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         ServiceInlineIcon(service = phase.nativeService, size = 22.dp)
-        GreenCheckGlyph(modifier = Modifier.size(10.dp))
+        if (phase.isUnlike) {
+            OutlinedHeartIcon(
+                color = Color(0xFF8C95AA),
+                modifier = Modifier.size(13.dp),
+            )
+        } else {
+            GreenCheckGlyph(modifier = Modifier.size(10.dp))
+        }
         Text(
-            text = stringResource(R.string.double_like_partial_not_found, nativeLabel, partnerLabel),
-            color = Color(0xFFE2E8F4),
+            text = labelText,
+            color = if (phase.isUnlike) Color(0xFFC8D0E4) else Color(0xFFE2E8F4),
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
@@ -707,6 +731,17 @@ private fun PartialNotFoundPillContent(phase: DoubleLikePhase.PartialNotFound) {
         )
     }
 }
+
+internal fun partialNotFoundWriteFailedText(isUnlike: Boolean, isRussian: Boolean): String = when {
+    isUnlike && isRussian -> "Не удалось снять лайк в обоих сервисах"
+    isUnlike -> "Couldn't remove like in both services"
+    isRussian -> "Не удалось подтвердить изменение в обоих сервисах"
+    else -> "Couldn't confirm change in both services"
+}
+
+internal fun partialNotFoundUnlikeText(nativeLabel: String, partnerLabel: String, isRussian: Boolean): String =
+    if (isRussian) "$nativeLabel: снято · не найдено в $partnerLabel"
+    else "$nativeLabel removed · not found in $partnerLabel"
 
 @Composable
 private fun DualUnlikedPillContent() {

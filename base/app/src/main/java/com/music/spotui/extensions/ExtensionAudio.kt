@@ -115,12 +115,13 @@ object ExtensionAudio {
             )
             else -> null
         } ?: return ""
-        val providerName = s.source?.takeIf { providerAbbr(it) != null }
-            ?: extensionName(s.providerId)
-            ?: if (s.providerId == "ytmusic") "YouTube Music" else s.providerId
+        val safeSource = s.source?.takeUnless { isDisallowedOnlineSourceTag(it) }
+        val providerName = safeSource?.takeIf { providerAbbr(it) != null }
+            ?: extensionName(s.providerId)?.takeUnless { isDisallowedOnlineSourceTag(it) }
+            ?: if (s.providerId == "ytmusic") "YouTube Music" else s.providerId?.takeUnless { isDisallowedOnlineSourceTag(it) }
         val combinedQuality = listOfNotNull(
             s.qualityLabel()?.takeIf { it.isNotBlank() },
-            s.source?.takeIf { it.isNotBlank() && it != s.qualityLabel() },
+            safeSource?.takeIf { it.isNotBlank() && it != s.qualityLabel() },
         ).joinToString(" · ")
         return compactStreamLabel(
             providerName = providerName,
@@ -131,17 +132,23 @@ object ExtensionAudio {
         )
     }
 
+    private fun isDisallowedOnlineSourceTag(raw: String?): Boolean {
+        val lower = raw?.trim()?.lowercase().orEmpty()
+        if (lower.isBlank()) return false
+        return "qobuz" in lower || Regex("\\bqb\\b").containsMatchIn(lower)
+    }
+
     internal fun providerAbbr(raw: String?): String? {
         val s = raw?.trim().orEmpty()
         if (s.isBlank()) return null
         val lower = s.lowercase()
+        if (isDisallowedOnlineSourceTag(lower)) return null
         return when {
             "monochrome" in lower -> "MC"
             "youtube" in lower || lower.startsWith("yt") -> "YT Music"
             "spotify" in lower -> "Spotify"
             "soundcloud" in lower -> "SC"
             "deezer" in lower -> "DZ"
-            "qobuz" in lower -> "QB"
             "tidal" in lower -> "TD"
             "podcast" in lower -> "POD"
             else -> {
@@ -181,6 +188,8 @@ object ExtensionAudio {
             "OPUS" -> "Opus"
             "MP3" -> "MP3"
             "WAV" -> "WAV"
+            "M4A", "AAC" -> "AAC"
+            "OGG", "VORBIS" -> "Ogg"
             else -> null
         }
         val quality = when {
@@ -225,7 +234,7 @@ object ExtensionAudio {
             codec != null && kbps != null -> "$codec $kbps kbit/s"
             kbps != null -> "$kbps kbit/s"
             codec != null -> codec
-            raw.isNotBlank() -> raw
+            raw.isNotBlank() && !isDisallowedOnlineSourceTag(raw) -> raw
             else -> ""
         }
         return listOfNotNull(abbr, quality.ifBlank { null }).joinToString(" · ")

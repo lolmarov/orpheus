@@ -27,22 +27,49 @@ data class MatchableTrack(
 object TrackMatcher {
     const val DURATION_TOLERANCE_MS = 12_000L
 
-    private val SLOP_PATTERNS: List<Regex> = listOf(
+    private val VARIANT_PATTERNS: List<Regex> = listOf(
         Regex("""\bkaraok[eé]\b"""),
         Regex("""\binstrumental\s+cover\b"""),
         Regex("""\bcover(?:ed|s)?\b"""),
-        Regex("""\binstrumental(?:e)?\b"""),
+        Regex("""\binstrumental(?:e|s)?\b"""),
         Regex("""\btribute\b"""),
         Regex("""\b8d(?:\s*audio)?\b"""),
         Regex("""\bnightcore\b"""),
-        Regex("""\bslowed\b"""),
-        Regex("""\breverb\b"""),
-        Regex("""\bsped\s*up\b"""),
+        Regex("""\bslowed(?:\s+down)?\b"""),
+        Regex("""\breverb(?:ed)?\b"""),
+        Regex("""\bsped[\s-]*up\b"""),
+        Regex("""\bspeed[\s-]*up\b"""),
+        Regex("""\bremix(?:es|ed)?\b"""),
+        Regex("""\brmx\b"""),
+        Regex("""\blive\b"""),
+        Regex("""\bacoustic\b"""),
+        Regex("""\bunplugged\b"""),
+        Regex("""\bdemo\b"""),
+        Regex("""\bvip\b"""),
+        Regex("""\bextended\b"""),
+        Regex("""\ba\s*capp?ella\b"""),
+        Regex("""\bmash[\s-]*up\b"""),
+        Regex("""\brework\b"""),
+        Regex("""\bbootleg\b"""),
+        Regex("""\b(?:club|dub|dance|dj)\s+mix\b"""),
+        Regex("""\bкараоке\b"""),
+        Regex("""\bкавер\b"""),
+        Regex("""\bремикс\b"""),
+        Regex("""\bминус(?:овка)?\b"""),
+        Regex("""\bакустик[а]?\b"""),
     )
 
-    private val FEAT_TAIL_RE = Regex("""\s*(?:[\(\[\{]?\b(?:feat|ft|featuring)\.?\b.*|[\(\[\{]\s*(?:with|prod\.?)\b[^)\]\}]*[\)\]\}])""", RegexOption.IGNORE_CASE)
-    private val BRACKETS_RE = Regex("""\([^)]*\)|\[[^\]]*\]|\{[^}]*\}""")
-    private val EDITION_NOISE_RE = Regex("""\b(?:official|music|video|audio|lyric(?:s)?|explicit|clean|remaster(?:ed)?|hd|hq|4k|version|edit|mono|stereo)\b""", RegexOption.IGNORE_CASE)
+    private val FEAT_BRACKET_RE = Regex("""\s*[\(\[\{]\s*(?:feat|ft|featuring|with|prod\.?)\b[^)\]\}]*[\)\]\}]""", RegexOption.IGNORE_CASE)
+    private val FEAT_TAIL_RE = Regex("""\s*\b(?:feat|ft|featuring)\.?\b.*""", RegexOption.IGNORE_CASE)
+    private val BRACKETS_RE = Regex("""\([^()]*\)|\[[^\[\]]*\]|\{[^{}]*\}""")
+    private val BRACKET_EDITION_NOISE_RE = Regex(
+        """\b(?:official|music|video|audio|lyric(?:s)?|explicit|clean|remaster(?:ed)?|hd|hq|4k|version|edit|mono|stereo|single|album|radio|deluxe|expanded|special|anniversary|bonus|track|original\s+mix|original\s+(?:motion\s+picture\s+)?soundtrack|ost|topic|(?:19|20)\d{2})\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val EDITION_NOISE_RE = Regex(
+        """\b(?:official|music|video|audio|lyric(?:s)?|explicit|clean|remaster(?:ed)?|hd|hq|4k|version|edit|mono|stereo|(?:19|20)\d{2}\s+(?=remaster(?:ed)?)|(?<=remaster(?:ed)?\s)(?:19|20)\d{2})\b""",
+        RegexOption.IGNORE_CASE,
+    )
     private val ARTIST_SPLIT_RE = Regex("""\s*(?:,|;|&|×|\bx\b|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|•|·|/)\s*""", RegexOption.IGNORE_CASE)
     private val CHANNEL_SUFFIX_RE = Regex("""\s*-\s*topic$|(?<=.)vevo$""", RegexOption.IGNORE_CASE)
 
@@ -52,10 +79,28 @@ object TrackMatcher {
             .lowercase(Locale.ROOT)
             .replace(Regex("""(?<=\p{L})'(?=\p{L})"""), "")
 
+    private fun stripNoiseInsideBrackets(text: String): String {
+        var cur = text
+        var prev: String
+        do {
+            prev = cur
+            cur = BRACKETS_RE.replace(cur) { match ->
+                val inner = match.value.substring(1, match.value.length - 1)
+                val cleanedInner = inner.replace(BRACKET_EDITION_NOISE_RE, " ")
+                    .split(Regex("""[^\p{L}\p{N}]+"""))
+                    .filter { it.isNotBlank() }
+                    .joinToString(" ")
+                if (cleanedInner.isBlank()) " " else " $cleanedInner "
+            }
+        } while (cur != prev)
+        return cur
+    }
+
     internal fun normalizeTitle(raw: String): String {
-        val noFeat = fold(raw).replace(FEAT_TAIL_RE, " ")
-        val noBrackets = noFeat.replace(BRACKETS_RE, " ")
-        val cleaned = noBrackets.replace(EDITION_NOISE_RE, " ")
+        val noFeatBrackets = fold(raw).replace(FEAT_BRACKET_RE, " ")
+        val noFeat = noFeatBrackets.replace(FEAT_TAIL_RE, " ")
+        val normalizedBrackets = stripNoiseInsideBrackets(noFeat)
+        val cleaned = normalizedBrackets.replace(EDITION_NOISE_RE, " ")
         return cleaned.split(Regex("""[^\p{L}\p{N}]+"""))
             .filter { it.isNotBlank() }
             .joinToString(" ")
@@ -66,20 +111,39 @@ object TrackMatcher {
             .replace(CHANNEL_SUFFIX_RE, "")
             .split(ARTIST_SPLIT_RE)
             .map { part ->
-                part.replace(BRACKETS_RE, " ")
-                    .split(Regex("""[^\p{L}\p{N}]+"""))
+                var cur = part
+                var prev: String
+                do {
+                    prev = cur
+                    cur = cur.replace(BRACKETS_RE, " ")
+                } while (cur != prev)
+                cur.split(Regex("""[^\p{L}\p{N}]+"""))
                     .filter { it.isNotBlank() }
                     .joinToString(" ")
             }
             .filter { it.isNotBlank() }
             .distinct()
 
+    private val INSTALLMENT_RE = Regex("""\b(part|pt|vol(?:ume)?|chapter|ch|disc|cd|act|side)\.?\s*([0-9]+|[ivx]+)\b""")
+
+    private fun extractInstallments(folded: String): Set<Pair<String, String>> =
+        INSTALLMENT_RE.findAll(folded).map { m ->
+            val kind = when (val rawKind = m.groupValues[1]) {
+                "pt", "part" -> "part"
+                "vol", "volume" -> "vol"
+                "ch", "chapter" -> "ch"
+                else -> rawKind
+            }
+            kind to m.groupValues[2]
+        }.toSet()
+
     internal fun hasDisallowedVariant(source: MatchableTrack, candidate: MatchableTrack): Boolean {
         val srcText = fold("${source.title} ${source.artist} ${source.album}")
         val candText = fold("${candidate.title} ${candidate.artist} ${candidate.album}")
-        return SLOP_PATTERNS.any { pattern ->
-            pattern.containsMatchIn(candText) && !pattern.containsMatchIn(srcText)
+        if (VARIANT_PATTERNS.any { pattern -> pattern.containsMatchIn(candText) != pattern.containsMatchIn(srcText) }) {
+            return true
         }
+        return extractInstallments(srcText) != extractInstallments(candText)
     }
 
     internal fun durationCompatible(sourceMs: Long, candidateMs: Long): Boolean {

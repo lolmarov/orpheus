@@ -50,6 +50,7 @@ class NowPlayingWidget : AppWidgetProvider() {
         private const val ACTION_PREVIOUS = "app.myspoti.widget.PREVIOUS"
         private const val ACTION_TOGGLE = "app.myspoti.widget.TOGGLE"
         private const val ACTION_NEXT = "app.myspoti.widget.NEXT"
+        private const val COVER_SIZE_PX = 160
 
         private data class Shown(val title: String, val artist: String, val coverUrl: String?, val playing: Boolean)
 
@@ -108,7 +109,11 @@ class NowPlayingWidget : AppWidgetProvider() {
                 synchronized(coverLock) {
                     if (loadingCoverUrl == targetUrl) loadingCoverUrl = null
                 }
-                if (bmp == null || shown.coverUrl != targetUrl) return@launch
+                if (bmp == null) return@launch
+                if (shown.coverUrl != targetUrl) {
+                    if (!bmp.isRecycled) bmp.recycle()
+                    return@launch
+                }
                 cover = bmp
                 this@Companion.coverUrl = targetUrl
                 val currentIds = manager.getAppWidgetIds(ComponentName(app, NowPlayingWidget::class.java))
@@ -116,30 +121,91 @@ class NowPlayingWidget : AppWidgetProvider() {
             }
         }
 
-        private fun decodeCover(context: Context, coverUrl: String): Bitmap? {
+        internal fun calculateInSampleSize(
+            rawWidth: Int,
+            rawHeight: Int,
+            reqWidth: Int = COVER_SIZE_PX,
+            reqHeight: Int = COVER_SIZE_PX,
+        ): Int {
+            if (rawWidth <= 0 || rawHeight <= 0 || reqWidth <= 0 || reqHeight <= 0) return 1
+            var inSampleSize = 1
+            if (rawHeight > reqHeight || rawWidth > reqWidth) {
+                val halfHeight = rawHeight / 2
+                val halfWidth = rawWidth / 2
+                while (halfHeight / inSampleSize >= reqHeight && halfWidth / inSampleSize >= reqWidth) {
+                    inSampleSize *= 2
+                }
+            }
+            return inSampleSize
+        }
+
+        private fun decodeSampledFile(path: String): Bitmap? {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight)
+            }
+            return BitmapFactory.decodeFile(path, opts)
+        }
+
+        private fun decodeSampledBytes(bytes: ByteArray): Bitmap? {
+            if (bytes.isEmpty()) return null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight)
+            }
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        }
+
+        private fun decodeSampledStream(openStream: () -> java.io.InputStream?): Bitmap? {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            openStream()?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return null
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight)
+            }
+            return openStream()?.use { BitmapFactory.decodeStream(it, null, opts) }
+        }
+
+        internal fun decodeCover(context: Context, coverUrl: String): Bitmap? {
             val raw = when {
                 coverUrl.startsWith("http://") || coverUrl.startsWith("https://") ->
                     http.newCall(Request.Builder().url(coverUrl).build()).execute().use { r ->
-                        BitmapFactory.decodeStream(r.body.byteStream())
+                        if (!r.isSuccessful) return@use null
+                        decodeSampledBytes(r.body.bytes())
                     }
                 coverUrl.startsWith("file://") ->
-                    Uri.parse(coverUrl).path?.let(BitmapFactory::decodeFile)
+                    Uri.parse(coverUrl).path?.let(::decodeSampledFile)
                 coverUrl.startsWith("content://") ->
-                    context.contentResolver.openInputStream(Uri.parse(coverUrl))?.use(BitmapFactory::decodeStream)
-                else -> BitmapFactory.decodeFile(coverUrl)
+                    decodeSampledStream { context.contentResolver.openInputStream(Uri.parse(coverUrl)) }
+                else -> decodeSampledFile(coverUrl)
             } ?: return null
-            return Bitmap.createScaledBitmap(raw, 160, 160, true)
+            if (raw.width == COVER_SIZE_PX && raw.height == COVER_SIZE_PX) return raw
+            val scaled = Bitmap.createScaledBitmap(raw, COVER_SIZE_PX, COVER_SIZE_PX, true)
+            if (scaled !== raw && !raw.isRecycled) {
+                raw.recycle()
+            }
+            return scaled
         }
 
         private fun roundCorners(source: Bitmap, radiusPx: Float): Bitmap {
             val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(out)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            try {
+                val canvas = Canvas(out)
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+                }
+                val rect = RectF(0f, 0f, source.width.toFloat(), source.height.toFloat())
+                canvas.drawRoundRect(rect, radiusPx, radiusPx, paint)
+                return out
+            } finally {
+                if (out !== source && !source.isRecycled) {
+                    source.recycle()
+                }
             }
-            val rect = RectF(0f, 0f, source.width.toFloat(), source.height.toFloat())
-            canvas.drawRoundRect(rect, radiusPx, radiusPx, paint)
-            return out
         }
 
         private fun render(context: Context, manager: AppWidgetManager, ids: IntArray) {

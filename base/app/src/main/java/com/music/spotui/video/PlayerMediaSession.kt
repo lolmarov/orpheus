@@ -330,8 +330,8 @@ class PlayerMediaSession(
     private var errorRetryUsedFor: String? = null
     private var nextPrepareAt = 0L
 
-    @Volatile private var settledId = ""
-    @Volatile private var settledUntil = 0L
+    private data class SettledTrack(val trackId: String, val untilMs: Long)
+    @Volatile private var settled: SettledTrack? = null
     private var lastReportedClipTrackKey: String = ""
     private var lastReportedClipVisible: Boolean = false
 
@@ -820,7 +820,7 @@ class PlayerMediaSession(
         if (cur.dataSaverActive || !cur.musicVideoEnabled || !cur.appVisible || !cur.allowBackgroundLookups || trackId.isBlank() || trackId == cur.trackKey) {
             return
         }
-        if (trackId == settledId && elapsedMs() < settledUntil) return
+        if (settled?.let { it.trackId == trackId && elapsedMs() < it.untilMs } == true) return
         if (resolver.recentAnswer(trackId) != null || elapsedMs() < (failedUntil[trackId] ?: 0L)) return
         if (!prefetching.add(trackId)) return
 
@@ -832,8 +832,7 @@ class PlayerMediaSession(
                 val result = withContext(ioDispatcher) {
                     resolver.resolve(trackId, title, artist, durationMs, request)
                 }
-                settledId = trackId
-                settledUntil = if (result != null) Long.MAX_VALUE else elapsedMs() + failureCooldownMs
+                settled = SettledTrack(trackId, if (result != null) Long.MAX_VALUE else elapsedMs() + failureCooldownMs)
                 if (result == null) markFailed(trackId)
                 val latest = _state.value
                 if (trackId == latest.trackKey && latest.clipState is ClipState.Searching) {
@@ -850,8 +849,7 @@ class PlayerMediaSession(
             } catch (t: CancellationException) {
                 throw t
             } catch (t: Throwable) {
-                settledId = trackId
-                settledUntil = elapsedMs() + failureCooldownMs
+                settled = SettledTrack(trackId, elapsedMs() + failureCooldownMs)
                 markFailed(trackId)
                 val latest = _state.value
                 if (trackId == latest.trackKey && latest.clipState is ClipState.Searching) {
@@ -882,7 +880,8 @@ class PlayerMediaSession(
         val cur = _state.value
         if (trackId.isBlank() || !cur.appVisible || cur.dataSaverActive || !cur.musicVideoEnabled) return
         val sameTrack = trackId == cur.trackKey
-        if (sameTrack && (cur.clipState !is ClipState.Idle || elapsedMs() < nextPrepareAt)) {
+        val stuckSearching = cur.clipState is ClipState.Searching && prepareJob?.isActive != true
+        if (sameTrack && ((!stuckSearching && cur.clipState !is ClipState.Idle) || elapsedMs() < nextPrepareAt)) {
             _state.update { it.copy(title = title, artist = artist, durationMs = durationMs) }
             return
         }
@@ -912,11 +911,41 @@ class PlayerMediaSession(
         }
 
         _state.update { it.copy(clipState = ClipState.Searching) }
-        if (trackId in prefetching) return
+        val inFlightPrefetch = prefetchJobs[trackId]
 
         prepareJob = scope.launch {
             var published = false
             try {
+                if (inFlightPrefetch != null) {
+                    inFlightPrefetch.join()
+                    if (generation.get() != request || _state.value.trackKey != trackId) return@launch
+                    val stateAfterPrefetch = _state.value.clipState
+                    if (stateAfterPrefetch is ClipState.Ready && stateAfterPrefetch.trackId == trackId) {
+                        published = true
+                        return@launch
+                    }
+                    if (stateAfterPrefetch is ClipState.Unavailable) {
+                        published = true
+                        return@launch
+                    }
+                    resolver.recentAnswer(trackId)?.let { hit ->
+                        _state.update { it.copy(clipState = hit) }
+                        published = true
+                        if (hit is ClipState.Ready) {
+                            playback.preload(hit.videoUrl, _state.value.selectedQuality) {}
+                            resumeWantedIfReady()
+                            syncDerivedPlayback()
+                        }
+                        return@launch
+                    }
+                    val prefetchRetryAt = failedUntil[trackId] ?: 0L
+                    if (elapsedMs() < prefetchRetryAt) {
+                        nextPrepareAt = prefetchRetryAt
+                        _state.update { it.copy(clipState = ClipState.Idle) }
+                        return@launch
+                    }
+                    _state.update { it.copy(clipState = ClipState.Searching) }
+                }
                 val result = withContext(ioDispatcher) {
                     resolver.resolve(trackId, title, artist, durationMs, request)
                 }
@@ -1072,8 +1101,7 @@ class PlayerMediaSession(
         overlayTimerJob = null
         canvasCleanGraceJob?.cancel()
         canvasCleanGraceJob = null
-        settledId = ""
-        settledUntil = 0L
+        settled = null
         failedUntil.clear()
         resolver.clearMemory()
         if (_state.value.clipOn) playback.onVideoModeActiveChanged(false)
@@ -1123,15 +1151,24 @@ class PlayerMediaSession(
         playback.invalidateStreams(videoUrl)
         val cur = _state.value
         val ready = (cur.clipState as? ClipState.Ready)?.takeIf { it.trackId == trackId } ?: return
-        if (!cur.clipOn || errorRetryUsedFor == trackId) {
-            setClipOnInternal(false, withHaptic = false)
+        if (errorRetryUsedFor == trackId) {
+            if (cur.clipOn) {
+                setClipOnInternal(false, withHaptic = false)
+            } else {
+                nextPrepareAt = elapsedMs() + failureCooldownMs
+                markFailed(trackId)
+                if (settled?.trackId == trackId) settled = SettledTrack(trackId, nextPrepareAt)
+                _state.update { it.copy(clipState = ClipState.Idle) }
+                onLogWarning("Video warm stream failed for $trackId after retry", null)
+            }
             return
         }
         errorRetryUsedFor = trackId
         playback.preload(videoUrl, cur.selectedQuality, fresh = true) {
             val now = _state.value
-            if (now.clipOn && now.trackKey == trackId) {
-                startIfEligible(ready)
+            if (now.trackKey == trackId) {
+                if (now.clipOn) startIfEligible(ready)
+                else warmIfEligible()
             }
         }
     }

@@ -31,7 +31,7 @@ class CompactQualityLabelTest {
 
     @Test fun lossyYouTubeMusicKbps() {
         assertEquals(
-            "Скачано · 131 kbit/s",
+            "Скачано · AAC 131 kbit/s",
             ExtensionAudio.compactDownloadedLabel(
                 file = "abc.m4a",
                 source = "YouTube Music",
@@ -44,7 +44,7 @@ class CompactQualityLabelTest {
     @Test fun lossyYouTubeMusicEstimatedFromBytes() {
         // 131 kbps * 180s / 8 = ~2,947,500 bytes
         assertEquals(
-            "Скачано · 131 kbit/s",
+            "Скачано · AAC 131 kbit/s",
             ExtensionAudio.compactDownloadedLabel(
                 file = "abc.m4a",
                 source = "YouTube Music",

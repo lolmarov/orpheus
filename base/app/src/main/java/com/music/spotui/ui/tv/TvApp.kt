@@ -83,7 +83,6 @@ import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.viewmodel.HomeViewModel
 import com.music.spotui.ui.viewmodel.PlayerViewModel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 
 /**
  * Android TV: a version of the app made for the remote. A floating bar of tabs (Home, Your
@@ -223,15 +222,20 @@ private fun TvLibrary(onOpen: (TvPage) -> Unit) {
     BackHandler(enabled = folder != null) { folder = null }
     LaunchedEffect(folder, attempt) {
         failed = false
+        entries = null
         val f = folder
         val flow = if (f == null) Graph.api.getLibraryRoot() else Graph.api.getLibraryFolder(f.folderUri)
-        when (val r = flow.first { it !is Response.Loading }) {
-            is Response.Success -> {
-                val liked = LibraryEntry("collection", context.getString(R.string.collection_liked_songs_title), "", Api.HomeCache.LIKED_COVER, isPlaylist = true, uri = LIKED)
-                entries = (if (f == null) listOf(liked) else emptyList()) + r.data.filter { it.folderUri.isNotEmpty() || it.opens() }.filterNot { it.uri == LIKED }
+        flow.collect { r ->
+            when (r) {
+                is Response.Success -> {
+                    val liked = LibraryEntry("collection", context.getString(R.string.collection_liked_songs_title), "", Api.HomeCache.LIKED_COVER, isPlaylist = true, uri = LIKED)
+                    entries = (if (f == null) listOf(liked) else emptyList()) + r.data.filter { it.folderUri.isNotEmpty() || it.opens() }.filterNot { it.uri == LIKED }
+                }
+                is Response.Loading -> Unit
+                else -> if (entries == null) failed = true
             }
-            else -> failed = true
         }
+        if (entries == null) failed = true
     }
     val list = entries
     when {
@@ -262,21 +266,35 @@ private fun TvSearch(onOpen: (TvPage) -> Unit, onPlayed: () -> Unit) {
     val context = LocalContext.current
     var query by remember { mutableStateOf("") }
     var asked by remember { mutableStateOf("") }
+    var attempt by remember { mutableIntStateOf(0) }
     var found by remember { mutableStateOf<SearchResults?>(null) }
     var failed by remember { mutableStateOf(false) }
+    var searching by remember { mutableStateOf(false) }
     val field = remember { FocusRequester() }
-    LaunchedEffect(asked) {
-        if (asked.isBlank()) return@LaunchedEffect
-        failed = false
-        when (val r = Graph.api.searchEverything(asked).first { it !is Response.Loading }) {
-            is Response.Success -> found = r.data
-            else -> failed = true
+    LaunchedEffect(asked, attempt) {
+        if (asked.isBlank()) {
+            found = null
+            failed = false
+            searching = false
+            return@LaunchedEffect
         }
+        failed = false
+        found = null
+        searching = true
+        Graph.api.searchEverything(asked).collect { r ->
+            when (r) {
+                is Response.Success -> { found = r.data; searching = false }
+                is Response.Loading -> Unit
+                else -> { if (found == null) failed = true; searching = false }
+            }
+        }
+        searching = false
+        if (found == null) failed = true
     }
     LaunchedEffect(Unit) { runCatching { delay(80); field.requestFocus() } }
     Column(Modifier.fillMaxSize().padding(top = 16.dp)) {
         TextField(query, { query = it }, singleLine = true, placeholder = { Text(stringResource(R.string.tv_search_hint)) },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { asked = query.trim() }),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { asked = query.trim(); attempt++ }),
             shape = RoundedCornerShape(12.dp),
             colors = TextFieldDefaults.colors(
                 focusedContainerColor = Color(0xFF2C2C2E), unfocusedContainerColor = Color(0xFF1C1C1E),
@@ -287,7 +305,8 @@ private fun TvSearch(onOpen: (TvPage) -> Unit, onPlayed: () -> Unit) {
         Spacer(Modifier.height(20.dp))
         val f = found
         when {
-            failed -> Text(stringResource(R.string.search_failed), color = TvSubtle, fontSize = 16.sp, modifier = Modifier.padding(start = 64.dp))
+            failed && f == null -> TvRetry { attempt++ }
+            searching && f == null -> TvShelfSkeleton()
             f == null -> Unit
             f.isEmpty() -> Text(context.getString(R.string.assisted_curation_search_empty_view_no_result_title, asked), color = TvSubtle, fontSize = 16.sp,
                 modifier = Modifier.padding(start = 64.dp))
@@ -296,7 +315,8 @@ private fun TvSearch(onOpen: (TvPage) -> Unit, onPlayed: () -> Unit) {
     }
 }
 
-private fun SearchResults.isEmpty() = songs.isEmpty() && albums.isEmpty() && artists.isEmpty() && playlists.isEmpty() && (!Features.PODCASTS || shows.isEmpty())
+private fun SearchResults.isEmpty() = songs.isEmpty() && albums.isEmpty() && artists.isEmpty() && playlists.isEmpty() &&
+    (!Features.PODCASTS || (shows.isEmpty() && episodes.isEmpty()))
 
 @Composable
 internal fun TvSearchResults(f: SearchResults, onOpen: (TvPage) -> Unit, onSong: (SongsModel) -> Unit) {
@@ -342,6 +362,17 @@ internal fun TvSearchResults(f: SearchResults, onOpen: (TvPage) -> Unit, onSong:
             TvShelf(stringResource(R.string.assisted_curation_search_filter_podcasts)) {
                 itemsIndexed(shows, key = { i, sh -> "$i:${sh.id}" }) { _, sh ->
                     TvAlbumCard(sh.name, sh.publisher, sh.coverUri, 140.dp) { onOpen(TvPage.Show(sh.id, sh.name)) }
+                }
+            }
+        }
+        val episodes = if (Features.PODCASTS) f.episodes.take(8) else emptyList()
+        if (episodes.isNotEmpty()) item("episodes") {
+            Column(Modifier.padding(horizontal = 64.dp)) {
+                TvSectionTitle(stringResource(R.string.assisted_curation_search_filter_episodes), Modifier)
+                Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+                    listOf(episodes.take(4), episodes.drop(4)).forEach { part ->
+                        Column(Modifier.weight(1f)) { part.forEach { ep -> TvSongRow(ep, null) { onSong(ep) } } }
+                    }
                 }
             }
         }

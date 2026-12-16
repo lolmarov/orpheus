@@ -44,6 +44,9 @@ object ListenHistory {
     const val MIN_PLAYED_MS = 30_000L
     private var file: File? = null
     private var eventsFile: File? = null
+    private var ytmFile: File? = null
+    private var ytmEventsFile: File? = null
+    private var pendingYtmKey: String? = null
     private val lock = Any()
 
     /** When true, local listening history recording is paused (private session). */
@@ -52,10 +55,16 @@ object ListenHistory {
 
     fun init(context: Context) {
         synchronized(lock) {
-            file = File(context.filesDir, "listen_history.jsonl")
-            eventsFile = File(context.filesDir, "listen_events_v2.jsonl")
+            val dir = context.filesDir
+            file = File(dir, "listen_history.jsonl")
+            eventsFile = File(dir, "listen_events_v2.jsonl")
+            ytmFile = File(dir, "ytm_listen_history.jsonl")
+            ytmEventsFile = File(dir, "ytm_listen_events_v2.jsonl")
             loaded = null
             loadedEvents = null
+            loadedYtm = null
+            loadedYtmEvents = null
+            pendingYtmKey?.let { claimYtmLocked(it) }
         }
     }
 
@@ -65,23 +74,42 @@ object ListenHistory {
             dir.mkdirs()
             file = File(dir, "listen_history.jsonl")
             eventsFile = File(dir, "listen_events_v2.jsonl")
+            ytmFile = File(dir, "ytm_listen_history.jsonl")
+            ytmEventsFile = File(dir, "ytm_listen_events_v2.jsonl")
+            pendingYtmKey = null
             privateSession = false
             loaded = null
             loadedEvents = null
+            loadedYtm = null
+            loadedYtmEvents = null
         }
     }
 
+    private fun isYtmListen(listen: Listen): Boolean =
+        listen.source == Source.YTM || listen.key.startsWith("ytmusic:")
+
+    private fun isYtmEvent(event: ListeningEvent): Boolean =
+        event.catalog == ListeningCatalog.YTM || event.trackKey.startsWith("ytmusic:")
+
+    private fun listenToJsonLine(listen: Listen): String = JSONObject()
+        .put("at", listen.atMs).put("key", listen.key).put("title", listen.title).put("artist", listen.artist)
+        .put("album", listen.album).put("cover", listen.cover).put("ms", listen.playedMs).put("src", listen.source.name)
+        .put("artists", JSONArray(listen.artists))
+        .toString()
+
     fun record(listen: Listen) {
         if (privateSession || listen.playedMs < MIN_PLAYED_MS || listen.title.isBlank()) return
-        val f = file ?: return
-        val line = JSONObject()
-            .put("at", listen.atMs).put("key", listen.key).put("title", listen.title).put("artist", listen.artist)
-            .put("album", listen.album).put("cover", listen.cover).put("ms", listen.playedMs).put("src", listen.source.name)
-            .put("artists", JSONArray(listen.artists))
-            .toString()
+        val ytm = isYtmListen(listen)
+        val line = listenToJsonLine(listen)
         synchronized(lock) {
+            val f = (if (ytm) ytmFile else file) ?: return
+            f.parentFile?.mkdirs()
             f.appendText(line + "\n")
-            loaded?.let { loaded = it + listen }
+            if (ytm) {
+                loadedYtm?.let { loadedYtm = it + listen }
+            } else {
+                loaded?.let { loaded = it + listen }
+            }
         }
     }
 
@@ -89,36 +117,53 @@ object ListenHistory {
         if (privateSession) return
         if (!event.legacy && event.playedMs < MIN_PLAYED_MS) return
         if (event.title.isBlank()) return
-        val f = eventsFile ?: return
+        val ytm = isYtmEvent(event)
         val line = event.toJson().toString()
         synchronized(lock) {
-            val current = readV2Locked()
+            val f = (if (ytm) ytmEventsFile else eventsFile) ?: return
+            val current = if (ytm) readYtmV2Locked() else readV2Locked()
             if (current.any { it.eventId == event.eventId }) return
+            f.parentFile?.mkdirs()
             f.appendText(line + "\n")
-            loadedEvents = current + event
+            if (ytm) {
+                loadedYtmEvents = current + event
+            } else {
+                loadedEvents = current + event
+            }
         }
     }
 
     /** Idempotent merge by [ListeningEvent.eventId]: re-importing the same archive adds 0 duplicates. */
     fun importEvents(events: List<ListeningEvent>): Int = synchronized(lock) {
         val f = eventsFile ?: return@synchronized 0
-        val existing = readV2Locked()
-        val seen = existing.map { it.eventId }.toHashSet()
-        val migratedIds = readLegacyLocked().map { legacyEventId(it) }.toHashSet()
-        seen.addAll(migratedIds)
+        val yf = ytmEventsFile
+        val existingShared = readV2Locked()
+        val existingYtm = readYtmV2Locked()
+        val seen = (existingShared + existingYtm).map { it.eventId }.toHashSet()
+        seen.addAll(readLegacyLocked().map { legacyEventId(it) })
+        seen.addAll(readYtmLegacyLocked().map { legacyEventId(it) })
 
-        val toAdd = ArrayList<ListeningEvent>()
+        val toAddShared = ArrayList<ListeningEvent>()
+        val toAddYtm = ArrayList<ListeningEvent>()
         for (e in events) {
             if (e.eventId.isBlank() || e.title.isBlank()) continue
             if (!e.legacy && e.playedMs < MIN_PLAYED_MS) continue
-            if (seen.add(e.eventId)) toAdd += e
+            if (!seen.add(e.eventId)) continue
+            if (isYtmEvent(e) && yf != null) toAddYtm += e else toAddShared += e
         }
-        if (toAdd.isEmpty()) return@synchronized 0
+        if (toAddShared.isEmpty() && toAddYtm.isEmpty()) return@synchronized 0
 
-        val merged = existing + toAdd
-        writeV2AtomicallyLocked(f, merged)
-        loadedEvents = merged
-        toAdd.size
+        if (toAddShared.isNotEmpty()) {
+            val mergedShared = existingShared + toAddShared
+            writeV2AtomicallyLocked(f, mergedShared)
+            loadedEvents = mergedShared
+        }
+        if (toAddYtm.isNotEmpty() && yf != null) {
+            val mergedYtm = existingYtm + toAddYtm
+            writeV2AtomicallyLocked(yf, mergedYtm)
+            loadedYtmEvents = mergedYtm
+        }
+        toAddShared.size + toAddYtm.size
     }
 
     /** Runs [block] while holding the history lock so read-merge-replace cannot lose a concurrent append. */
@@ -127,22 +172,34 @@ object ListenHistory {
     /** Replaces v2 events atomically (used for backup rollback). */
     fun replaceEvents(events: List<ListeningEvent>) = synchronized(lock) {
         val f = eventsFile ?: return@synchronized
-        writeV2AtomicallyLocked(f, events)
-        loadedEvents = events.toList()
+        val yf = ytmEventsFile
+        val (ytmList, sharedList) = if (yf != null) events.partition(::isYtmEvent) else (emptyList<ListeningEvent>() to events)
+        writeV2AtomicallyLocked(f, sharedList)
+        loadedEvents = sharedList.toList()
+        if (yf != null) {
+            writeV2AtomicallyLocked(yf, ytmList)
+            loadedYtmEvents = ytmList.toList()
+        }
     }
 
     fun currentProfileId(): String = synchronized(lock) {
         ownerKey() ?: "default"
     }
 
+    fun currentYtmAccountKey(): String? = synchronized(lock) {
+        ytmOwnerKey() ?: pendingYtmKey
+    }
+
     /** The v1 history as last read, kept while the file only grows by [record]. */
     private var loaded: List<Listen>? = null
     private var loadedEvents: List<ListeningEvent>? = null
+    private var loadedYtm: List<Listen>? = null
+    private var loadedYtmEvents: List<ListeningEvent>? = null
 
     /** Returns all listens (legacy v1 + v2 events mapped cleanly for legacy screens like RecapScreen). */
     fun all(): List<Listen> = synchronized(lock) {
-        val legacy = readLegacyLocked()
-        val v2 = readV2Locked()
+        val legacy = readLegacyLocked() + readYtmLegacyLocked()
+        val v2 = readV2Locked() + readYtmV2Locked()
         if (v2.isEmpty()) return@synchronized legacy
         val legacyIds = legacy.map { legacyEventId(it) }.toHashSet()
         val mappedV2 = v2
@@ -168,11 +225,11 @@ object ListenHistory {
      * entries without fabricating clip views, genres, 90% coverage, or catalog guesses.
      */
     fun allEvents(includeMigratedLegacy: Boolean = true): List<ListeningEvent> = synchronized(lock) {
-        val v2 = readV2Locked()
+        val v2 = readV2Locked() + readYtmV2Locked()
         if (!includeMigratedLegacy) return@synchronized v2
         val seen = v2.map { it.eventId }.toHashSet()
         val profile = ownerKey() ?: "default"
-        val migrated = readLegacyLocked().mapNotNull { l ->
+        val migrated = (readLegacyLocked() + readYtmLegacyLocked()).mapNotNull { l ->
             val id = legacyEventId(l)
             if (!seen.add(id)) return@mapNotNull null
             migrateLegacyListen(l, id, profile)
@@ -183,9 +240,15 @@ object ListenHistory {
     fun clear() = synchronized(lock) {
         loaded = null
         loadedEvents = null
+        loadedYtm = null
+        loadedYtmEvents = null
+        pendingYtmKey = null
         file?.delete()
         eventsFile?.delete()
         owner()?.delete()
+        ytmFile?.delete()
+        ytmEventsFile?.delete()
+        ytmOwner()?.delete()
     }
 
     /*
@@ -198,12 +261,69 @@ object ListenHistory {
     private fun parkedV2(key: String): File? = file?.let { File(it.parentFile, "listen-history/$key.v2.jsonl") }
     private fun ownerKey(): String? = owner()?.takeIf { it.isFile }?.let { runCatching { it.readText().trim() }.getOrNull() }?.ifBlank { null }
 
+    private fun safeKey(key: String): String =
+        key.trim().replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "unknown" }
+
+    private fun ytmOwner(): File? = ytmFile?.let { File(it.parentFile, "ytm_listen_history.owner") }
+    private fun parkedYtm(key: String): File? = ytmFile?.let { File(it.parentFile, "listen-history/ytm-${safeKey(key)}.jsonl") }
+    private fun parkedYtmV2(key: String): File? = ytmFile?.let { File(it.parentFile, "listen-history/ytm-${safeKey(key)}.v2.jsonl") }
+    private fun ytmOwnerKey(): String? = ytmOwner()?.takeIf { it.isFile }?.let { runCatching { it.readText().trim() }.getOrNull() }?.ifBlank { null }
+
     /** [from] is put after what [to] already holds (a copy left by an earlier move that went wrong), then removed. */
     private fun moveInto(from: File, to: File) {
         to.parentFile?.mkdirs()
         if (!to.exists() && from.renameTo(to)) return
         to.appendText(from.readText())
         from.delete()
+    }
+
+    /**
+     * Moves any legacy YTM listens/events stored in the shared Spotify/local ledger out to the
+     * dedicated YTM ledger without altering Spotify or local entries.
+     */
+    private fun extractYtmFromSharedLocked() {
+        val f = file
+        val yf = ytmFile
+        if (f != null && yf != null && f.exists()) {
+            val allLegacy = readLegacyLocked()
+            val (ytmLegacy, sharedLegacy) = allLegacy.partition(::isYtmListen)
+            if (ytmLegacy.isNotEmpty()) {
+                yf.parentFile?.mkdirs()
+                yf.appendText(ytmLegacy.joinToString("") { listenToJsonLine(it) + "\n" }, Charsets.UTF_8)
+                loadedYtm = null
+                if (sharedLegacy.isEmpty()) {
+                    f.delete()
+                } else {
+                    val tmp = File(f.parentFile, "${f.name}.tmp")
+                    val content = sharedLegacy.joinToString("") { listenToJsonLine(it) + "\n" }
+                    tmp.writeText(content, Charsets.UTF_8)
+                    if (!tmp.renameTo(f)) {
+                        f.writeText(content, Charsets.UTF_8)
+                        tmp.delete()
+                    }
+                }
+                loaded = sharedLegacy
+            }
+        }
+        val ef = eventsFile
+        val yef = ytmEventsFile
+        if (ef != null && yef != null && ef.exists()) {
+            val allV2 = readV2Locked()
+            val (ytmV2, sharedV2) = allV2.partition(::isYtmEvent)
+            if (ytmV2.isNotEmpty()) {
+                val existingYtm = readYtmV2Locked()
+                val seen = existingYtm.map { it.eventId }.toHashSet()
+                val mergedYtm = existingYtm + ytmV2.filter { seen.add(it.eventId) }
+                writeV2AtomicallyLocked(yef, mergedYtm)
+                loadedYtmEvents = mergedYtm
+                if (sharedV2.isEmpty()) {
+                    ef.delete()
+                } else {
+                    writeV2AtomicallyLocked(ef, sharedV2)
+                }
+                loadedEvents = sharedV2
+            }
+        }
     }
 
     /** Leaving the account [key] (its stamp wins): its history goes aside, the next account starts with none. */
@@ -242,10 +362,83 @@ object ListenHistory {
         Unit
     }
 
-    private fun readLegacyLocked(): List<Listen> {
-        loaded?.let { return it }
-        val f = file?.takeIf { it.exists() } ?: return emptyList()
-        val list = f.readLines().mapNotNull { line ->
+    /**
+     * Parks the active YTM account's listens/events under [key] without touching Spotify or local
+     * listening history.
+     */
+    fun parkYtm(key: String?) = synchronized(lock) {
+        pendingYtmKey = null
+        val yf = ytmFile ?: return@synchronized
+        val yef = ytmEventsFile
+        extractYtmFromSharedLocked()
+        val owner = ytmOwnerKey() ?: key?.trim()?.takeIf { it.isNotBlank() } ?: "unclaimed-${System.currentTimeMillis()}"
+        runCatching { if (yf.exists()) moveInto(yf, parkedYtm(owner)!!) }
+        runCatching { if (yef != null && yef.exists()) moveInto(yef, parkedYtmV2(owner)!!) }
+        ytmOwner()?.delete()
+        loadedYtm = null
+        loadedYtmEvents = null
+    }
+
+    /**
+     * Scopes active YTM listening history under the immutable YTM account [key], parking any prior
+     * YTM account's history and restoring [key]'s parked YTM history without touching Spotify/local.
+     */
+    fun claimYtm(key: String) = synchronized(lock) {
+        claimYtmLocked(key)
+    }
+
+    private fun claimYtmLocked(key: String) {
+        val clean = key.trim()
+        if (clean.isBlank()) return
+        val yf = ytmFile
+        if (yf == null) {
+            pendingYtmKey = clean
+            return
+        }
+        pendingYtmKey = null
+        val yef = ytmEventsFile
+        extractYtmFromSharedLocked()
+        val owner = ytmOwnerKey()
+        if (owner == clean) return
+        runCatching {
+            if (owner != null && yf.exists()) moveInto(yf, parkedYtm(owner)!!)
+            if (owner != null && yef != null && yef.exists()) moveInto(yef, parkedYtmV2(owner)!!)
+            parkedYtm(clean)?.takeIf { it.exists() }?.let { moveInto(it, yf) }
+            if (yef != null) parkedYtmV2(clean)?.takeIf { it.exists() }?.let { moveInto(it, yef) }
+            ytmOwner()?.parentFile?.mkdirs()
+            ytmOwner()?.writeText(clean)
+        }
+        loadedYtm = null
+        loadedYtmEvents = null
+    }
+
+    /** Clears active YTM listening history and owner stamp without touching Spotify or local history. */
+    fun clearYtm() = synchronized(lock) {
+        pendingYtmKey = null
+        extractYtmFromSharedLocked()
+        loadedYtm = null
+        loadedYtmEvents = null
+        ytmFile?.delete()
+        ytmEventsFile?.delete()
+        ytmOwner()?.delete()
+        Unit
+    }
+
+    /** Deletes any parked (and active, if current) YTM history for [key]. */
+    fun forgetYtm(key: String) = synchronized(lock) {
+        val clean = key.trim()
+        if (clean.isBlank()) return@synchronized
+        if (ytmOwnerKey() == clean) {
+            clearYtm()
+        }
+        parkedYtm(clean)?.delete()
+        parkedYtmV2(clean)?.delete()
+        Unit
+    }
+
+    private fun readLegacyFileLocked(f: File?): List<Listen> {
+        val target = f?.takeIf { it.exists() } ?: return emptyList()
+        return target.readLines().mapNotNull { line ->
             runCatching {
                 val o = JSONObject(line)
                 val artist = o.optString("artist")
@@ -263,21 +456,36 @@ object ListenHistory {
                 )
             }.getOrNull()
         }
-        loaded = list
-        return list
     }
 
-    private fun readV2Locked(): List<ListeningEvent> {
-        loadedEvents?.let { return it }
-        val f = eventsFile?.takeIf { it.exists() } ?: return emptyList()
+    private fun readLegacyLocked(): List<Listen> {
+        loaded?.let { return it }
+        return readLegacyFileLocked(file).also { loaded = it }
+    }
+
+    private fun readYtmLegacyLocked(): List<Listen> {
+        loadedYtm?.let { return it }
+        return readLegacyFileLocked(ytmFile).also { loadedYtm = it }
+    }
+
+    private fun readV2FileLocked(f: File?): List<ListeningEvent> {
+        val target = f?.takeIf { it.exists() } ?: return emptyList()
         val seen = HashSet<String>()
-        val list = f.readLines().mapNotNull { line ->
+        return target.readLines().mapNotNull { line ->
             if (line.isBlank()) return@mapNotNull null
             runCatching { ListeningEvent.fromJson(JSONObject(line)) }.getOrNull()
                 ?.takeIf { seen.add(it.eventId) }
         }
-        loadedEvents = list
-        return list
+    }
+
+    private fun readV2Locked(): List<ListeningEvent> {
+        loadedEvents?.let { return it }
+        return readV2FileLocked(eventsFile).also { loadedEvents = it }
+    }
+
+    private fun readYtmV2Locked(): List<ListeningEvent> {
+        loadedYtmEvents?.let { return it }
+        return readV2FileLocked(ytmEventsFile).also { loadedYtmEvents = it }
     }
 
     private fun writeV2AtomicallyLocked(target: File, events: List<ListeningEvent>) {

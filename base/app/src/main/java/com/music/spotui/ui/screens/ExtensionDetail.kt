@@ -59,6 +59,13 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
+internal fun visibleExtensionAsks(
+    extensionId: String,
+    manifest: app.myspoti.extensions.Manifest,
+): List<Ask> = manifest.asksShown().filterNot {
+    extensionId == Extensions.BUNDLED_LOSSLESS_ID && it.action == app.myspoti.extensions.Action.AUDIO_SOURCE
+}
+
 /** Author subtitle for an installed extension (built-in or local file). */
 @Composable
 internal fun authorLine(author: String, source: String?): String =
@@ -148,8 +155,9 @@ fun ExtensionScreen(navController: NavController, id: String) {
         Header(e.id, e.name, e.author, e.source, e.version, m.category(), null, pkg.icon)
 
         // Unticked actions left from before installs granted everything: paused until one OK.
+        val visibleAsks = visibleExtensionAsks(id, m)
         val refused = Grants.refused(e, m)
-        if (refused.isNotEmpty()) RefusedNeedsOk(m.asksShown().filter { it.key in refused }) {
+        if (refused.isNotEmpty()) RefusedNeedsOk(visibleAsks.filter { it.key in refused }) {
             scope.launch { Extensions.acceptAll(id); enable(id, true) }
         }
 
@@ -171,8 +179,10 @@ fun ExtensionScreen(navController: NavController, id: String) {
 
         if (Extensions.hasPage(id)) OutlinedButton(onClick = { navController.navigate(extensionPageRoute(id)) }, border = BorderStroke(1.dp, AppAccent.copy(alpha = 0.6f)),
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) { Text(stringResource(R.string.ext_open_page), color = AppAccent) }
-        ExtSection(R.string.actions_title)
-        Column(Modifier.padding(horizontal = 20.dp)) { m.asksShown().sortedByDescending { it.critical }.forEach { a -> ActionRow(a) } }
+        if (visibleAsks.isNotEmpty()) {
+            ExtSection(R.string.actions_title)
+            Column(Modifier.padding(horizontal = 20.dp)) { visibleAsks.sortedByDescending { it.critical }.forEach { a -> ActionRow(a) } }
+        }
         // Writes allowed for good from a confirmation ("Always"): each one revocable here.
         if (e.rawGrants.isNotEmpty()) {
             Text(stringResource(R.string.ext_grants_title), color = AppText, fontSize = 14.sp, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp))

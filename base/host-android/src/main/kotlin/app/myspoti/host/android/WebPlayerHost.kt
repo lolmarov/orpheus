@@ -756,7 +756,10 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
      * Spotify's desktop player (reported: it flashed before the first screen). [attach] and
      * [openLogin] show it again.
      */
-    fun veil(on: Boolean) = main.post { view.alpha = if (on) 0f else 1f }
+    fun veil(on: Boolean) = main.post {
+        veiled = on
+        syncPresentation()
+    }
 
     /*
      * A player page that did not load (Spotify answering 504 to a reload, the network down at that
@@ -796,6 +799,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         main.removeCallbacks(loadTimeout)
         main.removeCallbacks(drmWatch)
         runCatching { view.stopLoading() }
+        veiled = false
         loginDiagCount.set(0)
         beginLoginLoad()
         if (signedInSince == 0L) cleanSlate { loadLoginFresh() } else loadLoginFresh()
@@ -807,6 +811,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         roots.edit().remove(SIGNED_IN_KEY).apply()
         // The profile stays, with no account in it: the next sign-in on it is read as whoever it is.
         accounts.update { it.signedOut(profile) }
+        veiled = false
         loginDiagCount.set(0)
         beginLoginLoad()
         cleanSlate { loadLoginFresh() }
@@ -817,7 +822,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
      * a sign-in behind (the cookies and storage of a flow that never finished), and Spotify's page
      * answers "Oops! Something went wrong" to a flow it cannot match with its own state.
      */
-    fun retryLogin() = main.post { loginDiagCount.set(0); beginLoginLoad(); cleanSlate { loadLoginFresh() } }
+    fun retryLogin() = main.post { veiled = false; loginDiagCount.set(0); beginLoginLoad(); cleanSlate { loadLoginFresh() } }
 
     /**
      * Clears Chromium disk cache and Spotify's geo-block landing cookie (`sp_landing`), because
@@ -1001,6 +1006,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         pageFailures = 0
         // A sign-in left open on the old page (back from an added account's) is not this page's:
         // its clocks stop, and nothing reads "sign-in page" until the new page says so itself.
+        veiled = false
         setLoginLoad(LoginLoad.NONE)
         _loginRequired.value = false
         // The page is gone: the calls it had fail now, not each after its timeout.
@@ -1025,8 +1031,33 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         }
     }
 
+    private var veiled = false
     private var loginProbes = 0
     private var loginReloaded = false
+
+    /**
+     * Keeps framework visibility, alpha, touch interception, focusability, and accessibility in sync:
+     * when hidden/loading/failed/veiled, the WebView stays INVISIBLE (preserving MATCH_PARENT layout
+     * and offscreen measurement/init) and non-interactive so Compose overlays underneath receive taps.
+     */
+    private fun syncPresentation() {
+        val interactive = lastVisible && !veiled && _loginLoad.value != LoginLoad.LOADING && _loginLoad.value != LoginLoad.FAILED
+        (view as? AwakeWebView)?.allowTouch = interactive
+        view.alpha = if (interactive) 1f else 0f
+        view.visibility = if (interactive) View.VISIBLE else View.INVISIBLE
+        view.importantForAccessibility = if (interactive) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        view.isClickable = interactive
+        view.isLongClickable = interactive
+        view.isFocusable = interactive
+        view.isFocusableInTouchMode = interactive
+        view.descendantFocusability = if (interactive) ViewGroup.FOCUS_AFTER_DESCENDANTS else ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        if (interactive) {
+            if (!view.hasFocus()) view.requestFocus()
+            view.postInvalidateOnAnimation()
+        } else {
+            view.clearFocus()
+        }
+    }
 
     /** The sign-in page was asked for: kept out of sight, with its clocks running, until it has content. */
     private fun beginLoginLoad() {
@@ -1035,7 +1066,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         main.removeCallbacks(loginProbe)
         main.removeCallbacks(loginTimeout)
         _loginLoad.value = LoginLoad.LOADING
-        view.alpha = 0f
+        syncPresentation()
         main.postDelayed(loginTimeout, LoginLoad.TIMEOUT_MS)
         Logbook.log("sign-in page: opening")
     }
@@ -1044,7 +1075,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         if (_loginLoad.value == state) return
         _loginLoad.value = state
         if (state != LoginLoad.LOADING) { main.removeCallbacks(loginProbe); main.removeCallbacks(loginTimeout) }
-        if (state == LoginLoad.SHOWN || state == LoginLoad.NONE) view.alpha = 1f
+        syncPresentation()
         if (state == LoginLoad.NONE) return
         Logbook.log("sign-in page: ${state.name.lowercase()}")
     }
@@ -1053,7 +1084,6 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         if (_loginLoad.value == LoginLoad.FAILED) return
         Logbook.log("sign-in page failed ($what)")
         runCatching { view.stopLoading() }
-        view.alpha = 0f
         setLoginLoad(LoginLoad.FAILED)
     }
 
@@ -1120,6 +1150,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     fun attach(container: ViewGroup, visible: Boolean) = main.post {
         this.container = container
         lastVisible = visible
+        if (!visible) veiled = false
         // A <select> (the birth month on Spotify's sign-up page) opens its list as a dialog, which
         // needs an Activity: shown, the page works on the activity's context; hidden, on the
         // application's again, so no activity is kept by a page that outlives them. Same page, no reload.
@@ -1131,18 +1162,9 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         val size = if (visible) ViewGroup.LayoutParams.MATCH_PARENT else 1
         container.addView(view, ViewGroup.LayoutParams(size, size))
         keepClearOfSystemBars(visible)
-        // Still opening or failed, the sign-in page stays out of sight (the app's own screen covers it).
-        view.alpha = if (_loginLoad.value == LoginLoad.LOADING || _loginLoad.value == LoginLoad.FAILED) 0f else 1f
-        view.visibility = if (visible) View.VISIBLE else View.INVISIBLE
-        view.importantForAccessibility = if (visible) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        // Typing in the login form needs touch focus, or the keyboard never opens.
-        view.isFocusable = visible
-        view.isFocusableInTouchMode = visible
-        view.descendantFocusability = if (visible) ViewGroup.FOCUS_AFTER_DESCENDANTS else ViewGroup.FOCUS_BLOCK_DESCENDANTS
-        if (visible) view.requestFocus()
+        // Still opening, failed, or veiled: keep out of sight and non-interactive so Compose screens under it work.
+        syncPresentation()
         view.requestLayout()
-        // Shown again after being hidden at 1 px: a page that was not told to redraw can stay white.
-        if (visible) view.postInvalidateOnAnimation()
         // Now in a window: a first navigation that never started gets another go. Not over a
         // sign-in page being opened on a new view (another account's, or after a dead renderer).
         if (loadAsked && _url.value.isEmpty() && pageStarts == 0 && _loginLoad.value == LoginLoad.NONE) view.loadUrl(playerRoot())
@@ -1179,6 +1201,8 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         if (container !== from) return@post
         container = null
         lastVisible = false
+        veiled = false
+        syncPresentation()
         (view.parent as? ViewGroup)?.removeView(view)
         (view.context as? android.content.MutableContextWrapper)?.baseContext = context.applicationContext
     }
@@ -1256,9 +1280,17 @@ ready:document.readyState});
  * [onWindowVisibilityChanged] afterwards (the callback alone left the page hidden).
  */
 private class AwakeWebView(context: Context) : WebView(context) {
+    var allowTouch: Boolean = true
+
     override fun getVisibility(): Int = View.VISIBLE
     override fun getWindowVisibility(): Int = View.VISIBLE
     override fun onWindowVisibilityChanged(visibility: Int) = super.onWindowVisibilityChanged(View.VISIBLE)
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean =
+        if (!allowTouch) false else super.dispatchTouchEvent(ev)
+
+    override fun onTouchEvent(event: android.view.MotionEvent): Boolean =
+        if (!allowTouch) false else super.onTouchEvent(event)
 
     /**
      * Closing the app (swiped from recents, back) destroys the activity and its window, and the

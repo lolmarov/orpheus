@@ -583,15 +583,21 @@ object DualCatalogService {
             else YtmSessionManager.library.removeLike(id)
         },
         postMain: (() -> Unit) -> Unit = { block -> main.post(block) },
+        recordTelemetry: (videoId: String, artist: String, title: String, liked: Boolean) -> Unit = { id, art, t, on ->
+            com.music.spotui.ai.PlaybackTelemetry.onExplicitLike(id, art, t, on)
+        },
     ): Boolean {
         val cleanId = DoubleLikePolicy.cleanTrackId(ServiceSource.YTM, videoId)
         if (cleanId.isBlank()) return false
         val epoch = YtmSessionManager.sessionEpoch
         if (!YtmSessionManager.signedIn.value) return false
-        com.music.spotui.ai.PlaybackTelemetry.onExplicitLike(cleanId, artist, title, liked)
         val uri = "ytmusic:track:$cleanId"
+        val hadPriorKey = java.util.concurrent.atomic.AtomicBoolean(false)
+        val priorSaved = java.util.concurrent.atomic.AtomicReference<Boolean?>(null)
         postMain {
             if (YtmSessionManager.isCurrentEpoch(epoch) && YtmSessionManager.signedIn.value) {
+                hadPriorKey.set(SongPlayer.library.containsKey(uri))
+                priorSaved.set(SongPlayer.library[uri])
                 SongPlayer.library[uri] = liked
                 if (SongPlayer.nowPlaying.value.uri == uri || LocalPlayer.ytmVideoIdOf(LocalPlayer.current()) == cleanId) {
                     SongPlayer.updateCurrentLikeVisual(liked)
@@ -604,12 +610,19 @@ object DualCatalogService {
             Logbook.log("ytmusic: like($cleanId, $liked) failed: ${it.message}")
         }.isSuccess
         if (!YtmSessionManager.isCurrentEpoch(epoch) || !YtmSessionManager.signedIn.value) return false
-        if (!ok) {
+        if (ok) {
+            recordTelemetry(cleanId, artist, title, liked)
+        } else {
             postMain {
                 if (YtmSessionManager.isCurrentEpoch(epoch) && YtmSessionManager.signedIn.value) {
-                    SongPlayer.library[uri] = !liked
+                    val saved = priorSaved.get()
+                    if (hadPriorKey.get() && saved != null) {
+                        SongPlayer.library[uri] = saved
+                    } else {
+                        SongPlayer.library.remove(uri)
+                    }
                     if (SongPlayer.nowPlaying.value.uri == uri || LocalPlayer.ytmVideoIdOf(LocalPlayer.current()) == cleanId) {
-                        SongPlayer.updateCurrentLikeVisual(!liked)
+                        SongPlayer.updateCurrentLikeVisual(saved ?: false)
                     }
                 }
             }

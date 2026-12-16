@@ -21,6 +21,7 @@ import java.nio.ByteOrder
 class SegueProcessor : BaseAudioProcessor() {
     private class Armed(val plan: SeguePlan, val side: LaneSide)
 
+    private val armLock = Any()
     @Volatile private var armed: Armed? = null
     @Volatile private var holding = false
     private var deck: SegueDeck? = null
@@ -36,53 +37,55 @@ class SegueProcessor : BaseAudioProcessor() {
     /** From [SegueSink], on the playback thread, ahead of the buffer it describes. */
     fun mark(sourceUs: Long) { positionUs = sourceUs; marked = true }
 
-    fun arm(plan: SeguePlan, side: LaneSide) { holding = false; armed = Armed(plan, side) }
+    fun arm(plan: SeguePlan, side: LaneSide) = synchronized(armLock) { holding = false; armed = Armed(plan, side) }
 
     /** Plain copies from the next buffer on: for a side whose lanes have settled on neutral. */
-    fun disarm() { holding = false; armed = null }
+    fun disarm() = synchronized(armLock) { holding = false; armed = null }
 
     /** The plain song again over a short ramp, then a plain copy: the plan no longer applies. */
-    fun release() { if (armed != null) holding = true }
+    fun release() = synchronized(armLock) { if (armed != null) holding = true }
 
-    val isArmed: Boolean get() = armed != null
+    val isArmed: Boolean get() = synchronized(armLock) { armed != null }
 
     override fun onConfigure(format: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (format.encoding != C.ENCODING_PCM_16BIT && format.encoding != C.ENCODING_PCM_FLOAT) return AudioProcessor.AudioFormat.NOT_SET
         if (format.channelCount !in 1..2) return AudioProcessor.AudioFormat.NOT_SET
-        deck = null; deckOf = null
+        synchronized(armLock) { deck = null; deckOf = null }
         return format
     }
 
     override fun queueInput(input: ByteBuffer) {
         val size = input.remaining()
         if (size == 0) return
-        val format = inputAudioFormat
-        val frames = size / format.bytesPerFrame
-        val at = positionUs
-        positionUs = at + frames * 1_000_000L / format.sampleRate
-        val out = replaceOutputBuffer(size)
-        val a = armed
-        if (a == null) { deck = null; deckOf = null; out.put(input); out.flip(); return }
-        if (deckOf !== a) {
-            deck = SegueDeck(a.plan, a.side, format.sampleRate, format.channelCount)
-            deckOf = a
+        synchronized(armLock) {
+            val format = inputAudioFormat
+            val frames = size / format.bytesPerFrame
+            val at = positionUs
+            positionUs = at + frames * 1_000_000L / format.sampleRate
+            val out = replaceOutputBuffer(size)
+            val a = armed
+            if (a == null) { deck = null; deckOf = null; out.put(input); out.flip(); return }
+            if (deckOf !== a) {
+                deck = SegueDeck(a.plan, a.side, format.sampleRate, format.channelCount)
+                deckOf = a
+            }
+            val d = deck!!
+            d.hold = holding
+            val n = frames * format.channelCount
+            if (scratch.size < n) scratch = FloatArray(n)
+            val s = scratch
+            val pcm = input.order(ByteOrder.nativeOrder())
+            if (format.encoding == C.ENCODING_PCM_FLOAT) for (i in 0 until n) s[i] = pcm.getFloat()
+            else for (i in 0 until n) s[i] = pcm.getShort() / 32768f
+            d.process(s, frames, at)
+            if (format.encoding == C.ENCODING_PCM_FLOAT) for (i in 0 until n) out.putFloat(s[i])
+            else for (i in 0 until n) out.putShort((s[i] * 32767f).toInt().coerceIn(-32768, 32767).toShort())
+            out.flip()
+            if (holding && d.holdSettled) { armed = null; holding = false }
         }
-        val d = deck!!
-        d.hold = holding
-        val n = frames * format.channelCount
-        if (scratch.size < n) scratch = FloatArray(n)
-        val s = scratch
-        val pcm = input.order(ByteOrder.nativeOrder())
-        if (format.encoding == C.ENCODING_PCM_FLOAT) for (i in 0 until n) s[i] = pcm.getFloat()
-        else for (i in 0 until n) s[i] = pcm.getShort() / 32768f
-        d.process(s, frames, at)
-        if (format.encoding == C.ENCODING_PCM_FLOAT) for (i in 0 until n) out.putFloat(s[i])
-        else for (i in 0 until n) out.putShort((s[i] * 32767f).toInt().coerceIn(-32768, 32767).toShort())
-        out.flip()
-        if (holding && d.holdSettled) { armed = null; holding = false }
     }
 
-    override fun onReset() { deck = null; deckOf = null; armed = null; holding = false; marked = false; positionUs = 0 }
+    override fun onReset() = synchronized(armLock) { deck = null; deckOf = null; armed = null; holding = false; marked = false; positionUs = 0 }
 }
 
 /** Tells the [SegueProcessor] at the head of the chain where each buffer sits in the song. */

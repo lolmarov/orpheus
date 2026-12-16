@@ -125,14 +125,7 @@ object MusicVideoController {
     private data class SourceKey(val url: String, val quality: ClipQuality, val cap: Int)
     private fun sourceKey(url: String, quality: ClipQuality) =
         SourceKey(url, quality, EnergySettings.state.value.policy.videoMaxHeight)
-    private val sources = object : LinkedHashMap<SourceKey, VideoSource>(8, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<SourceKey, VideoSource>?) = size > 8
-    }
-    private class PendingSource {
-        val listeners = mutableListOf<() -> Unit>()
-        var refresh = false
-    }
-    private val waiting = HashMap<SourceKey, PendingSource>()
+    private val streamStore = StreamPreloadStore<SourceKey, VideoSource>(maxCached = 8) { it.url }
     private val hwDecoders = HashMap<String, Boolean>()
     private val hushLock = Mutex()
     private var syncJob: Job? = null
@@ -160,10 +153,12 @@ object MusicVideoController {
                 }
                 val vs = freshSource(ready.videoUrl, quality) ?: return@preloadStream
                 val p = ensurePlayer()
-                p.setMediaSource(vs.source)
-                p.prepare()
-                p.seekTo(ready.map.toVideo(songPositionMs + 400 - outputLagMs()))
+                val warmTarget = ready.map.toVideo(songPositionMs + 400 - outputLagMs()).coerceAtLeast(0L)
                 p.playWhenReady = false
+                if (p.playbackState != Player.STATE_IDLE) p.stop()
+                p.setMediaSource(vs.source)
+                p.seekTo(warmTarget)
+                p.prepare()
                 warmedFor = WarmKey(sourceKey(ready.videoUrl, quality), false)
                 session.dispatch(
                     MediaIntent.VideoMetricsChanged(
@@ -207,11 +202,12 @@ object MusicVideoController {
             val audioSource = vs.audio
             val withSound = clipSound && audioSource != null && !LocalPlayer.active.value
             val key = WarmKey(sourceKey(ready.videoUrl, quality), withSound)
-            val target = ready.map.toVideo((SongPlayer.getCurrentPosition() - outputLagMs()).coerceAtLeast(0))
+            val target = ready.map.toVideo((SongPlayer.getCurrentPosition() - outputLagMs()).coerceAtLeast(0)).coerceAtLeast(0L)
             p.setSeekParameters(SeekParameters.EXACT)
             if (warmedFor != key || p.playbackState == Player.STATE_IDLE) {
                 activeStartTrackId = ready.trackId
                 renderedFirstFrame = false
+                if (p.playbackState != Player.STATE_IDLE) p.stop()
                 p.setMediaSource(if (withSound) MergingMediaSource(true, vs.source, audioSource) else vs.source)
                 p.seekTo(target)
                 p.prepare()
@@ -238,35 +234,34 @@ object MusicVideoController {
             syncJob?.cancel()
             renderedFirstFrame = false
             warmedFor = null
+            if (clearMedia) {
+                streamStore.bumpGlobalEpoch()
+                activeStartTrackId = null
+            }
             player?.let { p ->
                 firstFrameListener?.let { p.removeListener(it) }
-                p.playWhenReady = false
+                if (p.playWhenReady) p.playWhenReady = false
                 // Always stop ExoPlayer when surfaces detach so the hardware MediaCodec releases
-                // instead of stalling on a PlaceholderSurface; VideoSource stays cached in `sources`.
-                p.stop()
-                if (clearMedia) {
+                // instead of stalling on a PlaceholderSurface; VideoSource stays cached in `streamStore`.
+                if (p.playbackState != Player.STATE_IDLE) p.stop()
+                if (clearMedia && p.mediaItemCount > 0) {
                     p.clearMediaItems()
                 }
             }
             firstFrameListener = null
-            if (clearMedia) activeStartTrackId = null
         }
 
         override fun invalidateStreams(videoUrl: String?) {
-            sources.keys.removeAll { videoUrl == null || it.url == videoUrl }
-            waiting.forEach { (key, pending) ->
-                if (videoUrl == null || key.url == videoUrl) {
-                    pending.refresh = true
-                    if (videoUrl == null) pending.listeners.clear()
-                }
-            }
+            streamStore.invalidate(videoUrl, keepActiveListeners = session.state.value.clipOn)
             warmedFor = null
         }
 
         override fun seekToVideo(videoMs: Long) {
             player?.let { p ->
-                p.setSeekParameters(SeekParameters.EXACT)
-                p.seekTo(videoMs)
+                if (p.playbackState != Player.STATE_IDLE && p.mediaItemCount > 0) {
+                    p.setSeekParameters(SeekParameters.EXACT)
+                    p.seekTo(videoMs.coerceAtLeast(0L))
+                }
             }
         }
 
@@ -490,7 +485,7 @@ object MusicVideoController {
     }
 
     private fun freshSource(url: String, quality: ClipQuality): VideoSource? =
-        sources[sourceKey(url, quality)]?.takeIf {
+        streamStore.get(sourceKey(url, quality))?.takeIf {
             SystemClock.elapsedRealtime() - it.at < 4 * 3_600_000L &&
                 it.maxHeight == EnergySettings.state.value.policy.videoMaxHeight &&
                 it.selectedMaxHeight == quality.maxHeight
@@ -502,19 +497,21 @@ object MusicVideoController {
             return
         }
         val key = sourceKey(url, quality)
-        waiting[key]?.let { pending ->
+        streamStore.getPending(key)?.let { pending ->
             if (then != null) pending.listeners.add(then)
             if (fresh) pending.refresh = true
             return
         }
-        val pending = PendingSource()
+        val pending = StreamPreloadStore.Pending<() -> Unit>()
         if (then != null) pending.listeners.add(then)
-        waiting[key] = pending
+        streamStore.putPending(key, pending)
         scope.launch {
             val t0 = SystemClock.elapsedRealtime()
+            var attemptEpoch = streamStore.epochFor(url)
             val vs = try {
                 var built: VideoSource?
                 do {
+                    attemptEpoch = streamStore.epochFor(url)
                     val force = fresh || pending.refresh
                     pending.refresh = false
                     built = withContext(Dispatchers.IO) {
@@ -526,16 +523,16 @@ object MusicVideoController {
                 } while (pending.refresh)
                 built
             } finally {
-                waiting.remove(key)
+                streamStore.removePending(key, pending)
             }
             if (vs != null) {
-                sources[key] = vs
+                if (!streamStore.complete(key, attemptEpoch, vs)) return@launch
                 Log.i(TAG, "stream ready in ${SystemClock.elapsedRealtime() - t0} ms")
-                pending.listeners.forEach { it() }
-            } else {
+                pending.listeners.toList().forEach { it() }
+            } else if (attemptEpoch == streamStore.epochFor(url)) {
                 val current = session.state.value
                 val ready = current.clipState as? ClipState.Ready ?: return@launch
-                if (current.clipOn && current.trackKey == ready.trackId && ready.videoUrl == url &&
+                if (current.trackKey == ready.trackId && ready.videoUrl == url &&
                     current.selectedQuality == quality && key == sourceKey(url, quality)) {
                     session.dispatch(MediaIntent.VideoPlaybackError(ready.trackId, url))
                 }
@@ -568,6 +565,7 @@ object MusicVideoController {
 
                 override fun onPlayerError(error: PlaybackException) {
                     Log.w(TAG, "playback error: ${error.message}")
+                    warmedFor = null
                     val st = session.state.value.clipState as? ClipState.Ready ?: return
                     session.dispatch(MediaIntent.VideoPlaybackError(st.trackId, st.videoUrl))
                 }
@@ -704,7 +702,7 @@ object MusicVideoController {
                     if (p.duration > 0) {
                         session.dispatch(MediaIntent.VideoMetricsChanged(videoDurationMs = p.duration))
                     }
-                    val target = map.toVideo((SongPlayer.getCurrentPosition() - outputLagMs()).coerceAtLeast(0))
+                    val target = map.toVideo((SongPlayer.getCurrentPosition() - outputLagMs()).coerceAtLeast(0)).coerceAtLeast(0L)
                     val now = SystemClock.elapsedRealtime()
                     if (!renderedFirstFrame && !recoveryUsedForSurface && ready != null && ready.trackId == s.trackKey) {
                         if (readyWithoutFrameSinceMs == 0L) {
@@ -718,7 +716,7 @@ object MusicVideoController {
                                 val audioSource = vs.audio
                                 val withSound = s.clipSound && audioSource != null && !LocalPlayer.active.value
                                 val key = WarmKey(sourceKey(ready.videoUrl, s.selectedQuality), withSound)
-                                p.stop()
+                                if (p.playbackState != Player.STATE_IDLE) p.stop()
                                 boundTextureView?.let { p.setVideoTextureView(it) }
                                 p.setMediaSource(if (withSound) MergingMediaSource(true, vs.source, audioSource) else vs.source)
                                 p.setSeekParameters(SeekParameters.EXACT)
@@ -814,5 +812,68 @@ internal fun evaluateClipSync(
             SyncDecision(SyncActionKind.RESET_SPEED, rate)
         else ->
             SyncDecision(SyncActionKind.NONE)
+    }
+}
+
+/**
+ * Epoch-guarded stream cache and in-flight listener registry for [MusicVideoController].
+ * Prevents stale resolves from populating the cache after track switches or invalidations,
+ * and preserves active `clipOn` listeners across global invalidations.
+ */
+internal class StreamPreloadStore<K : Any, V : Any>(
+    private val maxCached: Int = 8,
+    private val urlOf: (K) -> String,
+) {
+    class Pending<L> {
+        val listeners = mutableListOf<L>()
+        var refresh = false
+    }
+
+    private val sources = object : LinkedHashMap<K, V>(maxCached, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?) = size > maxCached
+    }
+    private val waiting = HashMap<K, Pending<() -> Unit>>()
+    private var globalEpoch = 0L
+    private val urlEpochs = HashMap<String, Long>()
+
+    fun epochFor(url: String): Long = globalEpoch + (urlEpochs[url] ?: 0L)
+
+    fun bumpGlobalEpoch(): Long {
+        globalEpoch++
+        return globalEpoch
+    }
+
+    fun get(key: K): V? = sources[key]
+
+    fun getPending(key: K): Pending<() -> Unit>? = waiting[key]
+
+    fun putPending(key: K, pending: Pending<() -> Unit>) {
+        waiting[key] = pending
+    }
+
+    fun removePending(key: K, pending: Pending<() -> Unit>) {
+        if (waiting[key] === pending) waiting.remove(key)
+    }
+
+    fun invalidate(videoUrl: String?, keepActiveListeners: Boolean) {
+        if (videoUrl == null) {
+            globalEpoch++
+            sources.clear()
+        } else {
+            urlEpochs[videoUrl] = (urlEpochs[videoUrl] ?: 0L) + 1L
+            sources.keys.removeAll { urlOf(it) == videoUrl }
+        }
+        waiting.forEach { (key, pending) ->
+            if (videoUrl == null || urlOf(key) == videoUrl) {
+                pending.refresh = true
+                if (videoUrl == null && !keepActiveListeners) pending.listeners.clear()
+            }
+        }
+    }
+
+    fun complete(key: K, attemptEpoch: Long, value: V?): Boolean {
+        if (value == null || attemptEpoch != epochFor(urlOf(key))) return false
+        sources[key] = value
+        return true
     }
 }

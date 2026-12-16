@@ -65,7 +65,8 @@ internal class LoginTransport(
         val headers = buildHeaders(given, ua, referer, acceptLanguage, brands, cookie)
         val path = runCatching { URI(url).path }.getOrNull() ?: "/login"
 
-        if (Build.VERSION.SDK_INT >= 34) {
+        val useProxy = usesProxy(url)
+        if (!useProxy && Build.VERSION.SDK_INT >= 34) {
             PlatformStack.fetch(view.context.applicationContext, url, "POST", headers, body) { code, respHeaders, text, _, err ->
                 val ct = respHeaders.lastOrNull { it.first.equals("content-type", true) }?.second.orEmpty()
                 val cookies = respHeaders.filter { it.first.equals("set-cookie", true) }.map { it.second }
@@ -73,7 +74,7 @@ internal class LoginTransport(
             }
             return
         }
-        if (CronetStack.available) {
+        if (!useProxy && CronetStack.available) {
             CronetStack.fetch(url, "POST", headers, body) { code, respHeaders, text, _, err ->
                 val ct = respHeaders.lastOrNull { it.first.equals("content-type", true) }?.second.orEmpty()
                 val cookies = respHeaders.filter { it.first.equals("set-cookie", true) }.map { it.second }
@@ -174,6 +175,18 @@ internal class LoginTransport(
         }
 
         fun resetConnections() = http.connectionPool.evictAll()
+
+        /**
+         * Returns true when [selector] routes [url] through a non-direct proxy.
+         * PlatformStack/CronetStack cannot use ProxyGate's ProxySelector, so proxied requests
+         * must go through OkHttp to honor ProxyGate consistently.
+         */
+        internal fun usesProxy(
+            url: String,
+            selector: java.net.ProxySelector = ProxyGate.selector(),
+        ): Boolean = runCatching {
+            selector.select(URI(url)).any { it.type() != java.net.Proxy.Type.DIRECT }
+        }.getOrDefault(false)
 
         fun allowed(method: String, url: String): Boolean = runCatching {
             val u = URI(url)

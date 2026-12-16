@@ -273,6 +273,7 @@ private fun GroupedDualSearchScreen(
     val submitQuery: (String) -> Unit = { raw ->
         val clean = raw.trim()
         if (clean.isNotBlank()) {
+            preferredService = nextPreferredServiceOnQueryInput(preferredService, query.trim(), clean)
             SearchHistoryPrefs.record(context, clean)
             searchViewModel.search(clean)
             dismissKeyboard()
@@ -282,13 +283,7 @@ private fun GroupedDualSearchScreen(
     LaunchedEffect(Unit) {
         ProfileCache.ensure(context)
         val crossReq = CrossServiceSearchBridge.consumePendingSearch()
-        if (crossReq != null) {
-            preferredService = crossReq.preferredService
-            searchViewModel.selectHubFilter(HubSearchFilter.ALL)
-            searchViewModel.search(crossReq.query)
-        } else if (query.isNotBlank()) {
-            searchViewModel.search(query)
-        }
+        preferredService = dispatchCrossServiceOrResumeSearch(crossReq, query, searchViewModel)
         TabReselect.search.collect {
             runCatching { focusRequester.requestFocus() }
             if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
@@ -412,7 +407,10 @@ private fun GroupedDualSearchScreen(
                         }
                         BasicTextField(
                             value = query,
-                            onValueChange = { searchViewModel.search(it) },
+                            onValueChange = { next ->
+                                preferredService = nextPreferredServiceOnQueryInput(preferredService, query, next)
+                                searchViewModel.search(next)
+                            },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(onSearch = { submitQuery(query) }),
@@ -433,7 +431,10 @@ private fun GroupedDualSearchScreen(
                             modifier = Modifier
                                 .size(32.dp)
                                 .clip(CircleShape)
-                                .clickable { searchViewModel.search("") },
+                                .clickable {
+                                    preferredService = nextPreferredServiceOnQueryInput(preferredService, query, "")
+                                    searchViewModel.search("")
+                                },
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
@@ -489,7 +490,11 @@ private fun GroupedDualSearchScreen(
                             .height(32.dp)
                             .clip(RoundedCornerShape(16.dp))
                             .background(chipBg)
-                            .clickable { searchViewModel.selectHubFilter(chip) }
+                            .clickable {
+                                if (activeFilter != chip) {
+                                    searchViewModel.selectHubFilter(chip)
+                                }
+                            }
                             .padding(horizontal = 13.dp),
                     ) {
                         Text(
@@ -1020,7 +1025,11 @@ private fun GroupedDualSearchScreen(
                                 .heightIn(min = 44.dp)
                                 .clip(RoundedCornerShape(50))
                                 .background(OrpheusColors.AccentCoral)
-                                .clickable { searchViewModel.selectHubFilter(HubSearchFilter.ALL) }
+                                .clickable {
+                                    if (activeFilter != HubSearchFilter.ALL) {
+                                        searchViewModel.selectHubFilter(HubSearchFilter.ALL)
+                                    }
+                                }
                                 .padding(horizontal = 22.dp),
                         ) {
                             Text(
@@ -1099,6 +1108,39 @@ internal data class HubSearchViewState(
     val showSearchEverywhereAction: Boolean,
     val sectionMode: HubSearchSectionMode,
 )
+
+internal fun nextPreferredServiceOnQueryInput(
+    currentPreferred: ServiceSource?,
+    previousQuery: String,
+    nextQuery: String,
+): ServiceSource? {
+    if (nextQuery != previousQuery || nextQuery.isBlank()) {
+        CrossServiceSearchBridge.clearPreference()
+        return null
+    }
+    return currentPreferred
+}
+
+internal fun dispatchCrossServiceOrResumeSearch(
+    crossReq: CrossServiceSearchBridge.CrossSearchRequest?,
+    currentQuery: String,
+    searchViewModel: com.music.spotui.ui.viewmodel.SearchViewModel,
+): ServiceSource? {
+    if (crossReq != null) {
+        if (searchViewModel.hubFilter != HubSearchFilter.ALL) {
+            // Reset filter directly before searching crossReq.query so selectHubFilter cannot fire a premature searchDual on a stale query.
+            searchViewModel.hubFilter = HubSearchFilter.ALL
+        }
+        searchViewModel.search(crossReq.query)
+        return crossReq.preferredService
+    }
+    if (currentQuery.isNotBlank()) {
+        searchViewModel.search(currentQuery)
+        return CrossServiceSearchBridge.preferredServiceForSession
+    }
+    CrossServiceSearchBridge.clearPreference()
+    return null
+}
 
 internal fun shouldAutoRetrySpotifySearch(activeFilter: HubSearchFilter): Boolean =
     activeFilter != HubSearchFilter.VIDEOS

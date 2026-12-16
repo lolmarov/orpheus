@@ -4,6 +4,7 @@ import json
 import unittest
 import uuid
 
+import account
 from app import create_app
 
 KEY = "A" * 43
@@ -151,6 +152,44 @@ class ConcurrentLookupTests(Base):
                 release.set()
             self.assert_status(slow.result(), 200)
             self.assert_status(same.result(), 200)
+        self.assertEqual(len(self.upstream.calls), 3)
+
+    def test_third_distinct_miss_returns_503_busy_while_cached_succeeds(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event, Lock
+        both_in_flight, release = Event(), Event()
+        gate = Lock()
+        active = 0
+
+        def respond(method, path, payload, token):
+            nonlocal active
+            if payload["recording_mbids"] in ([mbid(2)], [mbid(3)]):
+                with gate:
+                    active += 1
+                    if active == 2:
+                        both_in_flight.set()
+                release.wait(10)
+            return popularity_responder(method, path, payload, token)
+
+        app = self.build(responder=respond)
+        def request(n):
+            return call(app, "POST", "/v1/popularity", {"recording_mbids": [mbid(n)]}, auth=self.bearer())
+
+        self.assert_status(request(1), 200)
+        with ThreadPoolExecutor(4) as pool:
+            slow_a = pool.submit(request, 2)
+            slow_b = pool.submit(request, 3)
+            try:
+                self.assertTrue(both_in_flight.wait(2))
+                self.assert_status(pool.submit(request, 1).result(1), 200)
+                status, body, headers = request(4)
+                self.assertEqual(status.split()[0], "503", body)
+                self.assertEqual(body, {"error": "busy"})
+                self.assertIn(("Retry-After", "3"), headers)
+            finally:
+                release.set()
+            self.assert_status(slow_a.result(), 200)
+            self.assert_status(slow_b.result(), 200)
         self.assertEqual(len(self.upstream.calls), 3)
 
 
@@ -344,6 +383,92 @@ class LookupTests(Base):
         self.clock.value = TIME + 20
         self.assert_status(call(app, "POST", "/v1/lookup", body, auth=self.bearer()), 200)
         self.assertEqual(len(self.upstream.calls), 2)
+
+
+class AccountRollbackDiagnosticsTests(unittest.TestCase):
+    OLD_TOKEN = "O" * 24
+    NEW_TOKEN = "N" * 24
+
+    def test_rollback_restart_failure_surfaces_reasons_and_health_without_secrets(self):
+        for healthy_after, expected_suffix in ((False, "UNHEALTHY"), (True, "HEALTHY")):
+            with self.subTest(healthy_after=healthy_after):
+                err = io.StringIO()
+                writes = []
+                restarts = 0
+
+                def write(value):
+                    writes.append(value)
+
+                def restart():
+                    nonlocal restarts
+                    restarts += 1
+                    if restarts == 1:
+                        raise RuntimeError("update restart boom")
+                    raise TimeoutError("rollback restart boom")
+
+                out = account.run_configure(
+                    self.NEW_TOKEN,
+                    lambda _: True,
+                    lambda: self.OLD_TOKEN,
+                    write,
+                    restart,
+                    lambda: healthy_after,
+                    err=err,
+                )
+                self.assertEqual(out, f"ROLLBACK_RESTART_FAILED:{expected_suffix}")
+                self.assertEqual(writes, [self.NEW_TOKEN, self.OLD_TOKEN])
+                diag = err.getvalue()
+                self.assertIn("rollback=ROLLBACK_RESTART_FAILED", diag)
+                self.assertIn("update_error=RuntimeError", diag)
+                self.assertIn("rollback_error=TimeoutError", diag)
+                self.assertIn(f"process_healthy={str(healthy_after).lower()}", diag)
+                self.assertNotIn(self.OLD_TOKEN, diag)
+                self.assertNotIn(self.NEW_TOKEN, diag)
+
+    def test_rollback_write_failure_surfaces_reasons_and_health(self):
+        err = io.StringIO()
+        writes = 0
+
+        def write(value):
+            nonlocal writes
+            writes += 1
+            if writes == 2:
+                raise OSError("disk full")
+
+        def restart():
+            raise RuntimeError("restart failed")
+
+        out = account.run_configure(
+            self.NEW_TOKEN,
+            lambda _: True,
+            lambda: self.OLD_TOKEN,
+            write,
+            restart,
+            lambda: False,
+            err=err,
+        )
+        self.assertEqual(out, "ROLLBACK_WRITE_FAILED:UNHEALTHY")
+        diag = err.getvalue()
+        self.assertIn("rollback=ROLLBACK_WRITE_FAILED", diag)
+        self.assertIn("update_error=RuntimeError", diag)
+        self.assertIn("rollback_error=OSError", diag)
+        self.assertIn("process_healthy=false", diag)
+        self.assertNotIn(self.OLD_TOKEN, diag)
+        self.assertNotIn(self.NEW_TOKEN, diag)
+
+    def test_ready_or_empty_unhealthy_process_returns_error(self):
+        for old in (None, self.OLD_TOKEN):
+            with self.subTest(old=old):
+                out = account.run_configure(
+                    None,
+                    lambda _: True,
+                    lambda: old,
+                    lambda _: None,
+                    lambda: None,
+                    lambda: False,
+                    err=io.StringIO(),
+                )
+                self.assertEqual(out, "ERROR")
 
 
 if __name__ == "__main__":

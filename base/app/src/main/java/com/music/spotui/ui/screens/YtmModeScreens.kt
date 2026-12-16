@@ -46,6 +46,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -1057,12 +1058,15 @@ fun YtmLibraryScreen(navController: NavController) {
     var refreshing by remember { mutableStateOf(false) }
     var snapshot by remember { mutableStateOf(YtmLibrarySnapshot()) }
     var likedSongsNextOffset by remember { mutableStateOf<Int?>(null) }
+    var likedSongsLoadFailed by remember { mutableStateOf(false) }
+    var likedSongsRetryNonce by remember { mutableStateOf(0) }
     var showYtmLogin by remember { mutableStateOf(false) }
     var menuSong by remember { mutableStateOf<SongsModel?>(null) }
     val listState = rememberLazyListState()
 
     suspend fun loadLibrary() {
         if (!account.ytmConnected) return
+        likedSongsLoadFailed = false
         val loaded = withContext(Dispatchers.IO) {
             runCatching { YtmSessionManager.library.librarySnapshot(songsLimit = 100) }
                 .getOrDefault(YtmLibrarySnapshot())
@@ -1075,6 +1079,7 @@ fun YtmLibraryScreen(navController: NavController) {
         if (account.ytmConnected) loadLibrary() else {
             snapshot = YtmLibrarySnapshot()
             likedSongsNextOffset = null
+            likedSongsLoadFailed = false
         }
     }
     LaunchedEffect(Unit) {
@@ -1155,7 +1160,7 @@ fun YtmLibraryScreen(navController: NavController) {
         derivedStateOf {
             YtmNativeLogic.sortPlaylists(snapshot.playlists, sort) { pl ->
                 val id = pl.uri.substringAfterLast(':').removePrefix("VL")
-                OfflineCollections.isDownloaded("ytmusic:playlist:$id")
+                OfflineCollections.summary("ytmusic:playlist:$id").isFullyDownloaded
             }
         }
     }
@@ -1171,7 +1176,7 @@ fun YtmLibraryScreen(navController: NavController) {
         derivedStateOf {
             YtmNativeLogic.mergeAndSortAlbums(snapshot, sort) { al ->
                 val albumId = al.uri.substringAfterLast(':')
-                OfflineCollections.isDownloaded("ytmusic:album:$albumId")
+                OfflineCollections.summary("ytmusic:album:$albumId").isFullyDownloaded
             }
         }
     }
@@ -1290,7 +1295,7 @@ fun YtmLibraryScreen(navController: NavController) {
             when (filter) {
                 YtmLibraryFilter.PLAYLISTS -> {
                     item(key = "ytm-liked-row") {
-                        val likedDownloaded = OfflineCollections.isDownloaded("ytmusic:collection:liked")
+                        val likedDownloaded = OfflineCollections.summary("ytmusic:collection:liked").isFullyDownloaded
                         val likedCount = homeState.ytmLikedCount ?: snapshot.tracks.size.takeIf { it > 0 }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1356,7 +1361,7 @@ fun YtmLibraryScreen(navController: NavController) {
                     items(sortedPlaylists, key = { it.uri }) { pl ->
                         val id = pl.uri.substringAfterLast(':').removePrefix("VL")
                         val itemUri = "ytmusic:playlist:$id"
-                        val isDl = OfflineCollections.isDownloaded(itemUri)
+                        val isDl = OfflineCollections.summary(itemUri).isFullyDownloaded
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1475,11 +1480,16 @@ fun YtmLibraryScreen(navController: NavController) {
                         }
                         if (likedSongsNextOffset != null) {
                             item(key = "ytm-songs-load-more") {
-                                LaunchedEffect(likedSongsNextOffset, likedSongsModels.size) {
+                                LaunchedEffect(likedSongsNextOffset, likedSongsModels.size, likedSongsRetryNonce) {
                                     val offset = likedSongsNextOffset ?: return@LaunchedEffect
+                                    if (likedSongsLoadFailed) return@LaunchedEffect
                                     val page = withContext(Dispatchers.IO) {
                                         runCatching { YtmSessionManager.library.likedTracks(offset, 100) }.getOrNull()
-                                    } ?: return@LaunchedEffect
+                                    }
+                                    if (page == null) {
+                                        likedSongsLoadFailed = true
+                                        return@LaunchedEffect
+                                    }
                                     val merged = appendYtmLikedSongsPage(snapshot.tracks, page)
                                     snapshot = snapshot.copy(tracks = merged.tracks)
                                     likedSongsNextOffset = merged.nextOffset
@@ -1488,7 +1498,33 @@ fun YtmLibraryScreen(navController: NavController) {
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
                                 ) {
-                                    CircularProgressIndicator(color = OrpheusColors.YtmAccent, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                                    if (likedSongsLoadFailed) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Text(
+                                                text = "Не удалось загрузить треки",
+                                                color = Color(0xFFAAAAAA),
+                                                fontSize = 13.sp,
+                                            )
+                                            TextButton(
+                                                onClick = {
+                                                    likedSongsLoadFailed = false
+                                                    likedSongsRetryNonce++
+                                                },
+                                            ) {
+                                                Text(
+                                                    text = "Повторить",
+                                                    color = OrpheusColors.YtmAccent,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        CircularProgressIndicator(color = OrpheusColors.YtmAccent, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                                    }
                                 }
                             }
                         }
@@ -1507,7 +1543,7 @@ fun YtmLibraryScreen(navController: NavController) {
                     } else {
                         items(sortedAlbums, key = { it.uri }) { al ->
                             val albumId = al.uri.substringAfterLast(':')
-                            val isDl = OfflineCollections.isDownloaded("ytmusic:album:$albumId")
+                            val isDl = OfflineCollections.summary("ytmusic:album:$albumId").isFullyDownloaded
                             val artistLabel = al.artists.joinToString(", ") { it.name }.ifBlank { "YouTube Music" }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,

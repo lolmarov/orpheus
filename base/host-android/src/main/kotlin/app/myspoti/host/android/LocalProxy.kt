@@ -105,7 +105,7 @@ internal class LocalProxy(private val settings: ProxySettings) {
             }
             output.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
             output.flush()
-            pump(input, output, upstream)
+            pump(client, input, output, upstream)
         } catch (_: Exception) {
             // A client that went away mid-connection is not an error worth a log line.
         } finally {
@@ -217,30 +217,6 @@ internal class LocalProxy(private val settings: ProxySettings) {
         return socket
     }
 
-    /** Copies both ways until either side closes. */
-    private fun pump(clientIn: InputStream, clientOut: OutputStream, upstream: Socket) {
-        val upIn = upstream.getInputStream()
-        val upOut = upstream.getOutputStream()
-        val tower = Thread {
-            runCatching { copy(upIn, clientOut) }
-            runCatching { clientOut.close() }
-            runCatching { upstream.close() }
-        }.apply { isDaemon = true; start() }
-        runCatching { copy(clientIn, upOut) }
-        runCatching { upstream.close() }
-        runCatching { tower.join(1_000) }
-    }
-
-    private fun copy(from: InputStream, to: OutputStream) {
-        val buffer = ByteArray(16 * 1024)
-        while (true) {
-            val n = from.read(buffer)
-            if (n <= 0) break
-            to.write(buffer, 0, n)
-            to.flush()
-        }
-    }
-
     private fun readByte(input: InputStream): Int {
         val b = input.read()
         if (b < 0) throw IOException("proxy: connection closed")
@@ -285,5 +261,53 @@ internal class LocalProxy(private val settings: ProxySettings) {
         private const val CONNECT_TIMEOUT_MS = 15_000
         private const val IO_TIMEOUT_MS = 120_000
         private const val ACCEPT_TIMEOUT_MS = 2_000
+
+        /** Copies both ways, half-closing each output on EOF so responses finish after client half-close. */
+        internal fun pump(client: Socket, clientIn: InputStream, clientOut: OutputStream, upstream: Socket) {
+            try {
+                val upIn = upstream.getInputStream()
+                val upOut = upstream.getOutputStream()
+                val tower = Thread {
+                    val ok = runCatching { copy(upIn, clientOut) }.isSuccess
+                    if (ok) {
+                        runCatching { client.shutdownOutput() }
+                    } else {
+                        runCatching { upstream.close() }
+                        runCatching { client.close() }
+                    }
+                }.apply { isDaemon = true; start() }
+                val clientOk = runCatching {
+                    val buffer = ByteArray(16 * 1024)
+                    while (!upstream.isClosed && !client.isClosed) {
+                        val n = try {
+                            clientIn.read(buffer)
+                        } catch (_: java.net.SocketTimeoutException) {
+                            if (tower.isAlive) continue else break
+                        }
+                        if (n <= 0) break
+                        upOut.write(buffer, 0, n)
+                        upOut.flush()
+                    }
+                }.isSuccess
+                if (clientOk) {
+                    runCatching { upstream.shutdownOutput() }
+                } else {
+                    runCatching { upstream.close() }
+                }
+                runCatching { tower.join() }
+            } finally {
+                runCatching { upstream.close() }
+            }
+        }
+
+        private fun copy(from: InputStream, to: OutputStream) {
+            val buffer = ByteArray(16 * 1024)
+            while (true) {
+                val n = from.read(buffer)
+                if (n <= 0) break
+                to.write(buffer, 0, n)
+                to.flush()
+            }
+        }
     }
 }

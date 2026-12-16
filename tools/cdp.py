@@ -26,7 +26,10 @@ def ws_connect(url):
                f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
     resp = b""
     while b"\r\n\r\n" not in resp:
-        resp += s.recv(1)
+        chunk = s.recv(1)
+        if not chunk:
+            raise SystemExit("websocket handshake failed: EOF")
+        resp += chunk
     if b" 101 " not in resp.split(b"\r\n")[0]:
         raise SystemExit("websocket handshake failed: " + resp.decode(errors="replace"))
     return s
@@ -64,6 +67,8 @@ def ws_recv(s):
         elif n == 127:
             n = struct.unpack(">Q", read(8))[0]
         payload += read(n)
+        if (b1 & 0x0F) == 0x8:
+            raise EOFError("websocket closed")
         if b1 & 0x80:
             return payload.decode(errors="replace")
 
@@ -127,6 +132,9 @@ def main():
                 msg = json.loads(ws_recv(s))
             except (socket.timeout, TimeoutError):
                 continue
+            except EOFError:
+                print("EOF: websocket closed", file=sys.stderr)
+                break
             m, p = msg.get("method"), msg.get("params", {})
             if m == "Network.requestWillBeSent":
                 r = p["request"]

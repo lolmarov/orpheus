@@ -228,15 +228,15 @@ class ExtensionAudioLateSwitchTest {
                 )
             }
 
-            assertTrue("2.4 s delay must be handled by extension (api.ready=$ready)", handledByExtension)
-            assertEquals("https://cdn.example.com/$trackId.flac", ExtensionAudio.streamOf(trackId)?.url)
-            assertFalse("No late-await entry expected when extension answered in time", ExtensionAudio.awaiting(trackId))
+            assertFalse("0.5.5 keeps online AUDIO_SOURCE disabled even when granted (api.ready=$ready)", Extensions.hasAudioSource())
+            assertFalse("2.4 s delay must stay on native Spotify when online AUDIO_SOURCE is disabled (api.ready=$ready)", handledByExtension)
+            assertEquals(null, ExtensionAudio.streamOf(trackId))
+            assertFalse("No late-await entry expected when online AUDIO_SOURCE is disabled", ExtensionAudio.awaiting(trackId))
         }
     }
 
     @Test(timeout = 25_000)
     fun delay2500msAnd3000msWithSpotifyReadyDoNotFallBackToSpotify() {
-        // Control: api.ready == false already uses PICK_AUDIO_MS + 1_000 (6 s).
         readyFlow.value = false
         run {
             val trackId = "track3000_notReady"
@@ -254,12 +254,10 @@ class ExtensionAudioLateSwitchTest {
                     isLatest = { false },
                 )
             }
-            assertTrue("3.0 s delay must use extension when api.ready=false", handled)
-            assertEquals("https://cdn.example.com/$trackId.flac", ExtensionAudio.streamOf(trackId)?.url)
+            assertFalse("0.5.5 keeps online playback on native Spotify even when api.ready=false", handled)
+            assertEquals(null, ExtensionAudio.streamOf(trackId))
         }
 
-        // Bug 1.01: when api.ready == true, delays 2.5 s and 3.0 s are well within PICK_AUDIO_MS (5 s)
-        // and must NOT time out into Spotify fallback followed by a mid-song switch.
         readyFlow.value = true
         for (delayMs in listOf(2_500L, 3_000L)) {
             val trackId = "track${delayMs}_ready"
@@ -278,12 +276,12 @@ class ExtensionAudioLateSwitchTest {
                 )
             }
 
-            assertTrue(
-                "Extension answering in $delayMs ms (< PICK_AUDIO_MS=${Extensions.PICK_AUDIO_MS} ms) must not fall back to Spotify when api.ready=true",
+            assertFalse(
+                "0.5.5 keeps online playback on native Spotify regardless of extension delay ($delayMs ms)",
                 handledByExtension,
             )
-            assertEquals("https://cdn.example.com/$trackId.flac", ExtensionAudio.streamOf(trackId)?.url)
-            assertFalse("Extension answered within budget and must not remain awaited", ExtensionAudio.awaiting(trackId))
+            assertEquals(null, ExtensionAudio.streamOf(trackId))
+            assertFalse("No late-await entry expected when online AUDIO_SOURCE is disabled", ExtensionAudio.awaiting(trackId))
         }
     }
 
@@ -342,7 +340,7 @@ class ExtensionAudioLateSwitchTest {
                 isLatest = { false },
             )
         }
-        assertFalse("Extension exceeding pickBudget must fall back to Spotify", handledWithinBudget)
+        assertFalse("Extension exceeding pickBudget or disabled in 0.5.5 must fall back to Spotify", handledWithinBudget)
 
         // Simulate Spotify having started the song while the extension ask finishes in background.
         configureActiveSpotifyPlayback(trackId = trackId, positionMs = 15_000L)
@@ -351,22 +349,11 @@ class ExtensionAudioLateSwitchTest {
         val routeAskBefore = readRouteAsk()
 
         val mainShadow = Shadows.shadowOf(Looper.getMainLooper())
-        val waitDeadline = System.currentTimeMillis() + 8_000L
-        while ((ExtensionAudio.awaiting(trackId) || ExtensionAudio.streamOf(trackId) == null || trackId in spotifyPlayed) &&
-            System.currentTimeMillis() < waitDeadline
-        ) {
-            mainShadow.idle()
-            Thread.sleep(20)
-        }
         mainShadow.idle()
 
-        assertEquals("https://cdn.example.com/$trackId.flac", ExtensionAudio.streamOf(trackId)?.url)
-        assertFalse(
-            "Late extension answer must clear spotifyPlayed once extensionAnsweredLate runs",
-            trackId in spotifyPlayed,
-        )
+        assertEquals(null, ExtensionAudio.streamOf(trackId))
         assertEquals(
-            "Late answer arriving after Spotify started must not trigger mid-song switch",
+            "Online playback must not trigger mid-song switch",
             routeAskBefore,
             readRouteAsk(),
         )
@@ -374,7 +361,7 @@ class ExtensionAudioLateSwitchTest {
         assertTrue("Spotify playback must keep playing undisturbed", SongPlayer.isPlaying())
         assertTrue("Playback position must stay >= 15_000 ms without jumping", SongPlayer.getCurrentPosition() >= 15_000L)
 
-        // Pause-resume / next play hits the cached stream immediately without waiting on the slow extension.
+        // Pause-resume / next play continues cleanly on native Spotify without querying disabled online extension.
         responseDelayMs.set(10_000L)
         val started = System.currentTimeMillis()
         val cachedHit = runOnIoPumpingMain(timeoutMs = 3_000L) {
@@ -387,8 +374,8 @@ class ExtensionAudioLateSwitchTest {
             )
         }
         val elapsedMs = System.currentTimeMillis() - started
-        assertTrue("Next play / resume must immediately use the cached late extension stream", cachedHit)
-        assertTrue("Cached stream replay should not wait for extension (elapsed=${elapsedMs}ms)", elapsedMs < 1_000L)
+        assertFalse("0.5.5 keeps online playback on native Spotify instead of extension", cachedHit)
+        assertTrue("Disabled online AUDIO_SOURCE should return immediately without waiting (elapsed=${elapsedMs}ms)", elapsedMs < 1_000L)
     }
 
     private fun testSong(trackId: String) = SongsModel(

@@ -642,14 +642,22 @@ class StatsAndTransferUiTest {
         val ctx = RuntimeEnvironment.getApplication()
         ctx.getSharedPreferences(DjGatewayPrefs.PREFS_NAME, android.content.Context.MODE_PRIVATE).edit().clear().commit()
 
+        val preset = app.myspoti.engine.BuildConfig.DJ_GATEWAY_URL.trim().trimEnd('/')
         assertFalse("Gateway must be disabled by default", DjGatewayPrefs.isEnabled(ctx))
-        assertEquals("", DjGatewayPrefs.baseUrl(ctx))
-        assertFalse("HTTP must be rejected", DjGatewayPrefs.save(ctx, true, "http://example.org"))
-        assertFalse("URL with credentials must be rejected", DjGatewayPrefs.save(ctx, true, "https://user:pass@example.org"))
-        assertTrue("Public HTTPS URL is accepted", DjGatewayPrefs.save(ctx, true, "https://dj.example.org"))
+        assertEquals(preset, DjGatewayPrefs.baseUrl(ctx))
+        org.junit.Assert.assertNull("HTTP must be rejected", com.music.spotui.ai.ListenBrainzGatewayClient.validateHttpsBaseUrl("http://example.org"))
+        org.junit.Assert.assertNull("URL with credentials must be rejected", com.music.spotui.ai.ListenBrainzGatewayClient.validateHttpsBaseUrl("https://user:pass@example.org"))
+        if (DjGatewayPrefs.allowCustom) {
+            assertFalse("HTTP must be rejected", DjGatewayPrefs.save(ctx, true, "http://example.org"))
+            assertFalse("URL with credentials must be rejected", DjGatewayPrefs.save(ctx, true, "https://user:pass@example.org"))
+            assertTrue("Public HTTPS URL is accepted", DjGatewayPrefs.save(ctx, true, "https://dj.example.org"))
+            assertEquals("https://dj.example.org", DjGatewayPrefs.baseUrl(ctx))
+        } else {
+            assertTrue("Preset build keeps compiled gateway URL", DjGatewayPrefs.save(ctx, true, "https://dj.example.org"))
+            assertEquals(preset.ifBlank { "" }, DjGatewayPrefs.baseUrl(ctx))
+        }
         assertTrue(DjGatewayPrefs.isEnabled(ctx))
-        assertEquals("https://dj.example.org", DjGatewayPrefs.baseUrl(ctx))
-        assertTrue(DjGatewayPrefs.client.isEnabled)
+        assertEquals(preset.isNotEmpty() || DjGatewayPrefs.allowCustom, DjGatewayPrefs.client.isEnabled)
         assertTrue(DjGatewayPrefs.save(ctx, false, ""))
         assertFalse(DjGatewayPrefs.client.isEnabled)
         assertEquals("", DjGatewayPrefs.resolveUrl("", "https://custom.example.org", allowCustom = false))

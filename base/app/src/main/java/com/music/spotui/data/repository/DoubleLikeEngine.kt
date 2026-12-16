@@ -21,6 +21,7 @@ sealed interface DoubleLikePhase {
         val nativeService: ServiceSource,
         val partnerService: ServiceSource,
         val writeFailed: Boolean = false,
+        val isUnlike: Boolean = false,
     ) : DoubleLikePhase
 
     /** Already-liked track was unliked in both connected services. */
@@ -75,6 +76,7 @@ class DoubleLikeEngine(
     private val searchYtm: suspend (query: String) -> List<MatchableTrack>,
 ) {
     private val matchedPartnerCache = ConcurrentHashMap<String, PartnerMatch>()
+    private val resolvedTrackCache = ConcurrentHashMap<String, MatchableTrack>()
 
     /**
      * Short-tap contract: always likes or unlikes ONLY in [service], regardless of DoubleLikePref.
@@ -106,7 +108,7 @@ class DoubleLikeEngine(
         val cleanId = DoubleLikePolicy.cleanTrackId(request.service, request.trackId)
         val partner = DoubleLikePolicy.partnerOf(request.service)
         if (cleanId.isBlank()) {
-            return DoubleLikePhase.PartialNotFound(request.service, partner, writeFailed = true)
+            return DoubleLikePhase.PartialNotFound(request.service, partner, writeFailed = true, isUnlike = request.currentlyLiked)
         }
 
         val targetLiked = !request.currentlyLiked
@@ -115,32 +117,41 @@ class DoubleLikeEngine(
             ServiceSource.YTM -> likeYtm(cleanId, request.title, request.artist, request.durationMs, targetLiked)
         }
 
-        if (!nativeSaved) return DoubleLikePhase.PartialNotFound(request.service, partner, writeFailed = true)
+        if (!nativeSaved) {
+            return DoubleLikePhase.PartialNotFound(request.service, partner, writeFailed = true, isUnlike = !targetLiked)
+        }
 
         val cacheKey = "${request.service.name}:$cleanId"
-        val partnerMatch = if (!targetLiked) {
-            matchedPartnerCache[cacheKey] ?: findPartnerMatch(request, cleanId, partner)
+        val resolvedSource = if (!targetLiked && matchedPartnerCache.containsKey(cacheKey)) {
+            null
         } else {
-            findPartnerMatch(request, cleanId, partner)
+            resolveSourceTrack(request, cleanId)
+        }
+        val partnerMatch = if (!targetLiked) {
+            matchedPartnerCache[cacheKey] ?: findPartnerMatch(resolvedSource, partner)
+        } else {
+            findPartnerMatch(resolvedSource, partner)
         }
         val partnerId = partnerMatch?.id
 
         if (!targetLiked) {
             if (partnerId.isNullOrBlank()) {
                 // Native unlike already landed; partner was never matched, so report partial.
-                return DoubleLikePhase.PartialNotFound(request.service, partner)
+                return DoubleLikePhase.PartialNotFound(request.service, partner, isUnlike = true)
             }
             val removed = when (partner) {
                 ServiceSource.SPOTIFY -> likeSpotify(partnerId, false)
                 ServiceSource.YTM -> likeYtm(
                     partnerId,
-                    partnerMatch.title.ifBlank { request.title },
-                    partnerMatch.artist.ifBlank { request.artist },
-                    partnerMatch.durationMs.takeIf { it > 0L } ?: request.durationMs,
+                    partnerMatch.title.ifBlank { resolvedSource?.title.orEmpty().ifBlank { request.title } },
+                    partnerMatch.artist.ifBlank { resolvedSource?.artist.orEmpty().ifBlank { request.artist } },
+                    partnerMatch.durationMs.takeIf { it > 0L }
+                        ?: resolvedSource?.durationMs?.takeIf { it > 0L }
+                        ?: request.durationMs,
                     false,
                 )
             }
-            if (!removed) return DoubleLikePhase.PartialNotFound(request.service, partner, writeFailed = true)
+            if (!removed) return DoubleLikePhase.PartialNotFound(request.service, partner, writeFailed = true, isUnlike = true)
             matchedPartnerCache.remove(cacheKey)
             matchedPartnerCache.remove("${partner.name}:$partnerId")
             return DoubleLikePhase.DualUnliked
@@ -150,19 +161,28 @@ class DoubleLikeEngine(
             return DoubleLikePhase.PartialNotFound(request.service, partner)
         }
 
+        val resolvedTitle = resolvedSource?.title?.ifBlank { request.title } ?: request.title
+        val resolvedArtist = resolvedSource?.artist?.ifBlank { request.artist } ?: request.artist
+        val resolvedDurationMs = resolvedSource?.durationMs?.takeIf { it > 0L } ?: request.durationMs
+
         val partnerLiked = when (partner) {
             ServiceSource.SPOTIFY -> likeSpotify(partnerId, true)
             ServiceSource.YTM -> likeYtm(
                 partnerId,
-                partnerMatch.title.ifBlank { request.title },
-                partnerMatch.artist.ifBlank { request.artist },
-                partnerMatch.durationMs.takeIf { it > 0L } ?: request.durationMs,
+                partnerMatch.title.ifBlank { resolvedTitle },
+                partnerMatch.artist.ifBlank { resolvedArtist },
+                partnerMatch.durationMs.takeIf { it > 0L } ?: resolvedDurationMs,
                 true,
             )
         }
         return if (partnerLiked) {
             matchedPartnerCache[cacheKey] = partnerMatch
-            matchedPartnerCache["${partner.name}:$partnerId"] = PartnerMatch(cleanId, request.title, request.artist, request.durationMs)
+            matchedPartnerCache["${partner.name}:$partnerId"] = PartnerMatch(
+                id = cleanId,
+                title = resolvedTitle,
+                artist = resolvedArtist,
+                durationMs = resolvedDurationMs,
+            )
             DoubleLikePhase.DualLiked
         } else {
             DoubleLikePhase.PartialNotFound(request.service, partner, writeFailed = true)
@@ -175,25 +195,50 @@ class DoubleLikeEngine(
         val artist: String = "",
         val durationMs: Long = 0L,
     )
-    private suspend fun findPartnerMatch(
+
+    private suspend fun resolveSourceTrack(
         request: DoubleLikeRequest,
         cleanId: String,
-        partner: ServiceSource,
-    ): PartnerMatch? {
-        val resolved = if (request.title.isNotBlank() && request.artist.isNotBlank()) {
-            MatchableTrack(
-                id = cleanId,
-                title = request.title,
-                artist = request.artist,
-                album = request.album,
-                durationMs = request.durationMs,
-            )
-        } else {
+    ): MatchableTrack? {
+        val cacheKey = "${request.service.name}:$cleanId"
+        val cached = resolvedTrackCache[cacheKey]
+        val reqTitle = request.title.ifBlank { cached?.title.orEmpty() }
+        val reqArtist = request.artist.ifBlank { cached?.artist.orEmpty() }
+        val reqAlbum = request.album.ifBlank { cached?.album.orEmpty() }
+        val reqDuration = request.durationMs.takeIf { it > 0L } ?: (cached?.durationMs ?: 0L)
+
+        val needsFetch = reqTitle.isBlank() ||
+            reqArtist.isBlank() ||
+            ((reqAlbum.isBlank() || reqDuration <= 0L) && cached == null)
+
+        val fetched = if (needsFetch) {
             when (request.service) {
                 ServiceSource.SPOTIFY -> fetchSpotifyTrack(cleanId)
                 ServiceSource.YTM -> fetchYtmTrack(cleanId)
-            } ?: return null
+            }
+        } else {
+            null
         }
+
+        val resolved = MatchableTrack(
+            id = cleanId,
+            title = reqTitle.ifBlank { fetched?.title.orEmpty() },
+            artist = reqArtist.ifBlank { fetched?.artist.orEmpty() },
+            album = reqAlbum.ifBlank { fetched?.album.orEmpty() },
+            durationMs = reqDuration.takeIf { it > 0L } ?: (fetched?.durationMs ?: 0L),
+        )
+        if (resolved.title.isBlank() || resolved.artist.isBlank()) return null
+        if (fetched != null || (resolved.album.isNotBlank() && resolved.durationMs > 0L)) {
+            resolvedTrackCache[cacheKey] = resolved
+        }
+        return resolved
+    }
+
+    private suspend fun findPartnerMatch(
+        resolved: MatchableTrack?,
+        partner: ServiceSource,
+    ): PartnerMatch? {
+        if (resolved == null) return null
 
         val primaryArtist = resolved.artist.substringBefore(",").trim()
         val query = "${resolved.title} $primaryArtist".trim()

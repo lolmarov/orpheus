@@ -1,6 +1,7 @@
 package com.music.spotui.ui.screens
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -60,6 +61,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.AddCircleOutline
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -71,6 +73,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -111,6 +114,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
@@ -148,6 +152,7 @@ import com.music.spotui.data.repository.DoubleLikeRequest
 import com.music.spotui.data.repository.DualCatalogService
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.di.Palette
+import com.music.spotui.di.SleepTimerFormat
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.components.AddToPlaylistSheet
 import com.music.spotui.ui.components.ArtistChooser
@@ -166,6 +171,7 @@ import com.music.spotui.ui.components.SavedInSheet
 import com.music.spotui.ui.components.ServiceInlineIcon
 import com.music.spotui.ui.components.ShareCard
 import com.music.spotui.ui.components.ShareTarget
+import com.music.spotui.ui.components.SleepTimerSheet
 import com.music.spotui.ui.components.SongBlendCover
 import com.music.spotui.ui.components.SongOptionsSheet
 import com.music.spotui.ui.components.SpotifyCode
@@ -212,6 +218,7 @@ import com.music.spotui.ui.viewmodel.confirmedTrackIdFromUri
 import com.music.spotui.video.MediaIntent
 import com.music.spotui.video.MediaSessionState
 import com.music.spotui.video.MusicVideoController
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -241,6 +248,9 @@ fun PlayerScreen(navController: NavController) {
     var showLyrics by rememberSaveable { mutableStateOf(false) }
     var showAddToPlaylist by rememberSaveable { mutableStateOf(false) }
     var showQueue by rememberSaveable { mutableStateOf(false) }
+    var showSleepTimer by rememberSaveable { mutableStateOf(false) }
+    val sleepEndsAt by SongPlayer.sleepEndsAt
+    val sleepTimerLabel = rememberSleepTimerLabel(sleepEndsAt)
 
     val mv = MusicVideoController
     val session = mv.session
@@ -820,12 +830,14 @@ fun PlayerScreen(navController: NavController) {
 
                 Spacer(Modifier.height(18.dp))
 
-                // Frosted glass dock: Текст | Очередь
+                // Frosted glass dock: Текст | Очередь | Таймер
                 OrpheusUtilityDock(
                     enabled = !mediaState.canvasClean,
                     overCanvas = overCanvas,
+                    sleepTimerLabel = sleepTimerLabel,
                     onLyricsClick = { showLyrics = true },
                     onQueueClick = { showQueue = true },
+                    onSleepTimerClick = { showSleepTimer = true },
                 )
 
                 // Extension buttons if present
@@ -936,6 +948,10 @@ fun PlayerScreen(navController: NavController) {
                 context = context,
                 onDismiss = { showAddToPlaylist = false },
             )
+        }
+
+        if (showSleepTimer) {
+            SleepTimerSheet(onDismiss = { showSleepTimer = false })
         }
     }
 }
@@ -1643,18 +1659,51 @@ private fun OrpheusTransportRow(
 }
 
 /**
- * Centered frosted glass utility dock: `Текст | Очередь`.
+ * Tracks the active sleep timer deadline and emits a compact countdown badge label
+ * (`14м`, `45с`, `до конца`) or `null` when inactive.
  */
 @Composable
-private fun OrpheusUtilityDock(
+internal fun rememberSleepTimerLabel(
+    sleepEndsAt: Long?,
+    nowElapsedProvider: () -> Long = { SystemClock.elapsedRealtime() },
+): String? {
+    var nowElapsedMs by remember(sleepEndsAt) { mutableLongStateOf(nowElapsedProvider()) }
+    LaunchedEffect(sleepEndsAt) {
+        val target = sleepEndsAt ?: return@LaunchedEffect
+        if (target < 0L) return@LaunchedEffect
+        while (true) {
+            val now = nowElapsedProvider()
+            nowElapsedMs = now
+            val remaining = target - now
+            if (remaining <= 0L) break
+            delay(1_000L.coerceAtMost(remaining.coerceAtLeast(250L)))
+        }
+    }
+    return SleepTimerFormat.formatChipLabel(sleepEndsAt, nowElapsedMs)
+}
+
+/**
+ * Centered frosted glass utility dock: `Текст | Очередь | Таймер`.
+ */
+@Composable
+internal fun OrpheusUtilityDock(
     enabled: Boolean,
     overCanvas: Boolean,
+    sleepTimerLabel: String? = null,
     onLyricsClick: () -> Unit,
     onQueueClick: () -> Unit,
+    onSleepTimerClick: () -> Unit = {},
 ) {
     val tint = Color.White.copy(alpha = 0.90f)
     val glassBg = if (overCanvas) Color(0x7A141822) else Color(0x8A141822)
     val borderColor = Color.White.copy(alpha = 0.14f)
+    val sleepContentDescBase = stringResource(R.string.np_content_desc_sleep_timer)
+    val sleepContentDesc = if (sleepTimerLabel != null) {
+        "$sleepContentDescBase: $sleepTimerLabel"
+    } else {
+        sleepContentDescBase
+    }
+    val sleepTint = if (sleepTimerLabel != null) OrpheusColors.AccentCoral else tint
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -1670,11 +1719,12 @@ private fun OrpheusUtilityDock(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
+                .semantics(mergeDescendants = true) { role = Role.Button }
                 .clickable(enabled = enabled) { onLyricsClick() },
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Icon(
                     imageVector = PlayerIcons.lyrics,
@@ -1685,9 +1735,10 @@ private fun OrpheusUtilityDock(
                 Text(
                     text = "Текст",
                     color = tint,
-                    fontSize = 13.5.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -1702,11 +1753,12 @@ private fun OrpheusUtilityDock(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
+                .semantics(mergeDescendants = true) { role = Role.Button }
                 .clickable(enabled = enabled) { onQueueClick() },
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Icon(
                     imageVector = PlayerIcons.queue,
@@ -1717,9 +1769,55 @@ private fun OrpheusUtilityDock(
                 Text(
                     text = "Очередь",
                     color = tint,
-                    fontSize = 13.5.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .height(22.dp)
+                .background(Color.White.copy(alpha = 0.15f)),
+        )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .semantics(mergeDescendants = true) {
+                    role = Role.Button
+                    contentDescription = sleepContentDesc
+                }
+                .clickable(enabled = enabled) { onSleepTimerClick() },
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = if (sleepTimerLabel != null) {
+                    Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(OrpheusColors.AccentCoral.copy(alpha = 0.16f))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                } else {
+                    Modifier.padding(horizontal = 4.dp)
+                },
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Timer,
+                    contentDescription = null,
+                    tint = sleepTint,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = sleepTimerLabel ?: "Таймер",
+                    color = sleepTint,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

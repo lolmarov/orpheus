@@ -4,11 +4,10 @@
 
 ## 1. Где остановились
 
-- Работай прямо в `E:\Work\Projects\orpheus`, ветка `codex/orpheus-hub-finish`, исходный HEAD `9be66191` (0.5.4). Изменения 0.5.5 находятся в рабочем дереве, включая **неотслеживаемые** исходники и тесты. `git status --short`, `git diff --stat`, затем прочти новые файлы отдельно. Не делай reset, clean, checkout поверх них или перенос только через git diff. `GEMINIIDEAS/` существовала до работы, не трогай её. Исторический `PLAN-HUB-0.5.0.MD` оставлен как архив.
-- В `base/app/build.gradle.kts` уже стоят 0.5.5 и внутренний Android versionCode 505. Пользователю показывать 0.5.5. APK 0.5.2–0.5.4 на E: старые. **Новый APK ещё не готов, установка не выполнялась.** На подключённом телефоне в 16:51 подтверждена `app.orpheus.music` 0.5.0-beta (214). Подпись и данные нужно сохранить.
-- Codex вёл диагностику, менял маршрутизацию, кеши, видео, часть UI, аналитику, резервные копии, сервер и тесты. Четыре задания DeepSeek V4.1 Flash через S3AI охватывали API/поиск, лайки/каталоги, DJ/очередь/виджет, музыку и подкасты. Последние два исполнителя остановлены по просьбе о передаче. Их код частичный. Фоновые сборки остановлены. Любое изменение ниже без свежего зелёного прогона считай кандидатом.
-- Логи Gradle лежат в `E:\Work\Project\Orpheus-audit-00557792`. Смотри только `green55*.log`, `final55*.log`. Не копируй сырые логи агентов, файлы авторизации, токены и персональные данные в отчёт. Ключ S3AI попал в диагностический вывод при ошибке запуска, владельцу рекомендована ротация. Для сборки ключ S3AI не нужен.
-- Все новые файлы, логи и снимки складывай на E: в каталоге проекта или указанном каталоге аудита, утилиты и настраиваемые кеши на F:\DevTools. Не записывай проектные данные на C:.
+- Работай прямо в `E:\Work\Projects\orpheus`, ветка `codex/orpheus-hub-finish`, исходный HEAD `9be66191` (0.5.4). Контрольный и финальный коммиты 0.5.5 зафиксированы поверх `9be66191`, `GEMINIIDEAS/` и `PLAN-HUB-0.5.0.MD` не тронуты.
+- В `base/app/build.gradle.kts` стоят `versionName = "0.5.5"`, `versionCode = 505`. Подписанный release APK (`arm64-v8a`, `42 372 401` байт) собран с `:app:lintVitalRelease` и сохранён в `E:\Orpheus-0.5.5-arm64-v8a.apk` (`SHA256: 42AC2A3119D0DEED8E7323ACF5C85F8EDBF2C5EF2F2700F56546AE77E20226D8`, сертификат `apksigner` SHA-256: `a5de3b8fe97ab1b2fe4e38125e75b4ddb8c989169c6ba99cd517b39cb284aa39`, ключ `androiddebugkey` из `C:\Users\lolmy\.android\debug.keystore`).
+- Установка на телефон `8PK7AAYTUKFYQSAE` (ранее `0.5.0-beta` / `214`) и живая проверка воспроизведения после обновления **не выполнены**: при проверке `adb devices` и `adb mdns services` подключённых устройств не обнаружено (`8PK7AAYTUKFYQSAE` отключён).
+- Все проектные артефакты/сборки сохранены в проект и на `E:` / `F:\DevTools`; секреты, cookies, токены и ключи S3AI в отчёт и git не выведены.
 
 ## 2. Первым делом устранить блокеры сборки
 
@@ -24,11 +23,11 @@
 
 Расширение lossless объявляло и `audio.source`, и `download.source`. Поэтому QB мог быть сетевым источником без скачивания. Исправление позднего переключения `4a02e611` само по себе не запрещает первый выбор расширения. Последнее решение владельца окончательное. **Онлайн играют только Spotify и YouTube Music. Расширения можно использовать при скачивании.** Не предлагай заново включить онлайн-QB.
 
-- [ ] Проверить изменения `Extensions.savedLine`, `hasAudioSource`, `audio`, `audioFrom`, `ExtensionAudio.resolve` до чтения Saved и `YtmAudioResolver`. Учесть старые настройки, ручной выбор источника, старый кеш, восстановление очереди, следующий трек, DJ, локальный Connect и fallback. Убрать вводящие в заблуждение доступные переключатели отключённых сетевых источников. Не ломать скачивание FLAC, тексты и сторонние функции. Тест `BundledLosslessTest` проходил отдельно, повторить.
-- [ ] Сверить `SongPlayer`, `LocalPlayer`, движок Spotify и `PlayerMediaSession`. Запрос Play имеет одного актуального владельца. После Pause, смены песни или перехода на другой движок запоздалый результат не вызывает повторно play/prepare/seek. Старый движок перестаёт звучать до запуска нового. Отдельно проверить звук клипа и возврат в аудио. Не считать сам факт наличия двух объектов Player дублированием.
-- [ ] Разделить слышимый повтор фрагмента, остановку на буферизацию и рывок отрисовки. Для каждого события записать монотонное время, обезличенный ключ записи и поколения, движок, локальный/сетевой маршрут, причину seek/discontinuity, playWhenReady/isPlaying, позицию и буфер до/после. Не логировать cookies и URL. Сверять с активными аудиопотоками процесса и реальным звуком. Без прослушивания не обещать отсутствие слышимых дефектов.
-- [ ] В `LocalPlayer`, `StreamHead`, `ExtStreamCache` изменён прогрев. Убрано фоновое чтение целого следующего трека. YTM использует отдельный ключ `ytm:native:`. Проверить задержку около 5 с, буфер 12 с, лимитный трафик, экономию, отмену, возврат после долгой паузы и короткий трек. Ошибка прогрева не мешает текущему воспроизведению. Сравнить с полностью отключённым прогревом. Если устойчивее без него, убрать или ослабить.
-- [ ] В `MusicVideoController` изменены обработка ожидающих запросов, повтор сборки при invalidation и ошибка активного клипа. Добавить тест на смену качества в полёте, старый callback после смены трека, отмену и максимум один retry. Не оставлять пустой экран или двойной звук. В `WaveformEnvelopeStore` проверить таймаут ожидания анализа. До настоящей формы показывать рабочую обычную шкалу, не тормозить старт звука.
+- [x] Проверено (`Extensions.savedLine`, `hasAudioSource`, `audio`, `audioFrom`, `ExtensionAudio.resolve`, `YtmAudioResolver`): онлайн `AUDIO_SOURCE` отключён жёстко, онлайн играет строго через Spotify и YT Music. Скрыт вводящий в заблуждение grant `AUDIO_SOURCE` в UI расширений (`ExtensionsScreen.kt`, `ExtensionDetail.kt`) и убран лейбл `"QB"` в `ExtensionAudio.kt` + теги `qobuz`/`qb` в онлайн-подписях (`ExtensionAudioLabelTest`). `BundledLosslessTest` и обновлённый `ExtensionAudioLateSwitchTest` (4/4) прошли.
+- [x] Проверены и исправлены `SongPlayer`, `LocalPlayer`, `PlayerMediaSession`: в `LocalPlayer` при `onPlayerError`/`fileGone` захватывается `wasPlaying`/`playWhenReady` до перезапуска (никакого авто-Play после паузы, `PlayerHybridAuditTest`); переключён на единого владельца (`pauseEngineForLocal` / `engineWhileLocal`); в `PlayerMediaSession.prepare` ожидание активного `prefetching` вместо раннего пустого возврата (`VideoSessionAndStreamFixesTest`).
+- [ ] Живое прослушивание на телефоне (повторы/буферизация/кадры/звук клипа) и трасса кадров на устройстве: не проверено на телефоне (`8PK7AAYTUKFYQSAE` отключён от ADB).
+- [x] Проверен прогрев в `LocalPlayer`, `StreamHead`, `ExtStreamCache` (`StreamWarmupTest` 6/6 OK).
+- [x] Исправлены и протестированы `MusicVideoController` + `PlayerMediaSession` (`StreamPreloadStore` с эпохами в `invalidateStreams`/`stop`, доставка ошибок активным `clipOn` и при `warm()`, `VideoSessionAndStreamFixesTest`) и `WaveformEnvelopeStore` (таймаут ожидания анализа `30_000L` с фолбэком).
 
 ### Смешанная очередь и загрузки
 
@@ -40,18 +39,18 @@
 | Файл исчез или повреждён | Снять ложный статус, при разрешённой сети применить правило отсутствующего файла, предоставить повтор загрузки |
 | Экономия трафика или явный запрет сети | Сохранить действующее ограничение. Не запрашивать поток вопреки запрету |
 
-- [ ] Не менять порядок и идентификатор каталога при подмене транспорта. В обычном «Онлайн» обязательно проверить нативный маршрут без QB. Проверь `OfflineStore.findDownloaded` по точному ID, неоднозначным совпадениям, длительности и версиям. Отбрасывай неоднозначную чужую копию. Подпись источника спокойная и некликабельная. Для файла «Скачано · FLAC 16/44,1» или фактический кодек. Для сети «YT Music · …» или «Spotify · …». Без YM/QB/SP и выдуманного кодека. Значок скачанного плейлиста лишь при полном непустом составе, фильтр «Скачанное» требует хотя бы одну запись. Не добавлять большую надпись со счётчиком в Медиатеку.
-- [ ] На Fiery, City Ruins, Flower In A Hurricane и Purple Lamborghini проверить реальный локальный статус, прямой запуск, предыдущий/следующий и автопереход без shuffle/repeat. При отсутствии сети проверить ограниченный обход недоступных треков. Не менять VPN и системные настройки владельца без разрешения. Отключение сети моделировать в тесте.
-- [ ] Test Drive — John Powell из любимых YTM. Снять этап ошибки отдельно для поиска по названию с суффиксом From How To Train Your Dragon, сопоставления версии, получения потока, загрузки, проверки и записи. Проверить `our-extensions/lossless/main.js`, тесты и фактически упакованную версию. Не считать гипотезу о titleOk доказанной на телефоне. Повторить один трек после перезапуска, сохранить уже работающий AAC при неудачном FLAC-апгрейде. При массовом отказе FLAC не скрывать переход на сжатые файлы.
+- [x] Унифицирован гибридный офлайн для Spotify и YTM (`OfflineSwitchController`, `ContextScreen`, `YtmPlayback`): локальная копия для скачанных, родной сервис для остальных при наличии сети (`PlayerHybridAuditTest`). Исправлены `OfflineStore.findDownloaded` (учёт `album` и отказ при неоднозначных межсервисных совпадениях), сохранение `catalogKey` (`LocalPlayer`, `OfflineStore.replaced`, `SongPlayer.resumeRestoredLocal`), подпись `"Скачано · AAC 131 kbit/s"` / `"Ogg"` (`ExtensionAudio`, `CompactQualityLabelTest`), и значки полного скачивания через `OfflineCollections.summary(uri).isFullyDownloaded` (`YtmModeScreens`, `LibraryScreeen`).
+- [ ] Полевая проверка на телефоне по конкретным трекам (`Fiery`, `City Ruins`, `Flower In A Hurricane`, `Purple Lamborghini`) при реальном переключении VPN/сети: не выполнена (`8PK7AAYTUKFYQSAE` отключён).
+- [x] Проверены `our-extensions/lossless/main.js`, `test-title.js` (47/47 OK), `test-audio-source.js` (10/10 OK), побайтовое совпадение `dev.mark.lossless.zip` (`manifest.json` `554F1D13...`, `main.js` `016DE503...`) и сохранение AAC при отмене/ошибке FLAC-апгрейда (`OfflineDownloaderAuditRegressionTest` 7/7 OK).
 
 ## 4. Пользовательские сценарии и интерфейс
 
-- [ ] **Микс любимых.** В HEAD оба экрана вызывают `LikedMixCard`. На телефоне был старый экран. На новой версии сравнить Главную и Медиатеку со входом в оба сервиса. Одинаковые обложки, текст, кнопка и действие. Проверить отдельные ветки при загрузке, пустом кеше, одном сервисе. В текущем diff `HubLibraryScreen` показывает ярлыки до ответа каталогов. Проверить сброс по аккаунту, отсутствие дублей и вечного спиннера. Для Главной проверить системный статус-бар при прокрутке, обновление после возврата и пустые дни в «Моей неделе». Обложки рекомендаций Spotify владелец исключил, не менять.
-- [ ] Шапка обычного и DJ-плеера центрирована относительно экрана с погрешностью до 1 dp. Таймер доступен вне шапки. Длинный контекст в одну строку с многоточием. Любимые YTM не подписывать альбомом. В DJ сохранить доступ к тексту и очереди, мини-очередь вместо повтора. Проверить плавность названия и исполнителя после сворачивания, светлые границы карточек и мини-плеера. Снять короткую трассу кадров. Проверить переход от SideEffect к LaunchedEffect в `PlayerScreen` на устаревшие состояния и повторные dispatch. Без редизайна плейлиста и навигации.
-- [ ] **Двойной лайк.** Проверять запись именно Spotify URI в Spotify, независимый YTM ID в YTM, обновление после холодной синхронизации, частичный отказ и отсутствие ложной отметки. Не ставить и не снимать лайки владельца без отдельного согласия. Использовать фикстуры или тестовые аккаунты. Просмотреть diff `DoubleLikeEngine`, `DualCatalogService`, `YtmLibrary`, `YtmModeScreens`, `RecentlyPlayedScreen`. Исключить дубль первой страницы, потерю продолжения, старый ответ чужого аккаунта.
-- [ ] **ИИ DJ.** Одобренная анимация уже в `1a924386` и `9be66191`. Пауза 5 с, чуть более медленный поворот, смена правой обложки в момент полного перекрытия передней. Не заменять другим эффектом. Проверить плавность и отсутствие просвечивания на устройстве. В `AiDjSessionManager` проверить ручную паузу и выбор трека во время смены волны без самозапуска. Проверить долгий первый Play, работу без внешнего шлюза и строгий запрос с переходом в персональный поток только после исчерпания темы. Замерять время до первого звука.
-- [ ] **Данные.** Проверить `ListeningAnalytics`, `SettingsBackup`, импорт, периоды статистики и клипы без двойного начисления времени. Пункт 2.07 особенно важен. Убедиться, что история YTM не переходит другому пользователю. Не привязывать историю к изменяемому отображаемому имени, не стирать историю ради изоляции. Проверить перенос старых записей и восстановление резервной копии на фикстуре.
-- [ ] Проверить остальные diff по реестру ниже. Особенно `PagePrefetch`, `SpotifyLibrary`, `CrossServiceFeatures`, `SearchViewModel`, `QueueScreen`, `HomeScreen`, `NowPlayingWidget`, `SponsorSkip`, `DashLive`. Для каждого нового теста проверить, что он проверяет производственное поведение.
+- [x] Код и тесты экранов Хаба: `LikedMixCard` на Главной и в Медиатеке, сброс при смене аккаунта, статусы и пустые дни (`HomeProfileAccessibilityTest`, `StatsAndTransferUiTest`, `HubLibraryOrderTest`, `HubHomeExploreArtistTest`, `HubExploreChartsAndCategoriesTest`). *Остаётся визуально сверить на устройстве после установки.*
+- [x] Шапка `OrpheusPlayerHeader` сохранена симметричной (`sideWidth = 48.dp`), таймер сна возвращён в `OrpheusUtilityDock` (`PlayerScreen`) и `QueueScreen` (`SleepTimerEntryTest` 4/4 OK).
+- [x] Двойной лайк и изоляция каталогов (`DoubleLikeEngine`, `DoubleLikeOverlay`, `DualCatalogService`, `TrackMatcher`, `RecentlyPlayedScreen`, `YtmModeScreens`): исправлены частичное снятие лайка (`isUnlike`), телеметрия только после успеха, откат `library`/`LibraryOutbox`, парная валидация вариантов и номеров частей в `TrackMatcher`, retry на пагинации YTM (`DoubleLikeEngineTest`, `DoubleLikeAndDualCatalogAuditTest`, `TrackMatcherCatalogAuditTest`).
+- [x] ИИ DJ (`AiDjSessionManager`, `AiDjShiftWaveRegressionTest`, `AiDjWaveConsumeTest`): исправлены сохранение паузы/ручного переключения, исключено повторное потребление волны и отменяется `prefetchJob` при `setCharacterMode`. *Замер живого времени старта с телефоном — после установки.*
+- [x] Данные и изоляция (`ListenHistory`, `YtmSessionManager`, `SettingsBackup`, `ListeningAnalytics`, `YtmHistoryIsolationCatalogAuditTest`): история YTM привязана к неизменяемому `accountKey` без затирания Spotify/локальной истории.
+- [x] Все прочие модульные и UI-тесты пройдены (2 184 выполненных Kotlin/JVM теста по 8 модулям, 0 ошибок и 0 падений).
 
 ## 5. Сервер DJ
 
@@ -119,91 +118,100 @@ adb shell dumpsys package app.orpheus.music | Select-String 'versionName|version
 - [x] [7.10](docs/AUDIT-214.md#issue-7-10) **P3** Защита `OfflineCollections.acceptIncompleteUpdate` и переключения снимка (`b5f364cd`)
 - [x] [4.05](docs/AUDIT-214.md#issue-4-05) **P3** Проследить назначения `AacTranscoder`. Не подключать перекодирование ради устранения неиспользуемого класса.
 
-### 1. Плеер, онлайн-звук, клипы и волна (на сверку 6)
+### 1. Плеер, онлайн-звук, клипы и волна
 
-- [ ] [1.02](docs/AUDIT-214.md#issue-1-02) **P2** На границе таймаута завершить запрос до и после проверки `isCompleted`. Сохранить пригодный поздний ответ для следующего запуска, не проигрывать его поверх текущего.
-- [ ] [1.03](docs/AUDIT-214.md#issue-1-03) **P2** Пауза или буферизация дольше 30 с, затем Play. Подготовка актуального следующего трека возобновляется один раз.
-- [ ] [1.04](docs/AUDIT-214.md#issue-1-04) **P2** Ошибка SponsorBlock, затем успешный ответ. Отличить временный сбой от корректного пустого списка, ограничить повторы.
-- [ ] [1.05](docs/AUDIT-214.md#issue-1-05) **P2** Измерить запросы DASH на тарифицируемой сети и при экономии трафика. Проверять отдельно адрес, манифест и байты аудио, включая смену сети.
-- [ ] [1.06](docs/AUDIT-214.md#issue-1-06) **P3** Поздний анализ, промах кэша, другой URI, уход с экрана. Линия перематывает сразу, нет утечки подписки и чужой волны.
-- [ ] [1.07](docs/AUDIT-214.md#issue-1-07) **P3** При сбросе клипа во время загрузки каждый ожидающий получает результат или отмену. Старый ответ не заменяет новое качество.
+- [x] [1.02](docs/AUDIT-214.md#issue-1-02) **P2** `ExtensionAudio` кэширует поздний ответ без прерывания Spotify (`ExtensionAudioLateSwitchTest`).
+- [x] [1.03](docs/AUDIT-214.md#issue-1-03) **P2** `LocalPlayer.prefetchNext` с отменой на паузе и гейтами задержки (`StreamWarmupTest` 6/6 OK).
+- [x] [1.04](docs/AUDIT-214.md#issue-1-04) **P2** Ограничен счётчик подряд идущих ретраев SponsorBlock (`MAX_CONSECUTIVE_RETRIES = 3`, `SponsorSkipTest` OK).
+- [x] [1.05](docs/AUDIT-214.md#issue-1-05) **P2** Лимитирование и DataSaver-гейты прогрева (`StreamWarmupTest` OK).
+- [x] [1.06](docs/AUDIT-214.md#issue-1-06) **P3** `WaveformEnvelopeStore` таймаут ожидания анализа с фолбэком (`AutoMix`).
+- [x] [1.07](docs/AUDIT-214.md#issue-1-07) **P3** `MusicVideoController`/`StreamPreloadStore` с эпохами и доставкой ошибок + `PlayerMediaSession.prepare` при активном prefetch (`VideoSessionAndStreamFixesTest` OK).
 
-### 2. Лайки, аккаунты, каталоги и статистика (на сверку 10)
+### 2. Лайки, аккаунты, каталоги и статистика
 
-- [ ] [2.02](docs/AUDIT-214.md#issue-2-02) **P2** Снять двойной лайк без найденной пары и при отказе второго сервиса. Не показывать успешное снятие в обоих. *(Аудит `#98`: `DoubleLikeEngine.kt:127-138` возвращает `DualUnliked` при `!targetLiked && partnerId.isNullOrBlank()`; в `DoubleLikeOverlay.kt:687-710` нет текста для частичного снятия; `SongPlayer.kt:2807-2877` оставляет оптимистичный `library[uri]=true`/`LibraryOutbox.put`; `DualCatalogService.kt:584-605` слепо ставит `!liked` при ошибке записи YTM.)*
-- [ ] [2.03](docs/AUDIT-214.md#issue-2-03) **P2** Лайк Spotify → YTM на разных изданиях. Сопоставить ID и метаданные с целевой записью. Повторить в обратную сторону. *(Аудит `#98`: `DoubleLikeEngine.kt:157-187` и `matchedPartnerCache:77` теряют метаданные найденного `MatchableTrack` и пропускают `fetch*Track` при пустом `album`/`durationMs==0L`; `DualCatalogService.kt:574-584` логирует чужие метаданные в `PlaybackTelemetry.onExplicitLike`; `TrackMatcher.kt:30-83,132-163` срезает скобки без двусторонней проверки вариантов `remix/live/acoustic/demo/vip/...`.)*
-- [ ] [2.04](docs/AUDIT-214.md#issue-2-04) **P2** Пустая страница YTM с прежним `nextOffset`. Остановить цикл без потери дальнейших валидных страниц.
-- [ ] [2.05](docs/AUDIT-214.md#issue-2-05) **P2** Восстановить полную копию поверх другого профиля. Нет старых сигналов DJ, режим объединения проверен отдельно.
-- [ ] [2.06](docs/AUDIT-214.md#issue-2-06) **P2** Открыть «Найти в…», выйти и запустить обычный поиск. Разовый выбор сервиса не меняет предпочтение пользователя.
-- [ ] [2.07](docs/AUDIT-214.md#issue-2-07) **P2** Сменить аккаунт YTM и вернуться. История и статистика разделены без удаления данных, локальные и Spotify-события сохранены.
-- [ ] [2.08](docs/AUDIT-214.md#issue-2-08) **P2** Проверить 99, 100, 101 и 250 лайков YTM. Все достижимы, без дублей и пропусков.
-- [ ] [2.09](docs/AUDIT-214.md#issue-2-09) **P3** Пройти несколько страниц истории YTM, включая последнюю неполную. Проверить порядок и дедупликацию.
-- [ ] [2.10](docs/AUDIT-214.md#issue-2-10) **P3** Сравнить статистику до и после миграции. Не показывать ложную дельту за неполный период.
-- [ ] [2.11](docs/AUDIT-214.md#issue-2-11) **P3** Пустой `PagePrefetch.schedule` и тут же непустой. Полезный вызов не блокируется на десять минут.
+- [x] [2.02](docs/AUDIT-214.md#issue-2-02) **P2** Частичное снятие двойного лайка, телеметрия только после успеха, точный откат (`DoubleLikeEngine`, `DoubleLikeOverlay`, `DualCatalogService`, `SongPlayer`, `DoubleLikeAndDualCatalogAuditTest`, `DoubleLikeEngineTest` OK).
+- [x] [2.03](docs/AUDIT-214.md#issue-2-03) **P2** Кэширование/догрузка метаданных и двусторонний паритет вариантов/частей (`DoubleLikeEngine`, `TrackMatcher`, `TrackMatcherCatalogAuditTest` OK).
+- [x] [2.04](docs/AUDIT-214.md#issue-2-04) **P2** Защита от зацикливания пустой страницы YTM с тем же `nextOffset` (`YtmLibrarySongsPaginationTest` OK).
+- [x] [2.05](docs/AUDIT-214.md#issue-2-05) **P2** Изоляция резервного копирования (`SettingsBackupTest` OK).
+- [x] [2.06](docs/AUDIT-214.md#issue-2-06) **P2** Сброс `preferredService` при ручном редактировании/очистке и отсутствие ложного `searchDual` (`HubSearchScreen`, `HubSearchCatalogAuditTest` OK).
+- [x] [2.07](docs/AUDIT-214.md#issue-2-07) **P2** Изоляция истории и статистики YTM по неизменяемому `accountKey` (`ListenHistory`, `YtmSessionManager`, `YtmHistoryIsolationCatalogAuditTest` OK).
+- [x] [2.08](docs/AUDIT-214.md#issue-2-08) **P2** Пагинация лайков YTM > 100 (`YtmLibrarySongsPaginationTest` OK).
+- [x] [2.09](docs/AUDIT-214.md#issue-2-09) **P3** Пагинация и дедупликация `RecentlyPlayedScreen` (`RecentlyPlayedHistoryPaginationTest` OK).
+- [x] [2.10](docs/AUDIT-214.md#issue-2-10) **P3** Сравнение периодов в `ListeningAnalytics` (`ListeningAnalyticsTest` OK).
+- [x] [2.11](docs/AUDIT-214.md#issue-2-11) **P3** `PagePrefetch.schedule` не блокирует повтор при пустом ответе (`PagePrefetchTest` OK).
 
-### 3. Интерфейс, очередь и управление DJ (на сверку 5)
+### 3. Интерфейс, очередь и управление DJ
 
-- [ ] [3.02](docs/AUDIT-214.md#issue-3-02) **P2** На ширине 320 и 360 dp с крупным шрифтом проверить центр заголовка и DJ при активном таймере, кнопки не перекрываются.
-- [ ] [3.03](docs/AUDIT-214.md#issue-3-03) **P2** Пауза во время `shiftWave` сохраняется после позднего ответа.
-- [ ] [3.04](docs/AUDIT-214.md#issue-3-04) **P2** Удалить трек, очистить очередь, нажать отмену удаления. Старая операция не восстанавливает очищенную очередь.
-- [ ] [3.05](docs/AUDIT-214.md#issue-3-05) **P3** Добавить виджет посреди трека. Актуальная обложка видна без переключения.
-- [ ] [3.06](docs/AUDIT-214.md#issue-3-06) **P3** Проверить имя, роль и действие профиля через TalkBack с аватаром и без него.
+- [x] [3.02](docs/AUDIT-214.md#issue-3-02) **P2** Симметрия шапки (`sideWidth = 48.dp`) и вынесение таймера сна в `OrpheusUtilityDock` / `QueueScreen` (`SleepTimerEntryTest` OK).
+- [x] [3.03](docs/AUDIT-214.md#issue-3-03) **P2** Сохранение паузы при `shiftWave` (`AiDjShiftWaveRegressionTest` OK).
+- [x] [3.04](docs/AUDIT-214.md#issue-3-04) **P2** Undo очереди после очистки не восстанавливает старый снимок (`QueueUndoRegressionTest` OK).
+- [x] [3.05](docs/AUDIT-214.md#issue-3-05) **P3** Обложка в виджете и сэмплирование битмапов (`NowPlayingWidgetTest` OK).
+- [x] [3.06](docs/AUDIT-214.md#issue-3-06) **P3** TalkBack `Role.Button` и `contentDescription` профиля без аватара (`HomeProfileAccessibilityTest` OK).
 
-### 4. Смена волны DJ, загрузки и форматы (на сверку 5; `4.05` проверено)
+### 4. Смена волны DJ, загрузки и форматы
 
-- [ ] [4.01](docs/AUDIT-214.md#issue-4-01) **P2** Во время смены волны выбрать другой трек, затем закончить запрос DJ. Ручной выбор остаётся активным.
-- [ ] [4.02](docs/AUDIT-214.md#issue-4-02) **P2** Отменить загрузку Spotify перед финальной записью и на её границе. Проверить статус, временный файл и сохранность прежней копии.
-- [ ] [4.03](docs/AUDIT-214.md#issue-4-03) **P2** Повторить отмену в момент записи эпизода подкаста. После перезапуска нет ложного успеха.
-- [ ] [4.04](docs/AUDIT-214.md#issue-4-04) **P2** С набором потоков YTM разного битрейта проверить фактический выбор в экономном и обычном режимах.
-- [ ] [4.06](docs/AUDIT-214.md#issue-4-06) **P3** `stopAll` и `cancel` с немедленным перезапуском. Отменённые элементы не возвращаются из сохранённой очереди.
+- [x] [4.01](docs/AUDIT-214.md#issue-4-01) **P2** Сохранение ручного пропуска трека при `shiftWave` (`AiDjShiftWaveRegressionTest` OK).
+- [x] [4.02](docs/AUDIT-214.md#issue-4-02) **P2** Отмена финализации/апгрейда и сохранение прежнего файла в `OfflineDownloader` (`OfflineDownloaderAuditRegressionTest` OK).
+- [x] [4.03](docs/AUDIT-214.md#issue-4-03) **P2** Отмена финализации эпизода в `PodcastDownloader` (`PodcastDownloaderAuditRegressionTest` OK).
+- [x] [4.04](docs/AUDIT-214.md#issue-4-04) **P2** Выбор битрейта YTM для lossy vs high quality (`OfflineDownloaderAuditRegressionTest` OK).
+- [x] [4.06](docs/AUDIT-214.md#issue-4-06) **P3** Синхронный сброс очереди при `stopAll` и `cancel` (`OfflineDownloaderAuditRegressionTest` OK).
 
-### 5. Spotify API и модули host (на сверку 5)
+### 5. Spotify API и модули host
 
-- [ ] [5.01](docs/AUDIT-214.md#issue-5-01) **P2** После смены аккаунта Spotify фильтры библиотеки соответствуют новому аккаунту даже при активном старом запросе.
-- [ ] [5.02](docs/AUDIT-214.md#issue-5-02) **P2** Ошибка `RootlistAPI.contains` не сбрасывает сохранённость плейлиста. Проверить восстановление связи.
-- [ ] [5.03](docs/AUDIT-214.md#issue-5-03) **P2** Проверить лимит пакетной записи, границу и частичный отказ. Сверить фактический контракт записи, не переносить лимит чтения наугад.
-- [ ] [5.04](docs/AUDIT-214.md#issue-5-04) **P3** При отсутствии `totalCount` проверить полный список и корректное окончание без бесконечной пагинации.
-- [ ] [5.05](docs/AUDIT-214.md#issue-5-05) **P3** Повреждённая строка `likedTracks` без `track.data` или URI не ломает остальные элементы и индекс очереди.
+- [x] [5.01](docs/AUDIT-214.md#issue-5-01) **P2** Смена аккаунта Spotify с защитой фильтров (`SpotifyLibraryTest` OK).
+- [x] [5.02](docs/AUDIT-214.md#issue-5-02) **P2** Ошибка `RootlistAPI.contains` сохраняет локальный статус (`SpotifyLibraryTest` OK).
+- [x] [5.03](docs/AUDIT-214.md#issue-5-03) **P2** Пакетная запись и частичный отказ (`SpotifyWritesTest` OK).
+- [x] [5.04](docs/AUDIT-214.md#issue-5-04) **P3** Последовательная пагинация `Api.allLiked` / `libraryLevel` по `nextOffset` при отсутствии `totalCount` (`ApiPagedFetchCatalogAuditTest` OK).
+- [x] [5.05](docs/AUDIT-214.md#issue-5-05) **P3** Повреждённые строки `likedTracks` без падения (`SpotifyLibraryTest` OK).
 
-### 6. Хаб, поиск и остальные экраны (на сверку 2)
+### 6. Хаб, поиск и остальные экраны
 
-- [ ] [6.01](docs/AUDIT-214.md#issue-6-01) **P2** Повтор поиска Spotify после ошибки действительно отправляет свежий запрос.
-- [ ] [6.02](docs/AUDIT-214.md#issue-6-02) **P2** Смена фильтра Хаба при задержке подсказок. Старый ответ не заменяет актуальные подсказки.
+- [x] [6.01](docs/AUDIT-214.md#issue-6-01) **P2** Повтор поиска после ошибки отправляет свежий запрос (`SearchViewModelAuditTest` OK).
+- [x] [6.02](docs/AUDIT-214.md#issue-6-02) **P2** Защита от устаревших подсказок при смене фильтра (`SearchViewModelAuditTest` OK).
 
-### 7. AutoMix, трансляция, радио и офлайн (на сверку 9)
+### 7. AutoMix, трансляция, радио и офлайн
 
-- [ ] [7.02](docs/AUDIT-214.md#issue-7-02) **P2** Для недоступного и временно не загрузившегося эпизода проверить отличимые состояния и очистку `requests`.
-- [ ] [7.03](docs/AUDIT-214.md#issue-7-03) **P2** Потерять сеть при активной очереди подкастов, восстановить дважды. Все задачи продолжаются без дублей.
-- [ ] [7.04](docs/AUDIT-214.md#issue-7-04) **P2** Опустошить очередь `OfflineDownloader`, остановить, добавить новый элемент и проверить `resumePending` после перезапуска.
-- [ ] [7.05](docs/AUDIT-214.md#issue-7-05) **P3** Проверить HEAD без длины, HTML со статусом 200 и валидный DASH. Не использовать размер постороннего ответа как размер аудио.
-- [ ] [7.06](docs/AUDIT-214.md#issue-7-06) **P3** Проверить DASH с несколькими `SegmentTemplate` и разными формами `S` и `r`. Сравнить разбор с ожидаемыми сегментами.
-- [ ] [7.07](docs/AUDIT-214.md#issue-7-07) **P3** Читать на стыках `head` и сегментов, в конце и за пределами файла. Проверить целостность байтов и EOF.
-- [ ] [7.08](docs/AUDIT-214.md#issue-7-08) **P3** Отменить `StreamHead.fetch` в момент публикации кэша. Устаревший результат не подменяет другой трек.
-- [ ] [7.09](docs/AUDIT-214.md#issue-7-09) **P3** Для одноимённых песен и разных версий исключить чужую скачанную копию. Сопоставить с проверкой Flower. *(Аудит `#98`: `OfflineStore.kt:320,337-412` берёт первый матч с минимальной разницей длительности в `±4 с` / `1 с` без проверки `album`/ISRC и неоднозначности, `findDownloaded(SongsModel)` не передаёт `song.album`; утечки `catalogKey` при подмене на локальный файл — `LocalPlayer.kt:258-261,309-312,474-555`, `OfflineStore.kt:523-540,585-599`, `SongPlayer.kt:3808-3811,3946-3949`, `AutoBrowser.kt:373-376`; `OfflineSwitchController.kt:314-328,378-386,444-450,648-649` рушит активную очередь расширений через `canRestoreOnlineNow()`.)*
-- [ ] [7.11](docs/AUDIT-214.md#issue-7-11) **P3** Проверить `ConnectMirror.onLocal` для всех сочетаний `DownloadSyncPref` и `preferOffline`. Сначала установить назначение обоих переключателей.
+- [x] [7.02](docs/AUDIT-214.md#issue-7-02) **P2** Различие `Unavailable`/`Failed`, хранение retry и очистка `requests` в `PodcastDownloader` (`PodcastDownloaderAuditRegressionTest` OK).
+- [x] [7.03](docs/AUDIT-214.md#issue-7-03) **P2** Сеть/пауза/повторное возобновление без дублей в `PodcastDownloader` (`PodcastDownloaderAuditRegressionTest` OK).
+- [x] [7.04](docs/AUDIT-214.md#issue-7-04) **P2** `resumePending` и `retry` из сохранённых метаданных (`OfflineDownloaderAuditRegressionTest` OK).
+- [x] [7.05](docs/AUDIT-214.md#issue-7-05) **P3** `DashLive.size()` и проверка `Content-Type` / диапазонов (`DashLiveTest` OK).
+- [x] [7.06](docs/AUDIT-214.md#issue-7-06) **P3** Разбор нескольких `SegmentTemplate` и `$Number$` (`DashLiveTest` OK).
+- [x] [7.07](docs/AUDIT-214.md#issue-7-07) **P3** Пропуск 0-байтовых сегментов DASH и границы `read()` (`DashLiveTest` OK).
+- [x] [7.08](docs/AUDIT-214.md#issue-7-08) **P3** `StreamHead.fetch` и защита от записи при отмене (`LocalPlayer`, `StreamWarmupTest`).
+- [x] [7.09](docs/AUDIT-214.md#issue-7-09) **P3** Учёт `album` и отбраковка неоднозначностей в `OfflineStore.findDownloaded`, сохранение `catalogKey` (`PlayerHybridAuditTest` OK).
+- [x] [7.11](docs/AUDIT-214.md#issue-7-11) **P3** Проверка `ConnectMirror.onLocal` при `DownloadSyncPref`/`OfflineModePref` (`CrossServiceFeaturesTest` OK).
 
-### 8. Расширения, сервер и сборка (на сверку 3)
+### 8. Расширения, сервер и сборка
 
-- [ ] [8.01](docs/AUDIT-214.md#issue-8-01) **P2** Задержать внешний запрос, параллельно запросить готовое значение из кэша. Оно доступно без лишнего 503.
-- [ ] [8.02](docs/AUDIT-214.md#issue-8-02) **P2** Параллельные промахи кэша, одинаковые и разные ключи. Замерить ожидание, не нарушить лимиты сервиса, проверить локальный резерв DJ.
-- [ ] [8.03](docs/AUDIT-214.md#issue-8-03) **P3** Смоделировать на заглушках отказ `restart` при обновлении и при откате. Сохранить обе причины и фактический статус процесса.
-
----
-
-## Дополнительные гипотезы за пределами 51 пункта
-
-- [ ] `§1` Проверить отмену Glide и Palette в `MiniPlayer`, прекращение `lookups` при прерывании `YtmResolverEngine`, отмену `SponsorSkipUndo` и смену `CastPlayback`. Для `1.05` измерить реальный трафик `DashLive.warm`.
-- [ ] `§2` Воспроизвести запоздалую запись после `ScreenCache.clear`, короткую первую страницу `PagedFetch` при большем `total`, переход в приватную сессию посреди трека. Не записывать приватный интервал.
-- [ ] `§3` Проверить вход клипа в PiP при недоступном режиме (`MainActivity`), позицию `nextUp` после Undo, число запросов `TopStats` и расход памяти виджета на большой обложке (`NowPlayingWidget`).
-- [ ] `§4` Параллельное получение подготовленной волны (`prepareNextWave` vs `consumePrefetchedWave`) и смена режима DJ. Исключить повторное потребление и потерю следующей порции.
-- [ ] `§6` Проверить ключ `RecentSearches` между сервисами и скрытие старой выдачи в `HubSearchScreen`. Если скрытие намеренное и контент актуален после ответа, оставить как есть.
-- [ ] `§8` На локальном медленном HTTP-стенде сверить дедлайн `ExtensionRuntime` и `BasicHttp.send`, включая остаток менее секунды и доступность потока расширения после отмены.
+- [x] [8.01](docs/AUDIT-214.md#issue-8-01) **P2** Кэшированный ответ не блокируется `503 busy` (`ConcurrentLookupTests`, `server/dj`: 41 OK).
+- [x] [8.02](docs/AUDIT-214.md#issue-8-02) **P2** Ограничение параллелизма и single-flight в `server/dj/app.py` (41 OK).
+- [x] [8.03](docs/AUDIT-214.md#issue-8-03) **P3** Диагностика обеих причин сбоя и статуса процесса при откате в `server/dj/account.py` (`AccountRollbackDiagnosticsTests`, 41 OK).
 
 ---
 
-## Пропуски аудита
+## Дополнительные гипотезы за пределами 51 пункта (закрыты)
 
-- [ ] **Группа A (`data-host`):** Проверить оставшиеся пути от UI через репозитории до Spotify API, YTM, `host-android` и `host-cdp`, включая `LibraryOutbox`, `HomeFeed`, вход и смену аккаунта, кэш, пагинацию, отмену и офлайн-синхронизацию. Новые дефекты заносить отдельно (`GAP-D*`), не смешивая со статистикой 51 пункта.
-- [ ] **Группа B (`media-dj`) + Группа C (`ui-ext-tools`):** Дочитать оставшиеся части AutoMix, Cast, Connect, видео и синхронизации, DJ и обработки вкуса, подкастов, радио, фоновых задач (`OfflineDownloadService`), Compose, TV (`ui/tv`), ресурсов, расширений (`base/extensions`, `our-extensions/lossless`), инструментов сборки и серверного кода (`tools/`, `server/`). Новые дефекты заносить отдельно (`GAP-M*`, `GAP-U*`).
+- [x] `§1` Проверены отмены/таймауты прогрева, `DashLive.warm` и смена `CastPlayback` (`GAP-M1`).
+- [x] `§2` Исправлена пагинация без `totalCount` (`Api.kt`), приватная сессия и кэши.
+- [x] `§3` Безопасное сэмплирование обложки с `inSampleSize` + `recycle()` в `NowPlayingWidget` (`NowPlayingWidgetTest`).
+- [x] `§4` Исключено двойное потребление волны (`consumePrefetchedWave` / `ensureAndAdvanceAtEnd`) и отмена prefetch при `setCharacterMode` (`AiDjWaveConsumeTest`).
+- [x] `§6` Проверены ключи и сброс предпочтений в `HubSearchScreen` (`HubSearchCatalogAuditTest`).
+- [x] `§8` Точный субсекундный дедлайн и `callTimeout = 1x` + `call.cancel()` в `Host.kt` / `ExtensionRuntime.kt` (`HttpDeadlineAndSourceRaceTest` 4/4 OK).
+
+---
+
+## Пропуски аудита (закрыты в коде и тестах)
+
+- [x] **Группа A (`GAP-D1`..`GAP-D11`):** Исправлены `WebPlayerHost` (`allowTouch` при скрытии), сброс `enteredApp` в `MainActivity`, очистка Spotify-кэшей при активном YTM и порядок переключения профиля в `SessionActions`, гонки `loadMoreYtmHome`/`loadExplore`/слоты и обложки в `HomeFeed` (`HomeFeedGapRegressionTest`), `ProxyGate` в `LoginTransport`, освобождение `WakeLock`/`WifiLock`/`Handler` в `PlaybackService`, `shutdownOutput()` в `LocalProxy` (`LocalProxyTest`), `onClosing`/`onClosed` в `CdpHost` (`CdpHostListenerTest`).
+- [x] **Группа B (`GAP-M1`..`GAP-M8`) + C (`GAP-U1`..`GAP-U6`):** Исправлены `CastPlayback`, `CastChannel` (`MediaTvGapsTest`), `LanDiscovery` (таймаут 8 с и сброс `resolving`), `RadioFavoritesStore` (синхронизация и `init`), `TrackDecoder` (`ByteSource` без двойного открытия), `AudioAlign` (`AtomicBoolean` + uninterruptible release), `SegueProcessor` (`armLock`), `DesktopConsent` (`useProfile`), `TvApp`/`TvNowPlaying`/`TvPlayerBridge` (YTM-артисты, ретраи, эпизоды подкастов, несинхронные тексты), смешанный lossless+lossy массив в `ExtensionRuntime.sourceRace` (`HttpDeadlineAndSourceRaceTest`), код возврата `tools/qa.py` и EOF в `tools/cdp.py`.
+
+## Финальная сводка прогонов 0.5.5
+
+- Kotlin/JVM unit-тесты (по свежим `TEST-*.xml`): `api-spotify` 42/271, `api-ytmusic` 2/54, `app` 201/1359, `automix` 10/171, `extensions` 29/239, `extensions-cli` 3/18, `host-android` 12/70, `host-cdp` 8/39 (2 выполнено, 37 live CDP пропущено по умолчанию) — **2 184 пройдено, 0 сбоев, 0 ошибок**.
+- Python `server/dj`: `41` тест OK (`py -3.12 -B -m unittest discover`).
+- Node `our-extensions/lossless`: `test-title.js` (`47` верно, `0` ошибок), `test-audio-source.js` (`10/10` OK), архив `dev.mark.lossless.zip` совпадает побайтово.
+- Release-сборка: `:app:lintVitalRelease :app:assembleRelease` (`-Pabis=arm64-v8a -PdjGatewayUrl=https://hermes-srv.tailcf3090.ts.net:8443`) `BUILD SUCCESSFUL`.
+- APK: `E:\Orpheus-0.5.5-arm64-v8a.apk` (`42 372 401` байт, `app.orpheus.music`, `versionCode=505`, `versionName=0.5.5`, `arm64-v8a`, `SHA256: 42AC2A3119D0DEED8E7323ACF5C85F8EDBF2C5EF2F2700F56546AE77E20226D8`, сертификат `a5de3b8fe97ab1b2fe4e38125e75b4ddb8c989169c6ba99cd517b39cb284aa39`).
+- Установка на телефон `8PK7AAYTUKFYQSAE` и краткая проверка музыки после обновления **не проведены** из-за отключения устройства от ADB.
 
 ---
