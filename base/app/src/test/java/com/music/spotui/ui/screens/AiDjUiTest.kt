@@ -41,7 +41,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 @RunWith(RobolectricTestRunner::class)
@@ -92,21 +94,30 @@ class AiDjUiTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun rearSleeveNeverCrossesTheOpenGap() {
+    fun newCoverComesOutFromBehindTheRightLeaderBeforeTheLeftTakesOver() {
         for (count in 3..9) {
             repeat(count) { turn ->
-                val mid = AiDjOrbitMath.evaluate((turn + 0.67) * 2 * PI / 3, count, false)
-                val rear = mid.single { it.behindDeck }
-                assertEquals(1, rear.slot)
-                assertEquals((turn + 2) % count, rear.coverIndex)
-                val exposed = mid.filterNot { it.behindDeck }
-                assertTrue(exposed.all { kotlin.math.abs(it.xFraction) > it.scale / 2 })
-                for (rest in listOf(0.0, 0.99)) {
-                    assertTrue(AiDjOrbitMath.evaluate((turn + rest) * 2 * PI / 3, count, false).none { it.behindDeck })
+                fun at(f: Double) = AiDjOrbitMath.evaluate((turn + f) * 2 * PI / 3, count, false)
+                val before = at(0.55).single { it.slot == 1 }
+                val under = at(0.573).single { it.slot == 1 }
+                assertEquals((turn + count - 1) % count, before.coverIndex)
+                assertTrue(under.isOccludedForSwap)
+                assertEquals((turn + 2) % count, under.coverIndex)
+                val emerging = at(0.63)
+                val rear = emerging[under.sleeveIndex]
+                val leader = emerging.maxBy { it.zIndex }
+                assertEquals(0, leader.slot)
+                assertTrue(rear.xFraction > 0 && rear.xFraction < leader.xFraction)
+                assertTrue(rear.xFraction - rear.scale / 2 < leader.xFraction - leader.scale / 2)
+                for (frames in listOf(emerging, at(0.67), at(0.71))) {
+                    val back = frames.minBy { it.zIndex }
+                    assertEquals(under.sleeveIndex, back.sleeveIndex)
+                    assertEquals(under.coverIndex, back.coverIndex)
+                    assertTrue(back.visible && !back.isOccludedForSwap)
+                    assertEquals(1f, back.alpha, 0f)
                 }
             }
         }
-        assertTrue(AiDjOrbitMath.evaluate(0.67 * 2 * PI / 3, 9, true).none { it.behindDeck })
     }
 
     @Test
@@ -276,6 +287,180 @@ class AiDjUiTest {
                 stillMode = false,
             ),
         )
+    }
+
+    @Test
+    fun orbitIsFrameRateSmoothAt60HzForEverySleeveAcrossStepTransitions() {
+        val frames = (0..540).map { t ->
+            AiDjOrbitMath.evaluate(
+                phaseRad = 2.0 * PI * t / 540.0,
+                coverCount = 9,
+                still = false,
+            )
+        }
+        for (sleeve in 0..2) {
+            for (i in 1 until frames.size) {
+                val prev = frames[i - 1][sleeve]
+                val cur = frames[i][sleeve]
+                assertTrue(
+                    "60Hz rotation jump for sleeve $sleeve at frame $i: ${cur.rotationDeg - prev.rotationDeg}",
+                    abs(cur.rotationDeg - prev.rotationDeg) < 0.60,
+                )
+                assertTrue(
+                    "60Hz scale jump for sleeve $sleeve at frame $i: ${cur.scale - prev.scale}",
+                    abs(cur.scale - prev.scale) < 0.008,
+                )
+                if (i >= 2) {
+                    val before = frames[i - 2][sleeve]
+                    val secondRotation = abs(cur.rotationDeg - 2.0 * prev.rotationDeg + before.rotationDeg)
+                    val secondScale = abs(cur.scale - 2.0 * prev.scale + before.scale)
+                    assertTrue(
+                        "60Hz rotation acceleration spike for sleeve $sleeve at frame $i: $secondRotation",
+                        secondRotation < 0.1,
+                    )
+                    assertTrue(
+                        "60Hz scale acceleration spike for sleeve $sleeve at frame $i: $secondScale",
+                        secondScale < 0.001,
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun textureWindowTransitionsAt120HzKeepRearSquareInsideLeaderAtBothSizes() {
+        fun halfWidth(frame: AiDjSleeveFrame, referenceRotationDeg: Double): Double {
+            val delta = Math.toRadians(frame.rotationDeg - referenceRotationDeg)
+            return frame.scale * (abs(cos(delta)) + abs(sin(delta))) / 2.0
+        }
+        fun assertRearFullyInsideLeader(
+            rear: AiDjSleeveFrame,
+            leader: AiDjSleeveFrame,
+            sizeDp: Double,
+            label: String,
+        ) {
+            val angle = Math.toRadians(leader.rotationDeg)
+            val dx = rear.xFraction - leader.xFraction
+            val dy = (rear.yDp - leader.yDp) / sizeDp
+            val limit = leader.scale / 2.0 - halfWidth(rear, leader.rotationDeg)
+            val alongLeaderX = abs(dx * cos(angle) + dy * sin(angle))
+            val alongLeaderY = abs(dy * cos(angle) - dx * sin(angle))
+            assertTrue(
+                "$label at ${sizeDp.roundToInt()}dp: alongX=$alongLeaderX alongY=$alongLeaderY limit=$limit",
+                alongLeaderX < limit && alongLeaderY < limit,
+            )
+        }
+
+        var transitions = 0
+        var previous = AiDjOrbitMath.evaluate(0.0, 9, false)
+        for (t in 1..1080) {
+            val current = AiDjOrbitMath.evaluate(2.0 * PI * t / 1080.0, 9, false)
+            for (sleeve in 0..2) {
+                if (previous[sleeve].isOccludedForSwap == current[sleeve].isOccludedForSwap) continue
+                transitions++
+                for ((sideName, sideFrames) in listOf("before" to previous, "after" to current)) {
+                    val rear = sideFrames[sleeve]
+                    val leader = sideFrames.maxBy { it.zIndex }
+                    assertTrue(
+                        "Leader must not be the rear sleeve at transition t=$t",
+                        leader.sleeveIndex != rear.sleeveIndex,
+                    )
+                    for (sizeDp in listOf(128.0, 164.0)) {
+                        assertRearFullyInsideLeader(
+                            rear = rear,
+                            leader = leader,
+                            sizeDp = sizeDp,
+                            label = "swap window $sideName t=$t sleeve=$sleeve",
+                        )
+                    }
+                }
+            }
+            previous = current
+        }
+        assertTrue("Expected six swap window transitions in a full cycle, got $transitions", transitions >= 6)
+    }
+
+    @Test
+    fun visibleRotatedSquaresStaySeparatedOnXAtLeaderHandoffAt30And60HzWithSubframeShift() {
+        fun halfExtentX(frame: AiDjSleeveFrame, sizeDp: Double): Double {
+            val angle = Math.toRadians(frame.rotationDeg)
+            return sizeDp * frame.scale * (abs(cos(angle)) + abs(sin(angle))) / 2.0
+        }
+        fun assertVisibleSquaresSeparatedOnX(frames: List<AiDjSleeveFrame>, sizeDp: Double, label: String) {
+            val visible = frames.sortedByDescending { it.zIndex }.take(2)
+            for (i in visible.indices) {
+                for (j in i + 1 until visible.size) {
+                    val a = visible[i]
+                    val b = visible[j]
+                    val centerDistance = abs(a.xFraction - b.xFraction) * sizeDp
+                    val projectedHalfWidths = halfExtentX(a, sizeDp) + halfExtentX(b, sizeDp)
+                    assertTrue(
+                        "$label at ${sizeDp.roundToInt()}dp: X projections overlap " +
+                            "(sleeves ${a.sleeveIndex}/${b.sleeveIndex}, distance=$centerDistance, " +
+                            "halfWidths=$projectedHalfWidths)",
+                        centerDistance > projectedHalfWidths,
+                    )
+                }
+            }
+        }
+
+        val subframeShift = 0.37
+        for (fps in listOf(30, 60)) {
+            val frameCount = 9 * fps
+            var previous: List<AiDjSleeveFrame>? = null
+            var previousLeaderSleeve = -1
+            var handoffs = 0
+            for (k in 0 until frameCount) {
+                val phaseRad = 2.0 * PI * (k + subframeShift) / (9.0 * fps)
+                val frames = AiDjOrbitMath.evaluate(phaseRad, 9, false)
+                val leaderSleeve = frames.maxBy { it.zIndex }.sleeveIndex
+                val prevFrames = previous
+                if (prevFrames != null && leaderSleeve != previousLeaderSleeve) {
+                    handoffs++
+                    for (sizeDp in listOf(128.0, 164.0)) {
+                        assertVisibleSquaresSeparatedOnX(
+                            prevFrames,
+                            sizeDp,
+                            "fps=$fps frame=$k before leader $previousLeaderSleeve->$leaderSleeve",
+                        )
+                        assertVisibleSquaresSeparatedOnX(
+                            frames,
+                            sizeDp,
+                            "fps=$fps frame=$k after leader $previousLeaderSleeve->$leaderSleeve",
+                        )
+                    }
+                }
+                previous = frames
+                previousLeaderSleeve = leaderSleeve
+            }
+            assertTrue("Expected leader handoffs at $fps Hz, got $handoffs", handoffs >= 3)
+        }
+    }
+
+    @Test
+    fun originalFanPoseIsKeptAtZeroProgressAndInReducedMotion() {
+        fun assertOriginalFanPose(frame: AiDjSleeveFrame, label: String) {
+            val a = frame.slot * 2.0 * PI / 3.0
+            assertEquals("$label xFraction", 0.48 * sin(a), frame.xFraction, 1e-9)
+            assertEquals("$label rotationDeg", 15.0 * sin(a), frame.rotationDeg, 1e-9)
+            assertEquals("$label scale", 0.87 + 0.13 * cos(a), frame.scale, 1e-9)
+        }
+
+        // p = 0 at the start of every step along the 60Hz rotation cycle (including step boundaries).
+        for (t in listOf(0, 30, 60, 180, 240, 360, 420, 540)) {
+            val frames = AiDjOrbitMath.evaluate(2.0 * PI * t / 540.0, 9, false)
+            frames.forEach { frame ->
+                assertOriginalFanPose(frame, "p=0 t=$t sleeve=${frame.sleeveIndex}")
+            }
+        }
+
+        // Reduced motion (still = true) must keep the same original fan pose regardless of phase.
+        for (phaseRad in listOf(0.0, 0.37, PI / 3.0, 2.0 * PI / 3.0, 4.0 * PI / 3.0, 7.1)) {
+            val frames = AiDjOrbitMath.evaluate(phaseRad, 9, true)
+            frames.forEach { frame ->
+                assertOriginalFanPose(frame, "still phase=$phaseRad sleeve=${frame.sleeveIndex}")
+            }
+        }
     }
 
     @Test

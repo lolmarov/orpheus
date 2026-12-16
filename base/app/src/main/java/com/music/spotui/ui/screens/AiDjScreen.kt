@@ -40,6 +40,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -329,7 +331,7 @@ data class AiDjSleeveFrame(
     val brightness: Double,
     val alpha: Float,
     val isOccludedForSwap: Boolean,
-    val behindDeck: Boolean,
+    val shadowWeight: Float,
 )
 
 object AiDjOrbitMath {
@@ -352,6 +354,9 @@ object AiDjOrbitMath {
         val u = ((f - 0.38) / 0.58).coerceIn(0.0, 1.0)
         val p = if (effectiveStill) 0.0 else u * u * (3.0 - 2.0 * u)
         val roundedP = (p * 1_000_000.0).roundToInt() / 1_000_000.0
+        // One symmetric arc. Start and end at the original fan with zero
+        // velocity. At the depth exchange even the rotated corners are apart.
+        val arc = sin(PI * roundedP).pow(2)
 
         val staticMap = intArrayOf(2, 1, 0)
         return List(3) { j ->
@@ -367,17 +372,14 @@ object AiDjOrbitMath {
             val a = (slot + roundedP) * 2.0 * PI / 3.0
             val side = sin(a)
             val depth = cos(a)
-            // Tuck the right sleeve under the lead at 25%, then draw it again
-            // under the incoming sleeve at 75%. Both endpoints are fully covered.
-            // The gap between the two exposed sleeves stays clear during handoff.
-            val behindDeck = !effectiveStill && slot == 1 &&
-                roundedP in SWAP_PROGRESS_THRESHOLD..(1.0 - SWAP_PROGRESS_THRESHOLD)
-            val spread = ((minOf(roundedP, 1.0 - roundedP) - 0.25) / 0.20).coerceIn(0.0, 1.0)
-            val clearance = if (slot == 1) 0.0 else spread * spread * (3 - 2 * spread)
-            val xFraction = (0.48 + 0.05 * clearance) * side
-            val rotationDeg = (15.0 - 11.0 * clearance) * side
-            val scale = 0.87 + 0.13 * depth - 0.135 * clearance
-            val yDp = 4.3 - (7.3 - 3.5 * sin(PI * roundedP).pow(2)) * depth
+            // Keep the rear sleeve opaque throughout its path. Only the leading
+            // sleeve masks the texture change, so the new art emerges immediately.
+            val xFraction = (0.48 + 0.104 * arc) * side
+            val rotationDeg = (15.0 - 5.0 * arc) * side
+            val scale = 0.87 + 0.13 * depth - 0.065 * arc
+            val yDp = 4.3 - (7.3 - 3.5 * arc) * depth
+            // A shadow extends past the edge even when the sleeve is covered.
+            val shadow = if (slot == 1) (1.0 - 2.0 * arc).coerceAtLeast(0.0) else 1.0
             val zIndex = 1000 + (900.0 * depth).roundToInt()
             val brightness = (scale * 0.78 + 0.22).coerceIn(0.0, 1.0)
             val occluded = !effectiveStill && slot == 1 && p >= SWAP_PROGRESS_THRESHOLD - 1e-12 && p <= OCCLUSION_WINDOW_END
@@ -395,7 +397,7 @@ object AiDjOrbitMath {
                 brightness = brightness,
                 alpha = 1f,
                 isOccludedForSwap = occluded,
-                behindDeck = behindDeck,
+                shadowWeight = (shadow * shadow).toFloat(),
             )
         }
     }
@@ -777,7 +779,7 @@ fun AiDjScreenContent(
             } else {
                 AiDjCoverDeck(
                     covers = state.covers,
-                    phaseRad = phaseRad,
+                    phase = { phaseRad },
                     still = visualMode != AiDjVisualMode.ORBITAL_DECK,
                     modifier = Modifier
                         .fillMaxSize()
@@ -1470,7 +1472,7 @@ private fun AiDjIdeasSection(
 @Composable
 private fun AiDjCoverDeck(
     covers: List<AiDjCoverItem>,
-    phaseRad: Double,
+    phase: () -> Double,
     still: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -1485,8 +1487,8 @@ private fun AiDjCoverDeck(
         contentAlignment = Alignment.Center,
         modifier = modifier,
     ) {
-        val coverSizeDp = min(164.dp, maxWidth * 0.54f)
-        val coverSizePx = with(density) { coverSizeDp.roundToPx().coerceAtLeast(128) }
+        val coverSizeDp = min(164.dp, maxWidth * 0.48f)
+        val coverSizePx = with(density) { coverSizeDp.roundToPx().coerceAtLeast(1) }
 
         // A slow cover must not hold up the whole deck. Glide bounds concurrent loads.
         DisposableEffect(covers, coverSizePx, context) {
@@ -1514,40 +1516,45 @@ private fun AiDjCoverDeck(
             onDispose { targets.forEach { requests.clear(it) } }
         }
 
-        val frames = AiDjOrbitMath.evaluate(
-            phaseRad = phaseRad,
-            coverCount = covers.size,
-            still = still,
-        )
-
-        frames.forEach { frame ->
-            if (!frame.visible) return@forEach
-            val targetCover = covers.getOrNull(frame.coverIndex) ?: return@forEach
+        // Keep all three layers mounted. Recompose only on changes of artwork,
+        // depth order or occlusion. Movement itself runs in graphicsLayer.
+        val frames = remember(phase, covers.size, still) {
+            derivedStateOf { AiDjOrbitMath.evaluate(phase(), covers.size, still) }
+        }
+        repeat(3) { sleeve ->
+            val placement by remember(frames, sleeve) {
+                derivedStateOf(structuralEqualityPolicy()) {
+                    val all = frames.value
+                    val current = all[sleeve]
+                    Triple(current.coverIndex, current.isOccludedForSwap, all.count { it.zIndex < current.zIndex })
+                }
+            }
+            val (coverIndex, canSwap, layer) = placement
+            val targetCover = covers.getOrNull(coverIndex) ?: return@repeat
             val targetBitmapReady = targetCover.coverUri.isBlank() || preloadedBitmaps.containsKey(targetCover.key)
             val displayedKey = textureController.resolveDisplayedKey(
-                sleeveIndex = frame.sleeveIndex,
+                sleeveIndex = sleeve,
                 targetKey = targetCover.key,
                 isTargetLoaded = targetBitmapReady,
-                isOccluded = frame.behindDeck,
+                isOccluded = canSwap,
                 stillMode = still || covers.size < 3,
             )
-            if (frame.behindDeck) return@forEach
             val displayedCover = coverByKey[displayedKey] ?: targetCover
             val displayedBitmap = preloadedBitmaps[displayedKey]
-            val darkenAlpha = (1.0 - frame.brightness).toFloat().coerceIn(0f, 0.72f)
 
             Box(
                 modifier = Modifier
                     .size(coverSizeDp)
-                    .zIndex(frame.zIndex.toFloat())
+                    .zIndex(layer.toFloat())
                     .graphicsLayer {
+                        val frame = frames.value[sleeve]
                         translationX = (frame.xFraction * coverSizePx).toFloat()
                         translationY = frame.yDp.dp.toPx()
                         rotationZ = frame.rotationDeg.toFloat()
                         scaleX = frame.scale.toFloat()
                         scaleY = frame.scale.toFloat()
                         alpha = frame.alpha
-                        shadowElevation = (16f * frame.scale.toFloat()).dp.toPx()
+                        shadowElevation = (16f * frame.scale.toFloat() * frame.shadowWeight).dp.toPx()
                         shape = RoundedCornerShape(8.dp)
                         clip = true
                     }
@@ -1569,13 +1576,9 @@ private fun AiDjCoverDeck(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                if (darkenAlpha > 0.005f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = darkenAlpha)),
-                    )
-                }
+                Box(Modifier.fillMaxSize().drawBehind {
+                    drawRect(Color.Black, alpha = (1.0 - frames.value[sleeve].brightness).toFloat())
+                })
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
