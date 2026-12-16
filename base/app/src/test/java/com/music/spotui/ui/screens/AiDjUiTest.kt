@@ -93,23 +93,28 @@ class AiDjUiTest {
     // 1. Orbital math & occluded swap invariants (ported from dj-ui.test.cjs)
     // -------------------------------------------------------------------------
 
+    private fun stepFraction(motion: Double): Double =
+        (AiDjOrbitMath.HOLD_MS + motion * AiDjOrbitMath.TURN_MS) / AiDjOrbitMath.STEP_MS
+
+    private fun framesPerPeriod(fps: Int) = AiDjOrbitMath.PERIOD_MS * fps / 1000.0
+
     @Test
     fun newCoverComesOutFromBehindTheRightLeaderBeforeTheLeftTakesOver() {
         for (count in 3..9) {
             repeat(count) { turn ->
-                fun at(f: Double) = AiDjOrbitMath.evaluate((turn + f) * 2 * PI / 3, count, false)
-                val before = at(0.55).single { it.slot == 1 }
-                val under = at(0.573).single { it.slot == 1 }
+                fun at(f: Double) = AiDjOrbitMath.evaluate((turn + stepFraction(f)) * 2 * PI / 3, count, false)
+                val before = at(0.29).single { it.slot == 1 }
+                val under = at(1.0 / 3).single { it.slot == 1 }
                 assertEquals((turn + count - 1) % count, before.coverIndex)
                 assertTrue(under.isOccludedForSwap)
                 assertEquals((turn + 2) % count, under.coverIndex)
-                val emerging = at(0.63)
+                val emerging = at(0.43)
                 val rear = emerging[under.sleeveIndex]
                 val leader = emerging.maxBy { it.zIndex }
                 assertEquals(0, leader.slot)
                 assertTrue(rear.xFraction > 0 && rear.xFraction < leader.xFraction)
                 assertTrue(rear.xFraction - rear.scale / 2 < leader.xFraction - leader.scale / 2)
-                for (frames in listOf(emerging, at(0.67), at(0.71))) {
+                for (frames in listOf(emerging, at(0.5), at(0.57))) {
                     val back = frames.minBy { it.zIndex }
                     assertEquals(under.sleeveIndex, back.sleeveIndex)
                     assertEquals(under.coverIndex, back.coverIndex)
@@ -129,8 +134,8 @@ class AiDjUiTest {
         var changes = 0
         var swaps = 0
         var previous = AiDjOrbitMath.evaluate(0.0, 9, false)
-        for (tick in 1..3240) {
-            val frames = AiDjOrbitMath.evaluate(tick * 2.0 * PI / 1080, 9, false)
+        for (tick in 1..(3 * framesPerPeriod(120)).roundToInt()) {
+            val frames = AiDjOrbitMath.evaluate(tick * 2.0 * PI / framesPerPeriod(120), 9, false)
             val front = frames.maxBy { it.zIndex }
             val old = previous.maxBy { it.zIndex }
             if (old.sleeveIndex != front.sleeveIndex) {
@@ -162,7 +167,7 @@ class AiDjUiTest {
     fun orbitCyclesAllNineUniqueCoversContinuouslyAndRepeatsAtStepNine() {
         val coverCount = 9
         val frontSequence = mutableListOf<Int>()
-        val swapFrac = 0.38 + 0.58 * (0.5 - sin(PI / 18.0))
+        val swapFrac = stepFraction(0.5 - sin(PI / 18.0))
 
         for (n in 0 until coverCount) {
             val atStep = AiDjOrbitMath.evaluate(
@@ -173,15 +178,16 @@ class AiDjUiTest {
             val front = atStep.maxBy { it.zIndex }
             frontSequence += front.coverIndex
 
-            // Verify continuous sleeve motion across 90 substeps of the 3s turn.
+            // Sample at least 30 frames per second, including both ends of a step.
+            val samples = kotlin.math.ceil(framesPerPeriod(30) / 3).toInt()
             var prev = AiDjOrbitMath.evaluate(
                 phaseRad = n * 2.0 * PI / 3.0,
                 coverCount = coverCount,
                 still = false,
             )
-            for (sub in 1..90) {
+            for (sub in 1..samples) {
                 val cur = AiDjOrbitMath.evaluate(
-                    phaseRad = (n + sub / 90.0) * 2.0 * PI / 3.0,
+                    phaseRad = (n + sub.toDouble() / samples) * 2.0 * PI / 3.0,
                     coverCount = coverCount,
                     still = false,
                 )
@@ -291,9 +297,9 @@ class AiDjUiTest {
 
     @Test
     fun orbitIsFrameRateSmoothAt60HzForEverySleeveAcrossStepTransitions() {
-        val frames = (0..540).map { t ->
+        val frames = (0..framesPerPeriod(60).roundToInt()).map { t ->
             AiDjOrbitMath.evaluate(
-                phaseRad = 2.0 * PI * t / 540.0,
+                phaseRad = 2.0 * PI * t / framesPerPeriod(60),
                 coverCount = 9,
                 still = false,
             )
@@ -353,8 +359,8 @@ class AiDjUiTest {
 
         var transitions = 0
         var previous = AiDjOrbitMath.evaluate(0.0, 9, false)
-        for (t in 1..1080) {
-            val current = AiDjOrbitMath.evaluate(2.0 * PI * t / 1080.0, 9, false)
+        for (t in 1..framesPerPeriod(120).roundToInt()) {
+            val current = AiDjOrbitMath.evaluate(2.0 * PI * t / framesPerPeriod(120), 9, false)
             for (sleeve in 0..2) {
                 if (previous[sleeve].isOccludedForSwap == current[sleeve].isOccludedForSwap) continue
                 transitions++
@@ -406,12 +412,12 @@ class AiDjUiTest {
 
         val subframeShift = 0.37
         for (fps in listOf(30, 60)) {
-            val frameCount = 9 * fps
+            val frameCount = kotlin.math.ceil(framesPerPeriod(fps)).toInt()
             var previous: List<AiDjSleeveFrame>? = null
             var previousLeaderSleeve = -1
             var handoffs = 0
             for (k in 0 until frameCount) {
-                val phaseRad = 2.0 * PI * (k + subframeShift) / (9.0 * fps)
+                val phaseRad = 2.0 * PI * (k + subframeShift) / framesPerPeriod(fps)
                 val frames = AiDjOrbitMath.evaluate(phaseRad, 9, false)
                 val leaderSleeve = frames.maxBy { it.zIndex }.sleeveIndex
                 val prevFrames = previous
@@ -447,8 +453,9 @@ class AiDjUiTest {
         }
 
         // p = 0 at the start of every step along the 60Hz rotation cycle (including step boundaries).
-        for (t in listOf(0, 30, 60, 180, 240, 360, 420, 540)) {
-            val frames = AiDjOrbitMath.evaluate(2.0 * PI * t / 540.0, 9, false)
+        for (step in 0..2) for (holdMs in listOf(0.0, 500.0, AiDjOrbitMath.HOLD_MS)) {
+            val t = step * AiDjOrbitMath.STEP_MS + holdMs
+            val frames = AiDjOrbitMath.evaluate(2.0 * PI * t / AiDjOrbitMath.PERIOD_MS, 9, false)
             frames.forEach { frame ->
                 assertOriginalFanPose(frame, "p=0 t=$t sleeve=${frame.sleeveIndex}")
             }

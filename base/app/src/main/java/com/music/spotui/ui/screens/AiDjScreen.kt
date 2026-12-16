@@ -335,9 +335,10 @@ data class AiDjSleeveFrame(
 )
 
 object AiDjOrbitMath {
-    const val IDLE_PERIOD_MS = 9000.0
-    const val PLAYING_PERIOD_MS = 6500.0
-    const val STEP_SECONDS = 3.0
+    const val HOLD_MS = 5000.0
+    const val TURN_MS = 1850.0
+    const val STEP_MS = HOLD_MS + TURN_MS
+    const val PERIOD_MS = 3 * STEP_MS
     const val SWAP_PROGRESS_THRESHOLD = 0.25
     private const val OCCLUSION_WINDOW_END = 0.285
 
@@ -351,7 +352,7 @@ object AiDjOrbitMath {
         val step = phaseRad * 3.0 / (2.0 * PI)
         val n = floor(step).toInt()
         val f = step - n
-        val u = ((f - 0.38) / 0.58).coerceIn(0.0, 1.0)
+        val u = ((f * STEP_MS - HOLD_MS) / TURN_MS).coerceIn(0.0, 1.0)
         val p = if (effectiveStill) 0.0 else u * u * (3.0 - 2.0 * u)
         val roundedP = (p * 1_000_000.0).roundToInt() / 1_000_000.0
         // One symmetric arc. Start and end at the original fan with zero
@@ -438,6 +439,8 @@ class AiDjSleeveTextureController {
 }
 
 object AiDjVariantBMath {
+    const val IDLE_PERIOD_MS = 9000.0
+    const val PLAYING_PERIOD_MS = 6500.0
     const val BAR_COUNT = 100
     const val LOGICAL_WIDTH = 400f
     const val LOGICAL_HEIGHT = 136f
@@ -702,23 +705,35 @@ fun AiDjScreenContent(
         isVisible = isVisible,
         reduceMotion = reduceMotion,
     )
-    var phaseRad by remember { mutableDoubleStateOf(0.0) }
     val cycleCoverCount = state.covers.size.coerceAtLeast(1)
+    var phaseRad by remember(visualMode, cycleCoverCount) { mutableDoubleStateOf(0.0) }
 
     LaunchedEffect(shouldAnimate, state.isPlaying, cycleCoverCount, visualMode) {
         if (!shouldAnimate || visualMode == AiDjVisualMode.STATIC_DECK) return@LaunchedEffect
+        val deck = visualMode == AiDjVisualMode.ORBITAL_DECK
+        val periodMs = when {
+            deck -> AiDjOrbitMath.PERIOD_MS
+            state.isPlaying -> AiDjVariantBMath.PLAYING_PERIOD_MS
+            else -> AiDjVariantBMath.IDLE_PERIOD_MS
+        }
+        val cycleMs = if (deck) periodMs * cycleCoverCount else periodMs
+        var elapsedMs = phaseRad * periodMs / (2 * PI)
         var lastNanos = 0L
         while (true) {
+            // Let the frame clock sleep while the three sleeves are stationary.
+            if (deck) {
+                val remaining = AiDjOrbitMath.HOLD_MS - elapsedMs % AiDjOrbitMath.STEP_MS
+                if (remaining >= 1.0) {
+                    kotlinx.coroutines.delay(remaining.toLong())
+                    elapsedMs += remaining
+                    lastNanos = 0L
+                }
+            }
             withFrameNanos { frameNanos ->
                 if (lastNanos != 0L) {
                     val dtMs = ((frameNanos - lastNanos) / 1_000_000.0).coerceIn(0.0, 70.0)
-                    val periodMs = if (state.isPlaying) AiDjOrbitMath.PLAYING_PERIOD_MS else AiDjOrbitMath.IDLE_PERIOD_MS
-                    val wrap = if (visualMode == AiDjVisualMode.ORBITAL_DECK) {
-                        2.0 * PI * cycleCoverCount
-                    } else {
-                        2.0 * PI
-                    }
-                    phaseRad = (phaseRad + dtMs * 2.0 * PI / periodMs) % wrap
+                    elapsedMs = (elapsedMs + dtMs) % cycleMs
+                    phaseRad = elapsedMs * 2.0 * PI / periodMs
                 }
                 lastNanos = frameNanos
             }
