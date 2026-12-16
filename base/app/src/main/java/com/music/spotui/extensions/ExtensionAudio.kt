@@ -105,6 +105,7 @@ object ExtensionAudio {
                 bitrateKbps = o.bitrateKbps ?: exoBitrateKbps,
                 bytes = o.bytes,
                 durationMs = o.durationMs,
+                downloaded = downloaded,
             )
         }
         val s = when (t.uri.scheme) {
@@ -136,8 +137,8 @@ object ExtensionAudio {
         val lower = s.lowercase()
         return when {
             "monochrome" in lower -> "MC"
-            "youtube" in lower || lower.startsWith("yt") -> "YM"
-            "spotify" in lower -> "SP"
+            "youtube" in lower || lower.startsWith("yt") -> "YT Music"
+            "spotify" in lower -> "Spotify"
             "soundcloud" in lower -> "SC"
             "deezer" in lower -> "DZ"
             "qobuz" in lower -> "QB"
@@ -166,8 +167,8 @@ object ExtensionAudio {
         bitrateKbps: Int? = null,
         bytes: Long = 0L,
         durationMs: Long = 0L,
+        downloaded: String = "Downloaded",
     ): String {
-        val abbr = providerAbbr(source) ?: providerAbbr(extName)
         val ext = file.substringAfterLast('.', "").uppercase()
         val parsedDepth = bitDepth ?: Regex("(\\d{1,2})\\s*-?\\s*bit", RegexOption.IGNORE_CASE).find(source)?.groupValues?.get(1)?.toIntOrNull()
         val parsedRateText = sampleRateHz?.takeIf { it > 0 }?.let(::formatSampleRateKhz)
@@ -176,6 +177,12 @@ object ExtensionAudio {
             ?: Regex("(\\d{2,4})\\s*(?:kbit/s|kbps)", RegexOption.IGNORE_CASE).find(source)?.groupValues?.get(1)?.toIntOrNull()
             ?: if (ext != "FLAC" && bytes > 10_000L && durationMs > 1_000L) ((bytes * 8L) / durationMs).toInt().takeIf { it in 32..640 } else null
 
+        val codec = when (ext) {
+            "OPUS" -> "Opus"
+            "MP3" -> "MP3"
+            "WAV" -> "WAV"
+            else -> null
+        }
         val quality = when {
             ext == "FLAC" -> when {
                 parsedDepth != null && parsedRateText != null -> "FLAC $parsedDepth/$parsedRateText"
@@ -183,11 +190,13 @@ object ExtensionAudio {
                 parsedRateText != null -> "FLAC $parsedRateText"
                 else -> "FLAC"
             }
+            codec != null && parsedKbps != null -> "$codec $parsedKbps kbit/s"
             parsedKbps != null -> "$parsedKbps kbit/s"
+            codec != null -> codec
             ext.isNotBlank() -> ext
             else -> ""
         }
-        return listOfNotNull(abbr, quality.ifBlank { null }).joinToString(" · ")
+        return listOfNotNull(downloaded.trim().ifBlank { null }, quality.ifBlank { null }).joinToString(" · ")
     }
 
     internal fun compactStreamLabel(

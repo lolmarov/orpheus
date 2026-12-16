@@ -383,7 +383,7 @@ function titleForbidden(found, wanted) {
 }
 
 /** The same song, not a karaoke or remix take of it. Self-contained for test-title.js. */
-function titleOk(found, wanted) {
+function titleOk(found, wanted, artist) {
   var fn = norm(found);
   var wn = norm(wanted);
   if (!wn || !fn) return true;
@@ -393,16 +393,43 @@ function titleOk(found, wanted) {
     var mark = ' ' + NOT_THE_SONG[k] + ' ';
     if (f.indexOf(mark) >= 0 && w.indexOf(mark) < 0) return false;
   }
-  var wantedNoParenCredit = String(wanted == null ? '' : wanted)
+  function safeExtras(s) {
+    return String(s == null ? '' : s)
+      .replace(/\s*[\(\[]\s*from\s[^\)\]]*[\)\]]/ig, ' ')
+      .replace(/\s*[\(\[]\s*original\b[^\)\]]*(?:soundtrack|score)[^\)\]]*[\)\]]/ig, ' ')
+      .replace(/\s*[\(\[]\s*official\s+(?:audio|video|lyric\s+video|music\s+video)\s*[\)\]]/ig, ' ');
+  }
+  var artParts = String(artist == null ? '' : artist)
+    .split(/\s*(?:,|;|&|\bfeat\.?|\bft\.?|\bfeaturing\b)\s*/i)
+    .map(norm).filter(Boolean);
+  function stripArtistPrefix(raw) {
+    var s = String(raw == null ? '' : raw);
+    var m = s.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+    if (m && artParts.indexOf(norm(m[1])) >= 0) return m[2];
+    return s;
+  }
+  var foundRaw = stripArtistPrefix(found);
+  var wantedClean = stripArtistPrefix(safeExtras(wanted));
+  var wantedNoParenCredit = String(wantedClean)
     .replace(/\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring|with)\b[^\)\]]*[\)\]]/ig, ' ');
+  var fnBase = norm(foundRaw) || fn;
   var wnBase = norm(wantedNoParenCredit)
-    .replace(/\s*\b(?:feat|ft|featuring)\b.*$/, '').trim() || wn;
+    .replace(/\s*\b(?:feat|ft|featuring)\b.*$/, '').trim() || norm(wantedClean) || wn;
+  var fBase = ' ' + fnBase + ' ';
   var wBase = ' ' + wnBase + ' ';
-  if (fn === wn || fn === wnBase) return true;
-  if (f.indexOf(w) >= 0 || f.indexOf(wBase) >= 0) return true;
-  var fw = fn.split(' ');
+  if (fnBase === wnBase || fnBase === wn || fn === wnBase) return true;
+  // "星の在り処 - Hoshi No Arika": two scripts, one half exactly matches; caller still checks artist.
+  var pair = String(wantedNoParenCredit).split(/\s+[-–—]\s+/);
+  if (artParts.length && pair.length === 2) {
+    var p0 = pair[0].trim(), p1 = pair[1].trim();
+    var n0 = norm(p0), n1 = norm(p1);
+    if (n0 && n1 && hasNonLatin(p0) !== hasNonLatin(p1) &&
+        (fnBase === n0 || fnBase === n1 || fn === n0 || fn === n1)) return true;
+  }
+  if (fBase.indexOf(wBase) >= 0) return true;
+  var fw = fnBase.split(' ');
   var wwBase = wnBase.split(' ');
-  if (fw.length >= 2 && fw.length / (wwBase.length || 1) >= 0.6 && (w.indexOf(f) >= 0 || wBase.indexOf(f) >= 0)) return true;
+  if (fw.length >= 2 && fw.length / (wwBase.length || 1) >= 0.6 && wBase.indexOf(fBase) >= 0) return true;
   var hit = 0;
   for (var i = 0; i < wwBase.length; i++) if (wwBase[i] && f.indexOf(' ' + wwBase[i] + ' ') >= 0) hit++;
   return hit / (wwBase.length || 1) >= 0.7;
@@ -446,7 +473,7 @@ function pickMonoIsrc(row, track, wantIsrc, wide) {
 function pickMonoMeta(row, track, wide) {
   if (!row || !row.id || row.playable === false) return null;
   var theirs = Array.isArray(row.artistNames) ? row.artistNames.join(', ') : '';
-  if (!titleOk(row.title, track.title)) return null;
+  if (!titleOk(row.title, track.title, track.artist)) return null;
   if (!requiredModifierOk(row.title, track.title)) return null;
   if (!sameArtist(artists(track.artist || ''), artists(theirs))) return null;
   var ms = Number(row.duration || 0);
@@ -708,7 +735,7 @@ function pickTidalItems(items, track, wantIsrc) {
   for (i = 0; i < items.length; i++) {
     it = items[i];
     if (!it || !it.id || it.streamReady === false) continue;
-    if (!titleOk(it.title, track.title) || !requiredModifierOk(it.title, track.title)) continue;
+    if (!titleOk(it.title, track.title, track.artist) || !requiredModifierOk(it.title, track.title)) continue;
     if (!sameArtist(mine, artists(tidalArtistNames(it)))) continue;
     ms = Number(it.duration || 0) * 1000;
     if (nearMs(ms, track.durationMs)) {
@@ -721,7 +748,7 @@ function pickTidalItems(items, track, wantIsrc) {
     ms = Number(it.duration || 0) * 1000;
     if (!wideMs(ms, track.durationMs)) continue;
     var isrcOk = wantU && String(it.isrc || '').toUpperCase() === wantU;
-    var metaOk = titleOk(it.title, track.title) &&
+    var metaOk = titleOk(it.title, track.title, track.artist) &&
       requiredModifierOk(it.title, track.title) &&
       sameArtist(mine, artists(tidalArtistNames(it)));
     if (!isrcOk && !metaOk) continue;
@@ -960,7 +987,7 @@ function pickQobuzItems(items, track, wantIsrc) {
   for (i = 0; i < items.length; i++) {
     it = items[i];
     if (!it || !it.id || it.streamable === false) continue;
-    if (!titleOk(it.title, track.title) || !requiredModifierOk(it.title, track.title)) continue;
+    if (!titleOk(it.title, track.title, track.artist) || !requiredModifierOk(it.title, track.title)) continue;
     if (strict && !sameArtist(mine, artists(qobuzArtistNames(it)))) continue;
     ms = Number(it.duration || 0) * 1000;
     if (nearMs(ms, track.durationMs)) {
@@ -973,7 +1000,7 @@ function pickQobuzItems(items, track, wantIsrc) {
     ms = Number(it.duration || 0) * 1000;
     if (!wideMs(ms, track.durationMs)) continue;
     var isrcOk = wantU && String(it.isrc || '').toUpperCase() === wantU;
-    var metaOk = titleOk(it.title, track.title) &&
+    var metaOk = titleOk(it.title, track.title, track.artist) &&
       requiredModifierOk(it.title, track.title) &&
       (!strict || sameArtist(mine, artists(qobuzArtistNames(it))));
     if (!isrcOk && !metaOk) continue;
@@ -1375,7 +1402,7 @@ function ytMetaMatch(played, track, isSong) {
   if (titleForbidden(played.title, track.title)) return 0;
   if (!requiredModifierOk(played.title, track.title)) return 0;
   var wantTitle = coreTitle(track.title || '');
-  var tOk = !played.title || !wantTitle || titleOk(played.title, track.title);
+  var tOk = !played.title || !wantTitle || titleOk(played.title, track.title, track.artist);
   var wantArtist = track.artist || '';
   var aOk = true;
   if (played.author && wantArtist) {
@@ -1618,7 +1645,7 @@ function files(track, opts) {
     for (var i = 0; i < rows.length && !isrc; i++) {
       var row = rows[i];
       if (!row || !row.id || !row.isrc) continue;
-      if (!titleOk(row.title, normTrack.title)) continue;
+      if (!titleOk(row.title, normTrack.title, normTrack.artist)) continue;
       if (!sameArtist(lead, artists((row.artist && row.artist.name) || ''))) continue;
       if (!nearMs(msFrom(row), normTrack.durationMs)) continue;
       isrc = String(row.isrc);

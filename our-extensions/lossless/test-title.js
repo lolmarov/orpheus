@@ -23,6 +23,7 @@ const code = [
     const close = src.indexOf('];', open);
     return 'var NOT_THE_SONG = ' + src.slice(open, close + 1) + ';';
   })(),
+  grab('hasNonLatin'),
   grab('titleOk'),
   'module.exports = titleOk;'
 ].join('\n');
@@ -30,7 +31,7 @@ const mod = { exports: {} };
 new Function('module', code)(mod);
 const titleOk = mod.exports;
 
-// [запрошенный трек, найденный вариант, ожидание]
+// [запрошенный трек, найденный вариант, ожидание, пояснение, исполнитель (необязательно)]
 const CASES = [
   ['Hoshi No Arika', 'Hoshi No Arika', true, 'оригинал'],
   ['Hoshi No Arika', 'Hoshi No Arika (Less Vocal)', false, 'минусовка'],
@@ -55,11 +56,40 @@ const CASES = [
   ['Purple Lamborghini (with Rick Ross)', 'Sucker for Pain (with Logic, Ty Dolla $ign & X Ambassadors)', false, 'другая песня с (with ...)'],
   ['Dance With Me', 'Dance', false, 'with без скобок остаётся частью названия'],
   ['Song [with Guest] (Remix)', 'Song (Remix)', true, 'квадратные скобки [with ...] и сохранение (Remix)'],
+  // U-03: безопасные суффиксы издания/саундтрека/официалки снимаются у wanted.
+  ['Test Drive (From How To Train Your Dragon)', 'Test Drive', true, 'суффикс (From ...) не мешает оригиналу'],
+  ['Test Drive', 'Test Drive (From How To Train Your Dragon)', true, 'суффикс (From ...) у найденного'],
+  ['Test Drive (From How To Train Your Dragon)', 'Drive', false, 'обрубок названия при (From ...)'],
+  ['Song (Original Soundtrack)', 'Song', true, '(Original Soundtrack) снят'],
+  ['Song (Original Motion Picture Soundtrack)', 'Song', true, '(Original ... Soundtrack) снят'],
+  ['Song (Original Score)', 'Song', true, '(Original Score) снят'],
+  ['Song (Official Audio)', 'Song', true, '(Official Audio) снят'],
+  ['Song (Official Video)', 'Song', true, '(Official Video) снят'],
+  ['Song (Official Lyric Video)', 'Song', true, '(Official Lyric Video) снят'],
+  ['Song (Official Audio)', 'Different Tune', false, 'чужое название с (Official Audio)'],
+  ['Song (Original Soundtrack)', 'Song (Remix)', false, 'ремикс под видом саундтрека'],
+  ['Song (Official Audio)', 'Song (Cover)', false, 'кавер под видом официалки'],
+  ['Song (Official Video)', 'Song (Karaoke Version)', false, 'караоке под видом официалки'],
+  ['Test Drive (From How To Train Your Dragon)', 'Test Drive (Live)', false, 'концертная запись при (From ...)'],
+  ['Song (Original Score)', 'Song (Instrumental)', false, 'инструментал при (Original Score)'],
+  ['Song (Original Soundtrack)', 'Song (Acoustic)', false, 'акустика при (Original Soundtrack)'],
+  // U-03: префикс исполнителя снимается только если совпадает с реальным артистом.
+  ['King Gnu - カメレオン', 'カメレオン', true, 'префикс артиста снят у wanted', 'King Gnu'],
+  ['カメレオン', 'King Gnu - カメレオン', true, 'префикс артиста снят у найденного', 'King Gnu'],
+  ['King Gnu - カメレオン', 'カメレオン', false, 'префикс артиста не снимается без совпадения исполнителя'],
+  ['King Gnu - カメレオン', 'カメレオン (Remix)', false, 'ремикс с префиксом артиста', 'King Gnu'],
+  // U-03: двуязычная пара разных письменностей — только при точном совпадении половины и проверке артиста.
+  ['星の在り処 - Hoshi No Arika', '星の在り処', true, 'двуязычная пара, первая половина', 'Suara'],
+  ['星の在り処 - Hoshi No Arika', 'Hoshi No Arika', true, 'двуязычная пара, вторая половина', 'Suara'],
+  ['星の在り処 - Hoshi No Arika', '星の在り処', false, 'двуязычная пара без артиста не принимается'],
+  ['星の在り処 - Hoshi No Arika', '在り処', false, 'двуязычная пара: половина не точная', 'Suara'],
+  ['星の在り処 - Hoshi No Arika', 'Hoshi No Arika (Live)', false, 'двуязычная пара: концертная запись', 'Suara'],
+  ['星の在り処 - Hoshi No Arika', 'Hoshi No Arika (Cover)', false, 'двуязычная пара: кавер', 'Suara'],
 ];
 
 let ok = 0, bad = 0;
-for (const [wanted, found, expect, why] of CASES) {
-  const got = titleOk(found, wanted);
+for (const [wanted, found, expect, why, artist] of CASES) {
+  const got = titleOk(found, wanted, artist);
   const pass = got === expect;
   if (pass) ok++; else bad++;
   console.log((pass ? '  ok   ' : '  ПЛОХО') + ' | ' + (got ? 'пропущен' : 'отброшен') + ' | ' + why + '   (' + wanted + ' ← ' + found + ')');

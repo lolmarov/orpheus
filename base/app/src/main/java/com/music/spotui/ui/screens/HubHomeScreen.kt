@@ -239,6 +239,22 @@ fun HubHomeScreen(navController: NavController) {
     }
 
     fun openHomeCard(card: DualRecCard) {
+        if (card.isMissingSpotifyMix()) {
+            // A placeholder ID cannot be opened as a playlist or as the user's likes.
+            if (refreshing) return
+            refreshing = true
+            scope.launch {
+                try {
+                    DualHomeRepository.loadHome(force = true)
+                    if (DualHomeRepository.homeState.value.mainRecommendations.any { it.id == card.id }) {
+                        Toast.makeText(context, "Подборка пока недоступна в Spotify", Toast.LENGTH_SHORT).show()
+                    }
+                } finally {
+                    refreshing = false
+                }
+            }
+            return
+        }
         if (card.kind == MediaKind.TRACK) SongPlayer.setEntryContext(EntryContext.HOME)
         YtmPlayback.openRecCard(navController, card)
     }
@@ -676,6 +692,7 @@ internal data class HomeStatsSummary(
     val subtitle: String,
     val totalMinutes: Long,
     val dailyBarFractions: List<Float>,
+    val dailyMinutes: List<Long> = emptyList(),
 )
 
 internal fun isHomeStatsRowEnabled(context: Context): Boolean = runCatching {
@@ -712,12 +729,13 @@ internal fun computeHomeStatsSummary(
     }
     val maxMin = rawMins.maxOrNull()?.coerceAtLeast(1L) ?: 1L
     val fractions = rawMins.map { mins ->
-        if (mins <= 0L) 0.10f else (mins.toFloat() / maxMin.toFloat()).coerceIn(0.18f, 1f)
+        if (mins <= 0L) 0f else (mins.toFloat() / maxMin.toFloat()).coerceIn(0.18f, 1f)
     }
     return HomeStatsSummary(
-        subtitle = "7 дней · ${formatRussianDuration(report.totalMinutes)}",
+        subtitle = "${formatRussianDuration(report.totalMinutes)} за 7 дней",
         totalMinutes = report.totalMinutes,
         dailyBarFractions = fractions,
+        dailyMinutes = rawMins,
     )
 }
 
@@ -744,12 +762,26 @@ internal fun selectSessionMixCovers(
     sessionSeed: Long,
     spotifyLikedCovers: List<String> = emptyList(),
     ytmLikedCovers: List<String> = emptyList(),
+): List<String> = selectSessionMixCovers(
+    spotifyConnected = state.spotifyConnected,
+    ytmConnected = state.ytmConnected,
+    sessionSeed = sessionSeed,
+    spotifyLikedCovers = spotifyLikedCovers,
+    ytmLikedCovers = ytmLikedCovers,
+)
+
+internal fun selectSessionMixCovers(
+    spotifyConnected: Boolean,
+    ytmConnected: Boolean,
+    sessionSeed: Long,
+    spotifyLikedCovers: List<String> = emptyList(),
+    ytmLikedCovers: List<String> = emptyList(),
 ): List<String> {
     fun cleanPool(covers: List<String>): List<String> =
         covers.map { it.trim() }.filter { it.isNotBlank() }.distinct()
 
-    val spList = if (state.spotifyConnected) cleanPool(spotifyLikedCovers) else emptyList()
-    val ytList = if (state.ytmConnected) cleanPool(ytmLikedCovers) else emptyList()
+    val spList = if (spotifyConnected) cleanPool(spotifyLikedCovers) else emptyList()
+    val ytList = if (ytmConnected) cleanPool(ytmLikedCovers) else emptyList()
     val rng = Random(sessionSeed)
 
     if (spList.isNotEmpty() && ytList.isNotEmpty()) {
@@ -772,12 +804,13 @@ internal fun selectSessionMixCovers(
  * nothing is downloaded while the home screen renders; the disk read happens off the main thread.
  */
 @Composable
-private fun rememberLikedMixCovers(
-    state: DualHomeState,
+internal fun rememberLikedMixCovers(
+    spotifyConnected: Boolean,
+    ytmConnected: Boolean,
     sessionSeed: Long,
 ): List<String> {
     val spotifyCache = Api.LikedCache.tracks
-    val spotifyCovers = if (state.spotifyConnected) {
+    val spotifyCovers = if (spotifyConnected) {
         remember(spotifyCache) {
             spotifyCache.orEmpty()
                 .map { it.coverUri.trim() }
@@ -790,10 +823,10 @@ private fun rememberLikedMixCovers(
     val ytmCollection = OfflineCollections.collections["ytmusic:collection:liked"]
     val ytmCovers by produceState(
         initialValue = emptyList<String>(),
-        key1 = state.ytmConnected,
+        key1 = ytmConnected,
         key2 = ytmCollection?.trackIds?.size ?: 0,
     ) {
-        value = if (!state.ytmConnected) {
+        value = if (!ytmConnected) {
             emptyList()
         } else {
             withContext(Dispatchers.IO) {
@@ -808,9 +841,10 @@ private fun rememberLikedMixCovers(
         }
     }
 
-    return remember(sessionSeed, state.spotifyConnected, state.ytmConnected, spotifyCovers, ytmCovers) {
+    return remember(sessionSeed, spotifyConnected, ytmConnected, spotifyCovers, ytmCovers) {
         selectSessionMixCovers(
-            state = state,
+            spotifyConnected = spotifyConnected,
+            ytmConnected = ytmConnected,
             sessionSeed = sessionSeed,
             spotifyLikedCovers = spotifyCovers,
             ytmLikedCovers = ytmCovers,
@@ -842,7 +876,7 @@ internal fun HubHomeStatsRow(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Моя музыка",
+                    text = "Моя неделя",
                     color = OrpheusHubColors.TextPrimary,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
@@ -864,14 +898,29 @@ internal fun HubHomeStatsRow(
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                 modifier = Modifier.height(28.dp),
             ) {
-                summary.dailyBarFractions.take(7).forEach { frac ->
-                    Box(
-                        modifier = Modifier
-                            .width(5.dp)
-                            .height((28f * frac.coerceIn(0.10f, 1f)).dp.coerceAtLeast(4.dp))
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(OrpheusHubColors.StatsBarCoral),
-                    )
+                summary.dailyBarFractions.take(7).forEachIndexed { index, frac ->
+                    val minutes = summary.dailyMinutes.getOrNull(index)
+                    val isEmpty = minutes != null && minutes <= 0L
+                    if (isEmpty) {
+                        // Neutral mark: a day without listening must not look like playback.
+                        Box(
+                            modifier = Modifier
+                                .width(5.dp)
+                                .height(4.dp)
+                                .testTag("hub_week_day_${index}_empty")
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(OrpheusHubColors.TextMuted.copy(alpha = 0.45f)),
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .width(5.dp)
+                                .height((28f * frac.coerceIn(0.10f, 1f)).dp.coerceAtLeast(4.dp))
+                                .testTag("hub_week_day_$index")
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(OrpheusHubColors.StatsBarCoral),
+                        )
+                    }
                 }
             }
             Spacer(Modifier.width(12.dp))
@@ -904,7 +953,7 @@ internal fun HubBentoBlock(
     val resolvedMixCovers = if (mixCovers != null) {
         mixCovers
     } else {
-        rememberLikedMixCovers(state, sessionMixSeed)
+        rememberLikedMixCovers(spotifyConnected, ytmConnected, sessionMixSeed)
     }
 
     Column(
@@ -971,12 +1020,6 @@ internal fun HubBentoBlock(
                             ),
                         )
                         drawContent()
-                        drawLine(
-                            color = OrpheusHubColors.HeroTopHighlight,
-                            start = Offset(0f, 0.5.dp.toPx()),
-                            end = Offset(size.width, 0.5.dp.toPx()),
-                            strokeWidth = 1.dp.toPx(),
-                        )
                     }
                     .pressable(0.97f, onClick = onAiDj),
             ) {
@@ -1056,61 +1099,14 @@ internal fun HubBentoBlock(
 
         if (spotifyConnected || ytmConnected) {
             Spacer(Modifier.height(4.dp))
-            // Mix B («Микс любимых», mix.png & home.png): #211E28, 12dp radius, two tilted covers, plain triangle.
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 60.dp)
-                    .testTag("hub_mix_b_card")
-                    .clip(RoundedCornerShape(OrpheusHubRadii.Action))
-                    .background(OrpheusHubColors.SurfaceRaised)
-                    .drawWithContent {
-                        drawContent()
-                        drawLine(
-                            color = OrpheusHubColors.HeroTopHighlight,
-                            start = Offset(0f, 0.5.dp.toPx()),
-                            end = Offset(size.width, 0.5.dp.toPx()),
-                            strokeWidth = 0.75.dp.toPx(),
-                        )
-                    }
-                    .pressable(0.985f, onClick = onCombinedLikedMix)
-                    .padding(horizontal = 13.dp, vertical = 10.dp),
-            ) {
-                MixBLeadingArtwork(covers = resolvedMixCovers)
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Микс любимых",
-                        color = OrpheusHubColors.TextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.3).sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = likedMixSubtitle(spotifyConnected, ytmConnected),
-                        color = OrpheusHubColors.MixSubtitle,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (combinedMixLoading) {
-                    CircularProgressIndicator(
-                        color = OrpheusHubColors.Coral,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(18.dp),
-                    )
-                } else {
-                    PlainMixPlayTriangle(
-                        tint = OrpheusHubColors.MixPlayTriangle,
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-            }
+            LikedMixCard(
+                title = "Микс любимых",
+                subtitle = likedMixSubtitle(spotifyConnected, ytmConnected),
+                covers = resolvedMixCovers,
+                loading = combinedMixLoading,
+                onClick = onCombinedLikedMix,
+                testTag = "hub_mix_b_card",
+            )
         }
     }
 }
@@ -1268,6 +1264,68 @@ private fun PlainMixPlayTriangle(
             close()
         }
         drawPath(path = p, color = tint)
+    }
+}
+
+/**
+ * One card for the combined liked mix ("Микс любимых"), shared by Hub Home (Mix B) and the
+ * Library. Launch behaviour, both services and the cached-cover artwork stay with the caller.
+ */
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+internal fun LikedMixCard(
+    title: String,
+    subtitle: String,
+    covers: List<String>,
+    loading: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    testTag: String? = null,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 60.dp)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+            .clip(RoundedCornerShape(OrpheusHubRadii.Action))
+            .background(OrpheusHubColors.SurfaceRaised)
+            .pressable(0.985f, onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 10.dp),
+    ) {
+        MixBLeadingArtwork(covers = covers)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = OrpheusHubColors.TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.3).sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                color = OrpheusHubColors.MixSubtitle,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (loading) {
+            CircularProgressIndicator(
+                color = OrpheusHubColors.Coral,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(18.dp),
+            )
+        } else {
+            PlainMixPlayTriangle(
+                tint = OrpheusHubColors.MixPlayTriangle,
+                modifier = Modifier.size(24.dp),
+            )
+        }
     }
 }
 
@@ -1477,6 +1535,37 @@ private fun HubMoodFlowBanner(
     }
 }
 
+internal fun DualRecCard.isMissingSpotifyMix() =
+    service == ServiceSource.SPOTIFY && (id == "sp-discover-fallback" || id == "sp-release-fallback")
+
+// Only for missing artwork. Never put a title or a service badge over real Spotify artwork.
+@Composable
+private fun SpotifyMixArtwork(radar: Boolean, modifier: Modifier) {
+    Canvas(modifier.clip(RoundedCornerShape(OrpheusHubRadii.Cover))) {
+        val w = size.width
+        if (radar) {
+            drawRect(Brush.linearGradient(listOf(Color(0xFF241637), Color(0xFFB34366))))
+            val pivot = Offset(.42f * w, .58f * w)
+            repeat(10) { i ->
+                drawCircle(Color(0xFFFFBD95), (.06f + .076f * i) * w, pivot, style = Stroke(w * .009f))
+            }
+            drawLine(Color(0xFFFFDFBC), pivot, Offset(w, .12f * w), .017f * w)
+            drawCircle(Color(0xFFFFDFBC), .06f * w, pivot)
+        } else {
+            drawRect(Brush.verticalGradient(listOf(Color(0xFF133243), Color(0xFF167266))))
+            drawCircle(Color(0xFFFFD49D), .14f * w, Offset(.69f * w, .31f * w))
+            repeat(11) { i ->
+                val y = (.40f + i * .048f) * w
+                val wave = Path().apply {
+                    moveTo(0f, y)
+                    cubicTo(w * .43f, y + w * .53f, w * .63f, y - w * .16f, w, y + w * .09f)
+                }
+                drawPath(wave, Color(0xFFA8F7D8), style = Stroke(w * .012f))
+            }
+        }
+    }
+}
+
 @Composable
 internal fun HubRecCardTile(
     card: DualRecCard,
@@ -1488,14 +1577,15 @@ internal fun HubRecCardTile(
     Column(
         modifier = modifier.pressable(0.97f, onClick = onClick),
     ) {
-        DualCoverBox(
+        val square = Modifier.fillMaxWidth().aspectRatio(1f)
+        if (card.service == ServiceSource.SPOTIFY && card.coverUri.isBlank() && showSubtitleServiceIcon) {
+            SpotifyMixArtwork(radar = card.id == "sp-release-fallback" || card.subtitle.contains("пятница"), modifier = square)
+        } else DualCoverBox(
             coverUri = card.coverUri,
             fallbackColorArgb = card.fallbackColorArgb,
             fallbackTitle = card.title,
             cornerRadius = OrpheusHubRadii.Cover,
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f),
+            modifier = square,
             badge = if (showServiceBadge) {
                 { ServiceCornerBadge(card.service) }
             } else {
@@ -1513,6 +1603,7 @@ internal fun HubRecCardTile(
         )
         val serviceLabel = if (card.service == ServiceSource.SPOTIFY) "Spotify" else "YouTube Music"
         val subtitleText = when {
+            card.isMissingSpotifyMix() -> "Spotify · Обновить"
             card.subtitle.isBlank() || card.subtitle.trim().equals("Музыка для тебя", ignoreCase = true) -> serviceLabel
             showSubtitleServiceIcon &&
                 !card.subtitle.contains("Spotify", ignoreCase = true) &&

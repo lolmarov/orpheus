@@ -92,6 +92,24 @@ class AiDjUiTest {
     // -------------------------------------------------------------------------
 
     @Test
+    fun rearSleeveNeverCrossesTheOpenGap() {
+        for (count in 3..9) {
+            repeat(count) { turn ->
+                val mid = AiDjOrbitMath.evaluate((turn + 0.67) * 2 * PI / 3, count, false)
+                val rear = mid.single { it.behindDeck }
+                assertEquals(1, rear.slot)
+                assertEquals((turn + 2) % count, rear.coverIndex)
+                val exposed = mid.filterNot { it.behindDeck }
+                assertTrue(exposed.all { kotlin.math.abs(it.xFraction) > it.scale / 2 })
+                for (rest in listOf(0.0, 0.99)) {
+                    assertTrue(AiDjOrbitMath.evaluate((turn + rest) * 2 * PI / 3, count, false).none { it.behindDeck })
+                }
+            }
+        }
+        assertTrue(AiDjOrbitMath.evaluate(0.67 * 2 * PI / 3, 9, true).none { it.behindDeck })
+    }
+
+    @Test
     fun orbitChangesDepthOnlyWithSeparatedFrontCoversAndHidesSwaps() {
         fun halfWidth(frame: AiDjSleeveFrame, rotation: Double = 0.0): Double {
             val angle = Math.toRadians(frame.rotationDeg - rotation)

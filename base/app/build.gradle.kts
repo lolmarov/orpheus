@@ -35,7 +35,7 @@ android {
     // signed with the first key, as "Orpheus Beta"; releases are "app.myspoti.stable",
     // signed with their own key, as "Orpheus".
     // Local builds (no version given) are on the beta side, like the phone test builds.
-    val version = (findProperty("appVersionName") as String?) ?: "0.5.0-beta"
+    val version = (findProperty("appVersionName") as String?) ?: "0.5.2"
     // "-beta" / "-alpha" predicate for the app id, the label and the log stripping.
     val beta = findProperty("appVersionName") == null || version.contains("-beta") || version.contains("-alpha")
     defaultConfig {
@@ -43,11 +43,11 @@ android {
         applicationId = if (automixLab) "app.orpheus.music.automixlab" else "app.orpheus.music"
         manifestPlaceholders["appLabel"] = if (automixLab) "Orpheus Mix Lab" else "Orpheus"
         // The adb command line (com.music.spotui.cli): betas and debug builds only.
-        manifestPlaceholders["cliEnabled"] = beta.toString()
+        manifestPlaceholders["cliEnabled"] = (version.contains("-beta") || version.contains("-alpha")).toString()
         minSdk = 29
         targetSdk = 36
         // CI release builds pass the tag's version (-PappVersionName / -PappVersionCode).
-        versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 214
+        versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 502
         versionName = version
         // Public origin only. Never put credentials or a user-specific endpoint in the APK.
         val djOrigin = providers.gradleProperty("djGatewayUrl").orNull.orEmpty().trim().trimEnd('/')
@@ -237,7 +237,7 @@ dependencies {
  */
 tasks.register("collectApks") {
     mustRunAfter("assembleRelease")
-    val version = (findProperty("appVersionName") as String?) ?: "0.5.0-beta"
+    val version = (findProperty("appVersionName") as String?) ?: "0.5.2"
     val beta = findProperty("appVersionName") == null || version.contains("-beta") || version.contains("-alpha")
     val app = when { findProperty("overDev") != null -> "Orpheus-dev"; else -> "Orpheus" }
     // Copies: the configuration cache cannot keep a reference to the script's own values.

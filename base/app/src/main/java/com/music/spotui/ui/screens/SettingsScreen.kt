@@ -212,7 +212,7 @@ private val SUB_ABOUT get() = SettingsSearch.SUB_ABOUT
 private const val SUB_DATA = "data"
 private const val SUB_TRANSFER = "transfer"
 
-/** SharedPreferences contract for showing the compact "Моя музыка" stats row on Hub Home (default true). */
+/** SharedPreferences contract for showing the compact "Моя неделя" stats row on Hub Home (default true). */
 internal object HubStatsPrefs {
     const val PREFS_NAME = "orpheus_hub_stats"
     const val KEY_SHOW_HOME_STATS = "show_home_stats"
@@ -3025,8 +3025,8 @@ internal fun DataAndPrivacyControls(
             onClick = onOpenTransfer,
         )
         TonalSwitchRow(
-            title = "Показывать «Моя музыка» на Главной",
-            subtitle = "Компактная строка статистики за 7 дней под личными категориями",
+            title = "Показывать «Моя неделя» на Главной",
+            subtitle = "Компактная строка за последние 7 дней под личными категориями",
             checked = showHomeStats,
             shape = segmentedShape(1, 3),
             onChecked = onShowHomeStatsChange,

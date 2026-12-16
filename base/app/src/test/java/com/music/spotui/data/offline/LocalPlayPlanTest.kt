@@ -5,6 +5,13 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class LocalPlayPlanTest {
+    @Test fun ytmKeepsOnlineNeighboursAndDuplicatePositions() {
+        val songs = listOf("file", "online", "file")
+        assertEquals(songs, LocalPlayPlan.ytmQueue(songs, false) { it == "file" })
+        assertEquals(listOf("file", "file"), LocalPlayPlan.ytmQueue(songs, true) { it == "file" })
+        assertEquals(emptyList<String>(), LocalPlayPlan.ytmQueue(songs, true) { false })
+    }
+
     private val have = setOf("a", "b", "c")
     private fun plan(ordered: List<String>, picked: String, complete: Boolean = true, offline: Boolean = false, saver: Boolean = false) =
         LocalPlayPlan.localIds(ordered, picked, complete, offline, saver) { it in have }

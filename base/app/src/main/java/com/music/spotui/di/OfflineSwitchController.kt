@@ -289,7 +289,7 @@ object OfflineSwitchController {
         enterAutoOffline(trackId, startMs)
     }
 
-    fun onOnlineTrackChanged(trackId: String, contextUri: String, playing: Boolean): Boolean {
+    fun onOnlineTrackChanged(trackId: String, contextUri: String): Boolean {
         if (trackId.isBlank() || !isTrackIdDownloaded(trackId)) return false
         val hybKey = OfflineModePref.canonicalKey(hybridContextUri)
         val nowKey = OfflineModePref.canonicalKey(contextUri)
@@ -300,7 +300,16 @@ object OfflineSwitchController {
         val idx = hybridIndexFor(trackId)
         if (idx < 0) return false
         hybridCurrentIndex = idx
-        main.post { startHybridSliceAt(idx, startMs = 0L, paused = !playing) }
+        val selectedList = hybridTracks
+        main.post {
+            // The engine can advance, pause or seek before this handoff runs.
+            if (selectedList !== hybridTracks || idx != hybridCurrentIndex ||
+                SongPlayer.currentTrackIdOrUri() != trackId || MusicVideoController.on.value ||
+                OfflineModePref.canonicalKey(SongPlayer.currentContextUriValue()) != nowKey ||
+                LocalPlayer.active.value || !isTrackIdDownloaded(trackId)
+            ) return@post
+            startHybridSliceAt(idx, startMs = SongPlayer.currentSeekTargetOrPosition(), paused = !SongPlayer.isPlaying())
+        }
         return true
     }
 
@@ -518,7 +527,8 @@ object OfflineSwitchController {
         if (preferOffline) {
             if (ConnectMirror.running) ConnectMirror.stop("offline mode is on for this list")
             val shuffleOn = SongPlayer.isShuffleOn()
-            val idx = orderedTracks.indexOfFirst { it.spotifyTrackId == curId }.coerceAtLeast(0)
+            val idx = orderedTracks.indexOfFirst { it.spotifyTrackId == curId }
+            if (idx < 0) return
             val list = if (shuffleOn && orderedTracks.size > 1 && idx in orderedTracks.indices) {
                 val picked = orderedTracks[idx]
                 listOf(picked) + orderedTracks.filterIndexed { i, _ -> i != idx }.shuffled()
@@ -528,7 +538,9 @@ object OfflineSwitchController {
             hybridContextName = contextName
             hybridRange = IntRange.EMPTY
             hybridCurrentIndex = list.indexOfFirst { it.spotifyTrackId == curId }.coerceAtLeast(0)
-            if (!MusicVideoController.on.value && !LocalPlayer.active.value && isTrackIdDownloaded(curId)) {
+            if (!MusicVideoController.on.value && isTrackIdDownloaded(curId) &&
+                (!LocalPlayer.active.value || !isPlayingLocalDownloadedTrack())
+            ) {
                 startHybridSliceAt(hybridCurrentIndex, startMs = pos, paused = !wasPlaying)
             }
         } else {

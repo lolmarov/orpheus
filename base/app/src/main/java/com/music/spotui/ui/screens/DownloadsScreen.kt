@@ -365,7 +365,7 @@ fun DownloadsScreen(navController: NavController) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = animatedRow().fillMaxWidth()
-                        .pressable(0.97f) { if (status == OfflineStatus.Failed) OfflineDownloader.retry(r.trackId) }
+                        .pressable(0.97f) { if (problem) OfflineDownloader.retry(r.trackId) }
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
                     GlideImage(
@@ -379,8 +379,8 @@ fun DownloadsScreen(navController: NavController) {
                         val missLabel = missReasonLabel(OfflineStore.missReasons[r.trackId])
                         val line = when (status) {
                             OfflineStatus.Unavailable -> listOfNotNull(
-                                stringResource(R.string.download_unavailable),
-                                missLabel,
+                                stringResource(R.string.download_retry),
+                                missLabel ?: stringResource(R.string.download_unavailable),
                             ).joinToString(" · ")
                             OfflineStatus.Failed -> (OfflineStore.notAnswering[r.trackId]?.let { stringResource(R.string.download_source_not_answering, it) }
                                 ?: missLabel

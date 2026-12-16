@@ -42,12 +42,20 @@ class BundledLosslessTest {
     }
 
     @Test
+    fun nativeStreamingPrecedesBundledLosslessUnlessExplicitlyReordered() {
+        val bundled = Extensions.BUNDLED_LOSSLESS_ID
+        val order = listOf(bundled, "custom", SPOTIFY_SOURCE)
+        assertEquals(listOf("custom", SPOTIFY_SOURCE, bundled), Extensions.defaultPlaybackLine(order, false))
+        assertEquals(order, Extensions.defaultPlaybackLine(order, true))
+    }
+
+    @Test
     fun bundledAssetParsesCleanlyWithExtensionPackage() {
         val pkg = ExtensionPackage.read(bundledZip)
         assertEquals(Extensions.BUNDLED_LOSSLESS_ID, pkg.manifest.id)
         assertEquals("Lossless sources", pkg.manifest.name)
-        assertEquals("4.3.0", pkg.manifest.version)
-        assertEquals(42, pkg.manifest.versionCode)
+        assertEquals("4.3.1", pkg.manifest.version)
+        assertEquals(43, pkg.manifest.versionCode)
         assertEquals(emptyList<String>(), pkg.manifest.problems())
         val actions = pkg.manifest.actionSet()
         assertTrue(Action.AUDIO_SOURCE in actions)
@@ -83,7 +91,11 @@ class BundledLosslessTest {
         assertEquals(pkg.manifest.versionCode, installed.versionCode)
         assertEquals(Grants.keys(pkg.manifest), installed.granted)
         assertTrue(File(Extensions.dir, "${Extensions.BUNDLED_LOSSLESS_ID}/package.zip").isFile)
+        assertEquals(listOf(SPOTIFY_SOURCE, Extensions.BUNDLED_LOSSLESS_ID), Extensions.savedSourceLine(Action.AUDIO_SOURCE))
+        Extensions.moveSource(Action.AUDIO_SOURCE, Extensions.BUNDLED_LOSSLESS_ID, -1)
         assertEquals(Extensions.BUNDLED_LOSSLESS_ID, Extensions.savedSourceLine(Action.AUDIO_SOURCE).first())
+        Extensions.moveSource(Action.AUDIO_SOURCE, SPOTIFY_SOURCE, -1)
+        assertEquals(SPOTIFY_SOURCE, Extensions.savedSourceLine(Action.AUDIO_SOURCE).first())
         assertEquals(Extensions.BUNDLED_LOSSLESS_ID, Extensions.savedSourceLine(Action.DOWNLOAD_SOURCE).first())
 
         // User disables it -> second startup check does not overwrite or re-enable it.
@@ -91,7 +103,7 @@ class BundledLosslessTest {
         assertFalse(Extensions.ensureBundledExtension(bundledZip, startImmediately = false))
         assertFalse(Extensions.registry.value.find(Extensions.BUNDLED_LOSSLESS_ID)!!.enabled)
 
-        // Older bundled version on disk (41) + saved user settings/storage -> upgrades to 42 preserving settings, storage and toggle.
+        // Older bundled version on disk (41) + saved user settings/storage -> upgrades to 43 preserving settings, storage and toggle.
         val extDir = File(Extensions.dir, Extensions.BUNDLED_LOSSLESS_ID).apply { mkdirs() }
         val settingsFile = File(extDir, "settings.json").apply { writeText("""{"strict_artist":"false"}""") }
         val storageFile = File(extDir, "storage.json").apply { writeText("""{"cached":"ok"}""") }
@@ -103,8 +115,8 @@ class BundledLosslessTest {
         }
         assertTrue(Extensions.ensureBundledExtension(bundledZip, startImmediately = false))
         val upgraded = Extensions.registry.value.find(Extensions.BUNDLED_LOSSLESS_ID)!!
-        assertEquals(42, upgraded.versionCode)
-        assertEquals("4.3.0", upgraded.version)
+        assertEquals(43, upgraded.versionCode)
+        assertEquals("4.3.1", upgraded.version)
         assertFalse(upgraded.enabled)
         assertEquals("""{"strict_artist":"false"}""", settingsFile.readText())
         assertEquals("""{"cached":"ok"}""", storageFile.readText())

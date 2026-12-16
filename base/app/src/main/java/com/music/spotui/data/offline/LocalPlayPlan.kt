@@ -10,6 +10,10 @@ package com.music.spotui.data.offline
  * streaming from Spotify's own queue.
  */
 object LocalPlayPlan {
+    fun <T> ytmQueue(ordered: List<T>, networkBlocked: Boolean, downloaded: (T) -> Boolean): List<T> =
+        if (networkBlocked) ordered.filter(downloaded) else ordered
+
+
     /**
      * The ids to play locally, in play order, or null when the Web Player plays.
      * [ordered]: the list's track ids in the order to play them; [complete]: the whole list is loaded.

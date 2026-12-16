@@ -153,26 +153,33 @@ fun playingSourceLabel(): String {
     // A source picked in the quality sheet for this session: said, discreetly, at the line's end.
     val temporary = com.music.spotui.extensions.Extensions.sessionSource.collectAsState().value?.let { stringResource(R.string.source_pick_tag) }
     if (SongPlayer.routing) return ""
-    val label = if (!com.music.spotui.di.LocalPlayer.active.value) {
+    val localActive = com.music.spotui.di.LocalPlayer.active.value
+    val playbackUri = com.music.spotui.di.LocalPlayer.currentPlaybackUri.value
+    val label = if (!localActive) {
         spotifyQualityLabel(uri)
     } else {
-        val cacheEntries by com.music.spotui.extensions.StreamQualityCache.entries.collectAsState()
-        val key = remember(uri) { com.music.spotui.extensions.StreamQualityCache.normalizeUri(uri) }
-        val resolved = remember(uri, answers, downloaded) {
-            com.music.spotui.di.LocalPlayer.current()?.let { com.music.spotui.extensions.ExtensionAudio.sourceLabel(it, downloaded) }.orEmpty()
+        val current = com.music.spotui.di.LocalPlayer.current()
+        // Keyed by what actually plays (the file or stream URI), not the song's Spotify URI: a
+        // download and a stream of the same song must not share or substitute each other's label.
+        val sourceUri = playbackUri?.toString().orEmpty().ifBlank { current?.uri?.toString().orEmpty() }
+        val key = remember(sourceUri) { com.music.spotui.extensions.StreamQualityCache.normalizeUri(sourceUri) }
+        val resolved = remember(sourceUri, current?.id, current?.uri, answers, downloaded) {
+            current?.let { com.music.spotui.extensions.ExtensionAudio.sourceLabel(it, downloaded) }.orEmpty()
         }
         LaunchedEffect(key, resolved) {
-            if (key.isNotBlank() && resolved.isNotBlank()) {
-                com.music.spotui.extensions.StreamQualityCache.put(key, resolved)
+            if (key.isNotBlank()) {
+                if (resolved.isNotBlank()) com.music.spotui.extensions.StreamQualityCache.put(key, resolved)
+                else com.music.spotui.extensions.StreamQualityCache.invalidate(key)
             }
         }
-        resolved.ifBlank { cacheEntries[key]?.takeUnless { it.startsWith("SP · ") }.orEmpty() }
+        // Unknown source/format: nothing rather than a label from a previous file or stream.
+        resolved
     }
     return if (temporary == null || label.isBlank() || uri.startsWith("spotify:episode:")) label else "$label · $temporary"
 }
 
 /**
- * Compact label for Spotify playback while its own player plays here: `SP · AAC 160 kbit/s`.
+ * Compact label for Spotify playback while its own player plays here: `Spotify · AAC 160 kbit/s`.
  */
 /** How many times (every 2 s, about half a minute) the page is asked for the stream it plays. */
 private const val QUALITY_TRIES = 15
@@ -195,8 +202,12 @@ private fun spotifyQualityLabel(uri: String): String {
             }
         }
     }
-    return cached
+    return spotifyDisplay(cached)
 }
+
+/** The stored Spotify label says `SP · …`; shown as the service's name. */
+private fun spotifyDisplay(label: String): String =
+    if (label.startsWith("SP · ")) "Spotify · " + label.removePrefix("SP · ") else label
 
 /** The name of the extension streaming the song playing, for the mini player; null otherwise (see [playingSourceLabel]). */
 @Composable

@@ -939,7 +939,7 @@ object SongPlayer {
         if (trackChanged) {
             refreshCurrentLiked()
             refreshDevice()
-            if (!adState.value && OfflineSwitchController.onOnlineTrackChanged(id, s.contextUri.orEmpty(), playing)) return
+            if (!adState.value && OfflineSwitchController.onOnlineTrackChanged(id, s.contextUri.orEmpty())) return
             // The engine moved on by itself from a song no extension had: the new one is asked there.
             if (playing && !adState.value) main.post {
                 if (_nowPlaying.value.uri == uri) backToExtensions(song, leftId, upcomingSongs(song)) { intendPlaying(); playing = true; transport { api.player.resume() } }
@@ -1832,6 +1832,7 @@ object SongPlayer {
      * Going [forward] off a song of the local queue, the song after it there is asked, not the engine's.
      */
     private fun backToExtensions(asked: SongsModel, leftId: String, songs: List<SongsModel>, forward: Boolean = true, fallback: () -> Unit): Boolean {
+        if (com.music.spotui.data.preferences.OfflineModePref.isPreferOffline(_nowPlaying.value.contextUri)) return false
         val target = fallbackRest?.takeIf { forward && it.first == leftId }?.second?.firstOrNull() ?: asked
         val id = target.spotifyTrackId
         val remote = _activeDevice.value != null || routing || LocalPlayer.active.value
@@ -1874,6 +1875,7 @@ object SongPlayer {
     @Volatile private var resumeAfterPull: Pair<String, Long>? = null
 
     private fun resumeThroughExtensions(restoredLocal: Boolean = false): Boolean {
+        if (com.music.spotui.data.preferences.OfflineModePref.isPreferOffline(_nowPlaying.value.contextUri)) return false
         val np = _nowPlaying.value
         val id = trackIdOf(np.uri)
         val ext = com.music.spotui.extensions.Extensions

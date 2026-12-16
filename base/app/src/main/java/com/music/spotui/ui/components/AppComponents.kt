@@ -835,7 +835,7 @@ private fun HubMiniPlayer(
                     .border(
                         width = 0.75.dp,
                         brush = Brush.verticalGradient(
-                            colors = listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.04f)),
+                            colors = listOf(Color.White.copy(alpha = 0.065f), Color.White.copy(alpha = 0.04f)),
                         ),
                         shape = shape,
                     ),
@@ -917,25 +917,7 @@ private fun HubMiniPlayer(
             )
         }
 
-        if (isFrostedPill) {
-            // Thin top specular highlight line for Frosted Pill
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .height(1.dp)
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color.White.copy(alpha = 0.24f),
-                                Color.Transparent,
-                            ),
-                        ),
-                    ),
-            )
-        } else {
+        if (!isFrostedPill) {
             // Variant B (GLASS_STAGE): top-edge progress bar (White -> Coral #FF4F6D)
             Canvas(
                 modifier = Modifier
@@ -1001,6 +983,7 @@ private fun HubMiniPlayer(
 
             Spacer(Modifier.width(11.dp))
 
+            val showScrollingTitle = !com.music.spotui.ui.navigation.PlayerSheet.open.value
             androidx.compose.foundation.pager.HorizontalPager(
                 state = pager,
                 modifier = Modifier.weight(1f),
@@ -1023,7 +1006,7 @@ private fun HubMiniPlayer(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth().titleMarquee(iterations = Int.MAX_VALUE),
+                        modifier = Modifier.fillMaxWidth().titleMarquee(enabled = showScrollingTitle && page == activePage, iterations = Int.MAX_VALUE),
                     )
                     if (!adPlaying) {
                         Spacer(Modifier.height(2.dp))
@@ -1035,7 +1018,7 @@ private fun HubMiniPlayer(
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth().titleMarquee(iterations = Int.MAX_VALUE),
+                            modifier = Modifier.fillMaxWidth().titleMarquee(enabled = showScrollingTitle && page == activePage, iterations = Int.MAX_VALUE),
                         )
                     }
                 }

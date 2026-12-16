@@ -35,7 +35,9 @@ import org.robolectric.annotation.Config
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+// Storage tests only need a Context. Starting MyspotiApplication here also starts
+// NetworkMonitor, whose process-wide reachability state leaks into downloader tests.
+@Config(sdk = [35], application = android.app.Application::class)
 class AndroidBackupStorageAdapterTest {
     @Test
     fun restoredSignalsReloadAnAlreadyOpenedMemory() {

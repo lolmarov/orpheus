@@ -72,7 +72,15 @@ class PodcastDownloaderFailureStatusTest {
 
     private fun setOnline(online: Boolean) {
         val cm = app.getSystemService(ConnectivityManager::class.java) ?: return
-        val network = cm.activeNetwork ?: return
+        if (cm.activeNetwork == null) {
+            Shadows.shadowOf(cm).setActiveNetworkInfo(
+                org.robolectric.shadows.ShadowNetworkInfo.newInstance(
+                    android.net.NetworkInfo.DetailedState.CONNECTED,
+                    ConnectivityManager.TYPE_WIFI, 0, true, true,
+                ),
+            )
+        }
+        val network = checkNotNull(cm.activeNetwork)
         val caps = ShadowNetworkCapabilities.newInstance()
         if (online) {
             Shadows.shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)

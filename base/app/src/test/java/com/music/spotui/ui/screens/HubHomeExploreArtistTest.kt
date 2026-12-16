@@ -63,6 +63,15 @@ import java.time.LocalDate
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w390dp-h844dp-port-xxhdpi", application = Application::class)
 class HubHomeExploreArtistTest {
+    @Test
+    fun onlySyntheticSpotifyMixIdsRequireReload() {
+        val missing = DualRecCard("sp-release-fallback", "spotify:collection:tracks", "Radar", "", "", ServiceSource.SPOTIFY)
+        assertTrue(missing.isMissingSpotifyMix())
+        assertTrue(missing.copy(id = "sp-discover-fallback").isMissingSpotifyMix())
+        assertFalse(missing.copy(id = "real", uri = "spotify:playlist:real").isMissingSpotifyMix())
+        assertFalse(missing.copy(service = ServiceSource.YTM).isMissingSpotifyMix())
+    }
+
 
     @get:Rule
     val rule = createComposeRule()
@@ -229,8 +238,11 @@ class HubHomeExploreArtistTest {
 
         val summary = computeHomeStatsSummary(events, today = today)
         assertNotNull(summary)
-        assertEquals("7 дней · 10 ч 50 мин", summary!!.subtitle)
+        assertEquals("10 ч 50 мин за 7 дней", summary!!.subtitle)
         assertEquals(7, summary.dailyBarFractions.size)
+        // No listening on a day => neutral mark, never a fabricated bar.
+        assertEquals(listOf(0f, 0f, 0f, 0f, 0f, 0f, 1f), summary.dailyBarFractions)
+        assertEquals(listOf(0L, 0L, 0L, 0L, 0L, 0L, 650L), summary.dailyMinutes)
 
         // Pref toggle off hides the row completely
         app.getSharedPreferences(HOME_STATS_PREFS_NAME, Context.MODE_PRIVATE)
@@ -248,8 +260,10 @@ class HubHomeExploreArtistTest {
                 )
             }
         }
-        rule.onNodeWithText("Моя музыка").assertIsDisplayed()
-        rule.onNodeWithText("7 дней · 10 ч 50 мин").assertIsDisplayed()
+        rule.onNodeWithText("Моя неделя").assertIsDisplayed()
+        rule.onNodeWithText("10 ч 50 мин за 7 дней").assertIsDisplayed()
+        assertEquals(1, rule.onAllNodesWithTag("hub_week_day_0_empty", useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(1, rule.onAllNodesWithTag("hub_week_day_6", useUnmergedTree = true).fetchSemanticsNodes().size)
         rule.onNodeWithTag("hub_home_stats_row").performClick()
         assertEquals(1, recapClicks)
     }

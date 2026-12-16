@@ -392,7 +392,10 @@ fun SongOptionsSheet(
                 // Enabled for episodes too: refused ones keep the error badge, and a tap tries
                 // again (the audio URL is resolved at that moment, so a retry can succeed).
                 else -> MenuRow(
-                    Icons.Outlined.ArrowCircleDown, stringResource(R.string.context_menu_download),
+                    Icons.Outlined.ArrowCircleDown,
+                    stringResource(if (offline == com.music.spotui.data.offline.OfflineStatus.Failed ||
+                        offline == com.music.spotui.data.offline.OfflineStatus.Unavailable
+                    ) R.string.download_retry else R.string.context_menu_download),
                     enabled = downloadKey.isNotBlank(),
                     leading = if (offline != null) ({ DownloadBadge(offline, size = 22.dp) }) else null,
                 ) {

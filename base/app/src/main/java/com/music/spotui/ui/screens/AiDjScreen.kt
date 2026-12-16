@@ -329,6 +329,7 @@ data class AiDjSleeveFrame(
     val brightness: Double,
     val alpha: Float,
     val isOccludedForSwap: Boolean,
+    val behindDeck: Boolean,
 )
 
 object AiDjOrbitMath {
@@ -366,10 +367,13 @@ object AiDjOrbitMath {
             val a = (slot + roundedP) * 2.0 * PI / 3.0
             val side = sin(a)
             val depth = cos(a)
-            // The two front sleeves must be apart when their draw order reverses.
-            // Keep the rear path and the fully covered swap at p=0.25 unchanged.
-            val clearance = if (slot == 1) 0.0 else
-                (-cos(2.0 * PI * roundedP)).coerceAtLeast(0.0).pow(2)
+            // Tuck the right sleeve under the lead at 25%, then draw it again
+            // under the incoming sleeve at 75%. Both endpoints are fully covered.
+            // The gap between the two exposed sleeves stays clear during handoff.
+            val behindDeck = !effectiveStill && slot == 1 &&
+                roundedP in SWAP_PROGRESS_THRESHOLD..(1.0 - SWAP_PROGRESS_THRESHOLD)
+            val spread = ((minOf(roundedP, 1.0 - roundedP) - 0.25) / 0.20).coerceIn(0.0, 1.0)
+            val clearance = if (slot == 1) 0.0 else spread * spread * (3 - 2 * spread)
             val xFraction = (0.48 + 0.05 * clearance) * side
             val rotationDeg = (15.0 - 11.0 * clearance) * side
             val scale = 0.87 + 0.13 * depth - 0.135 * clearance
@@ -391,6 +395,7 @@ object AiDjOrbitMath {
                 brightness = brightness,
                 alpha = 1f,
                 isOccludedForSwap = occluded,
+                behindDeck = behindDeck,
             )
         }
     }
@@ -699,7 +704,7 @@ fun AiDjScreenContent(
     val cycleCoverCount = state.covers.size.coerceAtLeast(1)
 
     LaunchedEffect(shouldAnimate, state.isPlaying, cycleCoverCount, visualMode) {
-        if (!shouldAnimate) return@LaunchedEffect
+        if (!shouldAnimate || visualMode == AiDjVisualMode.STATIC_DECK) return@LaunchedEffect
         var lastNanos = 0L
         while (true) {
             withFrameNanos { frameNanos ->
@@ -1472,12 +1477,9 @@ private fun AiDjCoverDeck(
     val context = LocalContext.current
     val density = LocalDensity.current
     val preloadedBitmaps = remember { mutableStateMapOf<String, ImageBitmap>() }
-    val textureController = remember { AiDjSleeveTextureController() }
+    val textureController = remember(covers) { AiDjSleeveTextureController() }
 
     val coverByKey = remember(covers) { covers.associateBy { it.key } }
-    LaunchedEffect(covers) {
-        if (covers.isEmpty()) textureController.reset()
-    }
 
     BoxWithConstraints(
         contentAlignment = Alignment.Center,
@@ -1526,9 +1528,10 @@ private fun AiDjCoverDeck(
                 sleeveIndex = frame.sleeveIndex,
                 targetKey = targetCover.key,
                 isTargetLoaded = targetBitmapReady,
-                isOccluded = frame.isOccludedForSwap,
+                isOccluded = frame.behindDeck,
                 stillMode = still || covers.size < 3,
             )
+            if (frame.behindDeck) return@forEach
             val displayedCover = coverByKey[displayedKey] ?: targetCover
             val displayedBitmap = preloadedBitmaps[displayedKey]
             val darkenAlpha = (1.0 - frame.brightness).toFloat().coerceIn(0f, 0.72f)

@@ -397,7 +397,7 @@ class StatsAndTransferUiTest {
             }
         }
 
-        rule.onNodeWithText("Показывать «Моя музыка» на Главной").assertIsDisplayed().performClick()
+        rule.onNodeWithText("Показывать «Моя неделя» на Главной").assertIsDisplayed().performClick()
         rule.waitForIdle()
         assertFalse(HubStatsPrefs.isHomeStatsVisible(ctx))
         assertFalse(

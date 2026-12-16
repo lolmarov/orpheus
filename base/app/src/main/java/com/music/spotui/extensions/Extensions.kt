@@ -604,12 +604,21 @@ object Extensions {
      */
     fun sourceLine(action: Action): List<String> = line(_registry.value, action)
 
+    internal fun defaultPlaybackLine(ordered: List<String>, explicit: Boolean): List<String> =
+        if (explicit || BUNDLED_LOSSLESS_ID !in ordered) ordered
+        else (ordered - BUNDLED_LOSSLESS_ID) + BUNDLED_LOSSLESS_ID
+
     /** The order the user set for the source [action] (Settings), without this session's [sessionSource]. */
     fun savedSourceLine(action: Action): List<String> = savedLine(_registry.value, action)
 
     private fun savedLine(r: Registry, action: Action): List<String> {
         val ids = r.extensions.filter { action in manifest(it.id)?.actionSet().orEmpty() }.map { it.id }
-        return r.bySourceOrder(action.key, Area.AUDIO.key, if (action == Action.AUDIO_SOURCE) ids + SPOTIFY_SOURCE else ids) { it }
+        val ordered = r.bySourceOrder(action.key, Area.AUDIO.key, if (action == Action.AUDIO_SOURCE) ids + SPOTIFY_SOURCE else ids) { it }
+        // Installation also seeds priority. Only a user-arranged audio line includes
+        // the built-in player. Never change download priority or a manual override.
+        return if (action == Action.AUDIO_SOURCE) defaultPlaybackLine(
+            ordered, SPOTIFY_SOURCE in r.priority[action.key].orEmpty() || r.active[action.key] == BUNDLED_LOSSLESS_ID,
+        ) else ordered
     }
 
     /** The order the source [action] asks in now: the user's, with the audio source picked for this session first ([SessionSource]). */
@@ -620,7 +629,12 @@ object Extensions {
     }
 
     /** Moves [id] (an extension, or [SPOTIFY_SOURCE]) up (negative [delta]) or down in the order the source [action] asks in. */
-    fun moveSource(action: Action, id: String, delta: Int) = update { r -> r.move(action.key, savedLine(r, action), id, delta) }
+    fun moveSource(action: Action, id: String, delta: Int) = update { r ->
+        val displayed = savedLine(r, action)
+        val from = displayed.indexOf(id)
+        if (from < 0 || from + delta !in displayed.indices) r
+        else r.copy(priority = r.priority + (action.key to displayed)).move(action.key, displayed, id, delta)
+    }
 
     private val _sessionSource = MutableStateFlow<String?>(null)
 
@@ -836,11 +850,18 @@ object Extensions {
     suspend fun awaitStarted(ms: Long): Boolean = audioStarted.isCompleted || withTimeoutOrNull(ms) { audioStarted.await() } != null
 
     /** An audio-source extension is turned on (running or not yet): a session of theirs goes back to them. */
-    fun audioSourceOn(): Boolean = isReady && _registry.value.extensions.any { it.enabled && Action.AUDIO_SOURCE.key in it.granted }
+    private fun enabledPlaybackSource(): Boolean {
+        val registry = _registry.value
+        return line(registry, Action.AUDIO_SOURCE).takeWhile { it != SPOTIFY_SOURCE }.any { id ->
+            registry.find(id)?.let { it.enabled && Action.AUDIO_SOURCE.key in it.granted } == true
+        }
+    }
+
+    fun audioSourceOn(): Boolean = isReady && enabledPlaybackSource()
 
     /** The app is still starting the extensions on at launch, an audio source among them. */
     private fun startingAudioSource(): Boolean =
-        !audioStarted.isCompleted && _registry.value.extensions.any { it.enabled && Action.AUDIO_SOURCE.key in it.granted }
+        !audioStarted.isCompleted && enabledPlaybackSource()
 
     /**
      * Why no audio-source extension is asked for a song while some are on ("x skipped (inactive:

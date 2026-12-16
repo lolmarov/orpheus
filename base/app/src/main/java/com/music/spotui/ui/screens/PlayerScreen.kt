@@ -55,7 +55,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
@@ -73,7 +72,6 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -125,6 +123,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -151,8 +150,6 @@ import com.music.spotui.data.repository.DualCatalogService
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.di.Palette
 import com.music.spotui.di.SongPlayer
-import com.music.spotui.di.SleepTimerFormat
-import com.music.spotui.ui.components.SleepTimerSheet
 import com.music.spotui.ui.components.AddToPlaylistSheet
 import com.music.spotui.ui.components.ArtistChooser
 import com.music.spotui.ui.components.CanvasPlayer
@@ -245,20 +242,6 @@ fun PlayerScreen(navController: NavController) {
     var showLyrics by rememberSaveable { mutableStateOf(false) }
     var showAddToPlaylist by rememberSaveable { mutableStateOf(false) }
     var showQueue by rememberSaveable { mutableStateOf(false) }
-    var showSleepTimer by rememberSaveable { mutableStateOf(false) }
-
-    val sleepEndsAt by SongPlayer.sleepEndsAt
-    var nowElapsed by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
-    LaunchedEffect(sleepEndsAt) {
-        nowElapsed = android.os.SystemClock.elapsedRealtime()
-        while (sleepEndsAt != null && (sleepEndsAt ?: 0L) > 0L) {
-            kotlinx.coroutines.delay(1_000L)
-            nowElapsed = android.os.SystemClock.elapsedRealtime()
-        }
-    }
-    val sleepLabel = remember(sleepEndsAt, nowElapsed) {
-        SleepTimerFormat.formatChipLabel(sleepEndsAt, nowElapsed)
-    }
 
     val mv = MusicVideoController
     val session = mv.session
@@ -271,10 +254,6 @@ fun PlayerScreen(navController: NavController) {
     }
     BackHandler(enabled = mediaState.canvasClean && !showLyrics && !showQueue && !showAddToPlaylist && !mediaState.fullscreen) {
         session.dispatch(MediaIntent.ExitCanvasClean)
-    }
-
-    if (showSleepTimer) {
-        SleepTimerSheet { showSleepTimer = false }
     }
 
     // Cover-matched matte glow colors
@@ -551,12 +530,10 @@ fun PlayerScreen(navController: NavController) {
                 overCanvas = mediaState.effectiveIsCanvas,
                 aiDjState = aiDjState,
                 enabled = !mediaState.canvasClean,
-                sleepLabel = sleepLabel,
                 showClipSwitch = mediaState.effectiveIsClip && mediaState.showClipSwitch,
                 isClip = mediaState.effectiveIsClip,
                 onSelectAudio = { session.dispatch(MediaIntent.SetPreferredMode(PreferredMediaMode.AUDIO)) },
                 onSelectClip = {},
-                onSleepClick = { showSleepTimer = true },
                 onAddClick = { showAddToPlaylist = true },
                 modifier = Modifier.graphicsLayer { alpha = chromeAlpha },
             )
@@ -977,12 +954,10 @@ private fun OrpheusPlayerHeader(
     overCanvas: Boolean,
     aiDjState: AiDjSessionState = AiDjSessionState(),
     enabled: Boolean = true,
-    sleepLabel: String? = null,
     showClipSwitch: Boolean = false,
     isClip: Boolean = false,
     onSelectAudio: () -> Unit = {},
     onSelectClip: () -> Unit = {},
-    onSleepClick: () -> Unit = {},
     onAddClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1008,9 +983,9 @@ private fun OrpheusPlayerHeader(
     val kickerColor = if (isAiDj) OrpheusColors.AccentCoral else if (overCanvas) Color.White.copy(alpha = 0.85f) else OrpheusColors.TextSecondary
     val iconTint = if (overCanvas) Color.White.copy(alpha = 0.90f) else OrpheusColors.TextPrimary
 
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        // Symmetric side slots keep the center header centered relative to the whole screen.
-        val sideWidth = minOf(if (sleepLabel != null) 132.dp else 84.dp, maxWidth * 0.36f)
+    Box(modifier = modifier.fillMaxWidth()) {
+        // Symmetric 48dp side slots keep the center header centered relative to the whole screen.
+        val sideWidth = 48.dp
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -1018,7 +993,7 @@ private fun OrpheusPlayerHeader(
                 .padding(vertical = 4.dp),
         ) {
             Box(
-                contentAlignment = Alignment.CenterStart,
+                contentAlignment = Alignment.Center,
                 modifier = Modifier.width(sideWidth),
             ) {
                 HeaderIconButton(
@@ -1078,7 +1053,8 @@ private fun OrpheusPlayerHeader(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Box(
                             modifier = Modifier
@@ -1094,6 +1070,7 @@ private fun OrpheusPlayerHeader(
                             letterSpacing = 0.8.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
                         )
                     }
                     Spacer(Modifier.height(2.dp))
@@ -1102,62 +1079,22 @@ private fun OrpheusPlayerHeader(
                         color = OrpheusColors.TextPrimary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.titleMarquee(iterations = Int.MAX_VALUE),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
 
             Box(
-                contentAlignment = Alignment.CenterEnd,
+                contentAlignment = Alignment.Center,
                 modifier = Modifier.width(sideWidth),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (sleepLabel != null) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier
-                                .height(30.dp)
-                                .clip(RoundedCornerShape(15.dp))
-                                .background(OrpheusColors.AccentCoral.copy(alpha = 0.16f))
-                                .border(1.dp, OrpheusColors.AccentCoral.copy(alpha = 0.45f), RoundedCornerShape(15.dp))
-                                .pressable(0.90f, enabled = enabled, onClick = onSleepClick)
-                                .padding(horizontal = 9.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Bedtime,
-                                contentDescription = stringResource(R.string.context_menu_sleep_timer),
-                                tint = OrpheusColors.AccentCoral,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = sleepLabel,
-                                color = OrpheusColors.AccentCoral,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    } else {
-                        HeaderIconButton(
-                            enabled = enabled,
-                            onClick = onSleepClick,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Bedtime,
-                                contentDescription = stringResource(R.string.context_menu_sleep_timer),
-                                tint = iconTint,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-
                     HeaderIconButton(
                         enabled = enabled,
                         onClick = onAddClick,
@@ -1842,7 +1779,8 @@ private fun orpheusContextHeader(
     val svcLabel = if (service == ServiceSource.YTM) "YOUTUBE MUSIC" else "SPOTIFY"
     val typeLabel = when {
         np.provider == "queue" -> "ОЧЕРЕДЬ"
-        isLikedContext(np.contextUri) || np.contextUri.endsWith(":playlist:LM") || np.contextUri == "ytmusic:liked" -> "ЛЮБИМЫЕ"
+        isLikedContext(np.contextUri) || np.contextUri.endsWith(":playlist:LM") ||
+            np.contextUri == "ytmusic:liked" || np.contextUri == "ytmusic:collection:liked" -> "ЛЮБИМЫЕ"
         np.contextUri.contains(":playlist:") -> "ПЛЕЙЛИСТ"
         np.contextUri.contains(":album:") -> "АЛЬБОМ"
         np.contextUri.contains(":artist:") -> "ИСПОЛНИТЕЛЬ"
@@ -1875,7 +1813,9 @@ private fun contextRoute(np: SongPlayer.NowPlaying): String? {
         val kind = parts.getOrNull(1).orEmpty()
         val id = parts.getOrNull(2).orEmpty()
         return when {
-            uri == "ytmusic:liked" || (kind == "playlist" && id.removePrefix("VL") == "LM") -> Routes.LikedYtm.route
+            uri == "ytmusic:liked" || uri == "ytmusic:collection:liked" ||
+                (kind == "collection" && id == "liked") ||
+                (kind == "playlist" && id.removePrefix("VL") == "LM") -> Routes.LikedYtm.route
             kind == "playlist" && id.isNotBlank() -> playlistRoute("ytmusic:playlist:${id.removePrefix("VL")}", name)
             kind == "album" && id.isNotBlank() -> albumRoute(name, "", "ytmusic:album:$id")
             kind == "artist" && id.isNotBlank() -> artistRoute(name, "ytmusic:artist:$id")

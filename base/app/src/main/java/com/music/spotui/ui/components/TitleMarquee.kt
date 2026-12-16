@@ -1,6 +1,10 @@
 package com.music.spotui.ui.components
 
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -20,6 +24,9 @@ import com.music.spotui.ui.look.rememberReduceMotion
  * for the whole song pass [Int.MAX_VALUE], a mini player or a bar scrolls once or twice per title.
  */
 @Composable
-fun Modifier.titleMarquee(enabled: Boolean = true, iterations: Int = 2): Modifier =
-    if (!enabled || rememberReduceMotion()) this
+fun Modifier.titleMarquee(enabled: Boolean = true, iterations: Int = 2): Modifier {
+    if (!enabled || rememberReduceMotion()) return this
+    val state by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    return if (state != Lifecycle.State.RESUMED) this
     else this.basicMarquee(iterations = iterations, repeatDelayMillis = 2_500, initialDelayMillis = 1_800, velocity = 28.dp)
+}

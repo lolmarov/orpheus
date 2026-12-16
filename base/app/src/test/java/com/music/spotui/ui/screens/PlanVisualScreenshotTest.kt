@@ -453,7 +453,7 @@ class PlanVisualScreenshotTest {
     fun home_empty_stats_hidden() = shoot(
         name = "home-empty-stats",
         afterSetContent = {
-            rule.onNodeWithText("Моя музыка").assertDoesNotExist()
+            rule.onNodeWithText("Моя неделя").assertDoesNotExist()
         },
     ) {
         val emptySummary = computeHomeStatsSummary(emptyList(), today = today)

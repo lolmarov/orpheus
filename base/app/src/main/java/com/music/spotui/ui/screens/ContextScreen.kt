@@ -743,27 +743,18 @@ class ContextViewModel(
             val app = Graph.app
             val store = com.music.spotui.data.offline.OfflineStore
             val offline = !store.isOnline(app) || com.music.spotui.data.DataSaver.active
-            val preferOffline = com.music.spotui.data.preferences.OfflineModePref.isPreferOffline(p.uri)
-            if (offline) {
-                if (!store.isDownloaded(song)) {
-                    android.widget.Toast.makeText(app, app.getString(R.string.offline_track_not_downloaded), android.widget.Toast.LENGTH_SHORT).show()
-                    return
-                }
-                val downloaded = ordered.filter { store.isDownloaded(it) }
-                val idx = downloaded.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
-                com.music.spotui.di.YtmPlayback.playYtmSongs(downloaded, idx, p.name, p.uri)
+            // Keep the original positions when connected, including the online
+            // neighbours of a downloaded song. YtmPlayback resolves files per item.
+            val queue = com.music.spotui.data.offline.LocalPlayPlan.ytmQueue(ordered, offline) {
+                store.isDownloaded(it)
+            }
+            val idx = queue.indexOfFirst { it === song }.takeIf { it >= 0 }
+                ?: queue.indexOfFirst { it.url == song.url }
+            if (idx < 0) {
+                android.widget.Toast.makeText(app, app.getString(R.string.offline_track_not_downloaded), android.widget.Toast.LENGTH_SHORT).show()
                 return
             }
-            if (preferOffline) {
-                val downloaded = ordered.filter { store.isDownloaded(it) }
-                if (downloaded.isNotEmpty() && store.isDownloaded(song)) {
-                    val idx = downloaded.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
-                    com.music.spotui.di.YtmPlayback.playYtmSongs(downloaded, idx, p.name, p.uri)
-                    return
-                }
-            }
-            val idx = ordered.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
-            com.music.spotui.di.YtmPlayback.playYtmSongs(ordered, idx, p.name, p.uri)
+            com.music.spotui.di.YtmPlayback.playYtmSongs(queue, idx, p.name, p.uri)
             return
         }
         // Local files of the playlist (Spotify holds their tags only): one found on this device

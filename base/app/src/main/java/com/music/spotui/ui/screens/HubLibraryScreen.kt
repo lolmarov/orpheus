@@ -30,7 +30,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -101,7 +100,6 @@ import com.music.spotui.ui.navigation.albumRoute
 import com.music.spotui.ui.navigation.artistRoute
 import com.music.spotui.ui.navigation.playlistRoute
 import com.music.spotui.ui.theme.OrpheusColors
-import com.music.spotui.ui.theme.OrpheusLyreMark
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -142,6 +140,7 @@ fun HubLibraryScreen(navController: NavController) {
     var refreshing by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
     var combinedMixLoading by remember { mutableStateOf(false) }
+    val combinedMixSeed = rememberSaveable { (System.currentTimeMillis() / 60_000L) xor 0x5A17L }
     var rawItems by remember { mutableStateOf<List<HubLibraryItem>>(emptyList()) }
     val accountKey = "${account.spotifyConnected}:${account.spotifyUser.orEmpty()}|${account.ytmConnected}:${account.ytmUser.orEmpty()}"
     var cachedCompositions by remember { mutableStateOf<Map<String, CollectionCompositionInput>>(emptyMap()) }
@@ -775,75 +774,33 @@ fun HubLibraryScreen(navController: NavController) {
             ) {
                 if (facets.isDefault && query.isBlank() && (account.spotifyConnected || account.ytmConnected)) {
                     item(key = "combined-liked-mix") {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 6.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(OrpheusColors.SurfaceElevated)
-                                .border(1.dp, OrpheusColors.AccentCoral.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
-                                .pressable(0.985f) {
-                                    if (!combinedMixLoading) {
-                                        combinedMixLoading = true
-                                        scope.launch {
-                                            val res = try {
-                                                CrossServiceFeatures.startCombinedLikedMix(context)
-                                            } finally {
-                                                combinedMixLoading = false
-                                            }
-                                            res.onFailure { err ->
-                                                Toast.makeText(context, err.message ?: "Нет треков для микса", Toast.LENGTH_SHORT).show()
-                                            }
+                        LikedMixCard(
+                            title = "Микс любимых",
+                            subtitle = likedMixSubtitle(account.spotifyConnected, account.ytmConnected),
+                            covers = rememberLikedMixCovers(
+                                spotifyConnected = account.spotifyConnected,
+                                ytmConnected = account.ytmConnected,
+                                sessionSeed = combinedMixSeed,
+                            ),
+                            loading = combinedMixLoading,
+                            onClick = {
+                                if (!combinedMixLoading) {
+                                    combinedMixLoading = true
+                                    scope.launch {
+                                        val res = try {
+                                            CrossServiceFeatures.startCombinedLikedMix(context)
+                                        } finally {
+                                            combinedMixLoading = false
+                                        }
+                                        res.onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "Нет треков для микса", Toast.LENGTH_SHORT).show()
                                         }
                                     }
                                 }
-                                .padding(horizontal = 14.dp, vertical = 11.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                OrpheusLyreMark(modifier = Modifier.size(18.dp), strokeWidth = 34f)
-                                Column {
-                                    Text(
-                                        text = "Общий микс любимых",
-                                        color = OrpheusColors.TextPrimary,
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Text(
-                                        text = "Spotify + YT Music в одной очереди",
-                                        color = OrpheusColors.TextSecondary,
-                                        fontSize = 11.5.sp,
-                                    )
-                                }
-                            }
-                            if (combinedMixLoading) {
-                                CircularProgressIndicator(
-                                    color = OrpheusColors.AccentCoral,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            } else {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(CircleShape)
-                                        .background(OrpheusColors.AccentCoral),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.PlayArrow,
-                                        contentDescription = "Запустить общий микс любимых",
-                                        tint = Color(0xFF200913),
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                        }
+                            },
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                            testTag = "library_liked_mix_card",
+                        )
                     }
                 }
                 if (loading && shown.isEmpty()) {

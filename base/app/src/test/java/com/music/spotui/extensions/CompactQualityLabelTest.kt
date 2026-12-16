@@ -6,34 +6,37 @@ import org.junit.Test
 class CompactQualityLabelTest {
     @Test fun flac24_441FromStructuredFields() {
         assertEquals(
-            "MC · FLAC 24/44.1",
+            "Скачано · FLAC 24/44.1",
             ExtensionAudio.compactDownloadedLabel(
                 file = "abc.flac",
                 source = "Monochrome 24-bit · 44.1 kHz",
                 extName = "Monochrome",
                 bitDepth = 24,
                 sampleRateHz = 44100,
+                downloaded = "Скачано",
             ),
         )
     }
 
     @Test fun flac16_441FromLegacySourceString() {
         assertEquals(
-            "MC · FLAC 16/44.1",
+            "Скачано · FLAC 16/44.1",
             ExtensionAudio.compactDownloadedLabel(
                 file = "abc.flac",
                 source = "Monochrome 16-bit · 44.1 kHz",
+                downloaded = "Скачано",
             ),
         )
     }
 
     @Test fun lossyYouTubeMusicKbps() {
         assertEquals(
-            "YM · 131 kbit/s",
+            "Скачано · 131 kbit/s",
             ExtensionAudio.compactDownloadedLabel(
                 file = "abc.m4a",
                 source = "YouTube Music",
                 bitrateKbps = 131,
+                downloaded = "Скачано",
             ),
         )
     }
@@ -41,12 +44,25 @@ class CompactQualityLabelTest {
     @Test fun lossyYouTubeMusicEstimatedFromBytes() {
         // 131 kbps * 180s / 8 = ~2,947,500 bytes
         assertEquals(
-            "YM · 131 kbit/s",
+            "Скачано · 131 kbit/s",
             ExtensionAudio.compactDownloadedLabel(
                 file = "abc.m4a",
                 source = "YouTube Music",
                 bytes = 2_947_500L,
                 durationMs = 180_000L,
+                downloaded = "Скачано",
+            ),
+        )
+    }
+
+    @Test fun downloadedOpusShowsKnownCodec() {
+        assertEquals(
+            "Скачано · Opus 129 kbit/s",
+            ExtensionAudio.compactDownloadedLabel(
+                file = "abc.opus",
+                source = "Qobuz",
+                bitrateKbps = 129,
+                downloaded = "Скачано",
             ),
         )
     }
@@ -63,7 +79,7 @@ class CompactQualityLabelTest {
 
     @Test fun streamLossyIncludesCodecAndBitrate() {
         assertEquals(
-            "YM · OPUS 131 kbit/s",
+            "YT Music · OPUS 131 kbit/s",
             ExtensionAudio.compactStreamLabel(
                 providerName = "YouTube Music",
                 qualityLabel = "WEBM",
@@ -71,17 +87,24 @@ class CompactQualityLabelTest {
             ),
         )
         assertEquals(
-            "YM · OPUS 128 kbit/s",
+            "YT Music · OPUS 128 kbit/s",
             ExtensionAudio.compactStreamLabel(
                 providerName = "YouTube Music",
                 qualityLabel = "OPUS · YouTube Music · 128 kbit/s",
             ),
         )
         assertEquals(
-            "YM · AAC 128 kbit/s",
+            "YT Music · AAC 128 kbit/s",
             ExtensionAudio.compactStreamLabel(
                 providerName = "YouTube Music",
                 qualityLabel = "AAC 128 kbit/s",
+            ),
+        )
+        assertEquals(
+            "Spotify · AAC 160 kbit/s",
+            ExtensionAudio.compactStreamLabel(
+                providerName = "Spotify",
+                qualityLabel = "AAC 160 kbit/s",
             ),
         )
     }
