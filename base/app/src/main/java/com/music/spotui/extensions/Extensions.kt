@@ -604,21 +604,14 @@ object Extensions {
      */
     fun sourceLine(action: Action): List<String> = line(_registry.value, action)
 
-    internal fun defaultPlaybackLine(ordered: List<String>, explicit: Boolean): List<String> =
-        if (explicit || BUNDLED_LOSSLESS_ID !in ordered) ordered
-        else (ordered - BUNDLED_LOSSLESS_ID) + BUNDLED_LOSSLESS_ID
-
-    /** The order the user set for the source [action] (Settings), without this session's [sessionSource]. */
     fun savedSourceLine(action: Action): List<String> = savedLine(_registry.value, action)
 
     private fun savedLine(r: Registry, action: Action): List<String> {
+        // Orpheus plays catalog tracks through their native players. Older installs
+        // may still grant audio.source or have lossless first in the saved order.
+        if (action == Action.AUDIO_SOURCE) return listOf(SPOTIFY_SOURCE)
         val ids = r.extensions.filter { action in manifest(it.id)?.actionSet().orEmpty() }.map { it.id }
-        val ordered = r.bySourceOrder(action.key, Area.AUDIO.key, if (action == Action.AUDIO_SOURCE) ids + SPOTIFY_SOURCE else ids) { it }
-        // Installation also seeds priority. Only a user-arranged audio line includes
-        // the built-in player. Never change download priority or a manual override.
-        return if (action == Action.AUDIO_SOURCE) defaultPlaybackLine(
-            ordered, SPOTIFY_SOURCE in r.priority[action.key].orEmpty() || r.active[action.key] == BUNDLED_LOSSLESS_ID,
-        ) else ordered
+        return r.bySourceOrder(action.key, Area.AUDIO.key, ids) { it }
     }
 
     /** The order the source [action] asks in now: the user's, with the audio source picked for this session first ([SessionSource]). */
@@ -1026,7 +1019,7 @@ object Extensions {
      * call is one [PlayAttempt] ([attempts]): the sources asked or skipped, and the one chosen.
      */
     suspend fun audio(track: TrackInfo, timeoutMs: Long = AUDIO_MS, ahead: Boolean = false): AudioStream? {
-        if (!isReady) return null
+        if (!hasAudioSource()) return null
         val attempt = attempts.start(track.id, track.title, ahead)
         // None had it a moment ago: not asked again (a queue reaching it, a replay, a resume).
         if (misses.skips(track.id, ahead)) {
@@ -1099,7 +1092,7 @@ object Extensions {
      * busy) or is not a running audio source.
      */
     suspend fun audioFrom(id: String, track: TrackInfo): AudioStream? {
-        if (!isReady) return null
+        if (!isReady || id !in sourceLine(Action.AUDIO_SOURCE)) return null
         val rt = runtimes[id]?.takeIf { _registry.value.find(id)?.enabled == true && it.provides(Hook.AUDIO_SOURCE) && !health.inactive(id) } ?: return null
         val attempt = attempts.start(track.id, track.title)
         val picked = "picked in the player for this session"

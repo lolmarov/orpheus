@@ -143,4 +143,76 @@ class DoubleLikeEngineTest {
         assertEquals(listOf("yt99" to true), ytmLikes)
         assertTrue("Unmatched candidate must never be liked on Spotify", spotifyLikes.isEmpty())
     }
+
+    @Test
+    fun `unlike without partner returns PartialNotFound instead of DualUnliked`() = runBlocking {
+        val spotifyLikes = mutableListOf<Pair<String, Boolean>>()
+        val ytmLikes = mutableListOf<Pair<String, Boolean>>()
+
+        val engine = DoubleLikeEngine(
+            likeSpotify = { id, liked ->
+                spotifyLikes += id to liked
+                true
+            },
+            likeYtm = { id, _, _, _, liked ->
+                ytmLikes += id to liked
+                true
+            },
+            fetchSpotifyTrack = { null },
+            fetchYtmTrack = { null },
+            searchSpotify = { emptyList() },
+            searchYtm = { emptyList() },
+        )
+
+        val outcome = engine.performDoubleLike(
+            DoubleLikeRequest(
+                service = ServiceSource.SPOTIFY,
+                trackId = "sp1",
+                title = "Borderline",
+                artist = "Tame Impala",
+                durationMs = 237_000L,
+                currentlyLiked = true,
+            ),
+        )
+
+        assertEquals(DoubleLikePhase.PartialNotFound(ServiceSource.SPOTIFY, ServiceSource.YTM), outcome)
+        assertEquals(listOf("sp1" to false), spotifyLikes)
+        assertTrue(ytmLikes.isEmpty())
+    }
+
+    @Test
+    fun `ytm like writes matched candidate metadata, not source track metadata`() = runBlocking {
+        val ytmLikes = mutableListOf<List<String>>()
+
+        val engine = DoubleLikeEngine(
+            likeSpotify = { _, _ -> true },
+            likeYtm = { id, title, artist, _, liked ->
+                ytmLikes += listOf(id, title, artist, liked.toString())
+                true
+            },
+            fetchSpotifyTrack = { null },
+            fetchYtmTrack = { null },
+            searchSpotify = { emptyList() },
+            searchYtm = { _ ->
+                listOf(MatchableTrack("yt_match", "Let It Happen (Official Audio)", "Tame Impala - Topic", durationMs = 466_000L))
+            },
+        )
+
+        val outcome = engine.performDoubleLike(
+            DoubleLikeRequest(
+                service = ServiceSource.SPOTIFY,
+                trackId = "spOriginal",
+                title = "Let It Happen",
+                artist = "Tame Impala",
+                durationMs = 466_000L,
+                currentlyLiked = false,
+            ),
+        )
+
+        assertEquals(DoubleLikePhase.DualLiked, outcome)
+        assertEquals(
+            listOf(listOf("yt_match", "Let It Happen (Official Audio)", "Tame Impala - Topic", "true")),
+            ytmLikes,
+        )
+    }
 }

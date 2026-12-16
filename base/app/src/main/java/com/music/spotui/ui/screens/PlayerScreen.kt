@@ -68,7 +68,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -369,44 +368,40 @@ fun PlayerScreen(navController: NavController) {
     }
     val canvasLoading = canvasAllowed && displayedTrackId.isNotBlank() && canvasUrl == null && canvasKnown == null
 
-    SideEffect {
-        session.dispatch(
-            MediaIntent.UpdateTrackContext(
-                trackKey = activeVideoTrackKey,
-                activeMediaTrackKey = activeMediaKey,
-                displayedTrackId = displayedTrackId,
-                actualTrackId = actualTrackId,
-                isYtm = isYtm,
-                title = songTitle,
-                artist = songSinger,
-                durationMs = SongPlayer.getDuration(),
-                canvasUrl = canvasUrl,
-                canvasFirstFrameShown = canvasShown,
-                allowCanvas = canvasAllowed,
-                canvasLoading = canvasLoading,
-            )
-        )
-        session.dispatch(
-            MediaIntent.UpdateUiFlags(
-                lyricsVisible = showLyrics,
-                queueVisible = showQueue,
-                pageSettled = mediaReady,
-            )
-        )
-        session.dispatch(
-            MediaIntent.UpdateEnvironment(
-                playing = songPlayingState,
-                audioBuffering = audioBuffering,
-                adPlaying = adPlaying,
-                hasRemoteDevice = SongPlayer.activeDevice.value != null,
-                dataSaverActive = com.music.spotui.data.DataSaver.active,
-                meteredNetwork = com.music.spotui.data.DataSaver.metered,
-                musicVideoEnabled = com.music.spotui.data.preferences.MusicVideoPref.on,
-                allowBackgroundLookups = energy.policy.allowBackgroundLookups,
-                policyMaxHeight = energy.policy.videoMaxHeight,
-            )
-        )
-    }
+    val updateTrackContext = MediaIntent.UpdateTrackContext(
+        trackKey = activeVideoTrackKey,
+        activeMediaTrackKey = activeMediaKey,
+        displayedTrackId = displayedTrackId,
+        actualTrackId = actualTrackId,
+        isYtm = isYtm,
+        title = songTitle,
+        artist = songSinger,
+        durationMs = SongPlayer.getDuration(),
+        canvasUrl = canvasUrl,
+        canvasFirstFrameShown = canvasShown,
+        allowCanvas = canvasAllowed,
+        canvasLoading = canvasLoading,
+    )
+    val updateUiFlags = MediaIntent.UpdateUiFlags(
+        lyricsVisible = showLyrics,
+        queueVisible = showQueue,
+        pageSettled = mediaReady,
+    )
+    val updateEnvironment = MediaIntent.UpdateEnvironment(
+        playing = songPlayingState,
+        audioBuffering = audioBuffering,
+        adPlaying = adPlaying,
+        hasRemoteDevice = SongPlayer.activeDevice.value != null,
+        dataSaverActive = com.music.spotui.data.DataSaver.active,
+        meteredNetwork = com.music.spotui.data.DataSaver.metered,
+        musicVideoEnabled = com.music.spotui.data.preferences.MusicVideoPref.on,
+        allowBackgroundLookups = energy.policy.allowBackgroundLookups,
+        policyMaxHeight = energy.policy.videoMaxHeight,
+    )
+    // A position tick alone must not trigger three new media-session updates.
+    LaunchedEffect(session, updateTrackContext) { session.dispatch(updateTrackContext) }
+    LaunchedEffect(session, updateUiFlags) { session.dispatch(updateUiFlags) }
+    LaunchedEffect(session, updateEnvironment) { session.dispatch(updateEnvironment) }
 
     val showVideo = mediaState.showPortraitVideoSurface
 

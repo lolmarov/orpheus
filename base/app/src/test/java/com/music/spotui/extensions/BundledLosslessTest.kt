@@ -42,11 +42,18 @@ class BundledLosslessTest {
     }
 
     @Test
-    fun nativeStreamingPrecedesBundledLosslessUnlessExplicitlyReordered() {
-        val bundled = Extensions.BUNDLED_LOSSLESS_ID
-        val order = listOf(bundled, "custom", SPOTIFY_SOURCE)
-        assertEquals(listOf("custom", SPOTIFY_SOURCE, bundled), Extensions.defaultPlaybackLine(order, false))
-        assertEquals(order, Extensions.defaultPlaybackLine(order, true))
+    fun restoredSourcePriorityCannotOverrideNativePlayback() {
+        assertTrue(Extensions.ensureBundledExtension(bundledZip, startImmediately = false))
+        val id = Extensions.BUNDLED_LOSSLESS_ID
+        val audio = Action.AUDIO_SOURCE.key
+        Extensions.update { r -> r.copy(
+            active = r.active + (audio to id),
+            priority = r.priority + (audio to listOf(id, SPOTIFY_SOURCE)),
+        ) }
+        Extensions.setSessionSource(id)
+        assertEquals(listOf(SPOTIFY_SOURCE), Extensions.sourceLine(Action.AUDIO_SOURCE))
+        assertEquals(listOf(id), Extensions.sourceLine(Action.DOWNLOAD_SOURCE))
+        assertFalse(Extensions.audioSourceOn())
     }
 
     @Test
@@ -91,9 +98,9 @@ class BundledLosslessTest {
         assertEquals(pkg.manifest.versionCode, installed.versionCode)
         assertEquals(Grants.keys(pkg.manifest), installed.granted)
         assertTrue(File(Extensions.dir, "${Extensions.BUNDLED_LOSSLESS_ID}/package.zip").isFile)
-        assertEquals(listOf(SPOTIFY_SOURCE, Extensions.BUNDLED_LOSSLESS_ID), Extensions.savedSourceLine(Action.AUDIO_SOURCE))
+        assertEquals(listOf(SPOTIFY_SOURCE), Extensions.savedSourceLine(Action.AUDIO_SOURCE))
         Extensions.moveSource(Action.AUDIO_SOURCE, Extensions.BUNDLED_LOSSLESS_ID, -1)
-        assertEquals(Extensions.BUNDLED_LOSSLESS_ID, Extensions.savedSourceLine(Action.AUDIO_SOURCE).first())
+        assertEquals(listOf(SPOTIFY_SOURCE), Extensions.savedSourceLine(Action.AUDIO_SOURCE))
         Extensions.moveSource(Action.AUDIO_SOURCE, SPOTIFY_SOURCE, -1)
         assertEquals(SPOTIFY_SOURCE, Extensions.savedSourceLine(Action.AUDIO_SOURCE).first())
         assertEquals(Extensions.BUNDLED_LOSSLESS_ID, Extensions.savedSourceLine(Action.DOWNLOAD_SOURCE).first())

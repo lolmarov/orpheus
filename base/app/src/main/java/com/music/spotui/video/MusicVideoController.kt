@@ -128,7 +128,11 @@ object MusicVideoController {
     private val sources = object : LinkedHashMap<SourceKey, VideoSource>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<SourceKey, VideoSource>?) = size > 8
     }
-    private val waiting = HashMap<SourceKey, MutableList<() -> Unit>>()
+    private class PendingSource {
+        val listeners = mutableListOf<() -> Unit>()
+        var refresh = false
+    }
+    private val waiting = HashMap<SourceKey, PendingSource>()
     private val hwDecoders = HashMap<String, Boolean>()
     private val hushLock = Mutex()
     private var syncJob: Job? = null
@@ -250,7 +254,12 @@ object MusicVideoController {
 
         override fun invalidateStreams(videoUrl: String?) {
             sources.keys.removeAll { videoUrl == null || it.url == videoUrl }
-            waiting.keys.removeAll { videoUrl == null || it.url == videoUrl }
+            waiting.forEach { (key, pending) ->
+                if (videoUrl == null || key.url == videoUrl) {
+                    pending.refresh = true
+                    if (videoUrl == null) pending.listeners.clear()
+                }
+            }
             warmedFor = null
         }
 
@@ -493,27 +502,43 @@ object MusicVideoController {
             return
         }
         val key = sourceKey(url, quality)
-        val existing = waiting[key]
-        if (existing != null && !fresh) {
-            if (then != null) existing.add(then)
+        waiting[key]?.let { pending ->
+            if (then != null) pending.listeners.add(then)
+            if (fresh) pending.refresh = true
             return
         }
-        val callbacks = existing?.toMutableList() ?: mutableListOf()
-        if (then != null) callbacks.add(then)
-        waiting[key] = callbacks
+        val pending = PendingSource()
+        if (then != null) pending.listeners.add(then)
+        waiting[key] = pending
         scope.launch {
             val t0 = SystemClock.elapsedRealtime()
-            val vs = withContext(Dispatchers.IO) {
-                runCatching { buildSource(url, quality, fresh, key.cap) }
-                    .onFailure { Log.w(TAG, "video stream failed: ${it.message}") }
-                    .getOrNull()
+            val vs = try {
+                var built: VideoSource?
+                do {
+                    val force = fresh || pending.refresh
+                    pending.refresh = false
+                    built = withContext(Dispatchers.IO) {
+                        runCatching { buildSource(url, quality, force, key.cap) }
+                            .onFailure { Log.w(TAG, "video stream failed: ${it.message}") }
+                            .getOrNull()
+                    }
+                    if (pending.refresh && pending.listeners.isEmpty()) return@launch
+                } while (pending.refresh)
+                built
+            } finally {
+                waiting.remove(key)
             }
-            if (waiting[key] !== callbacks) return@launch
-            waiting.remove(key)
             if (vs != null) {
                 sources[key] = vs
                 Log.i(TAG, "stream ready in ${SystemClock.elapsedRealtime() - t0} ms")
-                callbacks.forEach { it() }
+                pending.listeners.forEach { it() }
+            } else {
+                val current = session.state.value
+                val ready = current.clipState as? ClipState.Ready ?: return@launch
+                if (current.clipOn && current.trackKey == ready.trackId && ready.videoUrl == url &&
+                    current.selectedQuality == quality && key == sourceKey(url, quality)) {
+                    session.dispatch(MediaIntent.VideoPlaybackError(ready.trackId, url))
+                }
             }
         }
     }

@@ -92,8 +92,12 @@ object PodcastDownloader {
     /** Waiting requests, in order (persisted in podcasts-pending.json: a restart resumes them). */
     private val pending = LinkedHashMap<String, Request>()
     private val pendingWriteLock = Any()
+    private val retryStoreLock = Any()
     private val running = ConcurrentHashMap<String, Job>()
+    private val queuedIds = ConcurrentHashMap<String, Request>()
+    private val activeIds = ConcurrentHashMap<String, Request>()
     @Volatile private var started = false
+    @Volatile private var networkPaused = false
     internal var downloadForTests: (suspend (Request) -> OfflineTrack)? = null
 
     private fun hasNetworkNow(): Boolean = runCatching { OfflineStore.hasNetwork(Graph.app) }.getOrDefault(true)
@@ -117,16 +121,93 @@ object PodcastDownloader {
             started = true
             scope.launch {
                 for (r in queue) {
+                    synchronized(pending) { queuedIds.remove(r.trackId, r) }
+                    activeIds[r.trackId] = r
                     try {
                         work(r)
                     } catch (e: CancellationException) {
-                        throw e
+                        if (!currentCoroutineContext().isActive) throw e
                     } catch (t: Throwable) {
                         Log.w(TAG, "podcast worker error on ${r.title}", t)
+                    } finally {
+                        activeIds.remove(r.trackId, r)
+                        maybeResumeAfterWork(r.trackId)
+                        syncService()
                     }
                 }
             }
         }
+    }
+
+    private fun queueRequest(r: Request) {
+        if (queuedIds.putIfAbsent(r.trackId, r) != null) return
+        if (queue.trySend(r).isFailure) queuedIds.remove(r.trackId, r)
+    }
+
+    private fun drainQueue() {
+        while (true) {
+            val res = queue.tryReceive()
+            if (!res.isSuccess) break
+            val r = res.getOrThrow()
+            queuedIds.remove(r.trackId, r)
+        }
+    }
+
+    private fun maybeResumeAfterWork(trackId: String) {
+        if (networkPaused || !isOnlineNow()) return
+        val r = synchronized(pending) { pending[trackId] } ?: return
+        if (running.containsKey(trackId) || activeIds.containsKey(trackId) || queuedIds.containsKey(trackId)) return
+        start()
+        queueRequest(r)
+        syncService()
+    }
+
+    private fun outcomeStorageKey(status: OfflineStatus): String? = when (status) {
+        OfflineStatus.Failed -> "FAILED"
+        OfflineStatus.Unavailable -> "UNAVAILABLE"
+        else -> null
+    }
+
+    private fun storedOutcome(name: String?): OfflineStatus? = when (name) {
+        "FAILED" -> OfflineStatus.Failed
+        "UNAVAILABLE" -> OfflineStatus.Unavailable
+        else -> null
+    }
+
+    private fun loadPersistedRetries(): List<Pair<Request, OfflineStatus?>> =
+        synchronized(retryStoreLock) {
+            OfflineRetryStore.read(OfflineRetryStore.podcastFile()).mapNotNull { o ->
+                runCatching {
+                    val req = Request.fromJson(o)
+                    val status = storedOutcome(o.optString("_status").takeIf { it.isNotBlank() })
+                    req to status
+                }.getOrNull()
+            }
+        }
+
+    private fun persistedRetryRequest(trackId: String): Request? =
+        loadPersistedRetries().firstOrNull { it.first.trackId == trackId }?.first
+
+    private fun persistRetryRequest(r: Request, status: OfflineStatus) {
+        val statusKey = outcomeStorageKey(status) ?: return
+        synchronized(retryStoreLock) {
+            val file = OfflineRetryStore.podcastFile() ?: return
+            val entries = OfflineRetryStore.read(file).associateBy { it.optString("id") }.toMutableMap()
+            entries[r.trackId] = r.toJson().put("_status", statusKey)
+            OfflineRetryStore.write(file, entries.values.toList())
+        }
+    }
+
+    private fun forgetPersistedRetry(trackId: String) {
+        synchronized(retryStoreLock) {
+            val file = OfflineRetryStore.podcastFile() ?: return
+            val entries = OfflineRetryStore.read(file).associateBy { it.optString("id") }.toMutableMap()
+            if (entries.remove(trackId) != null) OfflineRetryStore.write(file, entries.values.toList())
+        }
+    }
+
+    private fun clearPersistedRetries() {
+        synchronized(retryStoreLock) { OfflineRetryStore.clear(OfflineRetryStore.podcastFile()) }
     }
 
     /** Loads the episodes that were waiting when the app last stopped and starts once online. */
@@ -136,6 +217,20 @@ object PodcastDownloader {
                 val a = JSONArray(OfflineStore.podcastPendingFile.readText())
                 (0 until a.length()).map { Request.fromJson(a.getJSONObject(it)) }
             }.getOrDefault(emptyList())
+            val failed = loadPersistedRetries()
+            if (failed.isNotEmpty()) {
+                scope.launch(Dispatchers.Main) {
+                    failed.forEach { (r, status) ->
+                        if (!OfflineStore.isDownloaded(r.trackId) &&
+                            synchronized(pending) { !pending.containsKey(r.trackId) } &&
+                            requests[r.trackId] == null
+                        ) {
+                            requests[r.trackId] = r
+                            if (status != null) OfflineStore.status[r.trackId] = status
+                        }
+                    }
+                }
+            }
             if (saved.isEmpty()) return@launch
             val added = synchronized(pending) {
                 saved.filter { r ->
@@ -154,8 +249,9 @@ object PodcastDownloader {
                 }
             }
             if (isOnlineNow()) {
+                networkPaused = false
                 start()
-                added.forEach { queue.trySend(it) }
+                added.forEach(::queueRequest)
                 syncService()
             }
         }
@@ -181,14 +277,22 @@ object PodcastDownloader {
         enqueueAll(listOf(req))
     }
 
-    private fun enqueueAll(list: List<Request>) {
+    private fun enqueueAll(list: List<Request>): Boolean {
+        var alreadyActive = false
         val added = synchronized(pending) {
-            list.filter { r ->
-                isEpisodeKey(r.trackId) && !OfflineStore.isDownloaded(r.trackId) &&
-                    pending.putIfAbsent(r.trackId, r) == null
+            val out = ArrayList<Request>()
+            for (r in list) {
+                if (!isEpisodeKey(r.trackId) || OfflineStore.isDownloaded(r.trackId)) continue
+                if (pending.containsKey(r.trackId) || running.containsKey(r.trackId)) {
+                    alreadyActive = true
+                    continue
+                }
+                pending[r.trackId] = r
+                out += r
             }
+            out
         }
-        if (added.isEmpty()) return
+        if (added.isEmpty()) return alreadyActive
         scope.launch { savePending() }
         scope.launch(Dispatchers.Main) {
             added.forEach {
@@ -198,9 +302,11 @@ object PodcastDownloader {
                 }
             }
         }
+        networkPaused = false
         start()
-        added.forEach { queue.trySend(it) }
+        added.forEach(::queueRequest)
         syncService()
+        return true
     }
 
     /** Stops a queued or running download (and forgets a refused one). */
@@ -210,33 +316,39 @@ object PodcastDownloader {
      * stop, waited for a moment so none finishes into the next account's folder.
      */
     internal suspend fun forgetSession() {
+        networkPaused = false
+        drainQueue()
         synchronized(pending) { pending.clear() }
         val jobs = running.values.toList()
         running.clear()
         jobs.forEach { it.cancel() }
         kotlinx.coroutines.withTimeoutOrNull(5_000) { jobs.forEach { it.join() } }
+        clearPersistedRetries()
         withContext(Dispatchers.Main) { requests.clear() }
         syncService()
     }
 
     fun cancel(trackId: String) {
         val removed = synchronized(pending) { pending.remove(trackId) != null }
-        if (removed) scope.launch { savePending() }
+        if (removed) savePending()
         running.remove(trackId)?.cancel()
+        forgetPersistedRetry(trackId)
         scope.launch(Dispatchers.Main) { OfflineStore.status.remove(trackId); requests.remove(trackId) }
         syncService()
     }
 
     /** Stops every queued and running episode download permanently (does not resume later). */
     fun stopAll() {
+        networkPaused = false
+        drainQueue()
         val pendingIds = synchronized(pending) {
-            pending.keys.toList().also { pending.clear() }
+            pending.keys.toList().also { pending.clear(); savePending() }
         }
-        if (pendingIds.isNotEmpty()) scope.launch { savePending() }
         val runningIds = running.keys.toList()
         val ids = (pendingIds + runningIds).distinct()
         running.values.forEach { it.cancel() }
         running.clear()
+        ids.forEach(::forgetPersistedRetry)
         syncService()
         if (ids.isEmpty()) return
         scope.launch(Dispatchers.Main) {
@@ -249,10 +361,10 @@ object PodcastDownloader {
 
     /** Pauses active podcast downloads when network drops without clearing pending. */
     fun pauseOnNetworkLoss() {
-        while (queue.tryReceive().isSuccess) {}
+        networkPaused = true
+        drainQueue()
         val pendingIds = synchronized(pending) { pending.keys.toList() }
         val jobs = running.values.toList()
-        running.clear()
         jobs.forEach { it.cancel() }
         if (pendingIds.isNotEmpty()) {
             scope.launch(Dispatchers.Main) {
@@ -268,15 +380,21 @@ object PodcastDownloader {
 
     /** Resumes paused podcast downloads once connectivity returns. */
     fun resumeOnNetworkRestored() {
+        networkPaused = false
         if (!isOnlineNow()) return
-        while (queue.tryReceive().isSuccess) {}
+        drainQueue()
         val toRun = synchronized(pending) {
-            pending.values.filter { !OfflineStore.isDownloaded(it.trackId) && !running.containsKey(it.trackId) }
+            pending.values.filter {
+                !OfflineStore.isDownloaded(it.trackId) &&
+                    !running.containsKey(it.trackId) &&
+                    !activeIds.containsKey(it.trackId) &&
+                    !queuedIds.containsKey(it.trackId)
+            }
         }
         if (toRun.isEmpty()) return
         start()
         syncService()
-        toRun.forEach { queue.trySend(it) }
+        toRun.forEach(::queueRequest)
     }
 
     /** Deletes a downloaded episode (or stops its download). */
@@ -285,10 +403,34 @@ object PodcastDownloader {
         scope.launch { OfflineStore.remove(trackId) }
     }
 
-    /** Tries a refused or failed episode again (the URL is resolved again, so a retry can succeed). */
-    fun retry(trackId: String) {
-        val r = requests[trackId] ?: return
-        enqueueAll(listOf(r))
+    /** Tries a refused or failed episode again (rebuilding persisted metadata after restart). */
+    fun retry(trackId: String): Boolean {
+        val r = requests[trackId] ?: persistedRetryRequest(trackId)
+        if (r == null) {
+            notifyNoRetryRequest()
+            return false
+        }
+        return enqueueAll(listOf(r))
+    }
+
+    private fun notifyNoRetryRequest() {
+        scope.launch(Dispatchers.Main) {
+            runCatching {
+                android.widget.Toast.makeText(Graph.app, "No download request to retry", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun discardUncommittedEpisode(trackId: String, track: OfflineTrack) {
+        val previous = OfflineStore.tracks[trackId]
+        if (previous?.file != track.file) {
+            runCatching { File(OfflineStore.audioDir, track.file).delete() }
+        }
+        if (track.cover.isNotBlank() && previous?.cover != track.cover &&
+            OfflineStore.tracks.values.none { it.cover == track.cover }
+        ) {
+            runCatching { File(OfflineStore.coverDir, track.cover).delete() }
+        }
     }
 
     private fun savePending() {
@@ -315,7 +457,7 @@ object PodcastDownloader {
 
     private suspend fun work(r: Request) {
         // Cancelled while it waited in the queue.
-        if (synchronized(pending) { !pending.containsKey(r.trackId) }) return
+        if (synchronized(pending) { pending[r.trackId] !== r }) return
         if (!hasNetworkNow()) {
             pauseOnNetworkLoss()
             return
@@ -323,7 +465,7 @@ object PodcastDownloader {
         // Data saver on mobile data: like music downloads, wait for Wi-Fi rather than spend data.
         while (com.music.spotui.data.DataSaver.active) {
             delay(5_000)
-            if (synchronized(pending) { !pending.containsKey(r.trackId) }) return
+            if (synchronized(pending) { pending[r.trackId] !== r }) return
             if (!hasNetworkNow()) {
                 pauseOnNetworkLoss()
                 return
@@ -341,13 +483,26 @@ object PodcastDownloader {
                     setStatus(r.trackId, OfflineStatus.Downloading(-1f))
                     syncService()
                     val t = downloadForTests?.invoke(r) ?: download(r)
+                    val abortedBeforeCommit = !currentCoroutineContext().isActive
+                    var cancelledBeforeCommit = false
                     withContext(NonCancellable) {
+                        val stillValid = !abortedBeforeCommit && synchronized(pending) { pending[r.trackId] === r }
+                        if (!stillValid) {
+                            discardUncommittedEpisode(r.trackId, t)
+                            cancelledBeforeCommit = true
+                            return@withContext
+                        }
                         OfflineStore.add(t)
                         val removed = synchronized(pending) { pending.remove(r.trackId) != null }
                         if (removed) savePending()
+                        forgetPersistedRetry(r.trackId)
                         withContext(Dispatchers.Main) { requests.remove(r.trackId) }
                     }
-                    completed = true
+                    if (cancelledBeforeCommit) {
+                        cancelledOnLoss = true
+                    } else {
+                        completed = true
+                    }
                     null
                 }
             } catch (e: CancellationException) {
@@ -369,9 +524,12 @@ object PodcastDownloader {
             }
             if (cancelledOnLoss || completed) return@launch
             val stillPending = synchronized(pending) { pending.remove(r.trackId) != null }
-            if (stillPending) scope.launch { savePending() }
+            if (stillPending) savePending()
             if (!stillPending) return@launch
-            if (outcome != null) setStatus(r.trackId, outcome)
+            if (outcome != null) {
+                persistRetryRequest(r, outcome)
+                setStatus(r.trackId, outcome)
+            }
         }
         if (running.putIfAbsent(r.trackId, job) != null) {
             job.cancel()

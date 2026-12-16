@@ -737,9 +737,8 @@ object SettingsBackup {
                     .map { it.copy(profileId = targetProfile) }
                 storage.writeListeningEvents(rollbackEvents + newEvents)
 
-                if (archive.djSignalsJson != null) {
-                    storage.writeDjSignalsJson(sanitizeDjSignalsJson(archive.djSignalsJson))
-                }
+                // A full backup without taste data represents an empty DJ profile.
+                storage.writeDjSignalsJson(sanitizeDjSignalsJson(archive.djSignalsJson))
                 BackupResult.Success(newEvents.size)
             } else {
                 BackupResult.Success(0)

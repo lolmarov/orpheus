@@ -204,6 +204,59 @@ internal object QueueReorderLogic {
             ?: list.indexOfFirst { sameKey(it, item) }
 }
 
+internal data class QueueUndoState(
+    val seq: Long,
+    val generation: Int,
+    val token: SongPlayer.QueueUndoToken,
+    val item: SongPlayer.QueueItem,
+    val wasQueued: Boolean,
+    val sectionIndex: Int,
+)
+
+/** Pure generation-guarded undo logic so clearing the queue invalidates earlier removals. */
+internal object QueueUndoLogic {
+    data class RestorePlan(
+        val queued: List<SongPlayer.QueueItem>,
+        val nextUp: List<SongPlayer.QueueItem>,
+        val tokenToRestore: SongPlayer.QueueUndoToken?,
+    )
+
+    fun newState(
+        seq: Long,
+        generation: Int,
+        token: SongPlayer.QueueUndoToken,
+        item: SongPlayer.QueueItem,
+        wasQueued: Boolean,
+        sectionIndex: Int,
+    ): QueueUndoState = QueueUndoState(seq, generation, token, item, wasQueued, sectionIndex)
+
+    fun invalidate(currentGeneration: Int): Int = currentGeneration + 1
+
+    fun isCurrent(undo: QueueUndoState?, currentGeneration: Int): Boolean =
+        undo != null && undo.generation == currentGeneration
+
+    fun restore(
+        undo: QueueUndoState?,
+        currentGeneration: Int,
+        queued: List<SongPlayer.QueueItem>,
+        nextUp: List<SongPlayer.QueueItem>,
+    ): RestorePlan {
+        if (!isCurrent(undo, currentGeneration)) return RestorePlan(queued, nextUp, null)
+        val current = undo!!
+        return if (current.wasQueued) {
+            val updated = queued.toMutableList().apply {
+                add(current.sectionIndex.coerceIn(0, size), current.item)
+            }
+            RestorePlan(updated, nextUp, current.token)
+        } else {
+            val updated = nextUp.toMutableList().apply {
+                add(current.sectionIndex.coerceIn(0, size), current.item)
+            }
+            RestorePlan(queued, updated, current.token)
+        }
+    }
+}
+
 @Composable
 fun QueueScreen(navController: NavController) {
     QueueScreen(onClose = { navController.navigateUp() })
@@ -268,15 +321,9 @@ fun QueueScreen(onClose: () -> Unit) {
     val combined = remember(queued, nextUp) { queued + nextUp }
     val keys = remember(combined) { queueKeys(combined) }
 
-    data class QueueUndoState(
-        val seq: Long,
-        val token: SongPlayer.QueueUndoToken,
-        val item: SongPlayer.QueueItem,
-        val wasQueued: Boolean,
-        val sectionIndex: Int,
-    )
     var pendingUndo by remember { mutableStateOf<QueueUndoState?>(null) }
     var undoSeq by remember { mutableIntStateOf(0) }
+    var undoGeneration by remember { mutableIntStateOf(0) }
     LaunchedEffect(pendingUndo?.seq) {
         if (pendingUndo != null) {
             delay(3_000L)
@@ -437,6 +484,9 @@ fun QueueScreen(onClose: () -> Unit) {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         val isAiDj = com.music.spotui.ai.AiDjSessionManager.isActiveSession()
                         val hadQueued = queued.isNotEmpty() || (isAiDj && nextUp.isNotEmpty())
+                        // Clearing invalidates any pending swipe-removal undo so a stale token cannot resurrect a track.
+                        undoGeneration = QueueUndoLogic.invalidate(undoGeneration)
+                        pendingUndo = null
                         queued = emptyList()
                         if (isAiDj) nextUp = emptyList()
                         SongPlayer.clearQueue()
@@ -575,7 +625,14 @@ fun QueueScreen(onClose: () -> Unit) {
                                     )
                                     if (token != null) {
                                         undoSeq++
-                                        pendingUndo = QueueUndoState(undoSeq.toLong(), token, item, wasQueued, actualIdx)
+                                        pendingUndo = QueueUndoLogic.newState(
+                                            seq = undoSeq.toLong(),
+                                            generation = undoGeneration,
+                                            token = token,
+                                            item = item,
+                                            wasQueued = wasQueued,
+                                            sectionIndex = actualIdx,
+                                        )
                                     }
                                 },
                             ) {
@@ -668,16 +725,16 @@ fun QueueScreen(onClose: () -> Unit) {
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .clickable {
-                            if (undo.wasQueued) {
-                                queued = queued.toMutableList().apply {
-                                    add(undo.sectionIndex.coerceIn(0, size), undo.item)
-                                }
+                            val plan = if (pendingUndo?.seq == undo.seq) {
+                                QueueUndoLogic.restore(undo, undoGeneration, queued, nextUp)
                             } else {
-                                nextUp = nextUp.toMutableList().apply {
-                                    add(undo.sectionIndex.coerceIn(0, size), undo.item)
-                                }
+                                QueueUndoLogic.RestorePlan(queued, nextUp, null)
                             }
-                            SongPlayer.restoreToQueue(undo.token)
+                            if (plan.tokenToRestore != null) {
+                                queued = plan.queued
+                                nextUp = plan.nextUp
+                                SongPlayer.restoreToQueue(plan.tokenToRestore)
+                            }
                             pendingUndo = null
                         }
                         .padding(horizontal = 8.dp, vertical = 4.dp),

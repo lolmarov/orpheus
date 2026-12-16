@@ -205,6 +205,7 @@ object LocalPlayer {
         override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) = applyRepeat(p)
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             log("isPlaying $isPlaying at ${p.currentPosition} ms")
+            prefetchNext(p)
             if (isPlaying) errors.played()
             if (isPlaying) tick.run()
             // A station that plays on for a while has its reconnect tries back (see reconnectRadio).
@@ -267,10 +268,16 @@ object LocalPlayer {
                 val again = errors.alreadyRetried(item.toString())
                 if (!again && videoId.isNotBlank()) {
                     log("${t.title}: ytmusic stream failed, refreshing URL once")
-                    val at = p.currentPosition
+                    val index = p.currentMediaItemIndex
                     prefetch.launch {
                         runCatching { YtmAudioResolver.resolveStream(item, forceRefresh = true) }
-                        handler.post { if (exo === p && p.currentMediaItem?.localConfiguration?.uri == item) { p.prepare(); p.seekTo(at); p.play() } }
+                        handler.post {
+                            // ExoPlayer retains its position and playWhenReady on prepare.
+                            // A late refresh must not rewind a seek or undo the user's pause.
+                            if (exo === p && p.currentMediaItemIndex == index &&
+                                p.currentMediaItem?.localConfiguration?.uri == item && p.playerError === error
+                            ) p.prepare()
+                        }
                     }
                     return
                 }
@@ -358,21 +365,17 @@ object LocalPlayer {
 
     private var ahead: kotlinx.coroutines.Job? = null
 
-    /**
-     * Resolves the next item's audio ahead (ExtensionAudio keeps the answer for its data source),
-     * and reads its start: the first bytes of a url (StreamHead), the index and first segment of a
-     * DASH answer, so a skip starts at once, then the song itself into the cache (ExtStreamCache).
-     * Off a metered network only, apart from the answer and the DASH index; the next song
-     * changing abandons it.
-     */
+    /** Only prepare the next native URL and a bounded prefix. Never download an
+     * entire song in competition with the active player or on a metered network. */
     private fun prefetchNext(p: ExoPlayer) {
+        if (p !== exo) return
         ahead?.cancel()
+        if (!p.isPlaying) return // onIsPlayingChanged starts it again after a pause or stall
         val i = p.nextMediaItemIndex
         if (i == C.INDEX_UNSET) return
         val uri = p.getMediaItemAt(i).localConfiguration?.uri ?: return
-        val ytm = uri.scheme == YtmAudioResolver.SCHEME
-        if (!ytm && uri.scheme != com.music.spotui.extensions.ExtensionAudio.SCHEME) return
-        val key = if (ytm) YtmAudioResolver.videoIdFromUri(uri) else uri.lastPathSegment.orEmpty()
+        if (uri.scheme != YtmAudioResolver.SCHEME) return
+        val key = YtmAudioResolver.videoIdFromUri(uri)
         if (key.isBlank()) return
         val delayMs = streamWarmupDelayMs(
             com.music.spotui.data.DataSaver.metered,
@@ -380,41 +383,31 @@ object LocalPlayer {
             p.playbackParameters.speed,
         ) ?: return
         ahead = prefetch.launch {
-            // Wait for actual playback rather than racing the selected track during buffering.
-            val start = android.os.SystemClock.elapsedRealtime()
-            suspend fun stillPlaying(): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+            suspend fun hasBuffer() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
                 if (exo !== p || !p.isPlaying || com.music.spotui.data.DataSaver.active) return@withContext false
                 val next = p.nextMediaItemIndex
-                next != C.INDEX_UNSET && p.getMediaItemAt(next).localConfiguration?.uri == uri
+                next != C.INDEX_UNSET && p.getMediaItemAt(next).localConfiguration?.uri == uri &&
+                    p.totalBufferedDuration >= 12_000L
             }
             kotlinx.coroutines.delay(delayMs)
-            while (!stillPlaying()) {
-                if (android.os.SystemClock.elapsedRealtime() - start > 30_000L) return@launch
-                kotlinx.coroutines.delay(750L)
-            }
+            if (!hasBuffer()) return@launch
+            val stream = try {
+                kotlinx.coroutines.runInterruptible {
+                    YtmAudioResolver.resolveStreamBlocking(uri, forceRefresh = false, ahead = true)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null // Optional warmup must never interrupt the current track.
+            } ?: return@launch
             fun canReadAhead() = isActive && canWarmStreamHead(
                 com.music.spotui.data.DataSaver.metered, com.music.spotui.data.DataSaver.active,
             )
+            if (!canReadAhead() || !hasBuffer() || stream.manifest != null) return@launch
             runCatching {
-                val stream = kotlinx.coroutines.runInterruptible {
-                    if (ytm) YtmAudioResolver.resolveStreamBlocking(uri, forceRefresh = false, ahead = true)
-                    else com.music.spotui.extensions.ExtensionAudio.resolve(uri, ahead = true)
-                } ?: return@launch
-                if (!canReadAhead() || !stillPlaying()) return@launch
-                val manifest = stream.manifest
-                if (manifest != null) {
-                    com.music.spotui.data.offline.DashLive.open(
-                        manifest, stream.headers, com.music.spotui.data.offline.OfflineDownloader.DownloadUa,
-                    ).warm()
-                } else {
-                    com.music.spotui.data.offline.StreamHead.fetch(
-                        key, stream.url, stream.headers, System.currentTimeMillis() + stream.keepMs(HEAD_KEEP_MS),
-                    ) { canReadAhead() }
-                }
-                // Preserve the original delay for the much heavier full stream cache.
-                kotlinx.coroutines.delay((10_000L - (android.os.SystemClock.elapsedRealtime() - start)).coerceAtLeast(0))
-                if (canReadAhead() && stillPlaying())
-                    com.music.spotui.data.offline.ExtStreamCache.cacheAhead(Graph.app, uri) { canReadAhead() }
+                com.music.spotui.data.offline.StreamHead.fetch(
+                    key, stream.url, stream.headers, System.currentTimeMillis() + stream.keepMs(HEAD_KEEP_MS),
+                ) { canReadAhead() }
             }
         }
     }
@@ -2470,7 +2463,7 @@ object LocalPlayer {
 internal fun streamWarmupDelayMs(metered: Boolean, dataSaver: Boolean, speed: Float): Long? = when {
     dataSaver -> null
     metered -> 10_000L
-    else -> (1500L / (speed.takeIf { it.isFinite() && it > 0 } ?: 1f).coerceIn(0.5f, 2f)).toLong()
+    else -> (5000L / (speed.takeIf { it.isFinite() && it > 0 } ?: 1f).coerceIn(0.5f, 2f)).toLong()
 }
 
 internal fun canWarmStreamHead(metered: Boolean, dataSaver: Boolean) = !metered && !dataSaver

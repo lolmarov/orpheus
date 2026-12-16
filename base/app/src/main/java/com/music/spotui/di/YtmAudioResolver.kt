@@ -3,8 +3,6 @@ package com.music.spotui.di
 import android.net.Uri
 import app.myspoti.extensions.AudioStream
 import com.music.spotui.data.offline.ExtStreamCache
-import com.music.spotui.data.offline.YTM_PREFIX
-import com.music.spotui.extensions.Extensions
 import com.music.spotui.video.YouTubeSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -145,29 +143,13 @@ internal class YtmResolverEngine(
     }
 }
 
-/**
- * Lazy audio stream resolver for YouTube Music tracks (`ytmusic://track/<videoId>`).
- *
- * Checks enabled `audio-source` extensions first (e.g. Monochrome / FLAC / lossless providers)
- * using track metadata, and seamlessly falls back to [YouTubeSource] when no extension is
- * installed or none matches the recording.
- */
+/** Orpheus resolves streaming audio directly from the selected YouTube video. */
 object YtmAudioResolver {
     const val SCHEME = "ytmusic"
 
     private val engine = YtmResolverEngine(
-        hasAudioExtension = { Extensions.hasAudioSource() },
-        askExtension = { req, ahead ->
-            val trackInfo = Extensions.trackInfo(
-                trackId = "$YTM_PREFIX${req.videoId}",
-                title = req.title,
-                artist = req.artist,
-                album = req.album,
-                durationMs = req.durationMs,
-                cover = req.cover,
-            )
-            Extensions.audioBlocking(trackInfo, ahead = ahead)
-        },
+        hasAudioExtension = { false },
+        askExtension = { _, _ -> null },
         fetchYoutube = { cleanId, durationMs, forceRefresh ->
             val info = YouTubeSource.info("https://www.youtube.com/watch?v=$cleanId", fresh = forceRefresh)
             val best = info.audioStreams
@@ -195,10 +177,10 @@ object YtmAudioResolver {
                 source = kbps?.let { "YouTube Music · $it kbit/s" } ?: "YouTube Music",
             )
         },
-        onEvictCache = { cleanId -> ExtStreamCache.evict("ytm:$cleanId") },
+        onEvictCache = { cleanId -> ExtStreamCache.evict(ExtStreamCache.youtubeKey(cleanId)) },
         onEvictAllExcept = { keepId ->
             ExtStreamCache.evictAllExcept(
-                keepKeys = if (keepId.isNullOrBlank()) emptySet() else setOf("ytm:$keepId"),
+                keepKeys = if (keepId.isNullOrBlank()) emptySet() else setOf(ExtStreamCache.youtubeKey(keepId)),
                 prefixes = setOf("ytm:"),
             )
         },

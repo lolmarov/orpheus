@@ -140,20 +140,30 @@ internal class DashLive(
 
         /** A SegmentTemplate with a SegmentTimeline (`<S d= r=/>`, r repeats), absolute addresses. */
         fun parse(mpd: String): Plan? {
-            fun attr(name: String) = Regex("\\b$name=\"([^\"]+)\"").find(mpd)?.groupValues?.get(1)?.replace("&amp;", "&")
+            // Pick one representation. Never combine one template's addresses
+            // with another representation's timeline.
+            val startTag = Regex("<SegmentTemplate\\b[^>]*>").find(mpd) ?: return null
+            val end = mpd.indexOf("</SegmentTemplate>", startTag.range.last)
+            if (end < 0 || startTag.value.endsWith("/>")) return null
+            val body = mpd.substring(startTag.range.last + 1, end)
+            fun attr(name: String, tag: String = startTag.value) =
+                Regex("\\b$name\\s*=\\s*[\"']([^\"']+)[\"']").find(tag)?.groupValues?.get(1)?.replace("&amp;", "&")
             val init = attr("initialization") ?: return null
             val media = attr("media") ?: return null
-            if (!init.startsWith("http") || !media.startsWith("http")) return null
-            val timescale = attr("timescale")?.toLongOrNull() ?: 1L
-            val start = attr("startNumber")?.toIntOrNull() ?: 1
+            if (listOf(init, media).any { !it.startsWith("https://") && !it.startsWith("http://") }) return null
+            val number = Regex("\\\$Number(?:%0([1-9])d)?\\\$").find(media) ?: return null
+            val width = number.groupValues[1].toIntOrNull() ?: 1
+            val timescale = (attr("timescale") ?: "1").toLongOrNull()?.takeIf { it > 0 } ?: return null
+            val start = (attr("startNumber") ?: "1").toIntOrNull()?.takeIf { it >= 0 } ?: return null
             val durations = ArrayList<Long>()
-            for (m in Regex("<S\\b[^>]*/?>").findAll(mpd)) {
-                val d = Regex("\\bd=\"(\\d+)\"").find(m.value)?.groupValues?.get(1)?.toLongOrNull() ?: return null
-                val r = Regex("\\br=\"(\\d+)\"").find(m.value)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            for (m in Regex("<S\\b[^>]*>").findAll(body)) {
+                val d = attr("d", m.value)?.toLongOrNull()?.takeIf { it > 0 } ?: return null
+                val r = (attr("r", m.value) ?: "0").toIntOrNull() ?: return null
+                if (r !in 0 until (65535 - durations.size)) return null
                 repeat(r + 1) { durations += d }
             }
             if (durations.isEmpty()) return null
-            val urls = durations.indices.map { media.replace("\$Number\$", (start + it).toString()) }
+            val urls = durations.indices.map { media.replace(number.value, (start.toLong() + it).toString().padStart(width, '0')) }
             return Plan(init, urls, timescale, durations.toLongArray())
         }
 
@@ -186,11 +196,15 @@ internal class DashLive(
         private fun size(url: String, headers: Map<String, String>, userAgent: String): Long {
             connect(url, "HEAD", headers, userAgent).use { h ->
                 val n = h.response.header("Content-Length")?.toLongOrNull() ?: -1L
-                if (h.response.code in 200..299 && n > 0) return n
+                if (h.response.code == 200 && n > 0 && !h.response.header("Content-Type").orEmpty().startsWith("text/", true)) return n
             }
             connect(url, "GET", headers, userAgent, range = "bytes=0-0").use { r ->
-                val total = r.response.header("Content-Range")?.substringAfter('/')?.toLongOrNull()
-                return total ?: throw IOException("segment size unknown (HTTP ${r.response.code})")
+                val range = r.response.header("Content-Range").orEmpty()
+                if (r.response.code != 206 || !range.startsWith("bytes 0-0/") ||
+                    r.response.header("Content-Type").orEmpty().startsWith("text/", true)
+                ) throw IOException("invalid segment range")
+                return range.substringAfter('/').toLongOrNull()?.takeIf { it > 0 }
+                    ?: throw IOException("segment size unknown")
             }
         }
     }

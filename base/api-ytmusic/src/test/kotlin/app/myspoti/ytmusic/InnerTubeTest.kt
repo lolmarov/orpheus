@@ -150,6 +150,26 @@ class InnerTubeTest {
         assertTrue(runCatching { lib.playlistTracks("spotify:playlist:x") }.exceptionOrNull() is IllegalArgumentException)
     }
 
+    @Test fun `page past the last fetched song has no repeated nextOffset`() = runTest {
+        val rec = Recorded { _, _ -> fixtureText("liked") }
+        // maxPages=1 stops while a continuation token is still present.
+        val lib = YtmLibrary(api(rec), maxPages = 1)
+        val past = lib.likedTracks(1000, 50)
+        assertTrue(past.items.isEmpty(), "Expected no items past available songs")
+        assertNull(past.nextOffset, "Empty page must not repeat offset")
+    }
+
+    @Test fun `history reads continuation pages beyond the first`() = runTest {
+        val rec = Recorded { r, body ->
+            if (r.url.queryParameter("ctoken") == "TOKEN-PAGE-2" && "TOKEN-PAGE-2" in body) fixtureText("liked-more")
+            else fixtureText("liked")
+        }
+        val lib = YtmLibrary(api(rec))
+        val all = lib.history(10)
+        assertEquals(listOf("Song One", "Song Two", "Song Three"), all.map { it.name })
+        assertTrue(rec.requests.size >= 2, "Second page must be requested")
+    }
+
     @Test fun `metadata on the session, search, song, album, artist`() = runTest {
         val rec = Recorded { r, body ->
             when {

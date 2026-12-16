@@ -110,6 +110,56 @@ internal data class ConfirmedHistoryEntry(
     val durationMs: Long = 0L,
 )
 
+internal data class HistoryLoadResult(
+    val entries: List<ConfirmedHistoryEntry>,
+    val error: String?,
+    val hasMore: Boolean,
+)
+
+/** Stable row identity independent of position so appending pages does not recreate rows. */
+internal fun historyRowKey(item: ConfirmedHistoryEntry): String =
+    "${item.service?.name.orEmpty()}|${item.uri}|${item.playedAtMs ?: 0L}|${item.title}|${item.artist}"
+
+/**
+ * Loads and merges history only for connected accounts. Requests `pageSize * pages` rows from
+ * each connected service; [HistoryLoadResult.hasMore] is true when either returned a full page.
+ */
+internal suspend fun loadMergedHistory(
+    spotifyConnected: Boolean,
+    ytmConnected: Boolean,
+    pageSize: Int,
+    pages: Int,
+    spotifyRecents: suspend (Int) -> List<RecentEntry>,
+    ytmHistory: suspend (Int) -> List<Track>,
+    localListens: suspend () -> List<ListenHistory.Listen>,
+): HistoryLoadResult = coroutineScope {
+    val limit = pageSize * pages.coerceAtLeast(1)
+    val spDef = async<Result<List<RecentEntry>>> {
+        if (!spotifyConnected) Result.success(emptyList())
+        else runCatching { spotifyRecents(limit) }
+    }
+    val ytmDef = async<Result<List<Track>>> {
+        if (!ytmConnected) Result.success(emptyList())
+        else runCatching { ytmHistory(limit) }
+    }
+    val localDef = async { runCatching { localListens() }.getOrDefault(emptyList()) }
+
+    val spRes = spDef.await()
+    val ytmRes = ytmDef.await()
+    val local = localDef.await()
+    val merged = mergeConfirmedMusicHistory(
+        spotifyRecents = spRes.getOrDefault(emptyList()),
+        ytmHistory = ytmRes.getOrDefault(emptyList()),
+        localListens = local,
+    )
+    val err = if (merged.isEmpty() && (spotifyConnected || ytmConnected)) {
+        spRes.exceptionOrNull()?.message ?: ytmRes.exceptionOrNull()?.message
+    } else null
+    val hasMore = (spotifyConnected && spRes.getOrNull()?.size == limit) ||
+        (ytmConnected && ytmRes.getOrNull()?.size == limit)
+    HistoryLoadResult(merged, err, hasMore)
+}
+
 private const val HISTORY_DEDUPE_WINDOW_MS = 10L * 60L * 1000L
 
 private fun canonicalHistoryTrackKey(artist: String, title: String): String {
@@ -260,40 +310,30 @@ private const val YOUR_EPISODES_URI = "spotify:collection:your-episodes"
 @Composable
 fun RecentlyPlayedScreen(navController: NavController) {
     val account by AccountRepository.status.collectAsState()
-    var history by remember { mutableStateOf<List<ConfirmedHistoryEntry>?>(null) }
-    var failure by remember { mutableStateOf<String?>(null) }
+    val accountKey = listOf(account.spotifyConnected, account.spotifyUser, account.ytmConnected, account.ytmUser)
+    var history by remember(accountKey) { mutableStateOf<List<ConfirmedHistoryEntry>?>(null) }
+    var failure by remember(accountKey) { mutableStateOf<String?>(null) }
+    var pages by remember(accountKey) { mutableStateOf(1) }
+    var hasMore by remember(accountKey) { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
-    LaunchedEffect(account.spotifyConnected, account.ytmConnected) {
+    LaunchedEffect(accountKey, pages) {
         failure = null
-        val loaded = withContext(Dispatchers.IO) {
-            coroutineScope {
-                val spDef = async {
-                    if (!account.spotifyConnected) Result.success(emptyList())
-                    else runCatching { MyspotiRuntime.api.recents.recentEntries(0, PAGE).items }
-                }
-                val ytmDef = async {
-                    if (!account.ytmConnected) Result.success(emptyList())
-                    else runCatching { YtmSessionManager.library.history(PAGE) }
-                }
-                val localDef = async { runCatching { ListenHistory.all() }.getOrDefault(emptyList()) }
-
-                val spRes = spDef.await()
-                val ytmRes = ytmDef.await()
-                val local = localDef.await()
-                val merged = mergeConfirmedMusicHistory(
-                    spotifyRecents = spRes.getOrDefault(emptyList()),
-                    ytmHistory = ytmRes.getOrDefault(emptyList()),
-                    localListens = local,
-                )
-                val err = if (merged.isEmpty() && account.hasAnyAccount) {
-                    spRes.exceptionOrNull()?.message ?: ytmRes.exceptionOrNull()?.message
-                } else null
-                merged to err
-            }
+        hasMore = false
+        val result = withContext(Dispatchers.IO) {
+            loadMergedHistory(
+                spotifyConnected = account.spotifyConnected,
+                ytmConnected = account.ytmConnected,
+                pageSize = PAGE,
+                pages = pages,
+                spotifyRecents = { limit -> MyspotiRuntime.api.recents.recentEntries(0, limit).items },
+                ytmHistory = { limit -> YtmSessionManager.library.history(limit) },
+                localListens = { ListenHistory.all() },
+            )
         }
-        history = loaded.first
-        failure = loaded.second
+        history = result.entries
+        failure = result.error
+        hasMore = result.hasMore
     }
 
     val dayBuckets = remember(history) {
@@ -352,7 +392,7 @@ fun RecentlyPlayedScreen(navController: NavController) {
                     }
                     itemsIndexed(
                         rows,
-                        key = { index, item -> "hist:${dayMs ?: "u"}:$index:${item.uri}" },
+                        key = { _, item -> historyRowKey(item) },
                     ) { _, item ->
                         HistoryTrackRow(
                             item = item,
@@ -360,6 +400,22 @@ fun RecentlyPlayedScreen(navController: NavController) {
                             modifier = Modifier.animateItem(),
                             onClick = { playHistoryEntry(item) },
                         )
+                    }
+                }
+                if (hasMore) {
+                    item(key = "history-load-more") {
+                        LaunchedEffect(hasMore, history?.size) {
+                            if (hasMore) pages += 1
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                        ) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                color = AppText, strokeWidth = 2.dp, modifier = Modifier.size(22.dp),
+                            )
+                        }
                     }
                 }
             }

@@ -31,6 +31,8 @@ object CrossServiceSearchBridge {
     )
 
     private val pending = AtomicReference<CrossSearchRequest?>(null)
+    /** Preferred service of the request just consumed, waiting for its one search. */
+    private val consumedPreferred = AtomicReference<ServiceSource?>(null)
 
     @Volatile
     var preferredServiceForSession: ServiceSource? = null
@@ -39,14 +41,27 @@ object CrossServiceSearchBridge {
     fun requestSearch(query: String, preferredService: ServiceSource) {
         val clean = query.trim()
         if (clean.isBlank()) return
+        consumedPreferred.set(null)
         preferredServiceForSession = preferredService
         pending.set(CrossSearchRequest(clean, preferredService))
     }
 
-    fun consumePendingSearch(): CrossSearchRequest? = pending.getAndSet(null)
+    fun consumePendingSearch(): CrossSearchRequest? {
+        val request = pending.getAndSet(null) ?: return null
+        preferredServiceForSession = null
+        consumedPreferred.set(request.preferredService)
+        return request
+    }
+
+    /** The cross-service preference applies to one search only, then it is forgotten. */
+    fun takePreferredServiceForSearch(): ServiceSource? = consumedPreferred.getAndSet(null)
+
+    /** The preference still waiting to be used, without consuming it (cache scope lookup). */
+    fun peekPreferredServiceForSearch(): ServiceSource? = consumedPreferred.get() ?: preferredServiceForSession
 
     fun clearPreference() {
         preferredServiceForSession = null
+        consumedPreferred.set(null)
     }
 }
 

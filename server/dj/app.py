@@ -98,7 +98,8 @@ def create_app(keys, token="", upstream=request_lb, clock=time.monotonic, auto_e
     cache = OrderedDict()
     limits = {}
     lock = threading.Lock()
-    api_lock = threading.Lock()
+    upstream_ready = threading.Condition()
+    in_flight = set()
     blocked_until = 0
     sessions = OrderedDict()
     issued = deque()
@@ -181,9 +182,15 @@ def create_app(keys, token="", upstream=request_lb, clock=time.monotonic, auto_e
 
         fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).digest()
         key = (route, fingerprint)
-        if not api_lock.acquire(timeout=2):
-            return error(503, "busy", 3)
-        try:
+        # Only protect metadata. A slow lookup must not block a cache hit.
+        with upstream_ready:
+            if key in cache and cache[key][0] > clock():
+                cache.move_to_end(key)
+                return send(200, cache[key][1])
+            if not upstream_ready.wait_for(
+                lambda: key not in in_flight and len(in_flight) < 2, timeout=6
+            ):
+                return error(503, "busy", 3)
             now = clock()
             if key in cache and cache[key][0] > now:
                 cache.move_to_end(key)
@@ -198,6 +205,8 @@ def create_app(keys, token="", upstream=request_lb, clock=time.monotonic, auto_e
                     return error(429, "shared_limit", math.ceil(bucket[0]+window-now))
             minute.append(now)
             day.append(now)
+            in_flight.add(key)
+        try:
             verb, path = ("GET", "/1/metadata/lookup/") if lookup else ("POST", "/1/popularity/recording")
             try:
                 status, result, raw_headers = upstream(verb, path, payload, token if lookup else "")
@@ -205,7 +214,8 @@ def create_app(keys, token="", upstream=request_lb, clock=time.monotonic, auto_e
                 if status == 429 or headers.get("x-ratelimit-remaining") == "0":
                     seconds = headers.get("x-ratelimit-reset-in", headers.get("retry-after", "60"))
                     delay = max(1, math.ceil(float(seconds)))
-                    blocked_until = clock() + delay
+                    with upstream_ready:
+                        blocked_until = max(blocked_until, clock() + delay)
                 if status == 429:
                     return error(429, "upstream_limit", delay)
                 if status in (401, 403):
@@ -217,12 +227,15 @@ def create_app(keys, token="", upstream=request_lb, clock=time.monotonic, auto_e
             except (OSError, ValueError, RecursionError, OverflowError, http.client.HTTPException):
                 return error(502, "upstream_unavailable")
             ttl = 900 if lookup and not result.get("recording_mbid") else 21600
-            cache[key] = (clock() + ttl, result)
-            if len(cache) > 512:
-                cache.popitem(last=False)
+            with upstream_ready:
+                cache[key] = (clock() + ttl, result)
+                if len(cache) > 512:
+                    cache.popitem(last=False)
             return send(200, result)
         finally:
-            api_lock.release()
+            with upstream_ready:
+                in_flight.remove(key)
+                upstream_ready.notify_all()
 
     return app
 

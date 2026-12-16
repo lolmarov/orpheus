@@ -11,7 +11,7 @@ import com.music.spotui.extensions.MediaHttp
  */
 internal object StreamHead {
     /** How much is read ahead. */
-    const val BYTES = 512 * 1024
+    const val BYTES = 256 * 1024
 
     class Head(val key: String, val url: String, val bytes: ByteArray, val total: Long, val until: Long)
 
@@ -45,7 +45,9 @@ internal object StreamHead {
         // The safe client: no local address, redirects re-checked, the extension's headers kept on its own host only.
         MediaHttp.open(url, headers = headers, fixed = mapOf("Range" to "bytes=0-${BYTES - 1}")).use { c ->
             if (c.response.code != 206) return
-            val total = total(c.response.header("Content-Range")) ?: return
+            val range = c.response.header("Content-Range") ?: return
+            if (!range.startsWith("bytes 0-${BYTES - 1}/")) return
+            val total = total(range) ?: return
             if (total <= BYTES) return
             val buf = ByteArray(BYTES)
             var at = 0
@@ -57,7 +59,9 @@ internal object StreamHead {
                     at += n
                 }
             }
-            if (at == BYTES && active()) put(Head(key, url, buf, total, until))
+            if (at == BYTES) synchronized(this) {
+                if (active()) put(Head(key, url, buf, total, until))
+            }
         }
     }
 }

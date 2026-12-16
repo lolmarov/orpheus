@@ -147,6 +147,12 @@ class OfflineSyncTest {
         )
         assertEquals("ytm:dQw4w9WgXcQ", OfflineStore.findDownloaded(spotifyMatch)?.trackId)
 
+        // Two plausible editions: never pick one by insertion order.
+        OfflineStore.add(seedTrack(trackId = "ytm:second", title = studio.title, artist = studio.artist, durationMs = 217_000L))
+        assertNull(OfflineStore.findDownloaded(spotifyMatch))
+        assertEquals(studio.trackId, OfflineStore.findDownloaded(exactYtm)?.trackId)
+
+        OfflineStore.remove("ytm:second")
         // > 4s delta rejected.
         val tooLong = spotifyMatch.copy(spotifyTrackId = "other1", durationMs = 220_000)
         assertNull(OfflineStore.findDownloaded(tooLong))

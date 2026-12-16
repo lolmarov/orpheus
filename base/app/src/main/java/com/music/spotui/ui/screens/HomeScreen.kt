@@ -9,6 +9,11 @@ import com.music.spotui.ui.components.SkeletonKind
 import com.music.spotui.ui.components.pressable
 
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.navigationBars
@@ -247,6 +252,52 @@ fun HomeFeedContent(navController: NavController, feed: HomeFeedModel, facet: St
     }
 }
 
+/** Profile avatar button: exposes one accessible "Profile" button name even without an image URL. */
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+internal fun HomeProfileAvatar(
+    avatarUrl: String?,
+    initial: String,
+    onClick: () -> Unit,
+) {
+    val profileLabel = stringResource(R.string.recently_played_user_profile)
+    Box(
+        modifier = Modifier
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
+            .semantics {
+                role = Role.Button
+                contentDescription = profileLabel
+            }
+            .padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(Color(0xFFE8622C))
+                .clearAndSetSemantics {},
+        ) {
+            if (avatarUrl != null) {
+                GlideImage(
+                    transition = CrossFade,
+                    model = avatarUrl,
+                    contentScale = ContentScale.Crop,
+                    contentDescription = null,
+                    modifier = Modifier.size(34.dp),
+                )
+            } else {
+                Text(
+                    text = initial,
+                    color = Color.Black,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+    }
+}
+
 /** Spotify-style top row: profile avatar on the left (opens Settings, like the
  *  official app's profile drawer), then the filter pills — one single row. */
 @OptIn(ExperimentalGlideComposeApi::class)
@@ -267,36 +318,11 @@ private fun HomeHeaderRow(navController: NavController, facet: String, onFacet: 
         val avatarUrl = com.music.spotui.data.api.ProfileCache.imageUrl
         val initial = com.music.spotui.data.api.ProfileCache.name
             ?.trim()?.firstOrNull()?.uppercase() ?: "•"
-        Box(
-            modifier = Modifier
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { showProfile = true }
-                .padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
-        ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(Color(0xFFE8622C)),
-        ) {
-            if (avatarUrl != null) {
-                GlideImage(
-                    transition = CrossFade,
-                    model = avatarUrl,
-                    contentScale = ContentScale.Crop,
-                    contentDescription = stringResource(R.string.recently_played_user_profile),
-                    modifier = Modifier.size(34.dp),
-                )
-            } else {
-                Text(
-                    text = initial,
-                    color = Color.Black,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        }
-        }
+        HomeProfileAvatar(
+            avatarUrl = avatarUrl,
+            initial = initial,
+            onClick = { showProfile = true },
+        )
         WhatsNewBell { navController.navigate(com.music.spotui.ui.navigation.Routes.WhatsNew.route) }
         // B31: a separator between the profile and the options, reported missing from this
         // header (the sheets already carry one).

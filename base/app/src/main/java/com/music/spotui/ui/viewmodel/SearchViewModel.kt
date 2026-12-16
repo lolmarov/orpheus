@@ -19,14 +19,28 @@ import com.music.spotui.di.CurrentSongState
 import com.music.spotui.di.YtmSessionManager
 import com.music.spotui.ui.repository.AppRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
-class SearchViewModel constructor(private val repository: AppRepository = Graph.repository, private val currentSongState: CurrentSongState = Graph.currentSongState) : ViewModel() {
+class SearchViewModel constructor(
+    private val repository: AppRepository = Graph.repository,
+    private val currentSongState: CurrentSongState = Graph.currentSongState,
+    private val searchProvider: suspend (String) -> Flow<Response<SearchResults>> = { repository.searchEverything(it) },
+    private val dualSearchProvider: suspend (String, Boolean, Boolean, YtmSearchFilter) -> DualSearchResult = { q, sp, yt, filter ->
+        DualCatalogService.search(q, includeSpotify = sp, includeYtm = yt, ytmFilter = filter)
+    },
+    private val suggestionProvider: suspend (String, Int, Boolean, Boolean) -> List<String> = { q, limit, sp, yt ->
+        DualCatalogService.suggestions(q, limit, includeSpotify = sp, includeYtm = yt)
+    },
+    private val modeProvider: () -> AppMode = { AppModePref.mode },
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) : ViewModel() {
 
     private val _songs : MutableStateFlow<Response<List<SongsModel>>> = MutableStateFlow(Response.Loading())
     val songs : StateFlow<Response<List<SongsModel>>> = _songs
@@ -58,6 +72,7 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
     private var searchJob: Job? = null
     private var dualSearchJob: Job? = null
     private var dualSuggestionsJob: Job? = null
+    private var suggestionsToken = 0L
 
     /** What is typed and the chip picked: kept here so they are still there back from a result. */
     var query by androidx.compose.runtime.mutableStateOf("")
@@ -66,7 +81,7 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
 
     /** Runs the last search again (after an error or readiness change), bypassing cached results. */
     fun retry() {
-        if (AppModePref.mode != AppMode.SPOTIFY) {
+        if (modeProvider() != AppMode.SPOTIFY) {
             searchJob?.cancel()
             dualSearchJob?.cancel()
             dualSuggestionsJob?.cancel()
@@ -77,6 +92,7 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
             }
             searchDual(query, immediate = true)
         } else {
+            RecentSearches.remove(query)
             search(query)
         }
     }
@@ -84,8 +100,9 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
     fun selectHubFilter(chip: com.music.spotui.ui.screens.HubSearchFilter) {
         if (hubFilter == chip) return
         hubFilter = chip
-        if (AppModePref.mode != AppMode.SPOTIFY && query.isNotBlank()) {
+        if (modeProvider() != AppMode.SPOTIFY && query.isNotBlank()) {
             dualSearchJob?.cancel()
+            dualSuggestionsJob?.cancel()
             searchDual(query, immediate = true)
         }
     }
@@ -129,7 +146,7 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
         searchJob?.cancel()
         dualSearchJob?.cancel()
         dualSuggestionsJob?.cancel()
-        if (AppModePref.mode != AppMode.SPOTIFY) {
+        if (modeProvider() != AppMode.SPOTIFY) {
             searchDual(query)
         }
         // Typed again lately (back to a shorter text, a retyped word): the results of then, at once.
@@ -138,11 +155,11 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
             _songs.value = Response.Success(cached.songs)
             return
         }
-        if (AppModePref.mode != AppMode.SPOTIFY) return
-        searchJob = viewModelScope.launch(Dispatchers.IO) {
+        if (modeProvider() != AppMode.SPOTIFY) return
+        searchJob = viewModelScope.launch(ioDispatcher) {
             delay(300) // the debounce: a result per pause in typing, not per letter
             var last: SearchResults? = null
-            repository.searchEverything(query).collect { result ->
+            searchProvider(query).collect { result ->
                 // While the next results load, the last ones stay on screen.
                 val keep = result is Response.Loading && (_results.value as? Response.Success)?.data?.let { it != SearchResults() } == true
                 if (!keep) _results.value = result
@@ -166,38 +183,41 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
         val ytmFilter: YtmSearchFilter,
     )
 
-    private fun currentDualScope(): DualScope = resolveDualScope(
-        mode = AppModePref.mode,
+    private fun currentDualScope(preferred: com.music.spotui.data.repository.ServiceSource? =
+        com.music.spotui.data.repository.CrossServiceSearchBridge.peekPreferredServiceForSearch()
+    ): DualScope = resolveDualScope(
+        mode = modeProvider(),
         hubFilter = hubFilter,
         spotifyConnected = AccountRepository.status.value.spotifyConnected,
         ytmConnected = AccountRepository.status.value.ytmConnected,
-        preferred = com.music.spotui.data.repository.CrossServiceSearchBridge.preferredServiceForSession,
+        preferred = preferred,
     )
 
     private fun searchDual(query: String, immediate: Boolean = false) {
         val q = query.trim()
         if (q.isBlank()) {
+            suggestionsToken++
+            dualSuggestionsJob?.cancel()
             _dualLoading.value = false
             _dualError.value = false
             _dualResults.value = DualSearchResult()
             _dualSuggestions.value = emptyList()
             return
         }
-        val (scopeKey, includeSpotify, includeYtm, ytmFilter) = currentDualScope()
+        val (scopeKey, includeSpotify, includeYtm, ytmFilter) = currentDualScope(
+            com.music.spotui.data.repository.CrossServiceSearchBridge.takePreferredServiceForSearch(),
+        )
         val ytmEpoch = YtmSessionManager.sessionEpoch
-
-        dualSuggestionsJob = viewModelScope.launch(Dispatchers.IO) {
+        val token = ++suggestionsToken
+        dualSuggestionsJob?.cancel()
+        dualSuggestionsJob = viewModelScope.launch(ioDispatcher) {
             delay(180)
             val hits = runCatching {
-                DualCatalogService.suggestions(
-                    query = q,
-                    limit = 8,
-                    includeSpotify = includeSpotify,
-                    includeYtm = includeYtm,
-                )
+                suggestionProvider(q, 8, includeSpotify, includeYtm)
             }
                 .onFailure { if (it is CancellationException) throw it }
                 .getOrDefault(emptyList())
+            if (token != suggestionsToken) return@launch
             if (includeYtm && !YtmSessionManager.isCurrentEpoch(ytmEpoch)) return@launch
             _dualSuggestions.value = hits
         }
@@ -210,15 +230,10 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
         }
         _dualLoading.value = true
         _dualError.value = false
-        dualSearchJob = viewModelScope.launch(Dispatchers.IO) {
+        dualSearchJob = viewModelScope.launch(ioDispatcher) {
             if (!immediate) delay(280)
             runCatching {
-                DualCatalogService.search(
-                    query = q,
-                    includeSpotify = includeSpotify,
-                    includeYtm = includeYtm,
-                    ytmFilter = ytmFilter,
-                )
+                dualSearchProvider(q, includeSpotify, includeYtm, ytmFilter)
             }
                 .onSuccess { res ->
                     if (includeYtm && !YtmSessionManager.isCurrentEpoch(ytmEpoch)) {
@@ -265,6 +280,10 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
             if (results != SearchResults()) map[key(query)] = System.currentTimeMillis() to results
         }
 
+        @Synchronized fun remove(query: String) {
+            map.remove(key(query))
+        }
+
         @Synchronized fun clear() {
             map.clear()
         }
@@ -302,6 +321,7 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
         fun clearCache() {
             RecentDualSearches.clear()
             RecentSearches.clear()
+            com.music.spotui.data.repository.CrossServiceSearchBridge.clearPreference()
         }
 
         internal inline fun <T> runCancellable(block: () -> T): Result<T> =

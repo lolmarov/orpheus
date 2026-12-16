@@ -26,30 +26,10 @@ object PagePrefetch {
     private const val MAX_TRACKS = 1_000
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    @Volatile private var lastRun = 0L
+    @Volatile internal var lastRun = 0L
+    internal var prefetchRunner: (List<String>) -> Unit = ::prefetch
 
-    /**
-     * At startup, once the player is ready: the library as last saved, so the prefetch does not
-     * wait for the Library tab to be opened.
-     */
-    fun start() {
-        scope.launch {
-            if (kotlinx.coroutines.withTimeoutOrNull(60_000) { app.myspoti.host.android.MyspotiRuntime.api.ready.first { it } } == null) return@launch
-            val root = Api.HomeCache.libraryRoot ?: ScreenCache.libraryRoot.read() ?: return@launch
-            schedule(root)
-        }
-    }
-
-    /** Called with the library's first level each time it is read; runs at most every 10 minutes. */
-    fun schedule(entries: List<LibraryEntry>) {
-        val now = System.currentTimeMillis()
-        if (now - lastRun < MIN_GAP_MS) return
-        lastRun = now
-        val ids = entries.asSequence()
-            .filter { it.isPlaylist && it.uri.startsWith("spotify:playlist:") }
-            .map { it.uri.substringAfterLast(':') }
-            .take(COUNT).toList()
-        if (ids.isEmpty()) return
+    private fun prefetch(ids: List<String>) {
         scope.launch {
             delay(IDLE_MS)
             for (id in ids) {
@@ -66,6 +46,31 @@ object PagePrefetch {
             }
             ScreenCache.prunePages(KEEP)
         }
+    }
+
+    /**
+     * At startup, once the player is ready: the library as last saved, so the prefetch does not
+     * wait for the Library tab to be opened.
+     */
+    fun start() {
+        scope.launch {
+            if (kotlinx.coroutines.withTimeoutOrNull(60_000) { app.myspoti.host.android.MyspotiRuntime.api.ready.first { it } } == null) return@launch
+            val root = Api.HomeCache.libraryRoot ?: ScreenCache.libraryRoot.read() ?: return@launch
+            schedule(root)
+        }
+    }
+
+    /** Called with the library's first level each time it is read; runs at most every 10 minutes. */
+    fun schedule(entries: List<LibraryEntry>) {
+        val ids = entries.asSequence()
+            .filter { it.isPlaylist && it.uri.startsWith("spotify:playlist:") }
+            .map { it.uri.substringAfterLast(':') }
+            .take(COUNT).toList()
+        if (ids.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (now - lastRun < MIN_GAP_MS) return
+        lastRun = now
+        prefetchRunner(ids)
     }
 
     /** A page just read whole from the network: its copy on storage, when it has one, follows. */

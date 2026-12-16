@@ -109,9 +109,15 @@ object WaveformEnvelopeStore {
                 requestAsync(normalizedKey, trackUri, playbackUri, spotifyTrackId)
             } else {
                 // Subscribe before the first cache check. Ignore analysis of prefetched neighbours.
-                AutoMix.analysisReady.onSubscription {
+                if (!AutoMix.on) {
                     requestAsync(normalizedKey, trackUri, playbackUri, spotifyTrackId)
-                }.first { it == playbackUri }
+                    return@LaunchedEffect
+                }
+                kotlinx.coroutines.withTimeoutOrNull(30_000L) {
+                    AutoMix.analysisReady.onSubscription {
+                        requestAsync(normalizedKey, trackUri, playbackUri, spotifyTrackId)
+                    }.first { it == playbackUri }
+                }
                 if (memoryEnvelope(normalizedKey) == null) {
                     requestAsync(normalizedKey, trackUri, playbackUri, spotifyTrackId)
                 }

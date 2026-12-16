@@ -25,6 +25,15 @@ class DashLiveTest {
         assertNull(DashLive.parse(mpd.replace("https://cdn.example.com/x/0", "x/0")))
     }
 
+    @Test fun templatesDoNotMixTimelinesAndNumberPaddingIsPreserved() {
+        val template = mpd.substringAfter("<SegmentTemplate").substringBefore("</SegmentTemplate>")
+        val plan = DashLive.parse(mpd.replace("</Representation>", "<SegmentTemplate$template</SegmentTemplate></Representation>")
+            .replace("\$Number\$", "\$Number%05d\$"))!!
+        assertEquals(4, plan.segmentUrls.size)
+        assertEquals("https://cdn.example.com/x/00001.mp4?a=1&b=2", plan.segmentUrls.first())
+        assertNull(DashLive.parse(mpd.replace("r=\"2\"", "r=\"-1\"")))
+    }
+
     @Test fun theIndexListsEverySegmentForSeeking() {
         val b = ByteBuffer.wrap(DashLive.sidx(44100, longArrayOf(10, 20), longArrayOf(300, 400)))
         assertEquals(32 + 24, b.int)

@@ -88,6 +88,7 @@ class SpotifyApi(
             ready.filter { it }.collect {
                 this@SpotifyApi.http.forgetWebToken()
                 users.forgetUsername()
+                library.forgetOfferedFilters()
                 try {
                     player.refresh()
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -112,6 +113,7 @@ class SpotifyApi(
     suspend fun forgetAccount() {
         http.forgetWebToken()
         users.forgetUsername()
+        library.forgetOfferedFilters()
         jam.forgetSession()
     }
 

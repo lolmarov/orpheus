@@ -123,6 +123,37 @@ class Base(unittest.TestCase):
         return body
 
 
+class ConcurrentLookupTests(Base):
+    def test_slow_miss_does_not_block_cached_or_unrelated_requests(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        started, release = Event(), Event()
+
+        def respond(method, path, payload, token):
+            if payload["recording_mbids"] == [mbid(2)]:
+                started.set()
+                release.wait(5)
+            return popularity_responder(method, path, payload, token)
+
+        app = self.build(responder=respond)
+        def request(n):
+            return call(app, "POST", "/v1/popularity", {"recording_mbids": [mbid(n)]}, auth=self.bearer())
+
+        self.assert_status(request(1), 200)
+        with ThreadPoolExecutor(4) as pool:
+            slow = pool.submit(request, 2)
+            try:
+                self.assertTrue(started.wait(1))
+                same = pool.submit(request, 2)
+                self.assert_status(pool.submit(request, 1).result(1), 200)
+                self.assert_status(pool.submit(request, 3).result(1), 200)
+            finally:
+                release.set()
+            self.assert_status(slow.result(), 200)
+            self.assert_status(same.result(), 200)
+        self.assertEqual(len(self.upstream.calls), 3)
+
+
 class HealthTests(Base):
     def test_health_without_key(self):
         app = self.build()

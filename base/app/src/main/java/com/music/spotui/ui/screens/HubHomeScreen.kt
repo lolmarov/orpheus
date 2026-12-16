@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -178,16 +179,19 @@ fun HubHomeScreen(navController: NavController) {
             null
         }
     }
+    var lastResume by remember { mutableStateOf<Long?>(null) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        scope.launch { refreshHomeStats() }
-        if (prevAccounts != null && !DualHomeRepository.homeState.value.loading) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val previous = lastResume
+        lastResume = now
+        if (previous == null || now - previous >= 15_000 || homeStatsEnabled != isHomeStatsRowEnabled(context)) {
+            scope.launch { refreshHomeStats() }
+        }
+        if (previous != null && now - previous >= 60_000 && !DualHomeRepository.homeState.value.loading) {
             scope.launch { DualHomeRepository.loadHome() }
         }
     }
-    LaunchedEffect(Unit) {
-        ProfileCache.ensure(context)
-        refreshHomeStats()
-    }
+    LaunchedEffect(Unit) { ProfileCache.ensure(context) }
     LaunchedEffect(Unit) {
         TabReselect.home.collect {
             if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
@@ -200,6 +204,10 @@ fun HubHomeScreen(navController: NavController) {
         val cur = account.spotifyConnected to account.ytmConnected
         val changed = prevAccounts != null && prevAccounts != cur
         prevAccounts = cur
+        if (changed) {
+            homeStatsSummary = null
+            refreshHomeStats()
+        }
         DualHomeRepository.loadHome(force = changed)
     }
     LaunchedEffect(spotifyReady, account.spotifyConnected, state.loading) {
@@ -285,7 +293,8 @@ fun HubHomeScreen(navController: NavController) {
         },
         modifier = Modifier
             .fillMaxSize()
-            .background(OrpheusColors.Background),
+            .background(OrpheusColors.Background)
+            .statusBarsPadding(),
     ) {
         LazyColumn(
             state = listState,
@@ -300,6 +309,7 @@ fun HubHomeScreen(navController: NavController) {
                     ?: "M"
                 OrpheusHeader(
                     title = "Orpheus",
+                    applyStatusBarsPadding = false,
                     showLyreLogo = true,
                     avatarUrl = ProfileCache.imageUrl,
                     initial = initial,

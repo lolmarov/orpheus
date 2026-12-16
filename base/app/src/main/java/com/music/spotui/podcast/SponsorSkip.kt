@@ -139,7 +139,8 @@ object SponsorSkip {
         }
         if (title.isBlank()) return emptyList()
         val hits = runCatching { runInterruptible { YouTubeSource.searchVideos("$show $title") } }.getOrElse {
-            Log.w(TAG, "YouTube search failed: ${it.message}"); return emptyList()
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            Log.w(TAG, "YouTube search failed: ${it.message}"); return null
         }
         val best = SponsorSegments.best(title, show, durationMs, hits.map { Triple(it.name, it.uploader, it.durationSec) })
         if (best < 0) return emptyList()

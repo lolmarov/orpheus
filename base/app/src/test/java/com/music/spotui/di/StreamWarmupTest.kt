@@ -16,16 +16,16 @@ class StreamWarmupTest {
         assertEquals(10_000L, streamWarmupDelayMs(metered = true, dataSaver = false, speed = 1f))
     }
 
-    @Test fun `unmetered normal connection waits one and a half seconds`() {
-        assertEquals(1_500L, streamWarmupDelayMs(metered = false, dataSaver = false, speed = 1f))
+    @Test fun `unmetered normal connection waits five seconds`() {
+        assertEquals(5_000L, streamWarmupDelayMs(metered = false, dataSaver = false, speed = 1f))
     }
 
     @Test fun `double speed halves the wait`() {
-        assertEquals(750L, streamWarmupDelayMs(metered = false, dataSaver = false, speed = 2f))
+        assertEquals(2_500L, streamWarmupDelayMs(metered = false, dataSaver = false, speed = 2f))
     }
 
     @Test fun `zero speed falls back to normal wait`() {
-        assertEquals(1_500L, streamWarmupDelayMs(metered = false, dataSaver = false, speed = 0f))
+        assertEquals(5_000L, streamWarmupDelayMs(metered = false, dataSaver = false, speed = 0f))
     }
 
     @Test fun `stream head can only warm when unmetered and no data saver`() {

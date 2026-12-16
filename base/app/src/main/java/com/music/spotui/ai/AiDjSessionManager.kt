@@ -1087,7 +1087,7 @@ class AiDjSessionController(
             }
 
             withContext(mainDispatcher) {
-                mutableState.value = snapshot.copy(shifting = true, lastError = null)
+                mutableState.value = mutableState.value.copy(shifting = true, lastError = null)
             }
             try {
                 val ctx = buildSessionContext(snapshot)
@@ -1110,32 +1110,55 @@ class AiDjSessionController(
                 }
 
                 recordWaveSessionMetadata(wave)
-                val nextWaveNum = snapshot.waveNumber + 1
-                val nextIslandIdx = snapshot.islandRotationIndex + 1
-                val title = deriveSessionTitle(snapshot.prompt, wave)
-                val phase = if (wave.directive.constraints.isStrictBoundary) DjSessionPhase.STRICT_QUERY else DjSessionPhase.FREE_FLOW
-                val newEntries = wave.tracks.map { track ->
-                    AiDjQueueEntry(
-                        track = track,
-                        waveNumber = nextWaveNum,
-                        djLine = wave.djLine,
-                        sessionTitle = title,
-                        phase = phase,
-                    )
-                }
-
-                val manualPreserved = snapshot.upcomingEntries.filter { it.isManual }
-                val historyPrefix = if (snapshot.currentIndex >= 0) {
-                    snapshot.entries.take(snapshot.currentIndex + 1).takeLast(MAX_HISTORY_TAIL)
-                } else {
-                    emptyList()
-                }
-                val merged = historyPrefix + newEntries.take(1) + manualPreserved + newEntries.drop(1)
-                val targetIdx = historyPrefix.size
-                val providerLabel = if (config.isConfigured) config.provider.displayName.uppercase() else "ЛОКАЛЬНО"
-
                 withContext(mainDispatcher) {
-                    mutableState.value = mutableState.value.copy(
+                    val latest = mutableState.value
+                    if (!latest.active ||
+                        epoch != sessionEpoch.get() ||
+                        rev != queryRevision.get() ||
+                        profileId != profileIdProvider()
+                    ) {
+                        return@withContext Result.failure<AiDjWave>(CancellationException("Session superseded"))
+                    }
+                    val latestCurrentUid = latest.currentEntry?.uid
+                    val startCurrentUid = snapshot.currentEntry?.uid
+                    val userMovedDuringShift =
+                        latestCurrentUid != startCurrentUid || latest.currentIndex != snapshot.currentIndex
+                    val paused = !latest.isPlaying || latest.phase == DjSessionPhase.PAUSED
+                    val autoPlay = !paused && !userMovedDuringShift
+
+                    val nextWaveNum = latest.waveNumber + 1
+                    val nextIslandIdx = latest.islandRotationIndex + 1
+                    val title = deriveSessionTitle(latest.prompt, wave)
+                    val phase = if (wave.directive.constraints.isStrictBoundary) DjSessionPhase.STRICT_QUERY else DjSessionPhase.FREE_FLOW
+                    val newEntries = wave.tracks.map { track ->
+                        AiDjQueueEntry(
+                            track = track,
+                            waveNumber = nextWaveNum,
+                            djLine = wave.djLine,
+                            sessionTitle = title,
+                            phase = phase,
+                        )
+                    }
+
+                    val manualPreserved = latest.upcomingEntries.filter { it.isManual }
+                    val historyPrefix = if (latest.currentIndex >= 0) {
+                        latest.entries.take(latest.currentIndex + 1).takeLast(MAX_HISTORY_TAIL)
+                    } else {
+                        emptyList()
+                    }
+                    val merged = historyPrefix + newEntries.take(1) + manualPreserved + newEntries.drop(1)
+                    // When the user paused or moved to another track while the wave was loading, keep that
+                    // selection as the current entry and place the new wave right after it (no auto-play).
+                    val targetIdx = if (autoPlay) {
+                        historyPrefix.size
+                    } else if (historyPrefix.isNotEmpty()) {
+                        historyPrefix.lastIndex
+                    } else {
+                        0
+                    }
+                    val providerLabel = if (config.isConfigured) config.provider.displayName.uppercase() else "ЛОКАЛЬНО"
+
+                    mutableState.value = latest.copy(
                         active = true,
                         loading = false,
                         shifting = false,
@@ -1148,17 +1171,21 @@ class AiDjSessionController(
                         entries = merged,
                         lastDirective = wave.directive,
                         lastError = null,
-                        phase = phase,
-                        isPlaying = true,
-                        statusNotice = null,
-                        isStrictQuery = phase == DjSessionPhase.STRICT_QUERY,
-                        isFullOrderOst = wave.directive.constraints.fullOrder,
+                        phase = if (autoPlay) phase else if (paused) DjSessionPhase.PAUSED else latest.phase,
+                        isPlaying = if (autoPlay) true else (!paused && latest.isPlaying),
+                        statusNotice = if (autoPlay) null else latest.statusNotice,
+                        isStrictQuery = if (autoPlay) phase == DjSessionPhase.STRICT_QUERY else latest.isStrictQuery,
+                        isFullOrderOst = if (autoPlay) wave.directive.constraints.fullOrder else latest.isFullOrderOst,
                     )
-                    dispatchPlayAt(merged, targetIdx, title)
-                    playbackBridge.showMessage("ИИ DJ переключил волну")
-                    maybePrefetchNextWaveLocked(currentEpochKey(phase, nextWaveNum))
+                    if (autoPlay) {
+                        dispatchPlayAt(merged, targetIdx, title)
+                        playbackBridge.showMessage("ИИ DJ переключил волну")
+                        maybePrefetchNextWaveLocked(currentEpochKey(phase, nextWaveNum))
+                    } else {
+                        playbackBridge.syncQueue(merged, targetIdx, title)
+                    }
+                    Result.success(wave)
                 }
-                Result.success(wave)
             } finally {
                 withContext(NonCancellable + mainDispatcher) {
                     if (epoch == sessionEpoch.get()) {

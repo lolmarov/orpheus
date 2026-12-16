@@ -98,6 +98,14 @@ class ListeningAnalyticsTest {
     // ── Port of listening.test.cjs ──────────────────────────────────────────────
 
     @Test
+    fun measuredWeekCannotBeComparedToLegacyOnlyWeek() {
+        val history = listOf(ev(day = "2024-01-03").copy(legacy = true), ev(day = "2024-01-10"))
+        val report = ListeningAnalytics.buildReport(history, StatsPeriod.Last7Days, today = LocalDate.parse("2024-01-10"))
+        assertNull(report.deltaPercent)
+        assertEquals(3L, report.totalMinutes)
+    }
+
+    @Test
     fun listeningEmptyInputReturnsEmpty() {
         val out = ListeningAnalytics.analyzeListening(emptyList(), LocalDate.parse("2024-01-01"), LocalDate.parse("2024-01-31"))
         assertTrue(out.music.isEmpty())

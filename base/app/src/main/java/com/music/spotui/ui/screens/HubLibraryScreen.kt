@@ -141,17 +141,54 @@ fun HubLibraryScreen(navController: NavController) {
     var loading by remember { mutableStateOf(true) }
     var combinedMixLoading by remember { mutableStateOf(false) }
     val combinedMixSeed = rememberSaveable { (System.currentTimeMillis() / 60_000L) xor 0x5A17L }
-    var rawItems by remember { mutableStateOf<List<HubLibraryItem>>(emptyList()) }
     val accountKey = "${account.spotifyConnected}:${account.spotifyUser.orEmpty()}|${account.ytmConnected}:${account.ytmUser.orEmpty()}"
-    var cachedCompositions by remember { mutableStateOf<Map<String, CollectionCompositionInput>>(emptyMap()) }
+    var rawItems by remember(accountKey) { mutableStateOf<List<HubLibraryItem>>(emptyList()) }
+    var cachedCompositions by remember(accountKey) { mutableStateOf<Map<String, CollectionCompositionInput>>(emptyMap()) }
     val summaryEngine = remember { HubLibraryOfflineSummaryEngine() }
-    var offlineSummaries by remember { mutableStateOf<Map<String, CollectionOfflineSnapshot>>(emptyMap()) }
+    var offlineSummaries by remember(accountKey) { mutableStateOf<Map<String, CollectionOfflineSnapshot>>(emptyMap()) }
 
     val sort = HubRecentOpenedStore.sort
     val storeVersion = HubRecentOpenedStore.version
 
+    // Both local shortcuts are usable while a catalog is still fetching.
+    fun shortcuts() = buildList<HubLibraryItem> {
+        if (account.spotifyConnected) {
+        val likedUri = "spotify:collection:tracks"
+        add(HubLibraryItem(
+            id = Api.LIKED_SONGS_ID,
+            uri = likedUri,
+            name = "Любимые треки",
+            subtitle = "Spotify",
+            coverUri = Api.LIKED_COVER,
+            service = ServiceSource.SPOTIFY,
+            isPlaylist = true,
+            isPinnedLiked = true,
+            isDownloaded = false,
+            lastOpenedAt = HubRecentOpenedStore.lastOpenedAt(likedUri),
+        ))
+        }
+        if (account.ytmConnected) {
+        val likedYtmUri = "ytmusic:collection:liked"
+        add(HubLibraryItem(
+            id = "ytm-liked",
+            uri = likedYtmUri,
+            name = "Любимые треки",
+            subtitle = "YT Music",
+            coverUri = "",
+            service = ServiceSource.YTM,
+            isPlaylist = true,
+            isPinnedLiked = true,
+            isDownloaded = false,
+            lastOpenedAt = HubRecentOpenedStore.lastOpenedAt(likedYtmUri),
+            kind = HubLibraryKind.PLAYLIST,
+        ))
+        }
+    }
+
     suspend fun loadItems() {
         loading = true
+        val pinned = shortcuts()
+        if (rawItems.isEmpty()) rawItems = pinned
         try {
             val (loaded, localCompositions) = withContext(Dispatchers.IO) {
             coroutineScope {
@@ -188,22 +225,9 @@ fun HubLibraryScreen(navController: NavController) {
                 val ytmAlbums = ytmAlbumsDef?.await().orEmpty()
                 val ytmArtists = ytmArtistsDef?.await().orEmpty()
 
-                val out = ArrayList<HubLibraryItem>()
+                val out = ArrayList(pinned)
 
                 if (account.spotifyConnected) {
-                    val likedUri = "spotify:collection:tracks"
-                    out += HubLibraryItem(
-                        id = Api.LIKED_SONGS_ID,
-                        uri = likedUri,
-                        name = "Любимые треки",
-                        subtitle = "Spotify",
-                        coverUri = Api.LIKED_COVER,
-                        service = ServiceSource.SPOTIFY,
-                        isPlaylist = true,
-                        isPinnedLiked = true,
-                        isDownloaded = false,
-                        lastOpenedAt = HubRecentOpenedStore.lastOpenedAt(likedUri),
-                    )
                     spEntries.filter {
                         !it.isFolder &&
                             it.spotifyId != Api.LIKED_SONGS_ID &&
@@ -249,20 +273,6 @@ fun HubLibraryScreen(navController: NavController) {
                 }
 
                 if (account.ytmConnected) {
-                    val likedYtmUri = "ytmusic:collection:liked"
-                    out += HubLibraryItem(
-                        id = "ytm-liked",
-                        uri = likedYtmUri,
-                        name = "Любимые треки",
-                        subtitle = "YT Music",
-                        coverUri = "",
-                        service = ServiceSource.YTM,
-                        isPlaylist = true,
-                        isPinnedLiked = true,
-                        isDownloaded = false,
-                        lastOpenedAt = HubRecentOpenedStore.lastOpenedAt(likedYtmUri),
-                        kind = HubLibraryKind.PLAYLIST,
-                    )
                     ytmPlaylists.filterNot { it.uri.endsWith(":LM") }.forEach { pl ->
                         val cleanId = pl.uri.substringAfterLast(':').removePrefix("VL")
                         val itemUri = "ytmusic:playlist:$cleanId"
@@ -321,6 +331,7 @@ fun HubLibraryScreen(navController: NavController) {
                     }
                 }
                 val deduped = out.distinctBy { "${it.service}:${it.kind}:${it.uri}" }
+                withContext(Dispatchers.Main.immediate) { rawItems = deduped }
                 val cachedMap = if (OfflineStore.tracks.isEmpty()) {
                     emptyMap()
                 } else {
@@ -402,7 +413,7 @@ fun HubLibraryScreen(navController: NavController) {
             }
     }
 
-    LaunchedEffect(account.spotifyConnected, account.ytmConnected) {
+    LaunchedEffect(accountKey) {
         HubRecentOpenedStore.init(context)
         ProfileCache.ensure(context)
         loadItems()

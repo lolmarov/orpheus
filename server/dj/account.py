@@ -23,8 +23,14 @@ def configure(value, validate, read, write, restart):
         try:
             restart()
         except Exception:
-            write(previous)
-            restart()
+            try:
+                write(previous)
+            except Exception:
+                return "ROLLBACK_WRITE_FAILED"
+            try:
+                restart()
+            except Exception:
+                return "ROLLBACK_RESTART_FAILED"
             return "ERROR"
     return "READY"
 

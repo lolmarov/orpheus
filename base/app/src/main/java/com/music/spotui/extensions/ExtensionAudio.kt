@@ -52,7 +52,7 @@ object ExtensionAudio {
         com.music.spotui.di.YtmAudioResolver.forgetAllBut(ytmId)
         val keepKey = when {
             playing.isNullOrBlank() -> emptySet()
-            playing.startsWith("ytm:") -> setOf(playing)
+            ytmId != null -> setOf(com.music.spotui.data.offline.ExtStreamCache.youtubeKey(ytmId))
             else -> setOf("ext:$playing")
         }
         com.music.spotui.data.offline.ExtStreamCache.evictAllExcept(keepKey)
@@ -419,6 +419,8 @@ object ExtensionAudio {
      * [ahead]: asked before the song plays (the extension is told so).
      */
     fun resolve(u: Uri, again: Boolean = false, ahead: Boolean = false): AudioStream? {
+        // Never revive an expiring provider URL saved by a pre-native build.
+        if (!Extensions.hasAudioSource()) return null
         Saved.load()
         val key = u.lastPathSegment.orEmpty()
         if (again) {
@@ -489,7 +491,7 @@ object ExtensionAudio {
             val first = try {
                 cached ?: withTimeoutOrNull(pickBudget) { ask!!.await() }
             } finally { picking.decrementAndGet() } ?: run {
-                if (ask != null && !ask.isCompleted) {
+                if (ask != null) {
                     app.myspoti.host.android.Logbook.log("audio: no extension audio within $pickBudget ms: Spotify plays it, the extension's answer is still awaited")
                     awaited.add(pickedKey)
                     late.launch {

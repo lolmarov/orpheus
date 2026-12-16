@@ -35,6 +35,7 @@ data class YtmLibrarySnapshot(
     val tracks: List<Track> = emptyList(),
     val albums: List<Album> = emptyList(),
     val artists: List<Artist> = emptyList(),
+    val songsNextOffset: Int? = null,
 )
 
 /** The account's library on YouTube Music, read on the user's session ([api]): Liked music, its playlists, its history. */
@@ -72,7 +73,10 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
         val items = all.drop(offset).take(limit)
         val hasNext = all.size > offset + limit || more
         val total = if (more) maxOf(all.size + 1, headerCount ?: 0) else all.size
-        return Page(items, offset, total, if (hasNext) offset + items.size else null)
+        // Never report the same offset again on an empty page; a continuation-only tail is
+        // reachable by requesting a larger limit, but has no advancing offset.
+        val nextOffset = if (items.isNotEmpty() && hasNext) offset + items.size else null
+        return Page(items, offset, total, nextOffset)
     }
 
     override suspend fun likedTracks(offset: Int, limit: Int): Page<Track> = page(LIKED_MUSIC, offset, limit)
@@ -123,14 +127,16 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
 
     suspend fun librarySnapshot(songsLimit: Int = 60): YtmLibrarySnapshot = coroutineScope {
         val playlistsDef = async { runCatching { playlists() }.getOrDefault(emptyList()) }
-        val tracksDef = async { runCatching { likedTracks(0, songsLimit).items }.getOrDefault(emptyList()) }
+        val songsDef = async { runCatching { likedTracks(0, songsLimit) }.getOrNull() }
         val albumsDef = async { runCatching { albums() }.getOrDefault(emptyList()) }
         val artistsDef = async { runCatching { artists() }.getOrDefault(emptyList()) }
+        val songs = songsDef.await()
         YtmLibrarySnapshot(
             playlists = playlistsDef.await(),
-            tracks = tracksDef.await(),
+            tracks = songs?.items.orEmpty(),
             albums = albumsDef.await(),
             artists = artistsDef.await(),
+            songsNextOffset = songs?.nextOffset,
         )
     }
 
@@ -147,8 +153,21 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
         return page(browseId, offset, limit)
     }
 
-    override suspend fun history(limit: Int): List<Track> =
-        YtmParse.rows(api.browse(HISTORY)).filterIsInstance<Item.Song>().map { it.track }.distinctBy { it.uri }.take(limit)
+    override suspend fun history(limit: Int): List<Track> {
+        val out = ArrayList<Track>()
+        val seen = HashSet<String>()
+        var answer = api.browse(HISTORY)
+        var pages = 1
+        while (true) {
+            YtmParse.rows(answer).filterIsInstance<Item.Song>().forEach { item ->
+                if (out.size < limit && seen.add(item.track.uri)) out += item.track
+            }
+            val token = YtmParse.continuation(answer)
+            if (token == null || out.size >= limit || pages >= maxPages) return out
+            answer = api.browseMore(token)
+            pages++
+        }
+    }
 
     suspend fun home(params: String? = null): YtmHomePage = YtmParse.homePage(api.browse(HOME, params))
 

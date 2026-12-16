@@ -579,7 +579,7 @@ object ListeningAnalytics {
         // Previous period delta % — omit when previous base is 0 or unmeasured/incomplete
         val hasComparablePrevBase = prevTotalPlayedMs > 0L &&
             (earliestDate == null || !earliestDate.isAfter(bounds.previousTo)) &&
-            !(prevLegacyOnly && core.music.any { !it.legacy && it.localDate >= fromStr && it.localDate <= toStr } && prevTotalPlayedMs == 0L)
+            !(prevLegacyOnly && core.music.any { !it.legacy && it.localDate >= fromStr && it.localDate <= toStr })
         val deltaPercent = if (hasComparablePrevBase && totalPlayedMs > 0L) {
             (((totalPlayedMs.toDouble() / prevTotalPlayedMs.toDouble()) - 1.0) * 100.0).roundToInt()
         } else {

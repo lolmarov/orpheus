@@ -243,6 +243,9 @@ class SettingsBackupTest {
         assertEquals(listOf("theme_sleep"), target.hiddenThemes)
         assertEquals(1, target.pinnedShelves.size)
         assertNotNull(target.djSignalsJson)
+        val emptyTaste = preview.copy(archive = preview.archive.copy(djSignalsJson = null))
+        assertTrue(SettingsBackup.restoreFromPreview(emptyTaste, target) is BackupResult.Success)
+        assertNull(target.djSignalsJson)
     }
 
     @Test

@@ -1018,6 +1018,25 @@ private enum class YtmLibraryFilter(val label: String) {
     DOWNLOADED("Скачанные"),
 }
 
+internal data class YtmLikedSongsMerge(
+    val tracks: List<app.myspoti.api.Track>,
+    val nextOffset: Int?,
+)
+
+/**
+ * Appends a page of liked YTM songs without duplicating by track uri, and only advances
+ * [YtmLikedSongsMerge.nextOffset] when the page made progress so an empty tail cannot loop.
+ */
+internal fun appendYtmLikedSongsPage(
+    existing: List<app.myspoti.api.Track>,
+    page: app.myspoti.api.Page<app.myspoti.api.Track>,
+): YtmLikedSongsMerge {
+    val seen = existing.mapTo(HashSet(existing.size)) { it.uri }
+    val merged = existing + page.items.filter { seen.add(it.uri) }
+    val next = page.nextOffset?.takeIf { it > 0 && it > page.offset && page.items.isNotEmpty() }
+    return YtmLikedSongsMerge(merged, next)
+}
+
 /**
  * Native YouTube Music Library screen:
  * - Filter chips (`Плейлисты`, `Песни`, `Альбомы`, `Исполнители`, `Скачанные`)
@@ -1037,20 +1056,26 @@ fun YtmLibraryScreen(navController: NavController) {
     var sortSheetOpen by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var snapshot by remember { mutableStateOf(YtmLibrarySnapshot()) }
+    var likedSongsNextOffset by remember { mutableStateOf<Int?>(null) }
     var showYtmLogin by remember { mutableStateOf(false) }
     var menuSong by remember { mutableStateOf<SongsModel?>(null) }
     val listState = rememberLazyListState()
 
     suspend fun loadLibrary() {
         if (!account.ytmConnected) return
-        snapshot = withContext(Dispatchers.IO) {
+        val loaded = withContext(Dispatchers.IO) {
             runCatching { YtmSessionManager.library.librarySnapshot(songsLimit = 100) }
                 .getOrDefault(YtmLibrarySnapshot())
         }
+        snapshot = loaded
+        likedSongsNextOffset = loaded.songsNextOffset?.takeIf { it > 0 }
     }
 
-    LaunchedEffect(account.ytmConnected) {
-        if (account.ytmConnected) loadLibrary()
+    LaunchedEffect(account.ytmConnected, account.ytmUser) {
+        if (account.ytmConnected) loadLibrary() else {
+            snapshot = YtmLibrarySnapshot()
+            likedSongsNextOffset = null
+        }
     }
     LaunchedEffect(Unit) {
         TabReselect.library.collect {
@@ -1446,6 +1471,25 @@ fun YtmLibraryScreen(navController: NavController) {
                                     tint = Color(0xFF888888),
                                     modifier = Modifier.size(28.dp).clickable { menuSong = s }.padding(4.dp),
                                 )
+                            }
+                        }
+                        if (likedSongsNextOffset != null) {
+                            item(key = "ytm-songs-load-more") {
+                                LaunchedEffect(likedSongsNextOffset, likedSongsModels.size) {
+                                    val offset = likedSongsNextOffset ?: return@LaunchedEffect
+                                    val page = withContext(Dispatchers.IO) {
+                                        runCatching { YtmSessionManager.library.likedTracks(offset, 100) }.getOrNull()
+                                    } ?: return@LaunchedEffect
+                                    val merged = appendYtmLikedSongsPage(snapshot.tracks, page)
+                                    snapshot = snapshot.copy(tracks = merged.tracks)
+                                    likedSongsNextOffset = merged.nextOffset
+                                }
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                                ) {
+                                    CircularProgressIndicator(color = OrpheusColors.YtmAccent, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                                }
                             }
                         }
                     }

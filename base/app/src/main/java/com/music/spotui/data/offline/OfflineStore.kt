@@ -366,6 +366,7 @@ object OfflineStore {
 
         var best: OfflineTrack? = null
         var bestDiff = Long.MAX_VALUE
+        var ambiguous = false
         for (c in candidates) {
             if (c.isEpisode) continue
             if (durationMs > 0L && c.durationMs > 0L && kotlin.math.abs(durationMs - c.durationMs) > CROSS_SERVICE_DURATION_TOLERANCE_MS) {
@@ -396,9 +397,12 @@ object OfflineStore {
             if (best == null || diff < bestDiff) {
                 best = c
                 bestDiff = diff
+                ambiguous = false
+            } else if (diff == bestDiff && best.trackId != c.trackId) {
+                ambiguous = true
             }
         }
-        return best
+        return best.takeUnless { ambiguous }
     }
 
     fun findDownloaded(song: SongsModel): OfflineTrack? {

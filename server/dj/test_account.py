@@ -146,6 +146,15 @@ class ConfigureTests(unittest.TestCase):
         self.assertLess(operations.index("validate"), operations.index("write"))
         self.assertLess(operations.index("write"), operations.index("restart"))
 
+    def test_second_restart_failure_is_reported_without_exposing_credentials(self):
+        fakes = Fakes(old=OLD, restart_failures=2)
+        self.assertEqual(
+            account.configure(VALID, fakes.validate, fakes.read, fakes.write, fakes.restart),
+            "ROLLBACK_RESTART_FAILED",
+        )
+        self.assertEqual(fakes.writes, [VALID, OLD])
+        self.assertEqual(fakes.restarts, 2)
+
     def test_restart_failure_returns_error_and_restores_previous_token(self):
         for old in (None, OLD):
             with self.subTest(old=old):

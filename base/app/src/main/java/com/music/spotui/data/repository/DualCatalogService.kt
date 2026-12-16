@@ -320,6 +320,7 @@ object DualCatalogService {
         likeSpotify = { trackId, liked ->
             SongPlayer.setTrackSavedConfirmed(trackId, liked)
         },
+        // Engine passes the matched YTM candidate's own metadata for partner writes (2.03).
         likeYtm = { videoId, title, artist, durationMs, liked ->
             setYtmTrackLikedAwait(videoId, title, artist, durationMs, liked)
         },

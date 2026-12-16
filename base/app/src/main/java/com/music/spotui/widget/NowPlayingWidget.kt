@@ -31,7 +31,11 @@ import java.util.concurrent.TimeUnit
  */
 class NowPlayingWidget : AppWidgetProvider() {
 
-    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) = render(context, manager, ids)
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        val app = context.applicationContext
+        render(app, manager, ids)
+        ensureCover(app, manager)
+    }
 
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
@@ -52,8 +56,29 @@ class NowPlayingWidget : AppWidgetProvider() {
         @Volatile private var shown = Shown("", "", null, false)
         @Volatile private var cover: Bitmap? = null
         @Volatile private var coverUrl: String? = null
+        @Volatile private var loadingCoverUrl: String? = null
+        private val coverLock = Any()
         private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val http by lazy { OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build() }
+
+        /** Test seams: production uses [io] + [decodeCover]; tests can run synchronously and stub decoding. */
+        internal var coverScope: CoroutineScope = io
+        internal var coverDecoder: (Context, String) -> Bitmap? = { app, url -> decodeCover(app, url) }
+
+        internal fun resetForTest() {
+            shown = Shown("", "", null, false)
+            cover = null
+            coverUrl = null
+            loadingCoverUrl = null
+            coverScope = io
+            coverDecoder = { app, url -> decodeCover(app, url) }
+        }
+
+        internal fun hasCachedCoverForTest(url: String): Boolean = coverUrl == url && cover != null
+
+        internal fun cachedCoverForTest(url: String): Bitmap? = cover.takeIf { coverUrl == url }
+
+        internal fun isLoadingCoverForTest(): Boolean = loadingCoverUrl != null
 
         /** The track on screen changed (or its play state): redraw the widgets, if any. */
         fun show(context: Context, title: String, artist: String, coverUrl: String?, playing: Boolean) {
@@ -63,17 +88,31 @@ class NowPlayingWidget : AppWidgetProvider() {
             val app = context.applicationContext
             val manager = AppWidgetManager.getInstance(app)
             val ids = manager.getAppWidgetIds(ComponentName(app, NowPlayingWidget::class.java))
-            if (ids.isEmpty()) return
-            render(app, manager, ids)
-            if (coverUrl != null && coverUrl != this.coverUrl) io.launch {
+            if (ids.isNotEmpty()) render(app, manager, ids)
+            // Fetch/cache the cover even when no widget is placed yet: a widget added later
+            // (onUpdate) must be able to render the current track's art instead of the launcher icon.
+            ensureCover(app, manager)
+        }
+
+        private fun ensureCover(app: Context, manager: AppWidgetManager) {
+            val targetUrl = shown.coverUrl ?: return
+            if (targetUrl == coverUrl) return
+            synchronized(coverLock) {
+                if (targetUrl == loadingCoverUrl) return
+                loadingCoverUrl = targetUrl
+            }
+            coverScope.launch {
                 val bmp = runCatching {
-                    decodeCover(app, coverUrl)?.let { roundCorners(it, 36f) }
-                }.getOrNull() ?: return@launch
-                // A later track may have replaced it meanwhile.
-                if (shown.coverUrl != coverUrl) return@launch
+                    coverDecoder(app, targetUrl)?.let { roundCorners(it, 36f) }
+                }.getOrNull()
+                synchronized(coverLock) {
+                    if (loadingCoverUrl == targetUrl) loadingCoverUrl = null
+                }
+                if (bmp == null || shown.coverUrl != targetUrl) return@launch
                 cover = bmp
-                this@Companion.coverUrl = coverUrl
-                render(app, manager, ids)
+                this@Companion.coverUrl = targetUrl
+                val currentIds = manager.getAppWidgetIds(ComponentName(app, NowPlayingWidget::class.java))
+                if (currentIds.isNotEmpty()) render(app, manager, currentIds)
             }
         }
 

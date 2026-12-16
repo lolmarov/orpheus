@@ -27,9 +27,9 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.boolean
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 
 private fun uris(list: List<Uri>) = json(mapOf("uris" to list))
 
@@ -65,30 +65,64 @@ class SpotifyLibrary(private val bridge: Bridge, private val gql: Gql) : Library
         // In batches: the page answers a long list only in part, and a missing answer read as
         // "not liked" showed liked songs without their heart (and was kept as such).
         for (batch in others.chunked(CONTAINS_BATCH)) {
-            val flags = bridge.call("library.contains", uris(batch.map { it.value }) as kotlinx.serialization.json.JsonObject) as JsonArray
-            if (flags.size != batch.size) throw IllegalStateException("library.contains: ${flags.size} answers for ${batch.size} items")
-            batch.forEachIndexed { i, v -> out[v.index] = flags[i].jsonPrimitive.boolean }
+            val flagsElement = bridge.call("library.contains", uris(batch.map { it.value }) as JsonObject)
+            val flags = flagsElement as? JsonArray
+                ?: throw IllegalStateException("library.contains: expected ${batch.size}, got ${flagsElement.describe()}")
+            if (flags.size != batch.size) throw IllegalStateException("library.contains: expected ${batch.size}, got ${flags.size}")
+            batch.forEachIndexed { i, v -> out[v.index] = flags[i].strictFlag("library.contains", i) }
         }
         if (lists.isNotEmpty()) {
             val arg = JsonArray(lists.map { JsonPrimitive(it.value) })
-            val flags = bridge.service("RootlistAPI", "contains", arg) as? JsonArray
-            lists.forEachIndexed { i, v -> out[v.index] = flags?.getOrNull(i)?.jsonPrimitive?.boolean == true }
+            val flagsElement = bridge.service("RootlistAPI", "contains", arg)
+            val flags = flagsElement as? JsonArray
+                ?: throw IllegalStateException("RootlistAPI.contains: expected ${lists.size}, got ${flagsElement.describe()}")
+            if (flags.size != lists.size) throw IllegalStateException("RootlistAPI.contains: expected ${lists.size}, got ${flags.size}")
+            lists.forEachIndexed { i, v -> out[v.index] = flags[i].strictFlag("RootlistAPI.contains", i) }
         }
         return out.toList()
     }
 
-    override suspend fun add(uris: List<Uri>) {
-        bridge.call("library.add", uris(uris) as kotlinx.serialization.json.JsonObject); changed()
+    /** A contains answer is a boolean per asked uri: a missing, string or numeric flag is an error. */
+    private fun JsonElement.strictFlag(op: String, index: Int): Boolean {
+        val primitive = this as? JsonPrimitive
+        if (primitive == null || primitive.isString) throw IllegalStateException("$op: malformed flag at $index: $this")
+        return primitive.booleanOrNull ?: throw IllegalStateException("$op: malformed flag at $index: $this")
     }
 
-    override suspend fun remove(uris: List<Uri>) {
-        bridge.call("library.remove", uris(uris) as kotlinx.serialization.json.JsonObject); changed()
+    private fun JsonElement?.describe(): String = when (this) {
+        null -> "null"
+        is JsonObject -> "object"
+        is JsonArray -> "array(${size})"
+        is JsonPrimitive -> if (isString) "string" else content
+        else -> toString()
+    }
+
+    override suspend fun add(uris: List<Uri>) = write("library.add", uris)
+
+    override suspend fun remove(uris: List<Uri>) = write("library.remove", uris)
+
+    /** Writes are chunked like reads; the change is announced only once every chunk landed. */
+    private suspend fun write(method: String, uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        for (batch in uris.chunked(CONTAINS_BATCH)) {
+            bridge.call(method, uris(batch) as JsonObject)
+        }
+        changed()
     }
 
     /** The filter ids the account's library offers, from its last list answer (`availableFilters`). */
     @Volatile private var offeredFilters: List<String>? = null
+    /** Bumped whenever the account changes, so an answer for the previous one is not kept. */
+    @Volatile private var filtersGeneration = 0L
+
+    /** A new page/account: the next list asks for the filters the new account is offered. */
+    internal fun forgetOfferedFilters() {
+        filtersGeneration++
+        offeredFilters = null
+    }
 
     private suspend fun libraryV3(filters: List<String>, sort: LibrarySort, folderUri: Uri?, offset: Int, limit: Int): JsonElement {
+        val generation = filtersGeneration
         val lib = gql.query("libraryV3", vars(
             "filters" to filters,
             "order" to sort.id,
@@ -98,7 +132,9 @@ class SpotifyLibrary(private val bridge: Bridge, private val gql: Gql) : Library
             "flatten" to false, "expandedFolders" to emptyList<String>(),
             "folderUri" to folderUri, "includeFoldersWhenFlattening" to true,
         )).entity("data.me.libraryV3", "libraryV3")
-        offeredFilters = lib.list("availableFilters").mapNotNull { it.str("id") }
+        if (generation == filtersGeneration) {
+            offeredFilters = lib.list("availableFilters").mapNotNull { it.str("id") }
+        }
         return lib
     }
 
@@ -125,24 +161,35 @@ class SpotifyLibrary(private val bridge: Bridge, private val gql: Gql) : Library
                 ownerUri = d.str("ownerV2.data.uri"),
             )
         }
-        val total = lib.int("totalCount") ?: items.size
+        val rawTotal = lib.int("totalCount")
+        val total = rawTotal ?: (offset + rows.size)
         // Advance by the raw row count: rows that do not map (unknown kinds) still
         // occupy positions, or the next page overlaps and rows repeat.
-        return Page(items, offset, total, (offset + rows.size).takeIf { rows.isNotEmpty() && it < total })
+        val next = when {
+            rows.isEmpty() -> null
+            rawTotal != null -> (offset + rows.size).takeIf { it < rawTotal }
+            else -> offset + rows.size
+        }
+        return Page(items, offset, total, next)
     }
 
     override suspend fun likedTracks(offset: Int, limit: Int): Page<SavedTrack> {
         val page = gql.query("fetchLibraryTracks", vars("offset" to offset, "limit" to limit)).at("data.me.library.tracks")
         val rows = page.list("items")
         val items = rows.mapNotNull { row ->
-            val data = row.at("track.data")
-            val withUri = if (data.str("uri") == null) row.str("track._uri")?.let { u ->
-                kotlinx.serialization.json.JsonObject((data as kotlinx.serialization.json.JsonObject) + ("uri" to JsonPrimitive(u)))
-            } else data
+            val data = row.obj("track.data")
+            val uri = data?.str("uri") ?: row.str("track._uri") ?: return@mapNotNull null
+            val withUri = if (data.str("uri") != null) data else JsonObject((data ?: JsonObject(emptyMap())) + ("uri" to JsonPrimitive(uri)))
             track(withUri)?.let { SavedTrack(it, row.str("addedAt.isoString")) }
         }
-        val total = page.int("totalCount") ?: items.size
-        return Page(items, offset, total, (offset + rows.size).takeIf { rows.isNotEmpty() && it < total })
+        val rawTotal = page.int("totalCount")
+        val total = rawTotal ?: (offset + rows.size)
+        val next = when {
+            rows.isEmpty() -> null
+            rawTotal != null -> (offset + rows.size).takeIf { it < rawTotal }
+            else -> offset + rows.size
+        }
+        return Page(items, offset, total, next)
     }
 
     override suspend fun pin(uri: Uri) { gql.query("pinLibraryItem", vars("pinnableItemUri" to uri)); changed() }
@@ -315,7 +362,7 @@ class SpotifyPlaylists(private val gql: Gql, private val bridge: Bridge, private
     override suspend fun join(uri: Uri, invitationToken: String): PlaylistAccess {
         val claimed = bridge.service("PlaylistPermissionsAPI", "claimPermissions", JsonPrimitive(uri), JsonPrimitive(invitationToken))
         val inLibrary = (bridge.service("RootlistAPI", "contains", JsonArray(listOf(JsonPrimitive(uri)))) as? JsonArray)
-            ?.firstOrNull()?.jsonPrimitive?.boolean == true
+            ?.firstOrNull()?.let { (it as? JsonPrimitive)?.booleanOrNull } == true
         if (!inLibrary) follow(uri)
         return PlaylistAccess.of(claimed.str("userPermission.permissionLevel"))
     }

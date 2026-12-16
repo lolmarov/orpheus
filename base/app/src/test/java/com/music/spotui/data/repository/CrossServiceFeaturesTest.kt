@@ -6,6 +6,7 @@ import com.music.spotui.di.SleepTimerAction
 import com.music.spotui.di.SleepTimerFormat
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -22,6 +23,28 @@ class CrossServiceFeaturesTest {
         val consumed = CrossServiceSearchBridge.consumePendingSearch()
         assertEquals(CrossServiceSearchBridge.CrossSearchRequest("Nujabes Feather", ServiceSource.YTM), consumed)
         assertNull(CrossServiceSearchBridge.consumePendingSearch())
+    }
+
+    @Test
+    fun crossServicePreferenceIsOneShotAndDoesNotKeepSpotifyInHub() {
+        CrossServiceSearchBridge.clearPreference()
+        CrossServiceSearchBridge.requestSearch("Nujabes Feather", ServiceSource.SPOTIFY)
+        assertEquals(ServiceSource.SPOTIFY, CrossServiceSearchBridge.preferredServiceForSession)
+
+        val consumed = CrossServiceSearchBridge.consumePendingSearch()
+        assertEquals("Nujabes Feather", consumed?.query)
+        assertNull(CrossServiceSearchBridge.preferredServiceForSession)
+        assertEquals(ServiceSource.SPOTIFY, CrossServiceSearchBridge.takePreferredServiceForSearch())
+        assertNull(CrossServiceSearchBridge.takePreferredServiceForSearch())
+
+        val scope = com.music.spotui.ui.viewmodel.SearchViewModel.resolveDualScope(
+            mode = com.music.spotui.data.preferences.AppMode.HUB,
+            hubFilter = com.music.spotui.ui.screens.HubSearchFilter.ALL,
+            spotifyConnected = false,
+            ytmConnected = false,
+            preferred = CrossServiceSearchBridge.peekPreferredServiceForSearch(),
+        )
+        assertFalse(scope.includeSpotify)
     }
 
     @Test
