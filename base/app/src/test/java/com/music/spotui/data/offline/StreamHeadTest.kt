@@ -9,6 +9,35 @@ class StreamHeadTest {
     private fun head(key: String, url: String = "https://cdn.example.com/$key.flac", until: Long = 1_000) =
         StreamHead.Head(key, url, ByteArray(4), 100, until)
 
+    @Test fun cancellationDuringLastReadCannotOverwriteTheNextSong() {
+        val next = head("next")
+        StreamHead.put(next)
+        val data = ByteArray(StreamHead.BYTES + 1)
+        val input = data.inputStream()
+        StreamHead.readHead("old", "url", data.size.toLong(), 1000, input) {
+            input.available() == data.size
+        }
+        assertEquals(1, input.available())
+        assertSame(next, StreamHead.take("next", next.url, now = 1))
+        assertNull(StreamHead.take("old", "url", now = 1))
+    }
+
+    @Test fun headReadIsBoundedAndStopsWhenNetworkBecomesMetered() {
+        val data = ByteArray(StreamHead.BYTES * 2)
+        val input = data.inputStream()
+        StreamHead.readHead("song", "url", data.size.toLong(), 1000, input) { true }
+        assertEquals(StreamHead.BYTES, input.available())
+        assertEquals(StreamHead.BYTES, StreamHead.take("song", "url", now = 1)?.bytes?.size)
+        val changed = object : java.io.ByteArrayInputStream(data) {
+            override fun read(b: ByteArray, off: Int, len: Int) = super.read(b, off, minOf(len, 1024))
+        }
+        StreamHead.readHead("other", "url", data.size.toLong(), 1000, changed) {
+            changed.available() == data.size
+        }
+        assertEquals(data.size - 1024, changed.available())
+        assertNull(StreamHead.take("other", "url", now = 1))
+    }
+
     @Test fun aHeadIsServedOnceToItsSongAndAddress() {
         val h = head("a")
         StreamHead.put(h)

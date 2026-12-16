@@ -149,49 +149,15 @@ object YtmPlayback {
         val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
         val picked = tracks[safeIdx]
         val online = OfflineStore.isOnline(Graph.app) && !DataSaver.active
-        val allowLocal = !online || preferOffline
-
-        val localTracks: List<LocalTrack>
-        val playIdx: Int
-        if (!online) {
-            val downloadedWithItem = tracks.mapIndexedNotNull { idx, item ->
-                val videoId = item.id.removePrefix("ytmusic:track:").substringBefore('|')
-                val offlineKey = "$YTM_PREFIX$videoId"
-                val dl = OfflineStore.findDownloaded(item.title, item.artist, item.durationMs, offlineKey, item.album)
-                    ?.takeIf { OfflineStore.audioFile(it).isFile }
-                    ?: return@mapIndexedNotNull null
-                idx to OfflineStore.toLocalTrack(dl.forPlayback(offlineKey))
-            }
-            val pickedPos = downloadedWithItem.indexOfFirst { it.first == safeIdx }
-            if (pickedPos < 0) {
-                android.widget.Toast.makeText(
-                    Graph.app,
-                    Graph.app.getString(app.myspoti.engine.R.string.offline_track_not_downloaded),
-                    android.widget.Toast.LENGTH_SHORT,
-                ).show()
-                return
-            }
-            localTracks = downloadedWithItem.map { it.second }
-            playIdx = pickedPos
-        } else {
-            localTracks = tracks.map { item ->
-                val videoId = item.id.removePrefix("ytmusic:track:").substringBefore('|')
-                val itemCover = app.myspoti.api.resolveYtmCoverUri(
-                    item.coverUri,
-                    item.playUrl.ifBlank { item.uri.ifBlank { "ytmusic:track:$videoId" } },
-                )
-                toLocalYtmTrack(
-                    videoId = videoId,
-                    title = item.title,
-                    artist = item.artist,
-                    album = item.album,
-                    durationMs = item.durationMs,
-                    coverUri = itemCover,
-                    preferLocal = allowLocal,
-                )
-            }
-            playIdx = safeIdx
+        val queue = resolveQueue(tracks, safeIdx, online, preferOffline)
+        if (queue == null) {
+            android.widget.Toast.makeText(
+                Graph.app, app.myspoti.engine.R.string.offline_track_not_downloaded,
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+            return
         }
+        val (localTracks, playIdx) = queue
 
         val pickedCover = app.myspoti.api.resolveYtmCoverUri(picked.coverUri, picked.playUrl.ifBlank { picked.uri })
         if (contextUri.isNotBlank()) HubRecentOpenedStore.recordOpened(contextUri)
@@ -215,24 +181,48 @@ object YtmPlayback {
         )
     }
 
+    /** Preserve the selected occurrence even when the same video appears twice in the list. */
+    internal fun resolveQueue(
+        tracks: List<DualTrackItem>, selected: Int, online: Boolean, preferOffline: Boolean,
+    ): Pair<List<LocalTrack>, Int>? {
+        val queue = ArrayList<LocalTrack>(tracks.size)
+        var at = -1
+        tracks.forEachIndexed { index, item ->
+            val videoId = item.id.removePrefix("ytmusic:track:").substringBefore('|')
+            val track = resolveYtmTrack(
+                videoId, item.title, item.artist, item.album, item.durationMs,
+                app.myspoti.api.resolveYtmCoverUri(item.coverUri, item.playUrl.ifBlank {
+                    item.uri.ifBlank { "ytmusic:track:$videoId" }
+                }),
+                preferLocal = preferOffline, online = online,
+            )
+            if (index == selected) {
+                if (track == null) return null
+                at = queue.size
+            }
+            if (track != null) queue.add(track)
+        }
+        return if (at >= 0) queue to at else null
+    }
+
     internal fun toLocalYtmTrack(
         song: SongsModel,
         preferLocal: Boolean = !OfflineStore.isOnline(Graph.app) || DataSaver.active || OfflineModePref.isPreferOffline(LocalPlayer.contextUri),
     ): LocalTrack {
         val videoId = song.url.removePrefix("ytmusic:track:").substringBefore('|').trim()
         val cover = app.myspoti.api.resolveYtmCoverUri(song.coverUri, song.url.ifBlank { "ytmusic:track:$videoId" })
-        return toLocalYtmTrack(
+        return checkNotNull(resolveYtmTrack(
             videoId = videoId,
             title = song.title,
             artist = song.singer,
             album = song.album,
             durationMs = song.durationMs.toLong(),
             coverUri = cover,
-            preferLocal = preferLocal,
-        )
+            preferLocal = preferLocal, online = true,
+        ))
     }
 
-    private fun toLocalYtmTrack(
+    private fun resolveYtmTrack(
         videoId: String,
         title: String,
         artist: String,
@@ -240,13 +230,19 @@ object YtmPlayback {
         durationMs: Long,
         coverUri: String,
         preferLocal: Boolean,
-    ): LocalTrack {
+        online: Boolean,
+    ): LocalTrack? {
         val offlineKey = "$YTM_PREFIX$videoId"
-        val downloaded = if (preferLocal) {
+        val downloaded = if (!online || preferLocal) {
             OfflineStore.findDownloaded(title, artist, durationMs, offlineKey, album)
                 ?.takeIf { OfflineStore.audioFile(it).isFile }
         } else null
-        if (downloaded != null) return OfflineStore.toLocalTrack(downloaded.forPlayback(offlineKey))
+        when (OfflineSwitchLogic.resolveTrackSource(online, preferLocal, downloaded != null)) {
+            OfflineSwitchLogic.HybridSource.UNAVAILABLE_OFFLINE -> return null
+            OfflineSwitchLogic.HybridSource.LOCAL_FILE ->
+                return OfflineStore.toLocalTrack(checkNotNull(downloaded).forPlayback(offlineKey))
+            OfflineSwitchLogic.HybridSource.ONLINE_STREAM -> Unit
+        }
         return LocalTrack(
             id = OfflineStore.localIdOf(offlineKey),
             uri = YtmAudioResolver.uri(

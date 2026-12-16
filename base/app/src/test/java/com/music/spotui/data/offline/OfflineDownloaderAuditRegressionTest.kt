@@ -7,6 +7,7 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.music.spotui.di.Graph
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -131,6 +132,46 @@ class OfflineDownloaderAuditRegressionTest {
     @Suppress("UNCHECKED_CAST")
     private fun retryHistory(): MutableMap<String, OfflineDownloader.Request> =
         lockField(OfflineDownloader, "retryHistory") as ConcurrentHashMap<String, OfflineDownloader.Request>
+
+    @Suppress("UNCHECKED_CAST")
+    private fun seedNetworkFailure(id: String) {
+        val recent = lockField(OfflineDownloader, "recentNetworkFailures") as
+            MutableMap<String, Pair<Long, OfflineDownloader.Request>>
+        val failed = request(id)
+        recent[id] = System.nanoTime() / 1_000_000L to failed
+        OfflineStore.status[id] = OfflineStatus.Failed
+        OfflineDownloader.requests[id] = failed
+    }
+
+    @Test
+    fun onlyUncancelledFailuresReturnWhenNetworkLossIsDetectedLate() {
+        listOf("single", "batch", "keep").forEach(::seedNetworkFailure)
+        OfflineDownloader.cancel("single")
+        OfflineDownloader.cancelMany(listOf("batch"))
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        OfflineDownloader.pauseOnNetworkLoss()
+        assertEquals(setOf("keep"), OfflineDownloader.pendingKeysForTests())
+    }
+
+    @Test
+    fun switchingProfileDoesNotRequeueAnOldNetworkFailure() {
+        seedNetworkFailure("account_a")
+        val job = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            OfflineDownloader.forgetSession()
+        }
+        awaitUntil { job.isCompleted }
+        assertFalse(job.isCancelled)
+        OfflineDownloader.pauseOnNetworkLoss()
+        assertTrue(OfflineDownloader.pendingKeysForTests().isEmpty())
+    }
+
+    @Test
+    fun stopAllAlsoForgetsRecentlyFailedRequests() {
+        seedNetworkFailure("stopped")
+        OfflineDownloader.stopAll()
+        OfflineDownloader.pauseOnNetworkLoss()
+        assertTrue(OfflineDownloader.pendingKeysForTests().isEmpty())
+    }
 
     @Test
     fun ytmFallbackPicksLowestBitrateForLossyAndHighestForHighQuality() {
@@ -274,6 +315,17 @@ class OfflineDownloaderAuditRegressionTest {
             (0 until arr.length()).map { arr.getJSONObject(it).getString("id") }.toSet()
         }
         assertEquals(setOf("cancel_b"), ids)
+    }
+
+    @Test
+    fun resumePendingRestoresSavedQueueAndCancelPersistsAcrossRestart() {
+        OfflineDownloader.pauseManually()
+        OfflineStore.pendingFile.writeText(JSONArray().put(request("queued").toJson()).toString())
+        OfflineDownloader.resumePending()
+        awaitUntil { "queued" in OfflineDownloader.pendingKeysForTests() }
+        OfflineDownloader.cancel("queued")
+        assertTrue(OfflineDownloader.pendingKeysForTests().isEmpty())
+        assertEquals(0, JSONArray(OfflineStore.pendingFile.readText()).length())
     }
 
     @Test

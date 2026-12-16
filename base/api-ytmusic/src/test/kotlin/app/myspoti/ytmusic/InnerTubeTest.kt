@@ -792,4 +792,198 @@ class InnerTubeTest {
         assertEquals(150, all.total)
         assertNull(all.nextOffset)
     }
+
+    @Test fun `account identity reads the active account's own channel id from the header`() = runTest {
+        val channelId = "UC" + "a".repeat(22)
+        val rec = Recorded { _, _ ->
+            """
+            {
+              "actions": [{
+                "openPopupAction": {
+                  "popup": {
+                    "multiPageMenuRenderer": {
+                      "header": {
+                        "activeAccountHeaderRenderer": {
+                          "accountName": { "runs": [{ "text": "Same Name" }] },
+                          "channelHandle": { "runs": [{ "text": "@same_name" }] },
+                          "channelId": "$channelId"
+                        }
+                      }
+                    }
+                  }
+                }
+              }]
+            }
+            """.trimIndent()
+        }
+        val tube = api(rec)
+        val identity: InnerTube.AccountIdentity = tube.accountIdentity()
+        assertEquals("@same_name", identity.name)
+        assertEquals(channelId, identity.channelId)
+        assertEquals(InnerTube.AccountIdentity("@same_name", channelId), identity)
+        assertEquals(1, rec.requests.size)
+        val (menuReq, _) = rec.requests.single()
+        assertTrue(menuReq.url.encodedPath.endsWith("/account/account_menu"))
+        assertEquals(cookie, menuReq.header("Cookie"))
+        assertTrue(menuReq.header("Authorization")?.startsWith("SAPISIDHASH ") == true)
+
+        // accountName keeps its old answer and its single menu call.
+        assertEquals("@same_name", tube.accountName())
+        assertEquals(2, rec.requests.size)
+    }
+
+    @Test fun `account identity resolves the active handle, and a failed resolve keeps the name`() = runTest {
+        val resolvedId = "UC" + "z".repeat(22)
+        val menuAnswer = """
+            {
+              "actions": [{
+                "openPopupAction": {
+                  "popup": {
+                    "multiPageMenuRenderer": {
+                      "header": {
+                        "activeAccountHeaderRenderer": {
+                          "accountName": { "runs": [{ "text": "Display Only" }] },
+                          "channelHandle": { "runs": [{ "text": "@музыка_1" }] }
+                        }
+                      }
+                    }
+                  }
+                }
+              }]
+            }
+        """.trimIndent()
+        val rec = Recorded { r, _ ->
+            if (r.url.encodedPath.endsWith("/navigation/resolve_url")) {
+                """{ "endpoint": { "browseEndpoint": { "browseId": "$resolvedId" } } }"""
+            } else {
+                menuAnswer
+            }
+        }
+        val identity = api(rec).accountIdentity()
+        assertEquals("@музыка_1", identity.name)
+        assertEquals(resolvedId, identity.channelId)
+        assertEquals(2, rec.requests.size)
+        val (resolveReq, resolveBody) = rec.requests[1]
+        assertEquals("https://music.youtube.com/youtubei/v1/navigation/resolve_url?prettyPrint=false", resolveReq.url.toString())
+        val askedUrl = Json.parseToJsonElement(resolveBody).jsonObject["url"]!!.jsonPrimitive.content
+        assertEquals("https://music.youtube.com/@музыка_1", askedUrl)
+        assertFalse(askedUrl.contains(resolvedId), "The id is resolved, never derived from the handle")
+        assertEquals(cookie, resolveReq.header("Cookie"))
+
+        // A resolution that answers nothing usable still keeps the name and yields no id.
+        val failed = Recorded { r, _ ->
+            if (r.url.encodedPath.endsWith("/navigation/resolve_url")) "{}" else menuAnswer
+        }
+        val kept = api(failed).accountIdentity()
+        assertEquals("@музыка_1", kept.name)
+        assertNull(kept.channelId)
+        assertEquals(2, failed.requests.size)
+    }
+
+    @Test fun `account identity rejects malformed and unsafe ids and other accounts`() = runTest {
+        val otherId = "UC" + "b".repeat(22)
+        val selectedId = "UC" + "c".repeat(22)
+
+        // Unsafe id fields and an unsafe handle: no guess, no resolve, and no other account's id.
+        val unsafeMenu = """
+            {
+              "channelId": "$otherId",
+              "actions": [{
+                "openPopupAction": {
+                  "popup": {
+                    "multiPageMenuRenderer": {
+                      "header": {
+                        "activeAccountHeaderRenderer": {
+                          "accountName": { "runs": [{ "text": "Same Name" }] },
+                          "channelHandle": { "runs": [{ "text": "@../other" }] },
+                          "channelId": "UC../../elsewhere",
+                          "navigationEndpoint": { "browseEndpoint": { "browseId": "MPLAUCnotachannel" } }
+                        }
+                      },
+                      "sections": [{
+                        "accountItemRenderer": {
+                          "accountName": { "runs": [{ "text": "Same Name" }] },
+                          "channelId": "$otherId",
+                          "isSelected": false
+                        }
+                      }]
+                    }
+                  }
+                }
+              }]
+            }
+        """.trimIndent()
+        val unsafeRec = Recorded { _, _ -> unsafeMenu }
+        val unsafe = api(unsafeRec).accountIdentity()
+        assertEquals("@../other", unsafe.name)
+        assertNull(unsafe.channelId)
+        assertEquals(1, unsafeRec.requests.size, "An unsafe handle must not be resolved")
+        assertFalse(unsafeRec.requests.single().second.contains(otherId))
+
+        // A valid id elsewhere in the menu is not the active account's id.
+        val neighbourMenu = """
+            {
+              "channelId": "$otherId",
+              "actions": [{
+                "openPopupAction": {
+                  "popup": {
+                    "multiPageMenuRenderer": {
+                      "header": {
+                        "activeAccountHeaderRenderer": {
+                          "accountName": { "runs": [{ "text": "Same Name" }] }
+                        }
+                      },
+                      "sections": [{
+                        "accountItemRenderer": { "channelId": "$otherId" }
+                      }]
+                    }
+                  }
+                }
+              }]
+            }
+        """.trimIndent()
+        val neighbourRec = Recorded { _, _ -> neighbourMenu }
+        val neighbour = api(neighbourRec).accountIdentity()
+        assertEquals("Same Name", neighbour.name)
+        assertNull(neighbour.channelId)
+        assertEquals(1, neighbourRec.requests.size)
+
+        // A browse endpoint inside the active header is the account's own id.
+        val scopedMenu = """
+            {
+              "actions": [{
+                "openPopupAction": {
+                  "popup": {
+                    "multiPageMenuRenderer": {
+                      "header": {
+                        "activeAccountHeaderRenderer": {
+                          "accountName": { "runs": [{ "text": "Same Name" }] },
+                          "channelHandle": { "runs": [{ "text": "@same_name" }] },
+                          "navigationEndpoint": { "browseEndpoint": { "browseId": "$selectedId" } }
+                        }
+                      }
+                    }
+                  }
+                }
+              }]
+            }
+        """.trimIndent()
+        val scopedRec = Recorded { _, _ -> scopedMenu }
+        val scoped = api(scopedRec).accountIdentity()
+        assertEquals(selectedId, scoped.channelId)
+        assertEquals(1, scopedRec.requests.size)
+    }
+
+    @Test fun `account identity is empty without a header and signed out without a session`() = runTest {
+        val rec = Recorded { _, _ -> "{}" }
+        val identity = api(rec).accountIdentity()
+        assertEquals(InnerTube.AccountIdentity(null, null), identity)
+        assertNull(identity.name)
+        assertNull(identity.channelId)
+        assertEquals(1, rec.requests.size)
+
+        val anon = Recorded { _, _ -> "{}" }
+        assertTrue(runCatching { api(anon, cookies = "PREF=x").accountIdentity() }.exceptionOrNull() is SignedOut)
+        assertTrue(anon.requests.isEmpty())
+    }
 }

@@ -42,6 +42,7 @@ internal object StreamHead {
      * song [key] until [until]. Stops early, keeping nothing, once [active] says the song changed.
      */
     fun fetch(key: String, url: String, headers: Map<String, String>, until: Long, active: () -> Boolean) {
+        if (!active()) return
         // The safe client: no local address, redirects re-checked, the extension's headers kept on its own host only.
         MediaHttp.open(url, headers = headers, fixed = mapOf("Range" to "bytes=0-${BYTES - 1}")).use { c ->
             if (c.response.code != 206) return
@@ -49,19 +50,25 @@ internal object StreamHead {
             if (!range.startsWith("bytes 0-${BYTES - 1}/")) return
             val total = total(range) ?: return
             if (total <= BYTES) return
-            val buf = ByteArray(BYTES)
-            var at = 0
-            c.response.body.byteStream().use { s ->
-                while (at < BYTES) {
-                    if (!active()) return
-                    val n = s.read(buf, at, BYTES - at)
-                    if (n < 0) break
-                    at += n
-                }
-            }
-            if (at == BYTES) synchronized(this) {
-                if (active()) put(Head(key, url, buf, total, until))
-            }
+            readHead(key, url, total, until, c.response.body.byteStream(), active)
+        }
+    }
+
+    /** The caller owns the stream. Recheck cancellation after the final blocking read. */
+    internal fun readHead(
+        key: String, url: String, total: Long, until: Long,
+        input: java.io.InputStream, active: () -> Boolean,
+    ) {
+        val buf = ByteArray(BYTES)
+        var at = 0
+        while (at < BYTES) {
+            if (!active()) return
+            val n = input.read(buf, at, BYTES - at)
+            if (n <= 0) return
+            at += n
+        }
+        synchronized(this) {
+            if (active()) put(Head(key, url, buf, total, until))
         }
     }
 }

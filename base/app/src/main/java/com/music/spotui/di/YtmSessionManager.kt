@@ -36,7 +36,11 @@ object YtmSessionManager {
     private const val PREFS_NAME = "ytm_session"
     private const val KEY_SIGNED_IN = "signed_in"
     private const val KEY_USER_NAME = "user_name"
-    private const val KEY_ACCOUNT_KEY = "account_key"
+    // 0.5.5 stored a hash of the mutable display name in account_key.
+    // Never use it to open a parked profile, even when the name still matches.
+    private const val KEY_ACCOUNT_KEY = "verified_channel_key"
+    private const val LEGACY_ACCOUNT_KEY = "account_key"
+    private const val KEY_SHARED_HISTORY_SPLIT = "shared_history_split"
 
     @Volatile private var made = false
     private var appContext: Context? = null
@@ -66,7 +70,8 @@ object YtmSessionManager {
 
     internal fun stableAccountKey(rawId: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(rawId.trim().toByteArray(Charsets.UTF_8))
-        return "ytm_" + digest.take(12).joinToString("") { "%02x".format(it) }
+        // Legacy keys were "ytm_" + hash(displayName). The name may itself look like a UC id.
+        return "ytm_channel_" + digest.take(12).joinToString("") { "%02x".format(it) }
     }
 
     val host: HiddenPageHost by lazy {
@@ -178,19 +183,22 @@ object YtmSessionManager {
         val p = prefs(app)
         val cachedSignedIn = p.getBoolean(KEY_SIGNED_IN, false)
         val cachedUser = p.getString(KEY_USER_NAME, null)?.takeIf { it.isNotBlank() }
-        val cachedAccountKey = p.getString(KEY_ACCOUNT_KEY, null)?.takeIf { it.isNotBlank() }
-            ?: if (cachedSignedIn && cachedUser != null) stableAccountKey(cachedUser) else null
+        val cachedAccountKey = p.getString(KEY_ACCOUNT_KEY, null)?.takeIf { it.startsWith("ytm_channel_") }
+        val legacyKey = p.getString(LEGACY_ACCOUNT_KEY, null)
         _signedIn.value = cachedSignedIn
         _userName.value = if (cachedSignedIn) cachedUser else null
         _accountKey.value = if (cachedSignedIn) cachedAccountKey else null
-        if (cachedSignedIn && cachedAccountKey != null) {
-            if (p.getString(KEY_ACCOUNT_KEY, null).isNullOrBlank()) {
-                p.edit().putString(KEY_ACCOUNT_KEY, cachedAccountKey).apply()
+        when {
+            !cachedSignedIn -> {
+                // Older installs mixed YTM with Spotify. Avoid parsing the whole ledger on every start.
+                val migrate = !p.getBoolean(KEY_SHARED_HISTORY_SPLIT, false)
+                ListenHistory.parkYtm(null, extractShared = migrate)
+                if (migrate) p.edit().putBoolean(KEY_SHARED_HISTORY_SPLIT, true).apply()
             }
-            ListenHistory.claimYtm(cachedAccountKey)
-        } else if (!cachedSignedIn) {
-            ListenHistory.clearYtm()
+            cachedAccountKey != null -> ListenHistory.claimYtm(cachedAccountKey)
+            else -> ListenHistory.prepareUnverifiedYtmSession(legacyKey)
         }
+        if (legacyKey != null) p.edit().remove(LEGACY_ACCOUNT_KEY).apply()
         AccountRepository.onYtmStateChanged(cachedSignedIn, if (cachedSignedIn) cachedUser else null)
         MyspotiRuntime.scope.launch { verifySession(epoch = epoch, forceResolveUser = false) }
     }
@@ -203,7 +211,7 @@ object YtmSessionManager {
         }
         val epoch = _sessionEpoch.incrementAndGet()
         val previousKey = _accountKey.value
-        if (previousKey != null) ListenHistory.parkYtm(previousKey) else ListenHistory.clearYtm()
+        ListenHistory.parkYtm(previousKey)
         clearYtmCachesAndState()
         _userName.value = null
         _accountKey.value = null
@@ -246,36 +254,39 @@ object YtmSessionManager {
             _signedIn.value = true
             appContext?.let { prefs(it).edit().putBoolean(KEY_SIGNED_IN, true).apply() }
             window?.get()?.let(host::attach)
-            val explicitKey = accountKeyProvider?.let { provider ->
-                runCatching { provider() }.getOrNull()?.takeIf { it.isNotBlank() }?.let(::stableAccountKey)
-            }
+            val needsIdentity = forceResolveUser || _accountKey.value == null || _userName.value.isNullOrBlank()
+            val profile = if (needsIdentity) {
+                try {
+                    if (accountKeyProvider != null || accountNameProvider != null) {
+                        InnerTube.AccountIdentity(accountNameProvider?.invoke(), accountKeyProvider?.invoke())
+                    } else {
+                        api.accountIdentity()
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null // Offline refresh keeps only a previously verified ID for this session.
+                }
+            } else null
             if (!isCurrentEpoch(epoch)) return false
-            val needsName = forceResolveUser || _userName.value.isNullOrBlank()
-            val resolvedName = if (needsName) {
-                runCatching {
-                    accountNameProvider?.invoke() ?: api.accountName()
-                }.getOrNull()?.takeIf { it.isNotBlank() }
-            } else {
-                _userName.value
-            }
-            if (!isCurrentEpoch(epoch)) return false
-
             val previousKey = _accountKey.value
-            val effectiveKey = explicitKey
+            val resolvedName = profile?.name?.takeIf { it.isNotBlank() }
+            val effectiveKey = profile?.channelId?.takeIf { it.isNotBlank() }?.let(::stableAccountKey)
                 ?: previousKey
-                ?: resolvedName?.let(::stableAccountKey)
 
             if (previousKey != null && effectiveKey != null && previousKey != effectiveKey) {
                 _sessionEpoch.incrementAndGet()
                 ListenHistory.parkYtm(previousKey)
+                _userName.value = null
+                appContext?.let { prefs(it).edit().remove(KEY_USER_NAME).apply() }
                 clearYtmCachesAndState()
                 AccountRepository.onYtmStateChanged(false, null)
             }
 
-            if (effectiveKey != null) {
+            if (effectiveKey != null && effectiveKey != previousKey) {
+                ListenHistory.claimYtm(effectiveKey)
                 _accountKey.value = effectiveKey
                 appContext?.let { prefs(it).edit().putString(KEY_ACCOUNT_KEY, effectiveKey).apply() }
-                ListenHistory.claimYtm(effectiveKey)
             }
 
             if (resolvedName != null) {
@@ -290,7 +301,7 @@ object YtmSessionManager {
             val previousKey = _accountKey.value
             if (hadSession) {
                 _sessionEpoch.incrementAndGet()
-                if (previousKey != null) ListenHistory.parkYtm(previousKey) else ListenHistory.clearYtm()
+                ListenHistory.parkYtm(previousKey)
             }
             _signedIn.value = false
             _userName.value = null
@@ -325,7 +336,7 @@ object YtmSessionManager {
                 .apply()
         }
         AccountRepository.onYtmStateChanged(false, null)
-        if (previousKey != null) ListenHistory.parkYtm(previousKey) else ListenHistory.clearYtm()
+        ListenHistory.parkYtm(previousKey)
         clearYtmCachesAndState()
         MyspotiRuntime.scope.launch {
             val customSignOut = signOutAction

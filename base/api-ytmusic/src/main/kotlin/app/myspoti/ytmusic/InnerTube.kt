@@ -25,6 +25,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.util.concurrent.CancellationException
 
 /**
  * Official YouTube Music search tab filter `params` tokens (`music.youtube.com/youtubei/v1/search`).
@@ -186,13 +187,68 @@ class InnerTube(
     suspend fun next(videoId: String): JsonObject =
         post("next", body { put("videoId", videoId); put("isAudioOnly", true) }, requireAuth = false)
 
-    /** The signed-in account's handle or display name from `account/account_menu`, or null. */
-    suspend fun accountName(): String? {
-        val answer = post("account/account_menu", body { put("deviceTheme", "DEVICE_THEME_SELECTED") })
-        val header = YtmParse.deep(answer, "activeAccountHeaderRenderer").firstOrNull() ?: return null
-        return YtmParse.text(header["channelHandle"] as? JsonObject)
-            ?: YtmParse.text(header["accountName"] as? JsonObject)
+    /**
+     * The signed-in account as `account/account_menu` shows it: the same name [accountName] reads and
+     * the active account's channel id, only when that id is a validated `UC` id of 22 URL-safe
+     * characters. The id is read from the active header's own `channelId` / `browseEndpoint.browseId`
+     * (never from another account's renderer, never made out of the name), or else from the active
+     * `@handle` through `navigation/resolve_url`. A missing, malformed or unsafe id is a null id, not
+     * a guess; a failed resolution keeps the name.
+     */
+    suspend fun accountIdentity(): AccountIdentity {
+        val header = menuHeader() ?: return AccountIdentity(null, null)
+        val name = headerName(header)
+        directChannelId(header)?.let { return AccountIdentity(name, it) }
+
+        val handle = YtmParse.text(header["channelHandle"] as? JsonObject)?.trim().orEmpty()
+        if (!isSafeHandle(handle)) return AccountIdentity(name, null)
+        val resolved = try {
+            post("navigation/resolve_url", body { put("url", CHANNEL_URL + handle) })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            // The menu already named the account; a failed resolution only leaves the id unknown.
+            null
+        }
+        return AccountIdentity(name, resolved?.let { resolvedChannelId(it) })
     }
+
+    /** The signed-in account: its handle or display name and its channel id, either possibly null. */
+    data class AccountIdentity(val name: String?, val channelId: String?)
+
+    /** The signed-in account's handle or display name from `account/account_menu`, or null. */
+    suspend fun accountName(): String? = menuHeader()?.let { headerName(it) }
+
+    private suspend fun menuHeader(): JsonObject? {
+        val answer = post("account/account_menu", body { put("deviceTheme", "DEVICE_THEME_SELECTED") })
+        return YtmParse.deep(answer, "activeAccountHeaderRenderer").firstOrNull()
+    }
+
+    private fun headerName(header: JsonObject): String? =
+        YtmParse.text(header["channelHandle"] as? JsonObject)
+            ?: YtmParse.text(header["accountName"] as? JsonObject)
+
+    /** An id of the active account from its own header, never an arbitrary id elsewhere. */
+    private fun directChannelId(header: JsonObject): String? = listOf(
+        (header["channelId"] as? JsonPrimitive)?.contentOrNull,
+        (header["browseEndpoint"] as? JsonObject)?.browseId(),
+        ((header["navigationEndpoint"] as? JsonObject)?.get("browseEndpoint") as? JsonObject)?.browseId(),
+        ((header["onTap"] as? JsonObject)?.get("browseEndpoint") as? JsonObject)?.browseId(),
+    ).mapNotNull { validChannelId(it) }.firstOrNull()
+
+    private fun JsonObject.browseId(): String? = (this["browseId"] as? JsonPrimitive)?.contentOrNull
+
+    private fun resolvedChannelId(answer: JsonObject): String? =
+        validChannelId(((answer["endpoint"] as? JsonObject)?.get("browseEndpoint") as? JsonObject)?.browseId())
+
+    private fun validChannelId(raw: String?): String? {
+        val id = raw?.trim().orEmpty()
+        return id.takeIf { CHANNEL_ID.matches(it) }
+    }
+
+    /** Only an `@handle` with no path, query or traversal is worth resolving. */
+    private fun isSafeHandle(handle: String): Boolean =
+        handle.startsWith("@") && ".." !in handle && CHANNEL_HANDLE.matches(handle)
 
     private inline fun body(
         client: InnerTubeClient = InnerTubeClient.WEB_REMIX,
@@ -264,6 +320,15 @@ class InnerTube(
         const val ANDROID_SDK_VERSION = 34
         const val ANDROID_MUSIC_USER_AGENT = "com.google.android.apps.youtube.music/7.21.50 (Linux; U; Android 14) gzip"
         const val DESKTOP_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
+
+        /** The page an active `@handle` is resolved through, before its channel id is read. */
+        private const val CHANNEL_URL = "https://music.youtube.com/"
+
+        /** A YouTube channel id: `UC` and 22 URL-safe characters, nothing else. */
+        private val CHANNEL_ID = Regex("^UC[A-Za-z0-9_-]{22}$")
+
+        /** An `@handle` that is a single safe path segment. */
+        private val CHANNEL_HANDLE = Regex("""^@[\p{L}\p{M}\p{N}._-]{1,60}$""")
         private val JSON = "application/json".toMediaType()
         private val json = Json { ignoreUnknownKeys = true }
 

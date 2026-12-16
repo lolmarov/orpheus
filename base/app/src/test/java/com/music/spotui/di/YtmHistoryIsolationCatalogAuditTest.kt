@@ -230,6 +230,107 @@ class YtmHistoryIsolationCatalogAuditTest {
     }
 
     @Test
+    fun identicalDisplayNamesWithoutChannelIdCannotRestoreAnotherSessionsHistory() = runBlocking {
+        YtmSessionManager.refreshSignInProvider = { true }
+        YtmSessionManager.accountNameProvider = { "Common Name" }
+        YtmSessionManager.onSignInFinished(true)
+        assertTrue(YtmSessionManager.refreshSession())
+        ListenHistory.record(ytmListen("A", "A Song"))
+        ListenHistory.recordEvent(v2Event("A", "ytmusic:track:A", "A Song", ListeningCatalog.YTM))
+        assertTrue(ListenHistory.all().any { it.title == "A Song" })
+        YtmSessionManager.signOut()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        YtmSessionManager.onSignInFinished(true)
+        assertTrue(YtmSessionManager.refreshSession())
+        assertFalse(ListenHistory.all().any { it.title == "A Song" })
+        assertFalse(ListenHistory.allEvents().any { it.eventId == "A" })
+    }
+
+    @Test
+    fun renamedChannelRestoresHistoryAfterLogoutAndLateIdentityResolution() = runBlocking {
+        YtmSessionManager.refreshSignInProvider = { true }
+        YtmSessionManager.accountNameProvider = { "@original" }
+        YtmSessionManager.accountKeyProvider = { "UC_unchanged_channel" }
+        YtmSessionManager.onSignInFinished(true)
+        assertTrue(YtmSessionManager.refreshSession())
+        ListenHistory.record(ytmListen("before", "Before"))
+        YtmSessionManager.signOut()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        YtmSessionManager.accountNameProvider = { "@renamed" }
+        YtmSessionManager.accountKeyProvider = { null }
+        YtmSessionManager.onSignInFinished(true)
+        assertTrue(YtmSessionManager.refreshSession())
+        assertFalse(ListenHistory.all().any { it.title == "Before" })
+        ListenHistory.record(ytmListen("after", "After"))
+        YtmSessionManager.accountKeyProvider = { "UC_unchanged_channel" }
+        assertTrue(YtmSessionManager.refreshSession())
+        assertEquals(listOf("After", "Before").sorted(), ListenHistory.all().map { it.title }.sorted())
+        assertEquals(YtmSessionManager.stableAccountKey("UC_unchanged_channel"), ListenHistory.currentYtmAccountKey())
+    }
+
+    private fun legacyNameKey(name: String): String {
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(name.toByteArray())
+        return "ytm_" + hash.take(12).joinToString("") { "%02x".format(it) }
+    }
+
+    @Test
+    fun legacyDisplayNameEqualToAnotherChannelIdCannotClaimItsHistory() = runBlocking {
+        val channel = "UC" + "X".repeat(22)
+        val old = legacyNameKey(channel)
+        ListenHistory.claimYtm(old)
+        ListenHistory.record(ytmListen("old", "Different account"))
+        ListenHistory.parkYtm(old)
+        YtmSessionManager.refreshSignInProvider = { true }
+        YtmSessionManager.accountNameProvider = { "@new" }
+        YtmSessionManager.accountKeyProvider = { channel }
+        YtmSessionManager.onSignInFinished(true)
+        assertTrue(YtmSessionManager.refreshSession())
+        assertFalse(ListenHistory.all().any { it.title == "Different account" })
+        assertTrue(File(historyDir, "listen-history/ytm-$old.jsonl").exists())
+    }
+
+    @Test
+    fun upgradeKeepsActiveHistoryUntilTheChannelIsVerified() = runBlocking {
+        val old = legacyNameKey("@active")
+        ListenHistory.claimYtm(old)
+        ListenHistory.record(ytmListen("existing", "Before update"))
+        app.getSharedPreferences("ytm_session", Context.MODE_PRIVATE).edit()
+            .putBoolean("signed_in", true).putString("user_name", "@active")
+            .putString("account_key", old).commit()
+        YtmSessionManager.refreshSignInProvider = { true }
+        YtmSessionManager.accountNameProvider = { "@active" }
+        YtmSessionManager.accountKeyProvider = { null }
+        YtmSessionManager.init(app)
+        assertTrue(YtmSessionManager.refreshSession())
+        assertNull(ListenHistory.currentYtmAccountKey())
+        assertTrue(ListenHistory.all().any { it.title == "Before update" })
+        val channel = "UC" + "A".repeat(22)
+        YtmSessionManager.accountKeyProvider = { channel }
+        assertTrue(YtmSessionManager.refreshSession())
+        assertEquals(YtmSessionManager.stableAccountKey(channel), ListenHistory.currentYtmAccountKey())
+        assertTrue(ListenHistory.all().any { it.title == "Before update" })
+    }
+
+    @Test
+    fun legacyNameHashDoesNotUnlockParkedHistory() = runBlocking {
+        val legacyKey = legacyNameKey("@shared")
+        ListenHistory.claimYtm(legacyKey)
+        ListenHistory.record(ytmListen("old", "Old account"))
+        ListenHistory.parkYtm(legacyKey)
+        app.getSharedPreferences("ytm_session", Context.MODE_PRIVATE).edit()
+            .putBoolean("signed_in", true).putString("user_name", "@shared")
+            .putString("account_key", legacyKey).commit()
+        YtmSessionManager.refreshSignInProvider = { true }
+        YtmSessionManager.accountNameProvider = { "@shared" }
+        YtmSessionManager.accountKeyProvider = { null }
+        YtmSessionManager.init(app)
+        assertTrue(YtmSessionManager.refreshSession())
+        assertFalse(ListenHistory.all().any { it.title == "Old account" })
+        assertTrue(File(historyDir, "listen-history/ytm-$legacyKey.jsonl").exists())
+    }
+
+    @Test
     fun extractsLegacyYtmEntriesFromSharedLedgerOnYtmClearWithoutTouchingSpotifyOrLocal() {
         val sharedFile = File(historyDir, "listen_history.jsonl")
         fun row(key: String, title: String, src: String) = JSONObject()

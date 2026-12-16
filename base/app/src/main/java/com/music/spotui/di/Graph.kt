@@ -18,6 +18,7 @@ object Graph {
         com.music.spotui.data.DataSaver.init(application)
         // The Spotify session: hidden Web Player + API (operation hashes refresh themselves).
         MyspotiRuntime.start(application, loadPage = !com.music.spotui.data.DataSaver.active)
+        com.music.spotui.data.local.ListenHistory.init(application)
         // YouTube Music session (SAPISID WebView cookies) & unified account repository.
         YtmSessionManager.init(application)
         com.music.spotui.data.repository.AccountRepository.init(application)
@@ -31,7 +32,6 @@ object Graph {
         com.music.spotui.data.preferences.LoudnessNormPref.sync(loudnessNormOn)
         com.music.spotui.data.preferences.EqualizerPref.init(application)
         SystemEqBridge.sync(localActive = LocalPlayer.active.value)
-        com.music.spotui.data.local.ListenHistory.init(application)
         com.music.spotui.ai.DjGatewayPrefs.reload(application)
         // Downloaded songs (private storage), and the downloads left unfinished last time.
         com.music.spotui.data.offline.OfflineStore.init(application)

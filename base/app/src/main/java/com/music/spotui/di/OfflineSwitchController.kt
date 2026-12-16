@@ -772,41 +772,20 @@ object OfflineSwitchController {
     ) {
         val list = hybridTracks
         val target = list.getOrNull(index) ?: return
-        hybridCurrentIndex = index
         val online = OfflineStore.isOnline(Graph.app) && !DataSaver.active
         val preferOffline = OfflineModePref.isPreferOffline(hybridContextUri)
-        if (!online) {
-            val resolvedIndex = when {
-                isSongDownloaded(target) -> index
-                skipToDownloadedIfOffline -> list.indices.firstOrNull { isSongDownloaded(list[it]) }
-                else -> null
-            }
-            if (resolvedIndex == null) {
-                Toast.makeText(Graph.app, app.myspoti.engine.R.string.offline_track_not_downloaded, Toast.LENGTH_SHORT).show()
-                return
-            }
-            val downloaded = list.filter { isSongDownloaded(it) }
-            val pickedKey = songKey(list[resolvedIndex])
-            val at = downloaded.indexOfFirst { songKey(it) == pickedKey }.coerceAtLeast(0)
-            hybridCurrentIndex = resolvedIndex
-            YtmPlayback.playYtmSongs(
-                songs = downloaded,
-                startIndex = at,
-                contextName = hybridContextName,
-                contextUri = hybridContextUri,
-                preferOffline = true,
-                startMs = if (resolvedIndex == index) startMs else 0L,
-                paused = paused,
-            )
-            return
-        }
+        val resolvedIndex = if (!online && skipToDownloadedIfOffline && !isSongDownloaded(target)) {
+            list.indices.firstOrNull { isSongDownloaded(list[it]) } ?: index
+        } else index
+        hybridCurrentIndex = resolvedIndex
+        // YtmPlayback filters offline entries and translates the selected index exactly once.
         YtmPlayback.playYtmSongs(
             songs = list,
-            startIndex = index,
+            startIndex = resolvedIndex,
             contextName = hybridContextName,
             contextUri = hybridContextUri,
             preferOffline = preferOffline,
-            startMs = startMs,
+            startMs = if (resolvedIndex == index) startMs else 0L,
             paused = paused,
         )
     }
@@ -818,11 +797,15 @@ object OfflineSwitchController {
         val id = target.spotifyTrackId
         val videoActive = MusicVideoController.on.value
         val online = OfflineStore.isOnline(Graph.app)
-        if (!videoActive && id.isNotBlank() && isSongDownloaded(target)) {
+        val source = OfflineSwitchLogic.resolveTrackSource(
+            online, preferOffline = !videoActive,
+            isDownloaded = (!online || !videoActive) && id.isNotBlank() && isSongDownloaded(target),
+        )
+        if (source == OfflineSwitchLogic.HybridSource.LOCAL_FILE) {
             startHybridSliceAt(index, startMs = startMs, paused = paused)
             return
         }
-        if (!online) {
+        if (source == OfflineSwitchLogic.HybridSource.UNAVAILABLE_OFFLINE) {
             val dl = list.indices.firstOrNull { isSongDownloaded(list[it]) }
             if (dl != null) startHybridSliceAt(dl, startMs = 0L, paused = paused)
             else Toast.makeText(Graph.app, app.myspoti.engine.R.string.offline_track_not_downloaded, Toast.LENGTH_SHORT).show()

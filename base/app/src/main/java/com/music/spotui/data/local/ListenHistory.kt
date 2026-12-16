@@ -330,7 +330,7 @@ object ListenHistory {
     fun park(key: String?) = synchronized(lock) {
         val f = file ?: return@synchronized
         val ef = eventsFile
-        val owner = ownerKey() ?: key ?: "unclaimed-${System.currentTimeMillis()}"
+        val owner = ownerKey() ?: key ?: "unclaimed-${java.util.UUID.randomUUID()}"
         runCatching { if (f.exists()) moveInto(f, parked(owner)!!) }
         runCatching { if (ef != null && ef.exists()) moveInto(ef, parkedV2(owner)!!) }
         owner()?.delete()
@@ -363,15 +363,29 @@ object ListenHistory {
     }
 
     /**
+     * An uninterrupted login may keep its active pre-upgrade files while we resolve
+     * the channel. Never reopen an archive by name. A mismatched owner is isolated.
+     */
+    fun prepareUnverifiedYtmSession(legacyKey: String?) = synchronized(lock) {
+        val owner = ytmOwnerKey() ?: return@synchronized
+        if (owner == legacyKey) {
+            ytmOwner()?.delete()
+        } else {
+            parkYtm(owner)
+        }
+        Unit
+    }
+
+    /**
      * Parks the active YTM account's listens/events under [key] without touching Spotify or local
      * listening history.
      */
-    fun parkYtm(key: String?) = synchronized(lock) {
+    fun parkYtm(key: String?, extractShared: Boolean = true) = synchronized(lock) {
         pendingYtmKey = null
         val yf = ytmFile ?: return@synchronized
         val yef = ytmEventsFile
-        extractYtmFromSharedLocked()
-        val owner = ytmOwnerKey() ?: key?.trim()?.takeIf { it.isNotBlank() } ?: "unclaimed-${System.currentTimeMillis()}"
+        if (extractShared) extractYtmFromSharedLocked()
+        val owner = ytmOwnerKey() ?: key?.trim()?.takeIf { it.isNotBlank() } ?: "unclaimed-${java.util.UUID.randomUUID()}"
         runCatching { if (yf.exists()) moveInto(yf, parkedYtm(owner)!!) }
         runCatching { if (yef != null && yef.exists()) moveInto(yef, parkedYtmV2(owner)!!) }
         ytmOwner()?.delete()
@@ -397,9 +411,9 @@ object ListenHistory {
         }
         pendingYtmKey = null
         val yef = ytmEventsFile
-        extractYtmFromSharedLocked()
         val owner = ytmOwnerKey()
         if (owner == clean) return
+        extractYtmFromSharedLocked()
         runCatching {
             if (owner != null && yf.exists()) moveInto(yf, parkedYtm(owner)!!)
             if (owner != null && yef != null && yef.exists()) moveInto(yef, parkedYtmV2(owner)!!)

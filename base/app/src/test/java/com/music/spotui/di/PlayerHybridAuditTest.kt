@@ -15,6 +15,8 @@ import com.music.spotui.data.offline.PendingCollectionSnapshot
 import com.music.spotui.data.offline.SnapshotUpdateStatus
 import com.music.spotui.extensions.Extensions
 import com.music.spotui.ui.screens.visibleExtensionAsks
+import com.music.spotui.data.repository.DualTrackItem
+import com.music.spotui.data.repository.ServiceSource
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -144,6 +146,26 @@ class PlayerHybridAuditTest {
         val resolved = OfflineStore.findDownloaded(albumMatch)
         assertNotNull(resolved)
         assertEquals("spStudio", resolved?.trackId)
+    }
+
+    @Test
+    fun hybridQueueKeepsTheSelectedOccurrenceAcrossMissingFiles() {
+        seedTrack("ytm:v1", "One", "Artist", "Alb", 180_000L)
+        fun track(id: String, title: String) = DualTrackItem(
+            id, "ytmusic:track:$id", title, "Artist", "Alb",
+            durationMs = 180_000L, service = ServiceSource.YTM, playUrl = "ytmusic:track:$id",
+        )
+        val one = track("v1", "One")
+        val songs = listOf(one, track("v2", "Two"), one)
+        val (mixed, at) = checkNotNull(YtmPlayback.resolveQueue(songs, 2, online = true, preferOffline = true))
+        assertEquals(2, at)
+        assertEquals(listOf("file", YtmAudioResolver.SCHEME, "file"), mixed.map { it.uri.scheme })
+        val (files, offlineAt) = checkNotNull(YtmPlayback.resolveQueue(songs, 2, online = false, preferOffline = false))
+        assertEquals(1, offlineAt)
+        assertEquals(2, files.size)
+        assertNull(YtmPlayback.resolveQueue(songs, 1, online = false, preferOffline = true))
+        val (streams, _) = checkNotNull(YtmPlayback.resolveQueue(songs, 0, online = true, preferOffline = false))
+        assertTrue(streams.all { it.uri.scheme == YtmAudioResolver.SCHEME })
     }
 
     @Test

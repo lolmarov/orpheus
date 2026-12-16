@@ -362,6 +362,8 @@ object OfflineDownloader {
     private val queue = Channel<Request>(Channel.UNLIMITED)
     /** Requests not finished yet, in order (persisted: a restart resumes them). */
     private val pending = LinkedHashMap<String, Request>()
+    // Invalidate in-flight reads of a previous queue on stop, account switch or removal.
+    private var restoreGeneration = 0L // guarded by pending
     private val running = ConcurrentHashMap<String, Job>()
     /** Requests sitting in [queue] / currently handled by a worker (kept with the pending lock). */
     private val queuedIds = ConcurrentHashMap<String, Request>()
@@ -530,6 +532,7 @@ object OfflineDownloader {
 
     /** Loads what was waiting when the app last stopped and starts workers once online. */
     fun resumePending() {
+        val generation = synchronized(pending) { ++restoreGeneration }
         // Read off the main thread (the app is already drawing): the queue fills a moment later.
         scope.launch {
             val saved = runCatching {
@@ -541,7 +544,7 @@ object OfflineDownloader {
                 scope.launch(Dispatchers.Main) {
                     failed.forEach { (r, status, reason) ->
                         if (!OfflineStore.isDownloaded(r.trackId) &&
-                            synchronized(pending) { !pending.containsKey(r.trackId) } &&
+                            synchronized(pending) { generation == restoreGeneration && !pending.containsKey(r.trackId) } &&
                             requests[r.trackId] == null
                         ) {
                             requests[r.trackId] = r
@@ -554,6 +557,7 @@ object OfflineDownloader {
             if (saved.isEmpty()) return@launch
             var shouldSyncEmpty = false
             val added = synchronized(pending) {
+                if (generation != restoreGeneration) return@launch
                 saved.forEach { r ->
                     if (r.flacUpgrade && OfflineStore.tracks[r.trackId]?.isFlac != true) {
                         flacUpgradeTargets[r.trackId] = true
@@ -653,6 +657,7 @@ object OfflineDownloader {
                     alreadyActive = true
                     continue
                 }
+                recentNetworkFailures.remove(req.trackId)
                 pending[req.trackId] = req
                 retryHistory[req.trackId] = req
                 if (upgradeOk) {
@@ -680,7 +685,7 @@ object OfflineDownloader {
     private fun markQueuedOnMain(added: List<Request>) {
         scope.launch(Dispatchers.Main) {
             added.forEach {
-                if (synchronized(pending) { pending.containsKey(it.trackId) }) {
+                if (synchronized(pending) { pending[it.trackId] === it }) {
                     requests[it.trackId] = it
                     val cur = OfflineStore.statusOf(it.trackId)
                     if (cur !is OfflineStatus.Downloading && cur != OfflineStatus.Done) {
@@ -701,7 +706,11 @@ object OfflineDownloader {
         pausedState.value = false
         networkPaused = false
         drainQueue()
-        synchronized(pending) { pending.clear() }
+        synchronized(pending) {
+            restoreGeneration++
+            pending.clear()
+            recentNetworkFailures.clear()
+        }
         val jobs = running.values.toList()
         running.clear()
         jobs.forEach { it.cancel() }
@@ -719,7 +728,11 @@ object OfflineDownloader {
 
     /** Stops a queued or running download (and forgets a failed one). */
     fun cancel(trackId: String) {
-        val removed = synchronized(pending) { pending.remove(trackId) != null }
+        val removed = synchronized(pending) {
+            recentNetworkFailures.remove(trackId)
+            flacUpgradeTargets.remove(trackId)
+            pending.remove(trackId) != null
+        }
         if (removed) flushPending()
         running.remove(trackId)?.cancel()
         forgetPersistedRetry(trackId)
@@ -745,7 +758,9 @@ object OfflineDownloader {
         drainQueue()
         val pendingIds = synchronized(pending) {
             val ids = pending.keys.toList()
+            restoreGeneration++
             pending.clear()
+            recentNetworkFailures.clear()
             flushPending()
             ids
         }
@@ -802,16 +817,16 @@ object OfflineDownloader {
      */
     fun pauseOnNetworkLoss() {
         networkPaused = true
-        val cutoff = (System.nanoTime() / 1_000_000L) - RECENT_NET_FAIL_WINDOW_MS
-        val recentRequests = ArrayList<Request>()
-        val it = recentNetworkFailures.entries.iterator()
-        while (it.hasNext()) {
-            val e = it.next()
-            if (e.value.first >= cutoff) recentRequests += e.value.second
-            it.remove()
-        }
         var requeued = false
         val pendingIds = synchronized(pending) {
+            val cutoff = (System.nanoTime() / 1_000_000L) - RECENT_NET_FAIL_WINDOW_MS
+            val recentRequests = ArrayList<Request>()
+            val it = recentNetworkFailures.entries.iterator()
+            while (it.hasNext()) {
+                val e = it.next()
+                if (e.value.first >= cutoff) recentRequests += e.value.second
+                it.remove()
+            }
             recentRequests.forEach { req ->
                 if (req.flacUpgrade && OfflineStore.tracks[req.trackId]?.isFlac != true) {
                     flacUpgradeTargets[req.trackId] = true
@@ -909,9 +924,12 @@ object OfflineDownloader {
         pausedState.value = false
         networkPaused = false
         drainQueue()
-        synchronized(pending) { pending.clear() }
+        synchronized(pending) {
+            restoreGeneration++
+            pending.clear()
+            recentNetworkFailures.clear()
+        }
         flacUpgradeTargets.clear()
-        recentNetworkFailures.clear()
     }
 
     /**
@@ -1100,8 +1118,8 @@ object OfflineDownloader {
      */
     fun cancelMany(trackIds: Collection<String>) {
         val hit = synchronized(pending) {
-            val removed = trackIds.filter { pending.remove(it) != null }
-            removed
+            trackIds.forEach { recentNetworkFailures.remove(it) }
+            trackIds.filter { pending.remove(it) != null }
         }
         if (hit.isNotEmpty()) flushPending()
         trackIds.forEach {
@@ -1132,7 +1150,12 @@ object OfflineDownloader {
         pausedState.value = false
         networkPaused = false
         drainQueue()
-        synchronized(pending) { pending.clear(); flushPending() }
+        synchronized(pending) {
+            restoreGeneration++
+            pending.clear()
+            recentNetworkFailures.clear()
+            flushPending()
+        }
         val jobs = running.values.toList()
         running.clear()
         jobs.forEach { it.cancel() }
@@ -1294,7 +1317,11 @@ object OfflineDownloader {
                             OfflineStore.add(t)
                             flacUpgradeTargets.remove(r.trackId)
                             synchronized(pending) {
-                                if (pending.remove(r.trackId) != null) scheduleSavePending()
+                                if (pending[r.trackId] === r) {
+                                    recentNetworkFailures.remove(r.trackId)
+                                    pending.remove(r.trackId)
+                                    scheduleSavePending()
+                                }
                             }
                             forgetPersistedRetry(r.trackId)
                             withContext(Dispatchers.Main) {
@@ -1359,7 +1386,7 @@ object OfflineDownloader {
                             Log.i(TAG, "${r.title}: waiting ${waitMs / 1000}s (${e.message})")
                             setStatus(r.trackId, OfflineStatus.Queued)
                             delay(waitMs)
-                            if (synchronized(pending) { !pending.containsKey(r.trackId) }) {
+                            if (synchronized(pending) { pending[r.trackId] !== r }) {
                                 cancelledWhileWaiting = true
                                 break
                             }
@@ -1370,19 +1397,23 @@ object OfflineDownloader {
                             }
                             continue
                         }
-                        val cancelledNow = synchronized(pending) { !pending.containsKey(r.trackId) }
+                        val cancelledNow = synchronized(pending) { pending[r.trackId] !== r }
                         if (shouldRetryTransient(e.missReason, transientRetries, networkWorking = isOnlineNow(), cancelled = cancelledNow)) {
                             transientRetries++
                             setStatus(r.trackId, OfflineStatus.Queued)
                             delay(1_500L)
-                            if (synchronized(pending) { !pending.containsKey(r.trackId) }) {
+                            if (synchronized(pending) { pending[r.trackId] !== r }) {
                                 cancelledWhileWaiting = true
                                 break
                             }
                             continue
                         }
                         if (waitMs == null) {
-                            recentNetworkFailures[r.trackId] = (System.nanoTime() / 1_000_000L) to r
+                            synchronized(pending) {
+                                if (pending[r.trackId] === r) {
+                                    recentNetworkFailures[r.trackId] = (System.nanoTime() / 1_000_000L) to r
+                                }
+                            }
                             NetworkMonitor.probeSpotifyNow(force = true)
                         }
                         // Failed, not unavailable: a source could not answer or was not asked (inactive, still starting),
@@ -1398,19 +1429,23 @@ object OfflineDownloader {
                         null
                     } else {
                         lastMissReason = classifyThrowableMissReason(t, online = true)
-                        val cancelledNow = synchronized(pending) { !pending.containsKey(r.trackId) }
+                        val cancelledNow = synchronized(pending) { pending[r.trackId] !== r }
                         if (shouldRetryTransient(lastMissReason, transientRetries, networkWorking = isOnlineNow(), cancelled = cancelledNow)) {
                             transientRetries++
                             setStatus(r.trackId, OfflineStatus.Queued)
                             delay(1_500L)
-                            if (synchronized(pending) { !pending.containsKey(r.trackId) }) {
+                            if (synchronized(pending) { pending[r.trackId] !== r }) {
                                 cancelledWhileWaiting = true
                                 break
                             }
                             continue
                         }
                         if (t is IOException) {
-                            recentNetworkFailures[r.trackId] = (System.nanoTime() / 1_000_000L) to r
+                            synchronized(pending) {
+                                if (pending[r.trackId] === r) {
+                                    recentNetworkFailures[r.trackId] = (System.nanoTime() / 1_000_000L) to r
+                                }
+                            }
                             NetworkMonitor.probeSpotifyNow(force = true)
                         }
                         Log.w(TAG, "${r.title} failed", t)
@@ -1420,13 +1455,17 @@ object OfflineDownloader {
                 break
             }
             if (cancelledWhileWaiting || completed) return@launch
-            flacUpgradeTargets.remove(r.trackId)
             val stillPending = synchronized(pending) {
-                val had = pending.remove(r.trackId) != null
-                if (had) scheduleSavePending()
-                had
+                if (pending[r.trackId] !== r) {
+                    false
+                } else {
+                    pending.remove(r.trackId)
+                    scheduleSavePending()
+                    true
+                }
             }
             if (!stillPending) return@launch
+            flacUpgradeTargets.remove(r.trackId)
             if (outcome != null) {
                 val preservedExisting = withContext(Dispatchers.Main) {
                     applyFailedOutcomeOnMain(
@@ -1470,7 +1509,7 @@ object OfflineDownloader {
             job.cancel()
             return
         }
-        if (synchronized(pending) { !pending.containsKey(r.trackId) }) {
+        if (synchronized(pending) { pending[r.trackId] !== r }) {
             running.remove(r.trackId, job)
             job.cancel()
             syncService()
