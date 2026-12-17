@@ -716,6 +716,7 @@ class AiDjEngine(
             islandRotationIndex = islandRotationIndex,
         )
 
+        val t0Ns = System.nanoTime()
         val firstRes = llmClient.chatCompletionJson(config, sys, usr)
         firstRes.exceptionOrNull()?.let { err ->
             if (err is LlmHttpException && (err.statusCode == 401 || err.statusCode == 403)) {
@@ -732,19 +733,35 @@ class AiDjEngine(
             return firstParsed to false
         }
 
-        val retryRes = llmClient.chatCompletionJson(
-            config = config,
-            systemPrompt = DirectorPrompt.strictRetrySystemPrompt(),
-            userPrompt = DirectorPrompt.strictRetryUserPrompt(userPrompt, firstRaw ?: firstRes.exceptionOrNull()?.message),
-        )
-        val retryRaw = retryRes.getOrNull()
+        val firstElapsedMs = ((System.nanoTime() - t0Ns) / 1_000_000L).coerceAtLeast(0L)
+        val firstPartial = firstRaw?.let { DjDirectiveParser.parse(it, requireAnchors = false, rawPrompt = userPrompt) }
+        // Avoid doubling an already-slow (~12-13s+) gateway round-trip into ~25s when partial directive or timeout occurred.
+        if (firstPartial != null && firstElapsedMs >= SLOW_FIRST_DIRECTIVE_MS) {
+            val fallbackWithPartial = DirectorFallback.build(
+                userPrompt = userPrompt,
+                tasteContext = tasteContext,
+                timeBucket = timeBucket,
+                partialDirective = firstPartial,
+            )
+            return fallbackWithPartial to true
+        }
+
+        val retryRaw = if (firstElapsedMs < SLOW_FIRST_DIRECTIVE_MS) {
+            llmClient.chatCompletionJson(
+                config = config,
+                systemPrompt = DirectorPrompt.strictRetrySystemPrompt(),
+                userPrompt = DirectorPrompt.strictRetryUserPrompt(userPrompt, firstRes.exceptionOrNull()?.message),
+            ).getOrNull()
+        } else {
+            null
+        }
         val retryParsedStrict = retryRaw?.let { DjDirectiveParser.parse(it, requireAnchors = true, rawPrompt = userPrompt) }
         if (retryParsedStrict != null) {
             return retryParsedStrict to false
         }
 
         val partial = retryRaw?.let { DjDirectiveParser.parse(it, requireAnchors = false, rawPrompt = userPrompt) }
-            ?: firstRaw?.let { DjDirectiveParser.parse(it, requireAnchors = false, rawPrompt = userPrompt) }
+            ?: firstPartial
         val fallback = DirectorFallback.build(
             userPrompt = userPrompt,
             tasteContext = tasteContext,
@@ -778,6 +795,7 @@ class AiDjEngine(
         const val PREFETCH_THRESHOLD_TRACKS = 2
         private const val LIBRARY_SYNC_TTL_MS = 30 * 60_000L
         internal const val LIBRARY_SYNC_TIMEOUT_MS = 2_500L
+        internal const val SLOW_FIRST_DIRECTIVE_MS = 8_000L
 
         val shared: AiDjEngine by lazy {
             AiDjEngine(

@@ -169,30 +169,45 @@ object YtmAudioResolver {
                 .maxByOrNull { stream ->
                     stream.averageBitrate.takeIf { it > 0 } ?: (stream.bitrate / 1000).takeIf { it > 0 } ?: 0
                 }
-                ?: return@YtmResolverEngine null
-            val kbps = best.averageBitrate.takeIf { it > 0 }
-                ?: (best.bitrate / 1000).takeIf { it > 0 }
-                ?: best.quality?.let { q -> Regex("(\\d{2,4})\\s*(?:kbps|kbit/s)", RegexOption.IGNORE_CASE).find(q)?.groupValues?.get(1)?.toIntOrNull() }
-                ?: best.itagItem?.averageBitrate?.takeIf { it > 0 }
-            val codec = resolveCodecName(
-                rawCodec = best.codec,
-                mimeType = best.format?.mimeType,
-                suffix = best.format?.suffix,
-            )
-            val resolvedMime = best.format?.mimeType ?: when (codec) {
-                "opus" -> "audio/webm"
-                "aac" -> "audio/mp4"
-                "ogg" -> "audio/ogg"
-                else -> null
+            if (best != null) {
+                val kbps = best.averageBitrate.takeIf { it > 0 }
+                    ?: (best.bitrate / 1000).takeIf { it > 0 }
+                    ?: best.quality?.let { q -> Regex("(\\d{2,4})\\s*(?:kbps|kbit/s)", RegexOption.IGNORE_CASE).find(q)?.groupValues?.get(1)?.toIntOrNull() }
+                    ?: best.itagItem?.averageBitrate?.takeIf { it > 0 }
+                val codec = resolveCodecName(
+                    rawCodec = best.codec,
+                    mimeType = best.format?.mimeType,
+                    suffix = best.format?.suffix,
+                )
+                val resolvedMime = best.format?.mimeType ?: when (codec) {
+                    "opus" -> "audio/webm"
+                    "aac" -> "audio/mp4"
+                    "ogg" -> "audio/ogg"
+                    else -> null
+                }
+                val headers = com.music.spotui.video.YouTubeClipResolver.streamHeaders(best.content)
+                return@YtmResolverEngine AudioStream(
+                    url = best.content,
+                    headers = headers,
+                    mimeType = resolvedMime,
+                    durationMs = durationMs.takeIf { it > 0L } ?: (info.duration * 1000L).takeIf { it > 0L },
+                    providerId = "ytmusic",
+                    codec = codec,
+                    source = buildYtmSourceLabel(codec = codec, kbps = kbps),
+                )
             }
+            val muxed = info.videoStreams
+                .filter { it.content.isNotBlank() && !it.isVideoOnly }
+                .minByOrNull { it.resolution?.filter(Char::isDigit)?.toIntOrNull() ?: Int.MAX_VALUE }
+                ?: return@YtmResolverEngine null
             AudioStream(
-                url = best.content,
-                headers = emptyMap(),
-                mimeType = resolvedMime,
+                url = muxed.content,
+                headers = com.music.spotui.video.YouTubeClipResolver.streamHeaders(muxed.content),
+                mimeType = muxed.format?.mimeType ?: "video/mp4",
                 durationMs = durationMs.takeIf { it > 0L } ?: (info.duration * 1000L).takeIf { it > 0L },
                 providerId = "ytmusic",
-                codec = codec,
-                source = buildYtmSourceLabel(codec = codec, kbps = kbps),
+                codec = "aac",
+                source = "YouTube Music",
             )
         },
         onEvictCache = { cleanId -> ExtStreamCache.evict(ExtStreamCache.youtubeKey(cleanId)) },

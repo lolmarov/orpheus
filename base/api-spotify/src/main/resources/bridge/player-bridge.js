@@ -926,7 +926,12 @@
           const i = Math.floor((performance.now() - t0) / per);
           if (i >= steps.length) {
             if (a.restore && !isSwitch) {
-              setVol(el, ownLevel(player), op.opId, 'fade_restore', 'vol_set');
+              const silenced = op.silenced || (el.__mspSilenced && !el.__mspSilenced.hold);
+              if (!el.paused && !silenced) {
+                setVol(el, ownLevel(player), op.opId, 'fade_restore', 'vol_set');
+              } else {
+                logFade('fade_restore_skipped', op.opId, el, el.volume, el.paused ? 'paused' : 'silenced');
+              }
               if (activeOp && activeOp.gen === gen) activeOp = null;
             } else {
               const endLevel = isSwitch ? SILENT : (steps.length ? Math.max(SILENT, steps[steps.length - 1]) : SILENT);

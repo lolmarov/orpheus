@@ -117,5 +117,23 @@ class OfflineSwitchControllerTest {
                 isOnline = false,
             ),
         )
+        assertFalse(
+            OfflineSwitchLogic.shouldRestoreOnlineOnTrackSwitch(
+                isLocalDownloadedTrack = true,
+                isAutoOffline = false,
+                contextUri = com.music.spotui.ai.AiDjSessionManager.AI_DJ_CONTEXT_URI,
+                isPreferOffline = false,
+                isOnline = true,
+            ),
+        )
+        assertFalse(
+            OfflineSwitchLogic.shouldRestoreOnlineOnTrackSwitch(
+                isLocalDownloadedTrack = true,
+                isAutoOffline = true,
+                contextUri = "orpheus:aidj:live",
+                isPreferOffline = false,
+                isOnline = true,
+            ),
+        )
     }
 }

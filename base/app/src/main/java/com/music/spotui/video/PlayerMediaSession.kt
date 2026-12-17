@@ -184,7 +184,7 @@ data class MediaSessionState(
         get() {
             val h = activeHeight.takeIf { it > 0 }
                 ?: selectedQuality.maxHeight
-                ?: minOf(if (meteredNetwork) 720 else 1080, policyMaxHeight)
+                ?: minOf(720, policyMaxHeight)
             return "${h}p"
         }
 
@@ -1024,6 +1024,12 @@ class PlayerMediaSession(
         errorRetryUsedFor = null
         nextPrepareAt = 0L
         prepareJob?.cancel()
+        prefetchJobs.entries.removeAll { (id, job) ->
+            if (id != trackId) {
+                job.cancel()
+                true
+            } else false
+        }
         refineJob?.cancel()
         resolver.discardRetained()
         val keepWant = cur.wantVideo || cur.clipOn || (cur.preferredMode == PreferredMediaMode.CLIP)

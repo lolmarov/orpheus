@@ -200,10 +200,15 @@ fun OrpheusMediaSwitchPill(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         modifier = modifier
-            .height(30.dp)
-            .clip(RoundedCornerShape(15.dp))
+            .height(34.dp)
+            .clip(RoundedCornerShape(17.dp))
             .background(Color(0xE00D1018))
-            .border(1.dp, Color(0xFF2D3347), RoundedCornerShape(15.dp))
+            .border(1.dp, Color(0xFF2D3347), RoundedCornerShape(17.dp))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            )
             .padding(3.dp),
     ) {
         MediaSwitchSegment(
@@ -228,15 +233,15 @@ private fun MediaSwitchSegment(
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .height(24.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(14.dp))
             .background(if (active) OrpheusColors.AccentCoral else Color.Transparent)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onClick,
             )
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 13.dp),
     ) {
         Text(
             text = label,
@@ -346,13 +351,20 @@ fun PortraitClipOverlay(
         animationSpec = tween(160),
         label = "portraitClipVideoAlpha",
     )
+    val rawAspect = mediaState.aspectRatio
+    val targetAspect = if (rawAspect.isFinite() && rawAspect > 0.2f) rawAspect.coerceIn(1.25f, 2.05f) else (16f / 9f)
+    val animatedAspect by animateFloatAsState(
+        targetValue = targetAspect,
+        animationSpec = tween(180),
+        label = "portraitClipAspect",
+    )
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .fillMaxWidth()
-            .aspectRatio(16f / 10f)
+            .aspectRatio(animatedAspect)
             .clip(RoundedCornerShape(22.dp))
-            .background(OrpheusColors.Surface)
+            .background(Color.Black)
             .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },

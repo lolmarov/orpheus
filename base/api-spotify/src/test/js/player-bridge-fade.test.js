@@ -799,6 +799,28 @@ test('14. A -> B -> A reuse, overlapping mute+hush, active transition lock, and 
   assert.strictEqual(h.elemA.volume, 1.0, 'late async media.mute(true) must not clobber newer media.mute(false)');
 });
 
+// Scenario 15: fade with restore=true must never restore volume to 1.0 when element is paused or silenced
+test('15. media.fade restore=true skips volume restore if paused or silenced mid-fade', async () => {
+  const h = createHarness();
+  h.elemA.paused = false;
+
+  await h.call('media.fade', { opId: 90, steps: [0.5, 0.25, 0.05], ms: 20, restore: true });
+  await h.advance(30, () => {});
+  // Simulate pause/handoff to local player or AI DJ mid-fade:
+  h.elemA.paused = true;
+  await h.advance(100, () => {});
+  assert.ok(h.elemA.volume <= 0.25 + 1e-6, 'fade_restore must not bump volume back to 1.0 when element is paused');
+
+  // Repeat with active external silence lock while playing:
+  const h2 = createHarness();
+  h2.elemA.paused = false;
+  await h2.call('media.fade', { opId: 91, steps: [0.5, 0.25, 0.05], ms: 20, restore: true });
+  await h2.advance(30, () => {});
+  await h2.call('media.mute', { on: true });
+  await h2.advance(100, () => {});
+  assert.ok(h2.elemA.volume <= SILENT + 1e-6, 'fade_restore must not override mute lock');
+});
+
 (async () => {
   let passed = 0;
   for (const t of tests) {

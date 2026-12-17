@@ -99,7 +99,7 @@ internal class YouTubeClipResolver(
     private class Recent(val state: ClipState, val at: Long)
 
     private val cacheLock = Any()
-    private val resolveLock = Mutex()
+    private val inFlightResolves = ConcurrentHashMap<String, kotlinx.coroutines.Deferred<ClipState?>>()
     private val refineLock = Mutex()
     private val retained = ConcurrentHashMap<String, Retained>()
 
@@ -234,16 +234,34 @@ internal class YouTubeClipResolver(
         requestId: Long,
     ): ClipState? {
         readCache(trackId)?.let { return it }
-        return resolveLock.withLock {
-            // A prefetch may have completed while a tap waited for the same match.
-            recentAnswer(trackId)?.let { return@withLock it }
-            val resolved = if (trackId.startsWith("ytm:")) {
-                resolveYtm(trackId.removePrefix("ytm:"), trackId, title, artist, durationMs, requestId)
-            } else {
-                resolveSpotify(trackId, title, artist, durationMs, requestId)
+        // Coalesce duplicate lookups per trackId without blocking active tracks behind unrelated prefetches.
+        while (true) {
+            inFlightResolves[trackId]?.let { existing ->
+                val result = runCatching { existing.await() }.getOrNull()
+                if (result != null || readCache(trackId) != null) return result ?: readCache(trackId)
+                if (!existing.isActive) inFlightResolves.remove(trackId, existing) else return null
             }
-            if (resolved != null) writeCache(trackId, resolved)
-            resolved
+            val created = kotlinx.coroutines.CompletableDeferred<ClipState?>()
+            if (inFlightResolves.putIfAbsent(trackId, created) == null) {
+                try {
+                    val resolved = recentAnswer(trackId) ?: run {
+                        val out = if (trackId.startsWith("ytm:")) {
+                            resolveYtm(trackId.removePrefix("ytm:"), trackId, title, artist, durationMs, requestId)
+                        } else {
+                            resolveSpotify(trackId, title, artist, durationMs, requestId)
+                        }
+                        if (out != null) writeCache(trackId, out)
+                        out
+                    }
+                    created.complete(resolved)
+                    return resolved
+                } catch (t: Throwable) {
+                    created.completeExceptionally(t)
+                    throw t
+                } finally {
+                    inFlightResolves.remove(trackId, created)
+                }
+            }
         }
     }
 

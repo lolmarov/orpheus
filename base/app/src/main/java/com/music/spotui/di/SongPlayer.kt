@@ -3236,6 +3236,7 @@ object SongPlayer {
 
     /** [uris] in one request; two callers asking the same list share that one request. */
     private suspend fun savedFlags(uris: List<String>): List<Boolean>? {
+        if (!api.ready.value) return null
         val key = uris.sorted().joinToString("\n")
         val flight = savedFlightLock.withLock {
             savedFlights[key] ?: scope.async {

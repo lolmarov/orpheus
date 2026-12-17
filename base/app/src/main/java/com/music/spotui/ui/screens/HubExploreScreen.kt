@@ -930,7 +930,7 @@ internal fun ChartsHeaderRow(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 12.dp),
+            .padding(start = 20.dp, end = 24.dp, top = 22.dp, bottom = 12.dp),
     ) {
         val stackSwitchBelow = maxWidth <= 300.dp // <= 340dp viewport minus 40dp horizontal padding
         if (stackSwitchBelow) {

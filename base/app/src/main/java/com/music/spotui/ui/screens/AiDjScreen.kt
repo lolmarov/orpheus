@@ -1071,7 +1071,7 @@ private fun AiDjSummaryRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp),
+            .padding(start = 20.dp, end = 24.dp),
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(

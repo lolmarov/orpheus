@@ -760,8 +760,13 @@ class HubLibraryStoreController(
             bucket.ytmPlaylists.orEmpty().filterNot { it.uri.endsWith(":LM") }.forEach { pl ->
                 val cleanId = pl.uri.substringAfterLast(':').removePrefix("VL")
                 val itemUri = "ytmusic:playlist:$cleanId"
+                val ownerClean = pl.owner?.trim()?.takeIf { o ->
+                    o.isNotBlank() &&
+                        !o.equals("YouTube Music", ignoreCase = true) &&
+                        !o.equals("YT Music", ignoreCase = true)
+                }
                 val sub = listOfNotNull(
-                    pl.owner,
+                    ownerClean,
                     pl.trackCount.takeIf { it > 0 }?.let { "$it треков" },
                 ).joinToString(" · ").ifBlank { "Плейлист" }
                 out += HubLibraryItem(

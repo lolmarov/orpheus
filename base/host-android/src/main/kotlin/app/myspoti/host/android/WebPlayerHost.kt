@@ -657,6 +657,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     private fun load(firstWatchMs: Long) = main.post {
         pageStarts = 0
         loadAsked = true
+        loadDispatchedAtMs = android.os.SystemClock.elapsedRealtime()
         if (usingLoginIdentity) applyPlayerIdentity(view.settings)
         view.loadUrl(playerRoot())
         watchLoad(playerRoot(), attempt = 1, firstWatchMs)
@@ -669,6 +670,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     private val loginSteps = java.util.concurrent.atomic.AtomicInteger(0)
     /** [load] was called and no [unload] since (data saver keeps the page off). */
     private var loadAsked = false
+    @Volatile private var loadDispatchedAtMs = 0L
     private var loadWatchRunnable: Runnable? = null
     private var loadWatchGen = 0
 
@@ -1165,9 +1167,13 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         // Still opening, failed, or veiled: keep out of sight and non-interactive so Compose screens under it work.
         syncPresentation()
         view.requestLayout()
-        // Now in a window: a first navigation that never started gets another go. Not over a
-        // sign-in page being opened on a new view (another account's, or after a dead renderer).
-        if (loadAsked && _url.value.isEmpty() && pageStarts == 0 && _loginLoad.value == LoginLoad.NONE) view.loadUrl(playerRoot())
+        // Now in a window: only retry a stalled initial navigation, never interrupt one already in flight.
+        if (loadAsked && _url.value.isEmpty() && pageStarts == 0 && _loginLoad.value == LoginLoad.NONE &&
+            android.os.SystemClock.elapsedRealtime() - loadDispatchedAtMs >= 2_500L
+        ) {
+            loadDispatchedAtMs = android.os.SystemClock.elapsedRealtime()
+            view.loadUrl(playerRoot())
+        }
     }
 
     /**

@@ -2072,12 +2072,13 @@ class AiDjSessionController(
         ctx.allIslands.forEachIndexed { idx, island ->
             val topArt = island.topArtists.firstOrNull().orEmpty()
             val subtitle = if (topArt.isNotBlank()) "В духе $topArt" else "По вашим прослушиваниям"
+            val matchedCover = matchCoverForArtists(island.topArtists, covers)
             tasteCandidates += DjIdea(
                 id = "taste_${island.id}_$idx",
                 title = island.label,
                 subtitle = subtitle,
                 queryPrompt = if (topArt.isNotBlank()) "${island.label} в духе $topArt" else island.label,
-                coverUri = covers.getOrNull(idx)?.coverUri.orEmpty(),
+                coverUri = matchedCover,
                 isDiscovery = false,
                 topicId = "topic_${island.id}",
                 reason = "taste_island",
@@ -2091,7 +2092,7 @@ class AiDjSessionController(
                 title = "Электроника без вокала",
                 subtitle = "Спокойный фокус · откройте новое",
                 queryPrompt = "Спокойная электроника для работы без вокала",
-                coverUri = covers.lastOrNull()?.coverUri.orEmpty(),
+                coverUri = "",
                 isDiscovery = true,
                 topicId = "topic_discovery_electronic_instrumental",
                 reason = "discovery",
@@ -2102,7 +2103,7 @@ class AiDjSessionController(
                 title = "Ночной синтвейв",
                 subtitle = "Попробуйте новое звучание",
                 queryPrompt = "Ночной синтвейв и электроника",
-                coverUri = covers.getOrNull(1)?.coverUri.orEmpty(),
+                coverUri = "",
                 isDiscovery = true,
                 topicId = "topic_discovery_synthwave",
                 reason = "discovery",
@@ -2113,7 +2114,7 @@ class AiDjSessionController(
                 title = "Лёгкий инди и грув",
                 subtitle = "Свежие имена и ритм",
                 queryPrompt = "Лёгкий инди грув и альтернатива",
-                coverUri = covers.getOrNull(2)?.coverUri.orEmpty(),
+                coverUri = "",
                 isDiscovery = true,
                 topicId = "topic_discovery_indie_groove",
                 reason = "discovery",
@@ -2124,7 +2125,7 @@ class AiDjSessionController(
                 title = "Тёплая акустика",
                 subtitle = "Мягкий ритм без перегруза",
                 queryPrompt = "Тёплая спокойная акустика и фортепиано",
-                coverUri = covers.getOrNull(3)?.coverUri.orEmpty(),
+                coverUri = "",
                 isDiscovery = true,
                 topicId = "topic_discovery_acoustic",
                 reason = "discovery",
@@ -2232,6 +2233,26 @@ class AiDjSessionController(
     companion object {
         private const val STARTUP_TAG = "AiDjStartup"
         const val SLOW_START_THRESHOLD_MS = 8_000L
+        internal fun matchCoverForArtists(
+            artists: List<String>,
+            covers: List<OrbitalAlbumArt>,
+        ): String {
+            if (artists.isEmpty() || covers.isEmpty()) return ""
+            val needles = artists.mapNotNull { it.trim().takeIf(String::isNotBlank) }
+            for (artistName in needles) {
+                val foldedNeedle = TrackMatcher.fold(artistName)
+                if (foldedNeedle.isBlank()) continue
+                val exactOrContains = covers.firstOrNull { art ->
+                    val foldedArtist = TrackMatcher.fold(art.artist)
+                    foldedArtist.contains(foldedNeedle) || foldedNeedle.contains(foldedArtist)
+                }
+                if (exactOrContains != null && exactOrContains.coverUri.isNotBlank()) {
+                    return exactOrContains.coverUri
+                }
+            }
+            return ""
+        }
+
         private const val MAX_HISTORY_TAIL = 6
         private const val MAX_TRANSIENT_RETRIES = 1
         private const val MAX_DAILY_IDEA_SETS = 3

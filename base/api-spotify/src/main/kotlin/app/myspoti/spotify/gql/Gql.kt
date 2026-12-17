@@ -368,7 +368,7 @@ class SpotifyHttp(
         }
 
         /** How long a signed-in check answers from the token just fetched (see isSignedIn). */
-        const val SIGNED_IN_FRESH_MS = 10_000L
+        const val SIGNED_IN_FRESH_MS = 60_000L
         const val JSON_TYPE = "application/json;charset=UTF-8"
         const val USER_AGENT =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36"

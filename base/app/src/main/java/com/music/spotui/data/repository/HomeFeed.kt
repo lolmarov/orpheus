@@ -2086,6 +2086,30 @@ class HomeFeed(
     @Volatile private var exploreLoadedAt = -1L
     @Volatile private var samplesLoadedAt = -1L
 
+    private fun likedCountKey(service: ServiceSource): String =
+        "${profileIdProvider().ifBlank { "default" }}:${service.name}"
+
+    private fun loadCachedLikedCount(service: ServiceSource): Int? {
+        if (!com.music.spotui.di.Graph.isInitialized) return null
+        val v = runCatching {
+            com.music.spotui.di.Graph.app
+                .getSharedPreferences("hub_liked_counts", android.content.Context.MODE_PRIVATE)
+                .getInt(likedCountKey(service), -1)
+        }.getOrDefault(-1)
+        return v.takeIf { it >= 0 }
+    }
+
+    private fun saveCachedLikedCount(service: ServiceSource, count: Int) {
+        if (count < 0 || !com.music.spotui.di.Graph.isInitialized) return
+        runCatching {
+            com.music.spotui.di.Graph.app
+                .getSharedPreferences("hub_liked_counts", android.content.Context.MODE_PRIVATE)
+                .edit()
+                .putInt(likedCountKey(service), count)
+                .apply()
+        }
+    }
+
     private fun spotifyTrackToDual(t: Track): DualTrackItem {
         val id = t.uri.substringAfterLast(':')
         val artist = t.artists.joinToString(", ") { it.name }
@@ -2177,6 +2201,18 @@ class HomeFeed(
         val spConnected = status.spotifyConnected
         val ytConnected = status.ytmConnected
         val current = _homeState.value
+        val cachedSpCount = loadCachedLikedCount(ServiceSource.SPOTIFY)
+        val cachedYtCount = loadCachedLikedCount(ServiceSource.YTM)
+        if ((spConnected && current.spotifyLikedCount == null && cachedSpCount != null) ||
+            (ytConnected && current.ytmLikedCount == null && cachedYtCount != null)
+        ) {
+            _homeState.update { cur ->
+                cur.copy(
+                    spotifyLikedCount = if (spConnected) (cur.spotifyLikedCount ?: cachedSpCount) else null,
+                    ytmLikedCount = if (ytConnected) (cur.ytmLikedCount ?: cachedYtCount) else null,
+                )
+            }
+        }
         val stale = homeLoadedAt < 0L || clockMs() - homeLoadedAt > FRESH_MS
         val connectedReady = (!spConnected || current.spotifySections.isNotEmpty()) &&
             (!ytConnected || current.ytmShelves.isNotEmpty())
@@ -2396,13 +2432,24 @@ class HomeFeed(
                     if (allConnectedReady) {
                         homeLoadedAt = clockMs()
                     }
+                    val resolvedSpLikedCount = if (spConnected) {
+                        val fallbackLiked = runCatching { com.music.spotui.data.api.Api.LikedCache.tracks?.size?.takeIf { it > 0 } }.getOrNull()
+                        val liveOrFallback = spLikedCount ?: _homeState.value.spotifyLikedCount ?: loadCachedLikedCount(ServiceSource.SPOTIFY) ?: fallbackLiked
+                        if (spLikedCount != null) saveCachedLikedCount(ServiceSource.SPOTIFY, spLikedCount)
+                        liveOrFallback
+                    } else null
+                    val resolvedYtLikedCount = if (ytConnected) {
+                        val liveOrFallback = ytmLikedCount ?: _homeState.value.ytmLikedCount ?: loadCachedLikedCount(ServiceSource.YTM)
+                        if (ytmLikedCount != null) saveCachedLikedCount(ServiceSource.YTM, ytmLikedCount)
+                        liveOrFallback
+                    } else null
                     _homeState.update { latestCur ->
                         latestCur.copy(
                             loading = false,
                             spotifyConnected = spConnected,
                             ytmConnected = ytConnected,
-                            spotifyLikedCount = if (spConnected) (spLikedCount ?: latestCur.spotifyLikedCount) else null,
-                            ytmLikedCount = if (ytConnected) (ytmLikedCount ?: latestCur.ytmLikedCount) else null,
+                            spotifyLikedCount = resolvedSpLikedCount,
+                            ytmLikedCount = resolvedYtLikedCount,
                             lastHistoryTrack = lastTrack,
                             mainRecommendations = mainRecs,
                             spotifyShelf = spotifyShelf,

@@ -1,15 +1,53 @@
 package com.music.spotui.di
 
+import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
 import app.myspoti.host.android.Logbook
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Pure output-device routing policy for [SpeakerKeepAlive]:
+ * a silent speaker-keepalive track is only useful when audio goes to the phone's built-in
+ * speaker/earpiece. Bluetooth, wired headsets, USB DACs, and HDMI maintain their own link/route
+ * without shutting down an onboard speaker amp every track gap, and OEM power managers
+ * (e.g. HyperOS/MIUI `isLongTimeZeroData`) mute long silent streams anyway.
+ */
+internal object SpeakerKeepAlivePolicy {
+    private val EXTERNAL_OUTPUT_TYPES = setOf(
+        3,  // AudioDeviceInfo.TYPE_WIRED_HEADSET
+        4,  // AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+        5,  // AudioDeviceInfo.TYPE_LINE_ANALOG
+        6,  // AudioDeviceInfo.TYPE_LINE_DIGITAL
+        7,  // AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+        8,  // AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+        9,  // AudioDeviceInfo.TYPE_HDMI
+        10, // AudioDeviceInfo.TYPE_HDMI_ARC
+        11, // AudioDeviceInfo.TYPE_USB_DEVICE
+        12, // AudioDeviceInfo.TYPE_USB_ACCESSORY
+        19, // AudioDeviceInfo.TYPE_AUX_LINE
+        21, // AudioDeviceInfo.TYPE_HDMI_EARC
+        22, // AudioDeviceInfo.TYPE_USB_HEADSET
+        23, // AudioDeviceInfo.TYPE_HEARING_AID
+        26, // AudioDeviceInfo.TYPE_BLE_HEADSET
+        27, // AudioDeviceInfo.TYPE_BLE_SPEAKER
+        30, // AudioDeviceInfo.TYPE_BLE_BROADCAST
+    )
+
+    fun shouldUseSpeakerKeepAlive(outputDeviceTypes: Collection<Int>): Boolean =
+        outputDeviceTypes.none { it in EXTERNAL_OUTPUT_TYPES }
+}
 
 /**
  * Feeder loop policy for [SpeakerKeepAlive]: tracks aggregated write metrics,
@@ -192,6 +230,7 @@ internal object KeepAliveFeederPolicy {
 internal class KeepAliveCoordinator(
     private val retryMs: Long = 10_000L,
     private val stallRetryMs: Long = 30_000L,
+    private val maxStallRetryMs: Long = 120_000L,
     private val lock: Any = Any(),
 ) {
     private val generation = AtomicInteger(0)
@@ -202,9 +241,16 @@ internal class KeepAliveCoordinator(
         private set
     @Volatile private var failedAtMs: Long = 0L
     @Volatile private var retryDelayMs: Long = retryMs
+    @Volatile private var consecutiveStalls: Int = 0
 
     fun setWanted(value: Boolean) {
         wanted = value
+    }
+
+    fun resetStallBackoff() = synchronized(lock) {
+        consecutiveStalls = 0
+        retryDelayMs = retryMs
+        failedAtMs = 0L
     }
 
     fun currentGeneration(): Int = generation.get()
@@ -223,8 +269,18 @@ internal class KeepAliveCoordinator(
         true
     }
 
+    private fun computeDelayMs(stalled: Boolean): Long {
+        if (!stalled) {
+            consecutiveStalls = 0
+            return retryMs
+        }
+        val factor = 1L shl consecutiveStalls.coerceAtMost(2)
+        consecutiveStalls++
+        return (stallRetryMs * factor).coerceAtMost(maxStallRetryMs)
+    }
+
     fun recordStartFailure(nowMs: Long, stalled: Boolean = false) = synchronized(lock) {
-        retryDelayMs = if (stalled) stallRetryMs else retryMs
+        retryDelayMs = computeDelayMs(stalled)
         failedAtMs = nowMs
     }
 
@@ -264,8 +320,10 @@ internal class KeepAliveCoordinator(
             if (sameTrack && generation.get() == gen) {
                 onOwnedClear()
                 if (failed) {
-                    retryDelayMs = if (stalled) stallRetryMs else retryMs
+                    retryDelayMs = computeDelayMs(stalled)
                     failedAtMs = nowMs
+                } else {
+                    consecutiveStalls = 0
                 }
                 true
             } else {
@@ -301,6 +359,10 @@ object SpeakerKeepAlive {
     private val controlExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "keepalive-control").apply { isDaemon = true }
     }
+    private val deviceBound = AtomicBoolean(false)
+    @Volatile private var audioManager: AudioManager? = null
+    @Volatile private var externalOutputActive = false
+    @Volatile private var playbackWanted = false
     private val stateLock = Any()
     private val coordinator = KeepAliveCoordinator(
         retryMs = RETRY_MS,
@@ -309,17 +371,68 @@ object SpeakerKeepAlive {
     )
     @Volatile private var track: AudioTrack? = null
     @Volatile private var feeder: Thread? = null
-    private val release = Runnable { stop() }
+    private val release = Runnable { controlExecutor.execute { stop() } }
 
-    /** [playingHere]: music plays on this phone (not on a Connect device). */
-    fun set(playingHere: Boolean) = main.post {
-        coordinator.setWanted(playingHere)
-        if (playingHere) {
+    /** Registers a standard Android output-route observer so external audio outputs skip keepalive. */
+    fun bind(context: Context) {
+        if (!deviceBound.compareAndSet(false, true)) return
+        val am = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        audioManager = am
+        val deviceThread = HandlerThread("keepalive-device-watch").apply { isDaemon = true; start() }
+        val deviceHandler = Handler(deviceThread.looper)
+        fun refreshRoute() {
+            val useSpeaker = runCatching {
+                SpeakerKeepAlivePolicy.shouldUseSpeakerKeepAlive(
+                    am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type },
+                )
+            }.getOrDefault(true)
+            val extNow = !useSpeaker
+            val prevExt = externalOutputActive
+            externalOutputActive = extNow
+            if (extNow) {
+                coordinator.setWanted(false)
+                if (!prevExt || track != null) {
+                    main.removeCallbacks(release)
+                    controlExecutor.execute { stop() }
+                }
+            } else if (playbackWanted) {
+                coordinator.setWanted(true)
+                main.removeCallbacks(release)
+                controlExecutor.execute { start() }
+            }
+        }
+        refreshRoute()
+        runCatching {
+            am.registerAudioDeviceCallback(
+                object : AudioDeviceCallback() {
+                    override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = refreshRoute()
+                    override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = refreshRoute()
+                },
+                deviceHandler,
+            )
+        }
+    }
+
+    /** [playingHere]: music plays on this phone (not on a Connect device). Never blocks the caller thread. */
+    fun set(playingHere: Boolean) {
+        val wasPlaybackWanted = playbackWanted
+        playbackWanted = playingHere
+        if (playingHere && !wasPlaybackWanted) {
+            coordinator.resetStallBackoff()
+        }
+        val effectiveWanted = playingHere && !externalOutputActive
+        coordinator.setWanted(effectiveWanted)
+        main.post {
             main.removeCallbacks(release)
-            start()
-        } else if (track != null) {
-            main.removeCallbacks(release)
-            main.postDelayed(release, LINGER_MS)
+            if (effectiveWanted) {
+                controlExecutor.execute { start() }
+            } else if (track != null) {
+                if (externalOutputActive) {
+                    controlExecutor.execute { stop() }
+                } else {
+                    main.postDelayed(release, LINGER_MS)
+                }
+            }
         }
     }
 
@@ -328,6 +441,19 @@ object SpeakerKeepAlive {
         val size: Int
         val t: AudioTrack
         synchronized(stateLock) {
+            if (externalOutputActive) return
+            audioManager?.let { am ->
+                val useSpeaker = runCatching {
+                    SpeakerKeepAlivePolicy.shouldUseSpeakerKeepAlive(
+                        am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type },
+                    )
+                }.getOrDefault(true)
+                if (!useSpeaker) {
+                    externalOutputActive = true
+                    coordinator.setWanted(false)
+                    return
+                }
+            }
             if (!coordinator.canStart(SystemClock.elapsedRealtime(), track != null)) return
             // A second of buffer so the stream never underruns during brief CPU stalls.
             size = maxOf(AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT), RATE * 2)
@@ -417,8 +543,8 @@ object SpeakerKeepAlive {
                         runCatching { t.pause(); t.flush(); t.stop() }
                         runCatching { t.release() }
                     }
-                    if (coordinator.wanted && track == null && coordinator.activeFeederCount() == 0) {
-                        main.post { start() }
+                    if (!stalled && coordinator.wanted && !externalOutputActive && track == null && coordinator.activeFeederCount() == 0) {
+                        controlExecutor.execute { start() }
                     }
                 }
             }, "speaker-keepalive").apply { isDaemon = true }
@@ -455,8 +581,8 @@ object SpeakerKeepAlive {
             }
             runCatching { t.stop() }
             runCatching { t.release() }
-            if (coordinator.wanted && track == null && coordinator.activeFeederCount() == 0) {
-                main.post { start() }
+            if (coordinator.wanted && !externalOutputActive && track == null && coordinator.activeFeederCount() == 0) {
+                controlExecutor.execute { start() }
             }
         }
     }

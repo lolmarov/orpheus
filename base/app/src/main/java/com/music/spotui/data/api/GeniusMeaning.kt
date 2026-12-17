@@ -148,13 +148,33 @@ object GeniusMeaning {
         } finally { inFlight.remove(k) }
     }
 
-    /** Everything of [m] translated in the background, the "About" first, then the lines in order. */
+    /** Everything of [m] translated in the background, the "About" first, then all remaining notes in one batched call. */
     fun pretranslate(m: Meaning, lang: String) {
         val texts = listOfNotNull(m.about) + m.notes.map { it.explanation }
         scope.launch(translateSlots) {
             // The first answer says the language: nothing more is sent when it is the reader's.
-            translateNow(m, texts.firstOrNull() ?: return@launch, lang)
-            if (sameLanguage["${m.url}|$lang"] == false) texts.drop(1).forEach { requestTranslation(m, it, lang) }
+            val first = texts.firstOrNull() ?: return@launch
+            translateNow(m, first, lang)
+            if (sameLanguage["${m.url}|$lang"] != false) return@launch
+            val rest = texts.drop(1).filter { t ->
+                val k = "$lang|$t"
+                !translated.containsKey(k) && t.isNotBlank()
+            }
+            if (rest.isEmpty()) return@launch
+            val lineSlices = ArrayList<Pair<String, IntRange>>()
+            val flatLines = ArrayList<String>()
+            for (t in rest) {
+                val split = t.split('\n')
+                val start = flatLines.size
+                flatLines.addAll(split)
+                lineSlices += t to (start until flatLines.size)
+            }
+            val batched = runCatching { LyricTranslate.translateLines(flatLines, lang) }.getOrNull()
+            if (batched != null && batched.lines.size == flatLines.size) {
+                for ((rawText, range) in lineSlices) {
+                    translated["$lang|$rawText"] = batched.lines.subList(range.first, range.last + 1).joinToString("\n")
+                }
+            }
         }
     }
 

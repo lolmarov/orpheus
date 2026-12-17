@@ -58,7 +58,8 @@ fun extractYtmVideoId(uriOrUrl: String?): String? {
 }
 
 /**
- * Strips crop/resize query parameters (`sqp`, `rs`) from YouTube image CDN URLs (`i.ytimg.com`)
+ * Strips low-res crop/resize query parameters (`sqp`, `rs`) from YouTube image CDN URLs (`i.ytimg.com`)
+ * so full-resolution artwork loads cleanly (baked 4:3 letterbox bars are trimmed on decode by Glide),
  * and normalizes protocol-relative URLs to `https:`.
  */
 fun cleanYtmThumbnailUrl(rawUrl: String): String {

@@ -213,7 +213,7 @@ object MusicVideoController {
             val withSound = clipSound && audioSource != null && !LocalPlayer.active.value
             val key = WarmKey(sourceKey(ready.videoUrl, quality), withSound)
             val target = ready.map.toVideo((SongPlayer.getCurrentPosition() - outputLagMs()).coerceAtLeast(0)).coerceAtLeast(0L)
-            p.setSeekParameters(SeekParameters.EXACT)
+            p.setSeekParameters(SeekParameters.CLOSEST_SYNC)
             if (warmedFor != key || p.playbackState == Player.STATE_IDLE) {
                 activeStartTrackId = ready.trackId
                 setFirstFrameRendered(false)
@@ -553,8 +553,8 @@ object MusicVideoController {
     private fun ensurePlayer(): ExoPlayer = player ?: ExoPlayer.Builder(app)
         .setLoadControl(
             DefaultLoadControl.Builder()
-                // Generous buffer prevents VPN / DASH micro-stuttering during clip playback.
-                .setBufferDurationsMs(15_000, 45_000, 1_200, 2_500)
+                // Fast initial playback while preserving a deep steady-state buffer for VPN / DASH segments.
+                .setBufferDurationsMs(15_000, 45_000, 500, 1_200)
                 .setBackBuffer(8_000, true)
                 .build()
         )
@@ -607,7 +607,7 @@ object MusicVideoController {
         val preferredHeight = if (chosenCap != null) {
             minOf(chosenCap, maxHeight)
         } else {
-            minOf(if (DataSaver.metered) 720 else 1080, maxHeight)
+            minOf(720, maxHeight)
         }
         val fits = streams.filter { it.height <= preferredHeight }.ifEmpty {
             streams.filter { it.height == streams.minOf { s -> s.height } }
@@ -633,14 +633,21 @@ object MusicVideoController {
             .apply { headers["User-Agent"]?.let { setUserAgent(it) } }
             .setDefaultRequestProperties(headers - "User-Agent")
             .setAllowCrossProtocolRedirects(true)
+        val cachedVideoFactory = androidx.media3.datasource.cache.CacheDataSource.Factory()
+            .setCache(SongPlayer.mediaCache(app))
+            .setUpstreamDataSourceFactory(http)
+            .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        val clipVid = YouTubeSource.videoId(url) ?: url.hashCode().toString()
+        val videoCacheKey = "clip_v:$clipVid:${v.height}:${v.codec.orEmpty()}"
+        val videoMediaItem = MediaItem.Builder().setUri(v.content).setCustomCacheKey(videoCacheKey).build()
         val item = v.itagItem
         val source = if (item != null) {
             val mpd = org.schabi.newpipe.extractor.services.youtube.dashmanifestcreators.YoutubeProgressiveDashManifestCreator
                 .fromProgressiveStreamingUrl(v.content, item, info.duration)
             val manifest = DashManifestParser().parse(Uri.parse(v.content), mpd.byteInputStream())
-            DashMediaSource.Factory(http).createMediaSource(manifest, MediaItem.fromUri(v.content))
+            DashMediaSource.Factory(cachedVideoFactory).createMediaSource(manifest, videoMediaItem)
         } else {
-            ProgressiveMediaSource.Factory(http).createMediaSource(MediaItem.fromUri(v.content))
+            ProgressiveMediaSource.Factory(cachedVideoFactory).createMediaSource(videoMediaItem)
         }
         val a = info.audioStreams.filter { it.format == MediaFormat.M4A }.ifEmpty { info.audioStreams }
             .let { list -> list.filter { it.averageBitrate in 1..160 }.maxByOrNull { it.averageBitrate } ?: list.minByOrNull { it.averageBitrate } }
@@ -650,13 +657,21 @@ object MusicVideoController {
                 .apply { h["User-Agent"]?.let { setUserAgent(it) } }
                 .setDefaultRequestProperties(h - "User-Agent")
                 .setAllowCrossProtocolRedirects(true)
+            val cachedAudioFactory = androidx.media3.datasource.cache.CacheDataSource.Factory()
+                .setCache(SongPlayer.mediaCache(app))
+                .setUpstreamDataSourceFactory(ahttp)
+                .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            val audioMediaItem = MediaItem.Builder()
+                .setUri(st.content)
+                .setCustomCacheKey("clip_a:$clipVid:${st.averageBitrate}")
+                .build()
             runCatching {
                 val ai = st.itagItem
                 if (ai != null) {
                     val mpd = org.schabi.newpipe.extractor.services.youtube.dashmanifestcreators.YoutubeProgressiveDashManifestCreator
                         .fromProgressiveStreamingUrl(st.content, ai, info.duration)
-                    DashMediaSource.Factory(ahttp).createMediaSource(DashManifestParser().parse(Uri.parse(st.content), mpd.byteInputStream()), MediaItem.fromUri(st.content))
-                } else ProgressiveMediaSource.Factory(ahttp).createMediaSource(MediaItem.fromUri(st.content))
+                    DashMediaSource.Factory(cachedAudioFactory).createMediaSource(DashManifestParser().parse(Uri.parse(st.content), mpd.byteInputStream()), audioMediaItem)
+                } else ProgressiveMediaSource.Factory(cachedAudioFactory).createMediaSource(audioMediaItem)
             }.getOrNull()
         }
         return VideoSource(
@@ -757,7 +772,7 @@ object MusicVideoController {
                         SyncActionKind.HARD_SEEK -> {
                             lastSeekAt = now
                             Logbook.log("clip: ${drift} ms off at ${SongPlayer.getCurrentPosition()} ms of the song, put back")
-                            p.setSeekParameters(SeekParameters.EXACT)
+                            p.setSeekParameters(if (!renderedFirstFrame) SeekParameters.CLOSEST_SYNC else SeekParameters.EXACT)
                             p.seekTo(target)
                             setSpeed(decision.speed)
                         }

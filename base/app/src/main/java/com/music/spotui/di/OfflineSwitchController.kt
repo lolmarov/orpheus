@@ -116,9 +116,18 @@ internal object OfflineSwitchLogic {
     }
 
     /**
+     * Contexts whose items (local files + online ytmusic/ext streams) already live in a single
+     * [LocalPlayer] queue managed by the host (e.g. AI DJ), so auto-advancing between local and
+     * online items must stay in [LocalPlayer] instead of resetting the queue via online handoff.
+     */
+    fun isSelfManagedMixedQueueContext(contextUri: String): Boolean =
+        contextUri.trim().equals(com.music.spotui.ai.AiDjSessionManager.AI_DJ_CONTEXT_URI, ignoreCase = true)
+
+    /**
      * Whether switching to the next/previous/picked track from LocalPlayer should return to
      * Spotify Online playback. True for downloaded tracks played in an Online-mode playlist
-     * or via network-loss fallback; false for pure Local Files, Downloads screen, or Offline playlists.
+     * or via network-loss fallback; false for pure Local Files, Downloads screen, Offline playlists,
+     * or mixed self-managed queues like AI DJ (`orpheus:aidj:live`).
      */
     fun shouldRestoreOnlineOnTrackSwitch(
         isLocalDownloadedTrack: Boolean,
@@ -128,7 +137,7 @@ internal object OfflineSwitchLogic {
         isOnline: Boolean,
     ): Boolean {
         if (!isLocalDownloadedTrack || !isOnline) return false
-        if (isPreferOffline) return false
+        if (isPreferOffline || isSelfManagedMixedQueueContext(contextUri)) return false
         return isAutoOffline || contextUri.isNotBlank()
     }
 }
@@ -522,6 +531,7 @@ object OfflineSwitchController {
 
     private fun restoreOnlineOnTrack(targetId: String, ctx: String, reason: String): Boolean {
         if (targetId.isBlank() || switchPending) return false
+        if (OfflineSwitchLogic.isSelfManagedMixedQueueContext(ctx)) return false
         switchPending = true
         val tracks = contextTracksMap[OfflineModePref.canonicalKey(ctx)].orEmpty()
         if (isYtm(targetId) || isYtm(ctx)) {

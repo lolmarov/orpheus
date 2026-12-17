@@ -131,6 +131,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -684,7 +685,8 @@ fun PlayerScreen(navController: NavController) {
                                     onSelectClip = { session.dispatch(MediaIntent.SetPreferredMode(PreferredMediaMode.CLIP)) },
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
-                                        .padding(14.dp),
+                                        .padding(12.dp)
+                                        .zIndex(4f),
                                 )
                             }
 

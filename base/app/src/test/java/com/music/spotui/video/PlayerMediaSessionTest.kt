@@ -390,7 +390,7 @@ class PlayerMediaSessionTest {
         session.setTrack("t1")
         session.dispatch(MediaIntent.Prepare("t1", "T1", "A1", 180_000L))
 
-        assertEquals("1080p", session.state.value.qualityLabel)
+        assertEquals("720p", session.state.value.qualityLabel)
         session.dispatch(MediaIntent.UpdateEnvironment(meteredNetwork = true))
         assertEquals("720p", session.state.value.qualityLabel)
 

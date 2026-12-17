@@ -183,7 +183,12 @@ object Extensions {
     internal lateinit var dir: File
     private val main by lazy { Handler(Looper.getMainLooper()) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val startupGate = kotlinx.coroutines.CompletableDeferred<Unit>()
     private val lock = Any()
+
+    fun prioritizeStartup() {
+        startupGate.complete(Unit)
+    }
 
     private val _registry = MutableStateFlow(Registry())
     val registry: StateFlow<Registry> = _registry.asStateFlow()
@@ -237,6 +242,15 @@ object Extensions {
         scope.launch {
             // Nothing is ever installed without the prompt: a folder the old debug inbox left is dropped.
             File(dir, "inbox").takeIf { it.exists() }?.deleteRecursively()
+            // Defer heavy Rhino compilation off cold-start first frames and WebView boot,
+            // waking at once if Spotify becomes ready or a caller demands extensions earlier.
+            val readyWatch = if (app.myspoti.host.android.MyspotiRuntime.isStarted) {
+                scope.launch {
+                    runCatching { app.myspoti.host.android.MyspotiRuntime.api.ready.collect { if (it) startupGate.complete(Unit) } }
+                }
+            } else null
+            withTimeoutOrNull(4_000L) { startupGate.await() }
+            readyWatch?.cancel()
             installBundledLossless()
             // One after the other, their sources asked only once all are loaded: a cold start is busy enough.
             // The audio sources first, then downloads and lyrics, then the rest: a song asked at launch
@@ -840,7 +854,10 @@ object Extensions {
     fun starting(): Boolean = !audioStarted.isCompleted
 
     /** Waits up to [ms] for the audio-source extensions on at launch to be started; true once they are. */
-    suspend fun awaitStarted(ms: Long): Boolean = audioStarted.isCompleted || withTimeoutOrNull(ms) { audioStarted.await() } != null
+    suspend fun awaitStarted(ms: Long): Boolean {
+        prioritizeStartup()
+        return audioStarted.isCompleted || withTimeoutOrNull(ms) { audioStarted.await() } != null
+    }
 
     /** An audio-source extension is turned on (running or not yet): a session of theirs goes back to them. */
     private fun enabledPlaybackSource(): Boolean {
@@ -905,6 +922,7 @@ object Extensions {
         // Asked right after launch (downloads resumed from the last session): the extensions still
         // loading are waited for, rather than the song marked unavailable for want of a source.
         if (!started.isCompleted) {
+            prioritizeStartup()
             val t0 = System.currentTimeMillis()
             val loaded = withTimeoutOrNull(START_WAIT_MS) { started.await() } != null
             Logbook.log("download: extensions not loaded yet, waited ${System.currentTimeMillis() - t0} ms${if (loaded) "" else " (still loading)"}")
@@ -1029,6 +1047,7 @@ object Extensions {
         }
         // Picked right after launch: the audio sources still loading are waited for, not skipped.
         if (!audioStarted.isCompleted) {
+            prioritizeStartup()
             val t0 = System.currentTimeMillis()
             val loaded = withTimeoutOrNull(START_AUDIO_MS) { audioStarted.await() } != null
             Logbook.log("audio: audio sources not loaded yet, waited ${System.currentTimeMillis() - t0} ms${if (loaded) "" else " (still loading)"}")
@@ -1893,7 +1912,10 @@ object Extensions {
     /** [hook] of [id] alone, with [input]: its answer as JSON text, null when it has none. */
     internal suspend fun callHook(id: String, hook: Hook, input: String, timeoutMs: Long = DOWNLOAD_MS): String? {
         // Asked while the app starts (a command can be what starts it): its extensions load first.
-        if (!runtimes.containsKey(id) && _registry.value.find(id)?.enabled == true) withTimeoutOrNull(START_WAIT_MS) { started.await() }
+        if (!runtimes.containsKey(id) && _registry.value.find(id)?.enabled == true) {
+            prioritizeStartup()
+            withTimeoutOrNull(START_WAIT_MS) { started.await() }
+        }
         val rt = runtimes[id] ?: throw ExtensionException("$id is not running")
         if (!rt.provides(hook)) throw ExtensionException("$id does not provide ${hook.key}")
         return runInterruptible(Dispatchers.IO) { rt.call(hook, input, timeoutMs) }

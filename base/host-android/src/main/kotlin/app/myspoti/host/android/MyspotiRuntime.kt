@@ -93,6 +93,8 @@ object MyspotiRuntime {
             // failed): loaded again, after 60 s, then twice as long each time, up to 10 min.
             var notReadySince = 0L
             var notReadyWait = 60_000L
+            var sessionVerified = false
+            var lastSessionCheckAt = 0L
             while (true) {
                 kotlinx.coroutines.delay(10_000)
                 val clock = android.os.SystemClock.elapsedRealtime()
@@ -106,28 +108,35 @@ object MyspotiRuntime {
                     notReadyWait = (notReadyWait * 2).coerceAtMost(600_000L)
                     host.reload()
                 }
-                // The account's plan (AccountPlan: Premium turns the ad machinery off), asked while it is not
-                // known, once the page is signed in; forgotten at a sign-out (below). Its log line is the first
-                // thing a refused play (402) needs. No name, no id, only what decides what the account may play.
-                if (spotify.ready.value && runCatching { isSignedIn() }.getOrDefault(false)) {
-                    host.noteSignedIn(fresh = sawSignedOut)
-                    val now = android.os.SystemClock.elapsedRealtime()
-                    if (AccountPlan.premium.value == null && (planAskedAt == 0L || now - planAskedAt >= PLAN_ASK_GAP_MS)) {
-                        planAskedAt = now
-                        // The account asked about: a switch while the answer comes leaves the next one's plan unknown.
-                        val profile = host.profile
-                        runCatching {
-                            val answer = spotify.raw.gql("accountAttributes", kotlinx.serialization.json.buildJsonObject { })
-                            val a = ((answer as kotlinx.serialization.json.JsonObject)["data"] as kotlinx.serialization.json.JsonObject)
-                                .let { (it["me"] as kotlinx.serialization.json.JsonObject)["account"] as kotlinx.serialization.json.JsonObject }
-                            val attrs = a["attributes"] as? kotlinx.serialization.json.JsonObject
-                            fun v(o: kotlinx.serialization.json.JsonObject?, k: String) = (o?.get(k) as? kotlinx.serialization.json.JsonPrimitive)?.content
-                            val plan = AccountPlan.fromAnswer(answer)
-                            host.accounts.update { it.plan(profile, plan) }
-                            if (host.profile == profile) AccountPlan.set(plan)
-                            Logbook.log("account: product=${v(a, "product")} country=${v(a, "country")} catalogue=${v(attrs, "catalogue")} onDemand=${v(attrs, "onDemand")} ads=${v(attrs, "ads")}")
-                            Logbook.fact("account", "product=${v(a, "product")} country=${v(a, "country")} catalogue=${v(attrs, "catalogue")} onDemand=${v(attrs, "onDemand")} ads=${v(attrs, "ads")}")
+                // Check sign-in & account plan only when unverified, signed-out, or every 5 min,
+                // avoiding a 10-second `token.get` round-trip under `Gql.lock`.
+                val needSignInCheck = !sessionVerified || AccountPlan.premium.value == null ||
+                    sawSignedOut || (clock - lastSessionCheckAt >= 300_000L)
+                if (spotify.ready.value && needSignInCheck) {
+                    lastSessionCheckAt = clock
+                    if (runCatching { isSignedIn() }.getOrDefault(false)) {
+                        sessionVerified = true
+                        host.noteSignedIn(fresh = sawSignedOut)
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (AccountPlan.premium.value == null && (planAskedAt == 0L || now - planAskedAt >= PLAN_ASK_GAP_MS)) {
+                            planAskedAt = now
+                            // The account asked about: a switch while the answer comes leaves the next one's plan unknown.
+                            val profile = host.profile
+                            runCatching {
+                                val answer = spotify.raw.gql("accountAttributes", kotlinx.serialization.json.buildJsonObject { })
+                                val a = ((answer as kotlinx.serialization.json.JsonObject)["data"] as kotlinx.serialization.json.JsonObject)
+                                    .let { (it["me"] as kotlinx.serialization.json.JsonObject)["account"] as kotlinx.serialization.json.JsonObject }
+                                val attrs = a["attributes"] as? kotlinx.serialization.json.JsonObject
+                                fun v(o: kotlinx.serialization.json.JsonObject?, k: String) = (o?.get(k) as? kotlinx.serialization.json.JsonPrimitive)?.content
+                                val plan = AccountPlan.fromAnswer(answer)
+                                host.accounts.update { it.plan(profile, plan) }
+                                if (host.profile == profile) AccountPlan.set(plan)
+                                Logbook.log("account: product=${v(a, "product")} country=${v(a, "country")} catalogue=${v(attrs, "catalogue")} onDemand=${v(attrs, "onDemand")} ads=${v(attrs, "ads")}")
+                                Logbook.fact("account", "product=${v(a, "product")} country=${v(a, "country")} catalogue=${v(attrs, "catalogue")} onDemand=${v(attrs, "onDemand")} ads=${v(attrs, "ads")}")
+                            }
                         }
+                    } else {
+                        sessionVerified = false
                     }
                 }
                 val s = spotify.player.state.value
@@ -140,6 +149,7 @@ object MyspotiRuntime {
                 }
                 if (session == "login-page" || session == "anonymous") {
                     sawSignedOut = true
+                    sessionVerified = false
                     // Signed out: the plan of the account that left is forgotten (a new sign-in reads its own).
                     AccountPlan.set(null)
                 }

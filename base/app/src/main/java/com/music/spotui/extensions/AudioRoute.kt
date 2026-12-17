@@ -71,18 +71,35 @@ object AudioRoute {
      * cleanly with a [NoAudioException] (never retried by the player: each try would ask the
      * extensions again); any other error is thrown as it is.
      */
-    fun <T> openStream(ask: (again: Boolean) -> AudioStream?, open: (AudioStream) -> T, status: (Throwable) -> Int?): T {
-        val first = ask(false) ?: throw NoAudioException("no extension has the audio of this song")
+    fun <T> openStream(
+        ask: (again: Boolean) -> AudioStream?,
+        open: (AudioStream) -> T,
+        status: (Throwable) -> Int?,
+        sourceLabel: String? = null,
+    ): T {
+        val label = sourceLabel?.takeIf { it.isNotBlank() }
+        val first = ask(false) ?: throw NoAudioException(
+            if (label == null) "no extension has the audio of this song"
+            else "$label audio stream is unavailable",
+        )
         return try {
             open(first)
         } catch (e: IOException) {
             val code = refusal(e, status) ?: throw e
-            val again = ask(true) ?: throw NoAudioException("the extension's address was refused (HTTP $code), and it gave no other", e)
+            val again = ask(true) ?: throw NoAudioException(
+                if (label == null) "the extension's address was refused (HTTP $code), and it gave no other"
+                else "$label stream address was refused (HTTP $code), and no replacement succeeded",
+                e,
+            )
             try {
                 open(again)
             } catch (e2: IOException) {
                 val code2 = refusal(e2, status) ?: throw e2
-                throw NoAudioException("the extension's address was refused again (HTTP $code2)", e2)
+                throw NoAudioException(
+                    if (label == null) "the extension's address was refused again (HTTP $code2)"
+                    else "$label stream address was refused again (HTTP $code2)",
+                    e2,
+                )
             }
         }
     }

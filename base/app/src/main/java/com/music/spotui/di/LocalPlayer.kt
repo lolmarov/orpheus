@@ -533,6 +533,9 @@ object LocalPlayer {
         if (uri.scheme != YtmAudioResolver.SCHEME) return
         val key = YtmAudioResolver.videoIdFromUri(uri)
         if (key.isBlank()) return
+        val next2Uri = if (i + 1 < p.mediaItemCount) {
+            p.getMediaItemAt(i + 1).localConfiguration?.uri?.takeIf { it.scheme == YtmAudioResolver.SCHEME }
+        } else null
         val delayMs = streamWarmupDelayMs(
             com.music.spotui.data.DataSaver.metered,
             com.music.spotui.data.DataSaver.active,
@@ -543,7 +546,7 @@ object LocalPlayer {
                 if (exo !== p || !p.isPlaying || com.music.spotui.data.DataSaver.active) return@withContext false
                 val next = p.nextMediaItemIndex
                 next != C.INDEX_UNSET && p.getMediaItemAt(next).localConfiguration?.uri == uri &&
-                    p.totalBufferedDuration >= 12_000L
+                    p.totalBufferedDuration >= 4_000L
             }
             kotlinx.coroutines.delay(delayMs)
             if (!hasBuffer()) return@launch
@@ -559,11 +562,20 @@ object LocalPlayer {
             fun canReadAhead() = isActive && canWarmStreamHead(
                 com.music.spotui.data.DataSaver.metered, com.music.spotui.data.DataSaver.active,
             )
-            if (!canReadAhead() || !hasBuffer() || stream.manifest != null) return@launch
-            runCatching {
-                com.music.spotui.data.offline.StreamHead.fetch(
-                    key, stream.url, stream.headers, System.currentTimeMillis() + stream.keepMs(HEAD_KEEP_MS),
-                ) { canReadAhead() }
+            if (canReadAhead() && hasBuffer() && stream.manifest == null) {
+                runCatching {
+                    com.music.spotui.data.offline.StreamHead.fetch(
+                        key, stream.url, stream.headers, System.currentTimeMillis() + stream.keepMs(HEAD_KEEP_MS),
+                    ) { canReadAhead() }
+                }
+            }
+            // Warm only the metadata/URL of track +2 on unmetered Wi-Fi so rapid multi-skips hit a warm cache.
+            if (next2Uri != null && canReadAhead() && hasBuffer()) {
+                runCatching {
+                    kotlinx.coroutines.runInterruptible {
+                        YtmAudioResolver.resolveStreamBlocking(next2Uri, forceRefresh = false, ahead = true)
+                    }
+                }
             }
         }
     }
@@ -2692,7 +2704,7 @@ object LocalPlayer {
 internal fun streamWarmupDelayMs(metered: Boolean, dataSaver: Boolean, speed: Float): Long? = when {
     dataSaver -> null
     metered -> 10_000L
-    else -> (5000L / (speed.takeIf { it.isFinite() && it > 0 } ?: 1f).coerceIn(0.5f, 2f)).toLong()
+    else -> (1_200L / (speed.takeIf { it.isFinite() && it > 0 } ?: 1f).coerceIn(0.5f, 2f)).toLong()
 }
 
 internal fun canWarmStreamHead(metered: Boolean, dataSaver: Boolean) = !metered && !dataSaver

@@ -85,6 +85,7 @@ import com.music.spotui.data.offline.OfflineStore
 import com.music.spotui.data.offline.SnapshotUpdateStatus
 import com.music.spotui.data.repository.AccountRepository
 import com.music.spotui.data.repository.CrossServiceFeatures
+import com.music.spotui.data.repository.DualHomeRepository
 import com.music.spotui.data.repository.HubLibraryStore
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.data.repository.buildLibraryIdentityKey
@@ -526,6 +527,7 @@ fun HubLibraryScreen(navController: NavController) {
             }
         }
 
+        val homeState by DualHomeRepository.homeState.collectAsState()
         PullToRefreshBox(
             isRefreshing = refreshing,
             onRefresh = {
@@ -643,7 +645,10 @@ fun HubLibraryScreen(navController: NavController) {
                     }
                 } else {
                     items(shown, key = { "${it.service}:${it.kind}:${it.uri}" }) { item ->
-                        HubLibraryRow(item = item) {
+                        val pinnedLikedCount = if (item.isPinnedLiked) {
+                            if (item.service == ServiceSource.SPOTIFY) homeState.spotifyLikedCount else homeState.ytmLikedCount
+                        } else null
+                        HubLibraryRow(item = item, likedCount = pinnedLikedCount) {
                             HubRecentOpenedStore.recordOpened(item.uri)
                             when {
                                 item.isPinnedLiked && item.service == ServiceSource.SPOTIFY -> navController.navigate(Routes.Liked.route)
@@ -771,6 +776,7 @@ internal fun toCollectionCompositionInput(col: OfflineCollection): CollectionCom
 @Composable
 internal fun HubLibraryRow(
     item: HubLibraryItem,
+    likedCount: Int? = null,
     onClick: () -> Unit,
 ) {
     val dotColor = if (item.service == ServiceSource.SPOTIFY) OrpheusColors.SpotifyBrand else OrpheusColors.YouTubeMusicBrand
@@ -778,11 +784,25 @@ internal fun HubLibraryRow(
     val isFullyDownloaded = item.isFullyDownloaded
     val subText = buildString {
         append(svcLabel)
-        if (!item.isPinnedLiked && item.subtitle.isNotBlank()) {
-            val clean = item.subtitle.removePrefix("Плейлист • ").removePrefix("Playlist • ").trim()
-            if (clean.isNotBlank() && !clean.equals(svcLabel, ignoreCase = true)) {
+        if (item.isPinnedLiked) {
+            if (likedCount != null && likedCount > 0) {
                 append(" · ")
-                append(clean)
+                append(likedCount)
+                append(" треков")
+            }
+        } else if (item.subtitle.isNotBlank()) {
+            val parts = item.subtitle.removePrefix("Плейлист • ").removePrefix("Playlist • ")
+                .split(" · ")
+                .map { it.trim() }
+                .filter { part ->
+                    part.isNotBlank() &&
+                        !part.equals(svcLabel, ignoreCase = true) &&
+                        !part.equals("YouTube Music", ignoreCase = true) &&
+                        !part.equals("Spotify", ignoreCase = true)
+                }
+            if (parts.isNotEmpty()) {
+                append(" · ")
+                append(parts.joinToString(" · "))
             }
         }
     }

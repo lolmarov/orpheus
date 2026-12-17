@@ -734,6 +734,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
 
         @Volatile private var instance: PlaybackService? = null
         @Volatile private var current: NowPlayingInfo? = null
+        @Volatile private var currentUpdatedAtMs: Long = 0L
         /** The queue the car shows, kept like [current] until the session exists (see [updateQueue]). */
         @Volatile private var queue: List<QueueEntry> = emptyList()
         @Volatile private var queueTitle: String? = null
@@ -751,8 +752,14 @@ class PlaybackService : MediaBrowserServiceCompat() {
                 "playing=${c?.playing} buffering=${c?.buffering}"
         }
 
-        /** The position the notification was last given. */
-        internal fun statusPosition(): Long = current?.positionMs ?: 0L
+        /** Live-extrapolated playback position so background screen diagnostics see ongoing progress between repushes. */
+        internal fun statusPosition(): Long {
+            val c = current ?: return 0L
+            val updatedAt = currentUpdatedAtMs
+            if (!c.playing || c.buffering || updatedAt <= 0L) return c.positionMs
+            val delta = (android.os.SystemClock.elapsedRealtime() - updatedAt).coerceAtLeast(0L)
+            return c.positionMs + delta
+        }
 
         private const val PAUSE_GRACE_MS = 60_000L
         /** A state that did not change is republished at most that often (see [update]). */
@@ -796,6 +803,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
         fun update(context: Context, info: NowPlayingInfo) {
             val before = current
             current = info
+            currentUpdatedAtMs = android.os.SystemClock.elapsedRealtime()
             val svc = instance
             if (svc == null) {
                 // Loading counts: Android gives the audio only to a player in the foreground, and a
@@ -834,6 +842,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
         /** Signed out: the notification and the media session go, nothing of the account stays. */
         fun end() {
             current = null
+            currentUpdatedAtMs = 0L
             queue = emptyList(); queueTitle = null; activeQueueId = MediaSessionCompat.QueueItem.UNKNOWN_ID.toLong()
             instance?.let { svc ->
                 svc.applyQueue()

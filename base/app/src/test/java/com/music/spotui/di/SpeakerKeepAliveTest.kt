@@ -279,4 +279,36 @@ class SpeakerKeepAliveTest {
         assertFalse(coord.canStart(nowMs = 49_999L, hasTrack = false))
         assertTrue(coord.canStart(nowMs = 50_000L, hasTrack = false))
     }
+
+    @Test
+    fun escalatingStallBackoffAndOutputRoutingPolicy() {
+        val coord = KeepAliveCoordinator(retryMs = 10_000L, stallRetryMs = 30_000L, maxStallRetryMs = 120_000L)
+        coord.setWanted(true)
+
+        // Consecutive OS stalls back off 30s -> 60s -> 120s instead of thrashing every 30s.
+        val g1 = coord.nextGenerationForStart()
+        coord.onFeederFinished(g1, sameTrack = true, failed = true, stalled = true, nowMs = 1_000L, onOwnedClear = {})
+        assertFalse(coord.canStart(nowMs = 30_999L, hasTrack = false))
+        assertTrue(coord.canStart(nowMs = 31_000L, hasTrack = false))
+
+        val g2 = coord.nextGenerationForStart()
+        coord.onFeederFinished(g2, sameTrack = true, failed = true, stalled = true, nowMs = 40_000L, onOwnedClear = {})
+        assertFalse(coord.canStart(nowMs = 99_999L, hasTrack = false))
+        assertTrue(coord.canStart(nowMs = 100_000L, hasTrack = false))
+
+        val g3 = coord.nextGenerationForStart()
+        coord.onFeederFinished(g3, sameTrack = true, failed = true, stalled = true, nowMs = 100_000L, onOwnedClear = {})
+        assertFalse(coord.canStart(nowMs = 219_999L, hasTrack = false))
+        assertTrue(coord.canStart(nowMs = 220_000L, hasTrack = false))
+
+        coord.resetStallBackoff()
+        assertTrue(coord.canStart(nowMs = 220_000L, hasTrack = false))
+
+        // Speaker-only activates keepalive; Bluetooth / wired / USB / BLE stay inactive.
+        assertTrue(SpeakerKeepAlivePolicy.shouldUseSpeakerKeepAlive(listOf(2))) // TYPE_BUILTIN_SPEAKER
+        assertFalse(SpeakerKeepAlivePolicy.shouldUseSpeakerKeepAlive(listOf(2, 8))) // + TYPE_BLUETOOTH_A2DP
+        assertFalse(SpeakerKeepAlivePolicy.shouldUseSpeakerKeepAlive(listOf(2, 26))) // + TYPE_BLE_HEADSET
+        assertFalse(SpeakerKeepAlivePolicy.shouldUseSpeakerKeepAlive(listOf(3))) // TYPE_WIRED_HEADSET
+        assertFalse(SpeakerKeepAlivePolicy.shouldUseSpeakerKeepAlive(listOf(22))) // TYPE_USB_HEADSET
+    }
 }
