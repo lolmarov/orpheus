@@ -943,4 +943,101 @@ class AiDjUiTest {
         assertEquals(listOf("idea-taste"), dismissed)
         assertTrue("Long-press dismiss must not launch the idea", selected.isEmpty())
     }
+
+    @Test
+    fun realSessionStateToScreenPipelineUnifiesCoversForCountsZeroThroughTwelveDuplicatesAndMissingArtwork() {
+        fun makeEntry(
+            id: String,
+            album: String,
+            artist: String = "Artist $id",
+            coverUri: String = "https://example.com/$id.jpg",
+        ) = AiDjQueueEntry(
+            track = DualTrackItem(
+                id = id,
+                uri = "spotify:track:$id",
+                title = "Track $id",
+                artist = artist,
+                album = album,
+                coverUri = coverUri,
+                service = ServiceSource.SPOTIFY,
+                playUrl = "spotify:track:$id",
+            ),
+            waveNumber = 1,
+            djLine = "",
+            sessionTitle = "Поток",
+        )
+
+        fun sessionFor(entries: List<AiDjQueueEntry>) = AiDjSessionState(
+            active = true,
+            isStaticMix = false,
+            phase = DjSessionPhase.FREE_FLOW,
+            isPlaying = true,
+            currentIndex = if (entries.isEmpty()) -1 else 0,
+            entries = entries,
+        )
+
+        var uiState by mutableStateOf(sessionFor(emptyList()).toUiState())
+        rule.setContent {
+            MaterialTheme(typography = Typography) {
+                AiDjScreenContent(
+                    state = uiState,
+                    actions = AiDjUiActions(),
+                    reduceMotion = true,
+                )
+            }
+        }
+
+        // 0 covers -> WAVEFORM_FALLBACK
+        assertEquals(0, uiState.covers.size)
+        assertEquals(AiDjVisualMode.WAVEFORM_FALLBACK, AiDjDeckBuilder.visualMode(uiState.covers))
+        rule.onNodeWithTag("ai_dj_waveform_fallback").assertIsDisplayed()
+        rule.onAllNodesWithTag("ai_dj_cover_deck").fetchSemanticsNodes().let { assertTrue(it.isEmpty()) }
+
+        // 1, 2, 3, 9, 12 distinct albums through real AiDjSessionState -> toUiState -> AiDjScreenContent
+        for (count in listOf(1, 2, 3, 9, 12)) {
+            val entries = (1..count).map { idx -> makeEntry("t$idx", "Album $idx", "Artist $idx", "https://ex/$idx.jpg") }
+            val session = sessionFor(entries)
+            val expectedCount = count.coerceAtMost(AiDjSessionState.MAX_ORBITAL_COVERS)
+            val nextUi = session.toUiState()
+            assertEquals(expectedCount, nextUi.covers.size)
+            assertEquals(
+                (1..expectedCount).map { "https://ex/$it.jpg" },
+                nextUi.covers.map { it.coverUri },
+            )
+            assertEquals(
+                AiDjDeckBuilder.buildActiveCovers(session.currentTrack, session.upcomingEntries.map { it.track }),
+                nextUi.covers,
+            )
+
+            uiState = nextUi
+            rule.waitForIdle()
+            rule.onNodeWithTag("ai_dj_cover_deck").assertIsDisplayed()
+            rule.onAllNodesWithTag("ai_dj_waveform_fallback").fetchSemanticsNodes().let { assertTrue(it.isEmpty()) }
+        }
+
+        // Missing artwork (blank coverUri) + duplicate album/artist collapses cleanly and still fills up to 9
+        val messyEntries = listOf(
+            makeEntry("blank-cur", "Blank Current", "Art 0", coverUri = ""),
+            makeEntry("dup-1a", "Shared Album", "Main Artist, Feat A", coverUri = "https://ex/shared.jpg"),
+            makeEntry("dup-1b", "  shared   album ", "Main Artist", coverUri = "https://ex/shared-dup.jpg"),
+            makeEntry("blank-mid", "Blank Mid", "Art X", coverUri = "   "),
+        ) + (2..10).map { idx ->
+            makeEntry("valid-$idx", "Valid Album $idx", "Valid Artist $idx", "https://ex/v$idx.jpg")
+        }
+        val messyUi = sessionFor(messyEntries).toUiState()
+        assertEquals(9, messyUi.covers.size)
+        assertEquals("https://ex/shared.jpg", messyUi.covers.first().coverUri)
+        assertTrue(messyUi.covers.none { it.coverUri.isBlank() })
+
+        uiState = messyUi
+        rule.waitForIdle()
+        rule.onNodeWithTag("ai_dj_cover_deck").assertIsDisplayed()
+
+        // All tracks missing artwork -> falls back to WAVEFORM_FALLBACK
+        val allBlankUi = sessionFor(listOf(makeEntry("b1", "Alb 1", coverUri = ""), makeEntry("b2", "Alb 2", coverUri = " "))).toUiState()
+        assertEquals(0, allBlankUi.covers.size)
+        uiState = allBlankUi
+        rule.waitForIdle()
+        rule.onNodeWithTag("ai_dj_waveform_fallback").assertIsDisplayed()
+    }
 }

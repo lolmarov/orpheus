@@ -185,6 +185,7 @@ class AiDjEngine(
         val instantCandidates = retriever.collectInstantLocalCandidates(
             offlineOnly = isOffline,
             limit = (waveSize * 4).coerceAtLeast(32),
+            mode = characterMode,
         )
         val retrievalMs = (monotonicClockMs() - tRetStart).coerceAtLeast(0L)
         if (instantCandidates.isEmpty()) return null

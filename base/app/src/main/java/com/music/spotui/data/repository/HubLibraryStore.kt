@@ -382,6 +382,34 @@ class HubLibraryStoreController(
         jobToCancel?.cancel()
     }
 
+    fun clearOnSignOut(spotify: Boolean = true, ytm: Boolean = true) {
+        if (!spotify && !ytm) return
+        var jobToCancel: Job? = null
+        synchronized(lock) {
+            val keysToRemove = buckets.entries
+                .filter { (_, bucket) ->
+                    (spotify && bucket.account.spotifyConnected) ||
+                        (ytm && bucket.account.ytmConnected)
+                }
+                .map { it.key }
+            val affectsActive = activeAccountKey.isNotEmpty() &&
+                (keysToRemove.contains(activeAccountKey) || buckets[activeAccountKey] == null)
+            if (affectsActive || keysToRemove.isNotEmpty()) {
+                jobToCancel = activeRefreshJob
+                activeRefreshJob = null
+                generation++
+            }
+            keysToRemove.forEach { key ->
+                buckets.remove(key)?.summaryEngine?.onAccountChanged("")
+            }
+            if (affectsActive) {
+                activeAccountKey = ""
+                _state.value = HubLibraryState()
+            }
+        }
+        jobToCancel?.cancel()
+    }
+
     fun clear() {
         var jobToCancel: Job? = null
         synchronized(lock) {
@@ -813,5 +841,39 @@ object HubLibraryStore {
 
     fun clearAccount(accountKey: String) = controller.clearAccount(accountKey)
 
+    fun clearOnSignOut(spotify: Boolean = true, ytm: Boolean = true) =
+        controller.clearOnSignOut(spotify, ytm)
+
     fun clear() = controller.clear()
+}
+
+/**
+ * Builds a stable cache/bucket key for [HubLibraryStore] bound to each service's stable account/channel
+ * identity rather than mutable display names. Temporarily blank IDs are isolated in their own
+ * `pending-*` namespace so they never collide with ID-bound buckets.
+ */
+fun buildLibraryIdentityKey(account: AccountStatus): String {
+    val spPart = if (!account.spotifyConnected) {
+        "sp:0"
+    } else {
+        val id = account.spotifyAccountId?.trim().orEmpty()
+        val name = account.spotifyUser?.trim().orEmpty()
+        when {
+            id.isNotEmpty() -> "sp:1:id:$id"
+            name.isNotEmpty() -> "sp:1:pending-name:$name"
+            else -> "sp:1:pending-anon"
+        }
+    }
+    val ytmPart = if (!account.ytmConnected) {
+        "ytm:0"
+    } else {
+        val key = account.ytmAccountKey?.trim().orEmpty()
+        val name = account.ytmUser?.trim().orEmpty()
+        when {
+            key.isNotEmpty() -> "ytm:1:id:$key"
+            name.isNotEmpty() -> "ytm:1:pending-name:$name"
+            else -> "ytm:1:pending-anon"
+        }
+    }
+    return "$spPart|$ytmPart"
 }

@@ -87,6 +87,7 @@ import com.music.spotui.data.repository.AccountRepository
 import com.music.spotui.data.repository.CrossServiceFeatures
 import com.music.spotui.data.repository.HubLibraryStore
 import com.music.spotui.data.repository.ServiceSource
+import com.music.spotui.data.repository.buildLibraryIdentityKey
 import com.music.spotui.ui.components.LookSheet
 import com.music.spotui.ui.components.OrpheusProfileAvatar
 import com.music.spotui.ui.components.SearchClearButton
@@ -136,7 +137,7 @@ fun HubLibraryScreen(navController: NavController) {
     var refreshing by remember { mutableStateOf(false) }
     var combinedMixLoading by remember { mutableStateOf(false) }
     val combinedMixSeed = rememberSaveable { (System.currentTimeMillis() / 60_000L) xor 0x5A17L }
-    val accountKey = "${account.spotifyConnected}:${account.spotifyUser.orEmpty()}|${account.ytmConnected}:${account.ytmUser.orEmpty()}"
+    val accountKey = buildLibraryIdentityKey(account)
 
     // Synchronously seed from the process-scoped store on frame 1 (zero "Найдено 2" flash on re-entry).
     val initialSnapshot = remember(accountKey) {

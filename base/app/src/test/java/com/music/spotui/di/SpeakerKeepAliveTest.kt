@@ -198,4 +198,85 @@ class SpeakerKeepAliveTest {
         assertEquals(1L, stats.zeroWrites)
         assertEquals(45L, stats.maxWriteMs)
     }
+
+    @Test
+    fun rapidStopStartIsolatesGenerationsAndPreventsOverlappingFeeders() {
+        val coord = KeepAliveCoordinator(retryMs = 10_000L, stallRetryMs = 30_000L)
+        coord.setWanted(true)
+        assertTrue(coord.canStart(nowMs = 1_000L, hasTrack = false))
+
+        // Start generation 1.
+        val gen1 = coord.nextGenerationForStart()
+        assertEquals(1, coord.activeFeederCount())
+        assertFalse(coord.canStart(nowMs = 1_005L, hasTrack = true))
+
+        // Stop bumps generation before old feeder exits; rapid restart cannot overlap while feeder 1 is still active.
+        coord.setWanted(false)
+        val stopGen = coord.bumpGenerationOnStop()
+        assertTrue(stopGen > gen1)
+
+        coord.setWanted(true)
+        assertFalse(
+            "Must not spawn overlapping feeder while gen1 feeder is still active",
+            coord.canStart(nowMs = 1_010L, hasTrack = false),
+        )
+
+        // Old feeder finishes: must NOT own release or record failure because generation changed.
+        val gen1OwnsRelease = coord.onFeederFinished(
+            gen = gen1,
+            sameTrack = false,
+            failed = true,
+            stalled = true,
+            nowMs = 1_020L,
+            onOwnedClear = { error("Superseded feeder must not clear active track") },
+        )
+        assertFalse(gen1OwnsRelease)
+        assertEquals(0, coord.activeFeederCount())
+
+        // Now rapid restart is allowed immediately without stall cooldown from superseded gen1.
+        assertTrue(coord.canStart(nowMs = 1_021L, hasTrack = false))
+    }
+
+    @Test
+    fun writeInFlightTrackingAndZeroWriteStallVsErrorCooldown() {
+        val coord = KeepAliveCoordinator(retryMs = 10_000L, stallRetryMs = 30_000L)
+        coord.setWanted(true)
+
+        val gen1 = coord.nextGenerationForStart()
+        coord.onWriteBegin(nowMs = 2_000L)
+        assertTrue(coord.isWriteInFlight(nowMs = 2_500L, minDurationMs = 250L))
+        coord.onWriteEnd()
+        assertFalse(coord.isWriteInFlight(nowMs = 2_500L))
+
+        // Stall failure applies 30s cooldown.
+        var cleared = false
+        val owns = coord.onFeederFinished(
+            gen = gen1,
+            sameTrack = true,
+            failed = true,
+            stalled = true,
+            nowMs = 3_000L,
+            onOwnedClear = { cleared = true },
+        )
+        assertTrue(owns)
+        assertTrue(cleared)
+        assertEquals(0, coord.activeFeederCount())
+        assertFalse(coord.canStart(nowMs = 15_000L, hasTrack = false))
+        assertTrue(coord.canStart(nowMs = 33_000L, hasTrack = false))
+
+        // Non-stall write error (e.g. ERROR_DEAD_OBJECT) applies shorter 10s cooldown.
+        val gen2 = coord.nextGenerationForStart()
+        assertTrue(
+            coord.onFeederFinished(
+                gen = gen2,
+                sameTrack = true,
+                failed = true,
+                stalled = false,
+                nowMs = 40_000L,
+                onOwnedClear = {},
+            )
+        )
+        assertFalse(coord.canStart(nowMs = 49_999L, hasTrack = false))
+        assertTrue(coord.canStart(nowMs = 50_000L, hasTrack = false))
+    }
 }

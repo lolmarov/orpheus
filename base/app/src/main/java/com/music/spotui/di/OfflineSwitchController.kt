@@ -81,6 +81,41 @@ internal object OfflineSwitchLogic {
     }
 
     /**
+     * Searches for the nearest downloaded track index in [direction] (+1 forward, -1 backward)
+     * starting strictly after/before [currentIndex], wrapping once if [repeatAll] is true.
+     * Returns null when [direction] == 0 (direct user selection), bounds are invalid, or none exist.
+     */
+    fun findDownloadedInDirection(
+        size: Int,
+        currentIndex: Int,
+        direction: Int,
+        repeatAll: Boolean,
+        isDownloaded: (Int) -> Boolean,
+    ): Int? {
+        if (size <= 0 || currentIndex !in 0 until size || direction == 0) return null
+        if (direction > 0) {
+            for (i in currentIndex + 1 until size) {
+                if (isDownloaded(i)) return i
+            }
+            if (repeatAll) {
+                for (i in 0 until currentIndex) {
+                    if (isDownloaded(i)) return i
+                }
+            }
+        } else {
+            for (i in currentIndex - 1 downTo 0) {
+                if (isDownloaded(i)) return i
+            }
+            if (repeatAll) {
+                for (i in size - 1 downTo currentIndex + 1) {
+                    if (isDownloaded(i)) return i
+                }
+            }
+        }
+        return null
+    }
+
+    /**
      * Whether switching to the next/previous/picked track from LocalPlayer should return to
      * Spotify Online playback. True for downloaded tracks played in an Online-mode playlist
      * or via network-loss fallback; false for pure Local Files, Downloads screen, or Offline playlists.
@@ -426,13 +461,13 @@ object OfflineSwitchController {
             hybridCurrentIndex = prevIdx
             if (switchPending) return true
             switchPending = true
-            main.post { switchPending = false; startHybridAt(prevIdx) }
+            main.post { switchPending = false; startHybridAt(prevIdx, direction = -1) }
             return true
         }
         if (switchPending) return true
         switchPending = true
         hybridCurrentIndex = prevIdx
-        main.post { switchPending = false; startHybridAt(prevIdx) }
+        main.post { switchPending = false; startHybridAt(prevIdx, direction = -1) }
         return true
     }
 
@@ -452,13 +487,13 @@ object OfflineSwitchController {
             hybridCurrentIndex = nextIdx
             if (switchPending) return true
             switchPending = true
-            main.post { switchPending = false; startHybridAt(nextIdx) }
+            main.post { switchPending = false; startHybridAt(nextIdx, direction = +1) }
             return true
         }
         if (switchPending) return true
         switchPending = true
         hybridCurrentIndex = nextIdx
-        main.post { switchPending = false; startHybridAt(nextIdx) }
+        main.post { switchPending = false; startHybridAt(nextIdx, direction = +1) }
         return true
     }
 
@@ -558,7 +593,7 @@ object OfflineSwitchController {
                             hybridCurrentIndex = nextDlIdx
                             main.post {
                                 switchPending = false
-                                if (ytmContext) startYtmHybridAt(nextDlIdx, skipToDownloadedIfOffline = true) else startHybridAt(nextDlIdx)
+                                if (ytmContext) startYtmHybridAt(nextDlIdx, skipToDownloadedIfOffline = true) else startHybridAt(nextDlIdx, direction = +1)
                             }
                             return true
                         }
@@ -611,7 +646,7 @@ object OfflineSwitchController {
                         if (switchPending) return true
                         switchPending = true
                         hybridCurrentIndex = nextIdx
-                        main.post { switchPending = false; startHybridAt(nextIdx) }
+                        main.post { switchPending = false; startHybridAt(nextIdx, direction = +1) }
                         return true
                     } else {
                         hybridCurrentIndex = nextIdx
@@ -650,7 +685,7 @@ object OfflineSwitchController {
                             hybridCurrentIndex = prevDlIdx
                             main.post {
                                 switchPending = false
-                                if (ytmContext) startYtmHybridAt(prevDlIdx, skipToDownloadedIfOffline = true) else startHybridAt(prevDlIdx)
+                                if (ytmContext) startYtmHybridAt(prevDlIdx, skipToDownloadedIfOffline = true) else startHybridAt(prevDlIdx, direction = -1)
                             }
                             return true
                         }
@@ -698,7 +733,7 @@ object OfflineSwitchController {
                     if (switchPending) return true
                     switchPending = true
                     hybridCurrentIndex = prevIdx
-                    main.post { switchPending = false; startHybridAt(prevIdx) }
+                    main.post { switchPending = false; startHybridAt(prevIdx, direction = -1) }
                     return true
                 } else {
                     hybridCurrentIndex = prevIdx
@@ -930,7 +965,12 @@ object OfflineSwitchController {
         )
     }
 
-    private fun startHybridAt(index: Int, startMs: Long = 0L, paused: Boolean = false) {
+    private fun startHybridAt(
+        index: Int,
+        startMs: Long = 0L,
+        paused: Boolean = false,
+        direction: Int = 0,
+    ) {
         val list = hybridTracks
         val target = list.getOrNull(index) ?: return
         hybridCurrentIndex = index
@@ -946,7 +986,13 @@ object OfflineSwitchController {
             return
         }
         if (source == OfflineSwitchLogic.HybridSource.UNAVAILABLE_OFFLINE) {
-            val dl = list.indices.firstOrNull { isSongDownloaded(list[it]) }
+            val dl = OfflineSwitchLogic.findDownloadedInDirection(
+                size = list.size,
+                currentIndex = index,
+                direction = direction,
+                repeatAll = SongPlayer.repeatMode.value == LocalRepeat.ALL,
+                isDownloaded = { isSongDownloaded(list[it]) },
+            )
             if (dl != null) startHybridSliceAt(dl, startMs = 0L, paused = paused)
             else Toast.makeText(Graph.app, app.myspoti.engine.R.string.offline_track_not_downloaded, Toast.LENGTH_SHORT).show()
             return

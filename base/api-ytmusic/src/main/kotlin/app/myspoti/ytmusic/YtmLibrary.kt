@@ -28,7 +28,10 @@ import app.myspoti.ytmusic.YtmParse.YtmSamplesPage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
+import java.util.concurrent.atomic.AtomicLong
 
 data class YtmLibrarySnapshot(
     val playlists: List<Playlist> = emptyList(),
@@ -62,6 +65,7 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 100) : 
         val browseId: String,
         val tracks: MutableList<Track> = ArrayList(),
         val seenUris: MutableSet<String> = HashSet(),
+        val seenTokens: MutableSet<String> = HashSet(),
         var continuation: String? = null,
         var headerCount: Int? = null,
         var pagesFetched: Int = 0,
@@ -72,9 +76,14 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 100) : 
 
     private val cursorLock = Any()
     private val songCursors = HashMap<String, SongCursor>()
+    private val browseMutexes = HashMap<String, Mutex>()
+    private val invalidationGen = AtomicLong(0L)
     @Volatile
     internal var lastSongPageStats: SongPageStats? = null
         private set
+
+    private fun mutexFor(browseId: String): Mutex =
+        synchronized(cursorLock) { browseMutexes.getOrPut(browseId) { Mutex() } }
 
     private fun ingestAnswer(cursor: SongCursor, answer: JsonObject) {
         val rows = YtmParse.rows(answer)
@@ -106,7 +115,8 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 100) : 
         needed: Int,
         firstAnswer: JsonObject? = null,
         resumeFromOffset: Int = 0,
-    ): SongPages {
+    ): SongPages = mutexFor(browseId).withLock {
+        val startGen = invalidationGen.get()
         val now = System.currentTimeMillis()
         val cachedCursor = if (firstAnswer == null && resumeFromOffset > 0) {
             synchronized(cursorLock) {
@@ -138,6 +148,10 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 100) : 
         while (cursor.tracks.size < needed) {
             val token = cursor.continuation ?: break
             if (pagesThisCall >= maxPages || cursor.pagesFetched >= sessionPageCap) break
+            if (!cursor.seenTokens.add(token)) {
+                cursor.continuation = null
+                break
+            }
             val answer = api.browseMore(token)
             cursor.pagesFetched++
             pagesThisCall++
@@ -148,7 +162,9 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 100) : 
         val hasMore = cursor.continuation != null
         val headerCount = cursor.headerCount
         synchronized(cursorLock) {
-            songCursors[browseId] = cursor
+            if (invalidationGen.get() == startGen) {
+                songCursors[browseId] = cursor
+            }
         }
         lastSongPageStats = SongPageStats(
             browseId = browseId,
@@ -159,7 +175,7 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 100) : 
             headerCount = headerCount,
             hasMore = hasMore,
         )
-        return SongPages(snapshotTracks, hasMore, headerCount)
+        SongPages(snapshotTracks, hasMore, headerCount)
     }
 
     private suspend fun page(browseId: String, offset: Int, limit: Int): Page<Track> {
@@ -404,8 +420,13 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 100) : 
         invalidateSongCursor(if (playlistId.startsWith("VL")) playlistId else "VL$playlistId")
     }
 
+    fun invalidateCursors() {
+        invalidateSongCursor(null)
+    }
+
     internal fun invalidateSongCursor(browseId: String? = null) {
         synchronized(cursorLock) {
+            invalidationGen.incrementAndGet()
             if (browseId == null) songCursors.clear() else songCursors.remove(browseId)
         }
     }

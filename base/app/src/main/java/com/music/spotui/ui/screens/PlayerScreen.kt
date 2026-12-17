@@ -1281,6 +1281,7 @@ private fun OrpheusTrackInfoRow(
                 .weight(1f)
                 .graphicsLayer { alpha = textAlpha.value * wordsAlpha() },
         ) {
+            val hasMusicalTrack = songTitle.isNotBlank()
             Text(
                 modifier = Modifier
                     .then(
@@ -1290,7 +1291,7 @@ private fun OrpheusTrackInfoRow(
                         ) { onTitleClick() } else Modifier
                     )
                     .titleMarquee(iterations = Int.MAX_VALUE),
-                text = if (adPlaying) stringResource(R.string.ad_playing) else songTitle,
+                text = if (adPlaying && !hasMusicalTrack) stringResource(R.string.ad_playing) else songTitle,
                 color = OrpheusColors.TextPrimary,
                 fontSize = 22.sp,
                 lineHeight = 26.sp,
@@ -1299,9 +1300,26 @@ private fun OrpheusTrackInfoRow(
                 overflow = TextOverflow.Ellipsis,
                 softWrap = false,
             )
-            if (!adPlaying) {
+            if (!adPlaying || hasMusicalTrack) {
                 Spacer(Modifier.height(3.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (adPlaying) {
+                        Text(
+                            text = stringResource(R.string.ad_playing),
+                            color = OrpheusColors.AccentCoral,
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .background(
+                                    color = OrpheusColors.AccentCoral.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(4.dp),
+                                )
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
                     if (explicit) {
                         ExplicitBadge()
                         Spacer(Modifier.width(6.dp))
@@ -1312,13 +1330,13 @@ private fun OrpheusTrackInfoRow(
                         fontSize = 14.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = (if (onArtistClick != null) Modifier.clickable(
+                        modifier = (if (onArtistClick != null && !adPlaying) Modifier.clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                         ) { onArtistClick() } else Modifier).titleMarquee(iterations = Int.MAX_VALUE),
                     )
                 }
-                qualityCaption()
+                if (!adPlaying) qualityCaption()
             }
         }
 

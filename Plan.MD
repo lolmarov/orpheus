@@ -1,0 +1,72 @@
+# Orpheus 0.5.8 · отчёт по выполнению
+
+Цель — устранить оставшиеся дефекты 0.5.7 и проверить результат на реальных путях воспроизведения. Все кодовые и тестовые задачи выполнены, проведено независимое код-ревью (`w58-reviewer`: APPROVED), собран и проверен подписанный release APK `0.5.8` (`versionCode=508`). Живая проверка на телефоне не выполнена, так как на протяжении всей сессии `adb devices -l` и `adb mdns services` пусты (устройство отключено).
+
+## Исходная точка и итог сборки
+
+- Репозиторий `E:\Work\Projects\orpheus`, ветка `codex/orpheus-hub-finish`, база `0.5.7` — `863ec8bc`, предшественник `0.5.6` — `e94cca61`. `GEMINIIDEAS/` и `PLAN-HUB-0.5.0.MD` не тронуты; `Plan.MD` в рабочем дереве обновлён без восстановления старого `863ec8bc:PLAN.MD`.
+- Подписанный release APK: `E:\Orpheus-0.5.8-arm64-v8a.apk` (`42 474 809` байт, `app.orpheus.music`, `versionCode=508`, `versionName=0.5.8`, `arm64-v8a`, `-PdjGatewayUrl=https://hermes-srv.tailcf3090.ts.net:8443`).
+- `SHA-256` APK: `7A0C2A439F54E743295474F9AC77E7936BA29E5144E9CE188BE91F524C324A03`.
+- Сертификат `apksigner`: `a5de3b8fe97ab1b2fe4e38125e75b4ddb8c989169c6ba99cd517b39cb284aa39` (совпадает с `0.5.7` / `0.5.6`).
+- Встроенное расширение `assets/extensions/dev.mark.lossless.zip` внутри APK: `SHA-256` `D24819B0BE63451A7DF33FDB95612BDD60B1655FF295B62F91ACD952CE890A6A` (совпадает с `base/app/src/main/assets/extensions/dev.mark.lossless.zip`).
+- R8 mapping: сохранён в `E:\Work\Project\Orpheus-audit-00557792\mapping-phone058.txt`; копия `0.5.7` (`E:\Orpheus-0.5.7-arm64-v8a.apk`) сохранена.
+
+## P0 · звук и переходы
+
+### 1. Возврат громкости старого трека после переключения
+
+- [x] **код проверен** (проверено на устройстве: **не проверено**, ADB пуст). Воспроизведено до патча через `node E:\Work\Project\Orpheus-audit-00557792\verify-switch-057.cjs` (`exit 1`: `media.mute` и `media.hush` возвращали старому элементу `0.001 -> 1`). Все три сценария перенесены в [player-bridge-fade.test.js](file:///E:/Work/Projects/orpheus/base/api-spotify/src/test/js/player-bridge-fade.test.js) с реестром `window.__mspMedia = new Set([elemA, elemB])` (падали `11/15` до патча).
+- [x] **код проверен.** Причина в [player-bridge.js](file:///E:/Work/Projects/orpheus/base/api-spotify/src/main/resources/bridge/player-bridge.js): `media.mute`, `media.hush` и `clearAdMuteSync` безусловно вызывали `unlockSilenced` и выставляли громкость всем элементам из `window.__mspMedia` / `DOM`, а также не защищались от гонок после `await localPlayer()`/`playerMedia()`. Исправление: добавлены `silenceStateGen`, `hasActiveTransitionLock()`, `currentPlayerEl()` и единая `applySilenceState(player, els)`; восстановление разрешено только на текущем активном элементе `player._player` и только когда сняты все причины тишины (`__mspMuted`, `__mspAdMuted`, `__mspHushed`, незавершённый переход/lock), выбывшие элементы остаются на `0.001`.
+- [x] **код проверен** (слуховое подтверждение на устройстве — **не проверено**). Покрыто тестами A -> B -> A, наложения `mute + hush`, отмен, смены клипа, кроссфейда, буферизации >4 с и устаревшего `opId`: `verify-switch-057.cjs` **exit 0**, `player-bridge-fade.test.js` **15/15 passed**, `player-bridge-ad.test.js` **4/4 passed**.
+
+### 2. Новый трек движется без звука
+
+- [x] **код проверен** (поведение реального WebView на телефоне — **не проверено**, ADB пуст). Воспроизведён `sameUrlNewTrack` в `verify-switch-057.cjs` (`exit 1`: громкость 0.001 на 3 с, подъём только по аварийному таймеру 12 с).
+- [x] **код проверен.** В `player-bridge.js` (`riseOnSwitch`) подключены слушатели `loadeddata` / `emptied` / `loadstart` / `seeked` на время активного перехода (`loadedDataSeen` и `clockResetSeen`), допускается повторное использование одного элемента с непустым `currentSrc` для другого URI при наличии подтверждения `op.confirmed && !op.sameUri && clockResetSeen && (loadedDataSeen || firstSrc.length === 0)` в обоих порядках событий, при отказе голых перемоток и устаревшего `loadeddata`. В [FadeSwitchAuditTest.kt](file:///E:/Work/Projects/orpheus/base/api-spotify/src/test/kotlin/app/myspoti/spotify/FadeSwitchAuditTest.kt) учтён retry с повышением `opId` при `NEXT_LOST_MS` (прошло в составе 280 тестов `:api-spotify:test`).
+
+### 3. Затихания, откаты позиции и «Реклама»
+
+- [x] **код проверен** (живое сопоставление таймлайна WebView/Media3/AudioFlinger — **не проверено**, ADB пуст). Сопоставление clock/position/buffering/seek и диагностика откатов проверены в юнит-логах `OnlinePlaybackLogic.resolveOnlinePositionUpdate`.
+- [ ] **не проверено на устройстве:** воспроизведение эпизодов PUNK TACTICS / Alright 0.5.6 с экрана блокировки на 0.5.8 (телефон отключён от ADB).
+- [x] **код проверен** (UI на телефоне — **не проверено**, ADB пуст). В [SongPlayer.kt](file:///E:/Work/Projects/orpheus/base/app/src/main/java/com/music/spotui/di/SongPlayer.kt) (`OnlinePlaybackLogic.MusicalCardSnapshot` / `resolveCardNotification` / `shouldSkipSaveLastTrack`), [PlayerScreen.kt](file:///E:/Work/Projects/orpheus/base/app/src/main/java/com/music/spotui/ui/screens/PlayerScreen.kt) и [AppComponents.kt](file:///E:/Work/Projects/orpheus/base/app/src/main/java/com/music/spotui/ui/components/AppComponents.kt) сохраняется последняя музыкальная карточка (название и обложка) в `track -> ad -> empty -> next track`, а статус `R.string.ad_playing` выводится отдельно в подзаголовке/уведомлении (при холодном старте в рекламу — нейтральный статус без записи в историю и `saveLastTrack`); также устранена гонка порядка обновления `_state` и `_adPlaying` в [SpotifyPlayer.kt](file:///E:/Work/Projects/orpheus/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyPlayer.kt). Тесты: [MediaSessionPositionAndTransitionTest.kt](file:///E:/Work/Projects/orpheus/base/app/src/test/java/com/music/spotui/di/MediaSessionPositionAndTransitionTest.kt) и [AdFlagTest.kt](file:///E:/Work/Projects/orpheus/base/api-spotify/src/test/kotlin/app/myspoti/spotify/AdFlagTest.kt) (OK).
+- [x] **код проверен** (замер CPU 15–30 мин в Doze и сравнение со сборкой без keepalive — **не проверено**, ADB пуст). В [SpeakerKeepAlive.kt](file:///E:/Work/Projects/orpheus/base/app/src/main/java/com/music/spotui/di/SpeakerKeepAlive.kt) добавлен `KeepAliveCoordinator` с отслеживанием `activeFeeders`, `writeStartedAtMs`, изоляцией поколений при быстром `stop -> start`, снятием `release` callback в `stop()` и выносом освобождения в `controlExecutor`; проверено [SpeakerKeepAliveTest.kt](file:///E:/Work/Projects/orpheus/base/app/src/test/java/com/music/spotui/di/SpeakerKeepAliveTest.kt) (`:app:testDebugUnitTest`).
+
+## P1 · очередь, источники и экран плеера
+
+- [x] **код проверен** (живое выключение сети — **не проверено**, ADB пуст). В [OfflineSwitchController.kt](file:///E:/Work/Projects/orpheus/base/app/src/main/java/com/music/spotui/di/OfflineSwitchController.kt) добавлен однопроходный направленный поиск `OfflineSwitchLogic.findDownloadedInDirection(size, currentIndex, direction, repeatAll, isDownloaded)` (вперёд от `B` к `D`, назад от `B` к `A`, учёт `repeatAll`, границ, дублей, без молчаливого перескока при `direction == 0`). Тесты: [HybridHeaderAndPreviousTest.kt](file:///E:/Work/Projects/orpheus/base/app/src/test/java/com/music/spotui/di/HybridHeaderAndPreviousTest.kt).
+- [x] **код проверен** (живой прогон Fiery -> City Ruins -> Flower -> Purple -> назад и двойной лайк — **не проверено**, ADB пуст). Логика маршрутизации/источников/заголовков проверена в `HybridHeaderAndPreviousTest.kt` и [AdBlockPremiumTest.kt](file:///E:/Work/Projects/orpheus/base/api-spotify/src/test/kotlin/app/myspoti/spotify/bridge/AdBlockPremiumTest.kt).
+- [x] **код проверен.** Единый порог `>= 3_000L` (`< 3 000 мс` -> предыдущая песня, `>= 3 000 мс` -> начало текущей) приведён к общему стандарту в `SongPlayer.kt:previous()`, [SpotifyPlayer.kt](file:///E:/Work/Projects/orpheus/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyPlayer.kt) (`shouldRestartOnPreviousRefused`), `LocalPlayer.kt` и уведомлении. Тесты: `FadeSwitchAuditTest.kt` и `MediaSessionPositionAndTransitionTest.kt` (`2_999 / 3_000 / 3_001` мс).
+- [x] **код проверен** (визуальная сверка на телефоне — **не проверено**, ADB пуст). В [WaveformEnvelopeStore.kt](file:///E:/Work/Projects/orpheus/base/app/src/main/java/com/music/spotui/audio/WaveformEnvelopeStore.kt) снято ограничение `withTimeoutOrNull(30_000L)` для `AutoMix.analysisReady` (`observeAnalysisReady`) и добавлено обновление по `Lifecycle.Event.ON_RESUME` без повторного сетевого потока и сброса жеста; сохранена честная диагностика `FallbackReason.ONLINE_NO_LOCAL_ANALYSIS` (онлайн без локального анализа остаётся на прямой полосе, пока недоступны кэш WF97 или данные AutoMix/декодера). Тесты: [WaveformEnvelopeStoreTest.kt](file:///E:/Work/Projects/orpheus/base/app/src/test/java/com/music/spotui/audio/WaveformEnvelopeStoreTest.kt).
+- [ ] **не проверено на устройстве:** раздельные живые замеры старта/буферизации Spotify и YTM (`A Like Supreme`, `Brain Rot`, переключение аудио <-> клип).
+
+## P1 · DJ и библиотека
+
+- [x] **код проверен.** Расчёт орбитальных обложек объединён вокруг `AiDjSessionState.buildActiveOrbitalCovers(MAX_ORBITAL_COVERS = 9)` ([AiDjSessionManager.kt](file:///E:/Work/Projects/orpheus/base/app/src/main/java/com/music/spotui/ai/AiDjSessionManager.kt)) -> `AiDjDeckBuilder.buildActiveCovers` ([AiDjScreen.kt](file:///E:/Work/Projects/orpheus/base/app/src/main/java/com/music/spotui/ui/screens/AiDjScreen.kt)) с фильтрацией пустых обложек до дедупликации. Протестирован реальный путь `AiDjSessionState -> toUiState -> AiDjScreenContent` для `0, 1, 2, 3, 9, 12` альбомов, дублей и пустых картинок в [AiDjUiTest.kt](file:///E:/Work/Projects/orpheus/base/app/src/test/java/com/music/spotui/ui/screens/AiDjUiTest.kt).
+- [x] **код проверен** (полная видеозапись цикла на телефоне — **не проверено**, ADB пуст). Алгоритм вращения до 9 обложек / 3 на экране, пауза 5 с, отключение анимации и одна кнопка очереди проверены в `AiDjUiTest.kt`.
+- [x] **код проверен.** В [CandidateRetriever.kt](file:///E:/Work/Projects/orpheus/base/app/src/main/java/com/music/spotui/ai/CandidateRetriever.kt) и [AiDjEngine.kt](file:///E:/Work/Projects/orpheus/base/app/src/main/java/com/music/spotui/ai/AiDjEngine.kt) (`mode = characterMode`) реализовано перемешивание локальных и онлайн-кандидатов (`interleaveByMode`) **до** `.take(limit)` с учётом режима (`DISCOVERY`, `FAMILIAR`, `BALANCE`, `POPULAR`) и сохранением <1с старта без сервера; проверено в [AiDjFastStartTest.kt](file:///E:/Work/Projects/orpheus/base/app/src/test/java/com/music/spotui/ai/AiDjFastStartTest.kt).
+- [x] **код проверен** (живое переключение профилей на телефоне — **не проверено**, ADB пуст). В [AccountRepository.kt](file:///E:/Work/Projects/orpheus/base/app/src/main/java/com/music/spotui/data/repository/AccountRepository.kt) (`spotifyAccountId` через `SavedAccount.key` / `ProfileCache.id`, `ytmAccountKey`), [HubLibraryStore.kt](file:///E:/Work/Projects/orpheus/base/app/src/main/java/com/music/spotui/data/repository/HubLibraryStore.kt) (`clearOnSignOut`, `buildLibraryIdentityKey`) и [HubLibraryScreen.kt](file:///E:/Work/Projects/orpheus/base/app/src/main/java/com/music/spotui/ui/screens/HubLibraryScreen.kt) кэш привязан к стабильным идентификаторам (одинаковые имена с разными ID, пустой ID и `A -> sign out -> B` изолированы). Тесты: [HubLibraryStoreTest.kt](file:///E:/Work/Projects/orpheus/base/app/src/test/java/com/music/spotui/data/repository/HubLibraryStoreTest.kt).
+- [x] **код проверен** (живой список 489+ на аккаунте — **не проверено**, ADB пуст). В [YtmLibrary.kt](file:///E:/Work/Projects/orpheus/base/api-ytmusic/src/main/kotlin/app/myspoti/ytmusic/YtmLibrary.kt) пагинация защищена per-`browseId` `Mutex`, атомарной проверкой `invalidationGen` внутри `synchronized(cursorLock)` и `SongCursor.seenTokens` от повтора токенов; `SongPageStats` различает общее и доступное число. Тесты: [YtmLibraryPaginationTest.kt](file:///E:/Work/Projects/orpheus/base/api-ytmusic/src/test/kotlin/app/myspoti/ytmusic/YtmLibraryPaginationTest.kt).
+- [x] **код проверен** (живой Test Drive после рестарта — **не проверено**, ADB пуст). Покрыто фикстурами в `OfflineStorePerfAndOwnershipTest.kt` и `ContextHeaderDownloadSummaryTest.kt`.
+
+## Проверка производительности и выпуск 0.5.8
+
+- [ ] **не проверено на устройстве:** 10 возвратов к шапке в длинном списке (1 127), живая проверка двойного входа в Медиатеку, `gfxinfo` p95/p99 и трассы (телефон отключён от ADB). Кодовые оптимизации `TrackMatcher`, `OfflineStore`, `ContextScreen` (backdrop status bar), `HubLibraryStore` и бегущей строки оставлены на уровне юнит/UI-тестов.
+- [x] **Автоматические проверки 0.5.8 выполнены из корня/модулей с кодом возврата 0:**
+  - `node E:\Work\Project\Orpheus-audit-00557792\verify-switch-057.cjs`: **exit 0** (`sameUrlNewTrack position 3 volume 1`, `after timeout 1`, `media.mute old volume 0.001 -> 0.001 current 1`, `media.hush old volume 0.001 -> 0.001 current 1`).
+  - `node base/api-spotify/src/test/js/player-bridge-fade.test.js`: **15/15 passed**.
+  - `node base/api-spotify/src/test/js/player-bridge-ad.test.js`: **4/4 passed**.
+  - `node our-extensions/lossless/test-title.js`: **47 верно, 0 ошибок**.
+  - `node our-extensions/lossless/test-audio-source.js`: **10/10 passed**.
+  - `server/dj` (`py -3.12 -B -m unittest discover -v`): **41/41 OK**.
+  - Gradle (все 9 модулей, свежие `TEST-*.xml`): **2 274 пройдено, 0 сбоев, 0 ошибок**, 37 пропущено (live CDP в `host-cdp` по умолчанию):
+    - `api`: без тестов (`NO-SOURCE`)
+    - `api-spotify`: 43 файла, **280/280**
+    - `api-ytmusic`: 3 файла, **65/65**
+    - `automix`: 10 файлов, **171/171**
+    - `extensions`: 29 файлов, **239/239**
+    - `extensions-cli`: 3 файла, **18/18**
+    - `host-android`: 12 файлов, **70/70**
+    - `host-cdp`: 8 файлов, **2/2** выполнено (`37 skipped`)
+    - `app`: 209 файлов, **1 429/1 429**
+- [x] **Сборка `0.5.8` (`versionCode=508`):** `:app:lintVitalRelease :app:assembleRelease` завершён успешно; проверены пакет, ABI `arm64-v8a`, сертификат, `mapping-phone058.txt`, встроенное расширение и копия [Orpheus-0.5.8-arm64-v8a.apk](file:///E:/Orpheus-0.5.8-arm64-v8a.apk) (при сохранённом `0.5.7`).
+- [ ] **Полевая проверка на телефоне остаётся открытой (`ADB` пуст):** установка `E:\Orpheus-0.5.8-arm64-v8a.apk` поверх установленной версии без удаления данных, 10 переключений на динамике и Bluetooth, замер CPU `speaker-keepalive` в Doze, замеры старта/буферизации Spotify/YTM и 37 live CDP проверок.

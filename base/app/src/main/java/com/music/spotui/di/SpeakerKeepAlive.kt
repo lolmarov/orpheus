@@ -185,6 +185,99 @@ internal object KeepAliveFeederPolicy {
 }
 
 /**
+ * Thread-safe session/generation coordinator for [SpeakerKeepAlive]:
+ * tracks `generation`, `activeFeeders`, `writeStartedAtMs`, and failure/stall cooldowns
+ * so rapid stop -> start cycles never spawn overlapping feeders or leak threads.
+ */
+internal class KeepAliveCoordinator(
+    private val retryMs: Long = 10_000L,
+    private val stallRetryMs: Long = 30_000L,
+    private val lock: Any = Any(),
+) {
+    private val generation = AtomicInteger(0)
+    private val activeFeeders = AtomicInteger(0)
+    @Volatile var writeStartedAtMs: Long = 0L
+        private set
+    @Volatile var wanted: Boolean = false
+        private set
+    @Volatile private var failedAtMs: Long = 0L
+    @Volatile private var retryDelayMs: Long = retryMs
+
+    fun setWanted(value: Boolean) {
+        wanted = value
+    }
+
+    fun currentGeneration(): Int = generation.get()
+
+    fun activeFeederCount(): Int = activeFeeders.get()
+
+    fun isWriteInFlight(nowMs: Long, minDurationMs: Long = 0L): Boolean {
+        val started = writeStartedAtMs
+        return started != 0L && (nowMs - started) >= minDurationMs
+    }
+
+    fun canStart(nowMs: Long, hasTrack: Boolean): Boolean = synchronized(lock) {
+        if (!wanted || hasTrack) return false
+        if (activeFeeders.get() > 0) return false
+        if (failedAtMs != 0L && nowMs - failedAtMs < retryDelayMs) return false
+        true
+    }
+
+    fun recordStartFailure(nowMs: Long, stalled: Boolean = false) = synchronized(lock) {
+        retryDelayMs = if (stalled) stallRetryMs else retryMs
+        failedAtMs = nowMs
+    }
+
+    fun nextGenerationForStart(): Int = synchronized(lock) {
+        failedAtMs = 0L
+        retryDelayMs = retryMs
+        activeFeeders.incrementAndGet()
+        generation.incrementAndGet()
+    }
+
+    fun cancelStartReservation() {
+        activeFeeders.decrementAndGet()
+    }
+
+    fun bumpGenerationOnStop(): Int = synchronized(lock) {
+        generation.incrementAndGet()
+    }
+
+    fun onWriteBegin(nowMs: Long) {
+        writeStartedAtMs = nowMs
+    }
+
+    fun onWriteEnd() {
+        writeStartedAtMs = 0L
+    }
+
+    fun onFeederFinished(
+        gen: Int,
+        sameTrack: Boolean,
+        failed: Boolean,
+        stalled: Boolean,
+        nowMs: Long,
+        onOwnedClear: () -> Unit,
+    ): Boolean {
+        writeStartedAtMs = 0L
+        val ownsRelease = synchronized(lock) {
+            if (sameTrack && generation.get() == gen) {
+                onOwnedClear()
+                if (failed) {
+                    retryDelayMs = if (stalled) stallRetryMs else retryMs
+                    failedAtMs = nowMs
+                }
+                true
+            } else {
+                false
+            }
+        }
+        activeFeeders.decrementAndGet()
+        return ownsRelease
+    }
+}
+
+/**
  * The "bop" between two songs on the phone's speaker: the Web Player closes its audio
  * stream at the end of a song and opens a new one for the next, and the phone powers
  * its amplifier down and up again in between. A silent stream of our own, kept open
@@ -209,18 +302,18 @@ object SpeakerKeepAlive {
         Thread(runnable, "keepalive-control").apply { isDaemon = true }
     }
     private val stateLock = Any()
-    private val generation = AtomicInteger(0)
+    private val coordinator = KeepAliveCoordinator(
+        retryMs = RETRY_MS,
+        stallRetryMs = STALL_RETRY_MS,
+        lock = stateLock,
+    )
     @Volatile private var track: AudioTrack? = null
     @Volatile private var feeder: Thread? = null
-    @Volatile private var wanted = false
     private val release = Runnable { stop() }
-    /** When the last stream failed (see [start]); 0: none. */
-    @Volatile private var failedAt = 0L
-    @Volatile private var retryDelayMs = RETRY_MS
 
     /** [playingHere]: music plays on this phone (not on a Connect device). */
     fun set(playingHere: Boolean) = main.post {
-        wanted = playingHere
+        coordinator.setWanted(playingHere)
         if (playingHere) {
             main.removeCallbacks(release)
             start()
@@ -235,9 +328,7 @@ object SpeakerKeepAlive {
         val size: Int
         val t: AudioTrack
         synchronized(stateLock) {
-            if (!wanted || track != null) return
-            // A stream that just failed or stalled is not rebuilt on every state the page reports.
-            if (failedAt != 0L && SystemClock.elapsedRealtime() - failedAt < retryDelayMs) return
+            if (!coordinator.canStart(SystemClock.elapsedRealtime(), track != null)) return
             // A second of buffer so the stream never underruns during brief CPU stalls.
             size = maxOf(AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT), RATE * 2)
             t = runCatching {
@@ -258,8 +349,7 @@ object SpeakerKeepAlive {
             }.getOrNull() ?: return
             if (t.state != AudioTrack.STATE_INITIALIZED) {
                 runCatching { t.release() }
-                retryDelayMs = RETRY_MS
-                failedAt = SystemClock.elapsedRealtime()
+                coordinator.recordStartFailure(SystemClock.elapsedRealtime())
                 return
             }
             // Pre-fill silence before play() so the first hardware frame is guaranteed zeroed.
@@ -271,13 +361,10 @@ object SpeakerKeepAlive {
             val played = prefillOk && runCatching { t.play() }.isSuccess
             if (!played) {
                 runCatching { t.release() }
-                retryDelayMs = RETRY_MS
-                failedAt = SystemClock.elapsedRealtime()
+                coordinator.recordStartFailure(SystemClock.elapsedRealtime())
                 return
             }
-            failedAt = 0L
-            retryDelayMs = RETRY_MS
-            gen = generation.incrementAndGet()
+            gen = coordinator.nextGenerationForStart()
             track = t
             val thread = Thread({
                 val zeros = ByteArray(chunkBytes)
@@ -285,13 +372,18 @@ object SpeakerKeepAlive {
                 try {
                     result = KeepAliveFeederPolicy.runLoop(
                         isActive = {
-                            generation.get() == gen && track === t && !Thread.currentThread().isInterrupted
+                            coordinator.currentGeneration() == gen && track === t && !Thread.currentThread().isInterrupted
                         },
                         isPlaying = {
                             runCatching { t.playState == AudioTrack.PLAYSTATE_PLAYING }.getOrDefault(false)
                         },
                         write = {
-                            runCatching { t.write(zeros, 0, zeros.size) }.getOrElse { -1 }
+                            coordinator.onWriteBegin(SystemClock.elapsedRealtime())
+                            try {
+                                runCatching { t.write(zeros, 0, zeros.size) }.getOrElse { -1 }
+                            } finally {
+                                coordinator.onWriteEnd()
+                            }
                         },
                         nowMs = { SystemClock.elapsedRealtime() },
                         sleep = { ms -> Thread.sleep(ms) },
@@ -301,16 +393,15 @@ object SpeakerKeepAlive {
                     val stalled = result?.stalled == true
                     // Wait until stop() either took ownership or this feeder exited due to a stream failure/stall.
                     val ownsRelease = synchronized(stateLock) {
-                        if (track === t && generation.get() == gen) {
+                        coordinator.onFeederFinished(
+                            gen = gen,
+                            sameTrack = track === t,
+                            failed = failed,
+                            stalled = stalled,
+                            nowMs = SystemClock.elapsedRealtime(),
+                        ) {
                             track = null
                             feeder = null
-                            if (failed) {
-                                retryDelayMs = if (stalled) STALL_RETRY_MS else RETRY_MS
-                                failedAt = SystemClock.elapsedRealtime()
-                            }
-                            true
-                        } else {
-                            false
                         }
                     }
                     if (ownsRelease) {
@@ -326,21 +417,31 @@ object SpeakerKeepAlive {
                         runCatching { t.pause(); t.flush(); t.stop() }
                         runCatching { t.release() }
                     }
+                    if (coordinator.wanted && track == null && coordinator.activeFeederCount() == 0) {
+                        main.post { start() }
+                    }
                 }
             }, "speaker-keepalive").apply { isDaemon = true }
             feeder = thread
-            thread.start()
+            val started = runCatching { thread.start() }.isSuccess
+            if (!started) {
+                track = null
+                feeder = null
+                coordinator.cancelStartReservation()
+                runCatching { t.release() }
+            }
         }
     }
 
     private fun stop() {
+        main.removeCallbacks(release)
         val t: AudioTrack
         val f: Thread?
         synchronized(stateLock) {
-            if (wanted) return
+            if (coordinator.wanted) return
             t = track ?: return
             f = feeder
-            generation.incrementAndGet()
+            coordinator.bumpGenerationOnStop()
             track = null
             feeder = null
         }
@@ -354,6 +455,9 @@ object SpeakerKeepAlive {
             }
             runCatching { t.stop() }
             runCatching { t.release() }
+            if (coordinator.wanted && track == null && coordinator.activeFeederCount() == 0) {
+                main.post { start() }
+            }
         }
     }
 }

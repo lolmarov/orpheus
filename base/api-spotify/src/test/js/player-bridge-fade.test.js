@@ -210,6 +210,7 @@ function createHarness() {
     clearTimeout: fakeClearTimeout,
   };
   sandbox.window = sandbox;
+  sandbox.__mspMedia = new Set([elemA, elemB]);
   sandbox.addEventListener = () => {};
   sandbox.__mspHostPost = json => { hostMessages.push(JSON.parse(json)); };
 
@@ -622,6 +623,180 @@ test('10. Crossfade interrupted by Next: media.ramp with new opId supersedes cro
   assert.strictEqual(h.riseStarts(40).length, 0);
   assert.strictEqual(h.riseStarts(41).length, 1);
   h.assertNeverUnmutedAfterSilent('elemA');
+});
+
+// Scenario 11: Same element + same non-empty currentSrc for a DIFFERENT track URI (MSE / blob URL reuse)
+test('11. Reused element same currentSrc for DIFFERENT track URI: handles both event orderings and rejects bare seek / stale loadeddata', async () => {
+  // 11a: loadeddata + clock reset arrive BEFORE host media.rise(confirmed=true, sameUri=false)
+  const h1 = createHarness();
+  h1.elemA.currentTime = 20.0;
+  await h1.call('media.fade', { opId: 50, steps: FADE_OUT_STEPS, ms: 16, rise: { ms: 80, wait: 12000 } });
+  await h1.advance(240, dt => h1.advanceMediaPlaying(h1.elemA, dt));
+  assert.ok(h1.elemA.volume <= SILENT + 1e-6);
+
+  h1.localPlayerObj._player = h1.elemA;
+  h1.elemA.currentTime = 0.0;
+  h1.elemA.paused = false;
+  h1.elemA.dispatchEvent('loadeddata');
+  await h1.call('media.rise', { opId: 50, ms: 80, wait: 4000, keep: true, confirmed: true, sameUri: false });
+  await h1.advance(3000, dt => h1.advanceMediaPlaying(h1.elemA, dt));
+  assert.strictEqual(h1.elemA.volume, 1.0, '11a: same element + same currentSrc new track must rise within fade window');
+  assert.strictEqual(h1.riseStarts(50).length, 1);
+  assert.strictEqual(h1.fadeEvents().filter(e => e.opId === 50 && e.ev === 'safety_deadline').length, 0);
+
+  // 11b: host media.rise(confirmed=true, sameUri=false) arrives BEFORE loadeddata + clock reset
+  const h2 = createHarness();
+  h2.elemA.currentTime = 18.0;
+  await h2.call('media.fade', { opId: 51, steps: FADE_OUT_STEPS, ms: 16, rise: { ms: 80, wait: 12000 } });
+  await h2.advance(240, dt => h2.advanceMediaPlaying(h2.elemA, dt));
+  await h2.call('media.rise', { opId: 51, ms: 80, wait: 4000, keep: true, confirmed: true, sameUri: false });
+  await h2.advance(100, dt => h2.advanceMediaPlaying(h2.elemA, dt));
+  assert.ok(h2.elemA.volume <= SILENT + 1e-6, '11b: must stay SILENT before clock reset + loadeddata');
+
+  h2.elemA.currentTime = 0.0;
+  h2.elemA.paused = false;
+  h2.elemA.dispatchEvent('loadeddata');
+  await h2.advance(200, dt => h2.advanceMediaPlaying(h2.elemA, dt));
+  assert.strictEqual(h2.elemA.volume, 1.0, '11b: must rise once clock reset + loadeddata arrive after confirm');
+  assert.strictEqual(h2.riseStarts(51).length, 1);
+
+  // 11c: Stale pre-switch loadeddata + bare seek MUST NOT open old audio even if host confirmed
+  const h3 = createHarness();
+  h3.elemA.currentTime = 22.0;
+  h3.elemA.dispatchEvent('loadeddata'); // stale pre-switch event
+  await h3.call('media.fade', { opId: 52, steps: FADE_OUT_STEPS, ms: 16, rise: { ms: 80, wait: 12000 } });
+  await h3.advance(240, dt => h3.advanceMediaPlaying(h3.elemA, dt));
+  h3.elemA.currentTime = 0.0;
+  h3.elemA.dispatchEvent('seeked'); // bare seek, no post-arm loadeddata
+  await h3.call('media.rise', { opId: 52, ms: 80, wait: 4000, keep: true, confirmed: true, sameUri: false });
+  await h3.advance(300, dt => h3.advanceMediaPlaying(h3.elemA, dt));
+  assert.ok(h3.elemA.volume <= SILENT + 1e-6, '11c: bare seek + stale pre-switch loadeddata must NEVER unmute');
+  assert.strictEqual(h3.riseStarts(52).length, 0);
+});
+
+// Scenario 12: media.mute after A -> B switch keeps retired elemA locked at SILENT
+test('12. media.mute after A -> B switch restores active elemB only and keeps retired elemA at SILENT', async () => {
+  const h = createHarness();
+  h.elemA.currentTime = 20.0;
+
+  await h.call('media.fade', { opId: 60, steps: FADE_OUT_STEPS, ms: 16, rise: { ms: 80, wait: 12000 } });
+  await h.advance(240, dt => h.advanceMediaPlaying(h.elemA, dt));
+  h.localPlayerObj._player = h.elemB;
+  h.elemB.currentTime = 0.0;
+  h.elemB.paused = false;
+  h.elemB.dispatchEvent('loadeddata');
+  await h.call('media.rise', { opId: 60, ms: 80, wait: 4000, keep: true, confirmed: true, sameUri: false });
+  await h.advance(3000, dt => h.advanceMediaPlaying(h.elemB, dt));
+  assert.strictEqual(h.elemB.volume, 1.0);
+  assert.ok(h.elemA.volume <= SILENT + 1e-6);
+
+  await h.call('media.mute', { on: true });
+  assert.ok(h.elemA.volume <= SILENT + 1e-6);
+  assert.ok(h.elemB.volume <= SILENT + 1e-6);
+
+  await h.call('media.mute', { on: false });
+  assert.strictEqual(h.elemB.volume, 1.0, 'active elemB must restore to 1.0');
+  assert.ok(h.elemA.volume <= SILENT + 1e-6, 'retired elemA must stay SILENT after media.mute(false)');
+
+  // Page write on retired elemA must still be clamped
+  h.elemA._externalWrite = true;
+  h.elemA.volume = 1.0;
+  h.elemA._externalWrite = false;
+  assert.ok(h.elemA.volume <= SILENT + 1e-6, 'retired elemA must remain locked against page writes');
+  h.assertNeverUnmutedAfterSilent('elemA');
+});
+
+// Scenario 13: media.hush after A -> B switch keeps retired elemA locked at SILENT
+test('13. media.hush after A -> B switch restores active elemB only and keeps retired elemA at SILENT', async () => {
+  const h = createHarness();
+  h.elemA.currentTime = 20.0;
+
+  await h.call('media.fade', { opId: 70, steps: FADE_OUT_STEPS, ms: 16, rise: { ms: 80, wait: 12000 } });
+  await h.advance(240, dt => h.advanceMediaPlaying(h.elemA, dt));
+  h.localPlayerObj._player = h.elemB;
+  h.elemB.currentTime = 0.0;
+  h.elemB.paused = false;
+  h.elemB.dispatchEvent('loadeddata');
+  await h.call('media.rise', { opId: 70, ms: 80, wait: 4000, keep: true, confirmed: true, sameUri: false });
+  await h.advance(3000, dt => h.advanceMediaPlaying(h.elemB, dt));
+  assert.strictEqual(h.elemB.volume, 1.0);
+  assert.ok(h.elemA.volume <= SILENT + 1e-6);
+
+  await h.call('media.hush', { on: true });
+  assert.ok(h.elemA.volume <= SILENT + 1e-6);
+  assert.ok(h.elemB.volume <= SILENT + 1e-6);
+
+  await h.call('media.hush', { on: false });
+  assert.strictEqual(h.elemB.volume, 1.0, 'active elemB must restore to 1.0');
+  assert.ok(h.elemA.volume <= SILENT + 1e-6, 'retired elemA must stay SILENT after media.hush(false)');
+  h.assertNeverUnmutedAfterSilent('elemA');
+});
+
+// Scenario 14: A -> B -> A element reuse, overlapping mute+hush, unfinished transition lock, and async generation guard
+test('14. A -> B -> A reuse, overlapping mute+hush, active transition lock, and late async mute/hush generation guard', async () => {
+  const h = createHarness();
+  h.elemA.currentTime = 20.0;
+
+  // A -> B
+  await h.call('media.fade', { opId: 80, steps: FADE_OUT_STEPS, ms: 16, rise: { ms: 80, wait: 12000 } });
+  await h.advance(240, dt => h.advanceMediaPlaying(h.elemA, dt));
+  h.localPlayerObj._player = h.elemB;
+  h.elemB.currentTime = 0.0;
+  h.elemB.paused = false;
+  await h.call('media.rise', { opId: 80, ms: 80, wait: 4000, keep: true, confirmed: true, sameUri: false });
+  await h.advance(200, dt => h.advanceMediaPlaying(h.elemB, dt));
+  assert.strictEqual(h.elemB.volume, 1.0);
+  assert.ok(h.elemA.volume <= SILENT + 1e-6);
+
+  // Overlapping mute + hush: clearing only one must keep elemB SILENT; clearing both restores elemB only
+  await h.call('media.mute', { on: true });
+  await h.call('media.hush', { on: true });
+  await h.call('media.mute', { on: false });
+  assert.ok(h.elemB.volume <= SILENT + 1e-6, 'elemB must stay SILENT while hush is still active');
+  assert.ok(h.elemA.volume <= SILENT + 1e-6);
+  await h.call('media.hush', { on: false });
+  assert.strictEqual(h.elemB.volume, 1.0, 'elemB must restore once both mute and hush clear');
+  assert.ok(h.elemA.volume <= SILENT + 1e-6, 'retired elemA must remain SILENT');
+
+  // B -> A reuse: elemA reassigned as player._player for confirmed opId=81
+  await h.call('media.fade', { opId: 81, steps: FADE_OUT_STEPS, ms: 16, rise: { ms: 80, wait: 12000 } });
+  await h.advance(240, dt => h.advanceMediaPlaying(h.elemB, dt));
+  h.localPlayerObj._player = h.elemA;
+  h.elemA.currentTime = 0.0;
+  h.elemA.paused = false;
+  h.elemA.dispatchEvent('loadeddata');
+
+  // Clearing mute/hush while transition opId=81 is still unfinished MUST NOT unlock elemA early
+  await h.call('media.mute', { on: false });
+  await h.call('media.hush', { on: false });
+  assert.ok(h.elemA.volume <= SILENT + 1e-6, 'unfinished transition lock must keep elemA SILENT');
+
+  await h.call('media.rise', { opId: 81, ms: 80, wait: 4000, keep: true, confirmed: true, sameUri: false });
+  await h.advance(200, dt => h.advanceMediaPlaying(h.elemA, dt));
+  assert.strictEqual(h.elemA.volume, 1.0, 'reassigned elemA must rise to 1.0');
+  assert.ok(h.elemB.volume <= SILENT + 1e-6, 'retired elemB must stay SILENT');
+
+  // Mute/hush cycle after B -> A must keep retired elemB SILENT and restore elemA
+  await h.call('media.mute', { on: true });
+  await h.call('media.mute', { on: false });
+  assert.strictEqual(h.elemA.volume, 1.0);
+  assert.ok(h.elemB.volume <= SILENT + 1e-6, 'retired elemB must stay SILENT after mute cycle');
+
+  // Late async completion across await must not clobber newer mute state
+  let resolveSlowPlayer;
+  const sdkKey = [...h.sandbox.document.getElementById('main').__reactContainer$test.memoizedProps.value.getRegistry()._map.keys()]
+    .find(k => k.description === 'PlayerSDK');
+  const streamer = h.sandbox.document.getElementById('main').__reactContainer$test.memoizedProps.value.getRegistry().resolve(sdkKey).harmony._streamer;
+  const origPromise = streamer._playerPromise;
+  streamer._playerPromise = new Promise(r => { resolveSlowPlayer = r; });
+
+  const staleMuteOn = h.call('media.mute', { on: true });
+  streamer._playerPromise = origPromise;
+  await h.call('media.mute', { on: false });
+  assert.strictEqual(h.elemA.volume, 1.0);
+  resolveSlowPlayer(h.localPlayerObj);
+  await staleMuteOn;
+  assert.strictEqual(h.elemA.volume, 1.0, 'late async media.mute(true) must not clobber newer media.mute(false)');
 });
 
 (async () => {

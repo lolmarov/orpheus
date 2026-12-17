@@ -143,10 +143,180 @@ internal object OnlinePlaybackLogic {
 
     fun shouldSkipListenHistory(adPlaying: Boolean, key: String, title: String?): Boolean =
         adPlaying ||
-            key.equals("spotify:ad", ignoreCase = true) ||
-            key.startsWith("spotify:ad:", ignoreCase = true) ||
-            key.startsWith("spotify:interruption:", ignoreCase = true) ||
+            isAdIdentifier(key) ||
             title.isNullOrBlank()
+
+    fun shouldSkipSaveLastTrack(adPlaying: Boolean, uri: String, title: String?): Boolean =
+        uri.isBlank() || shouldSkipListenHistory(adPlaying, uri, title)
+
+    fun isAdIdentifier(id: String): Boolean =
+        id.equals(NowPlayingInfo.AD_ID, ignoreCase = true) ||
+            id.startsWith("spotify:ad:", ignoreCase = true) ||
+            id.startsWith("spotify:interruption:", ignoreCase = true)
+
+    data class MusicalCardSnapshot(
+        val id: String = "",
+        val title: String = "",
+        val artist: String = "",
+        val album: String = "",
+        val coverUrl: String? = null,
+        val durationMs: Long = 0L,
+        val positionMs: Long = 0L,
+        val liked: Boolean = false,
+        val episode: Boolean = false,
+    ) {
+        val hasConfirmedTrack: Boolean
+            get() = title.isNotBlank() && !isAdIdentifier(id)
+    }
+
+    data class ResolvedCardNotification(
+        val id: String,
+        val title: String,
+        val artist: String,
+        val album: String,
+        val coverUrl: String?,
+        val durationMs: Long,
+        val positionMs: Long,
+        val playing: Boolean,
+        val buffering: Boolean,
+        val liked: Boolean,
+        val episode: Boolean,
+        val adStatusActive: Boolean,
+        val hasMusicalCard: Boolean,
+        val updatedLastCard: MusicalCardSnapshot,
+    )
+
+    fun resolveCardNotification(
+        adPlaying: Boolean,
+        adLabel: String,
+        incomingId: String,
+        incomingTitle: String,
+        incomingArtist: String,
+        incomingAlbum: String,
+        incomingCoverUrl: String?,
+        incomingDurationMs: Long,
+        incomingPositionMs: Long,
+        incomingPlaying: Boolean,
+        incomingBuffering: Boolean,
+        incomingLiked: Boolean,
+        incomingEpisode: Boolean,
+        lastMusicalCard: MusicalCardSnapshot,
+        lastNonAdCoverTrackId: String,
+        lastNonAdCoverUrl: String?,
+    ): ResolvedCardNotification {
+        if (adPlaying) {
+            if (lastMusicalCard.hasConfirmedTrack) {
+                return ResolvedCardNotification(
+                    id = lastMusicalCard.id.ifBlank { incomingId },
+                    title = lastMusicalCard.title,
+                    artist = lastMusicalCard.artist,
+                    album = lastMusicalCard.album,
+                    coverUrl = lastMusicalCard.coverUrl,
+                    durationMs = lastMusicalCard.durationMs,
+                    positionMs = lastMusicalCard.positionMs,
+                    playing = false,
+                    buffering = false,
+                    liked = lastMusicalCard.liked,
+                    episode = lastMusicalCard.episode,
+                    adStatusActive = true,
+                    hasMusicalCard = true,
+                    updatedLastCard = lastMusicalCard,
+                )
+            }
+            return ResolvedCardNotification(
+                id = NowPlayingInfo.AD_ID,
+                title = adLabel,
+                artist = "",
+                album = "",
+                coverUrl = null,
+                durationMs = 0L,
+                positionMs = 0L,
+                playing = false,
+                buffering = false,
+                liked = false,
+                episode = false,
+                adStatusActive = true,
+                hasMusicalCard = false,
+                updatedLastCard = lastMusicalCard,
+            )
+        }
+
+        val incomingIsAd = isAdIdentifier(incomingId)
+        val incomingConfirmed = !incomingIsAd && incomingTitle.isNotBlank() &&
+            (incomingId.isNotBlank() || !lastMusicalCard.hasConfirmedTrack)
+        if (incomingConfirmed) {
+            val resolvedCover = app.myspoti.host.android.MediaSessionCoverLogic.resolveTransientCoverUrl(
+                id = incomingId,
+                title = incomingTitle,
+                coverUrl = incomingCoverUrl,
+                lastNonAdTrackId = lastNonAdCoverTrackId,
+                lastNonAdCoverUrl = lastNonAdCoverUrl,
+            )
+            val updated = MusicalCardSnapshot(
+                id = incomingId,
+                title = incomingTitle,
+                artist = incomingArtist,
+                album = incomingAlbum,
+                coverUrl = resolvedCover,
+                durationMs = incomingDurationMs,
+                positionMs = incomingPositionMs,
+                liked = incomingLiked,
+                episode = incomingEpisode,
+            )
+            return ResolvedCardNotification(
+                id = updated.id,
+                title = updated.title,
+                artist = updated.artist,
+                album = updated.album,
+                coverUrl = updated.coverUrl,
+                durationMs = updated.durationMs,
+                positionMs = updated.positionMs,
+                playing = incomingPlaying,
+                buffering = incomingBuffering,
+                liked = updated.liked,
+                episode = updated.episode,
+                adStatusActive = false,
+                hasMusicalCard = updated.hasConfirmedTrack,
+                updatedLastCard = updated,
+            )
+        }
+
+        if (lastMusicalCard.hasConfirmedTrack) {
+            return ResolvedCardNotification(
+                id = lastMusicalCard.id,
+                title = lastMusicalCard.title,
+                artist = lastMusicalCard.artist,
+                album = lastMusicalCard.album,
+                coverUrl = lastMusicalCard.coverUrl,
+                durationMs = lastMusicalCard.durationMs,
+                positionMs = lastMusicalCard.positionMs,
+                playing = incomingPlaying,
+                buffering = incomingBuffering,
+                liked = lastMusicalCard.liked,
+                episode = lastMusicalCard.episode,
+                adStatusActive = false,
+                hasMusicalCard = true,
+                updatedLastCard = lastMusicalCard,
+            )
+        }
+
+        return ResolvedCardNotification(
+            id = "",
+            title = "",
+            artist = "",
+            album = "",
+            coverUrl = null,
+            durationMs = 0L,
+            positionMs = 0L,
+            playing = incomingPlaying,
+            buffering = incomingBuffering,
+            liked = false,
+            episode = false,
+            adStatusActive = false,
+            hasMusicalCard = false,
+            updatedLastCard = lastMusicalCard,
+        )
+    }
 }
 
 object SleepTimerFormat {
@@ -273,6 +443,7 @@ object SongPlayer {
     @Volatile private var lastStateTimestampMs = 0L
     @Volatile private var lastNonAdNotificationUri = ""
     @Volatile private var lastNonAdNotificationCoverUrl: String? = null
+    @Volatile private var lastMusicalCard = OnlinePlaybackLogic.MusicalCardSnapshot()
     @Volatile var currentTrackId: String = ""
         private set
     @Volatile var currentContextUri: String = ""
@@ -673,7 +844,7 @@ object SongPlayer {
         source: String = com.music.spotui.data.preferences.LastSession.SOURCE_SPOTIFY, queue: List<SongsModel>? = null,
     ) {
         val key = "$uri|$playing|$liked|$source|$contextUri"
-        if (uri.isBlank() || key == savedLast) return
+        if (OnlinePlaybackLogic.shouldSkipSaveLastTrack(adState.value, uri, song.title) || key == savedLast) return
         savedLast = key
         savedSource = source; savedAtMs = System.currentTimeMillis(); restoredLocal = false
         val p = lastTrackPrefs()
@@ -733,6 +904,7 @@ object SongPlayer {
         lastStateTimestampMs = 0L
         lastNonAdNotificationUri = ""
         lastNonAdNotificationCoverUrl = null
+        lastMusicalCard = OnlinePlaybackLogic.MusicalCardSnapshot()
         playing = false; bufferingState.value = false; adState.value = false; durationMs = 0L; positionMs = 0L
         currentTrackId = ""; currentContextUri = ""
         activeEntryContext = com.music.spotui.data.local.EntryContext.UNKNOWN
@@ -816,53 +988,61 @@ object SongPlayer {
     private fun pushNotification(song: SongsModel?, liked: Boolean) {
         refreshWake.trySend(Unit)
         val st = boundState
-        // T4: during an ad break the page reports no track (the song before it would sit there,
-        // buffering), so the notification and the widget say an ad is on instead of that song.
         val ad = adState.value
-        val title = if (ad) Graph.app.getString(app.myspoti.engine.R.string.ad_playing) else song?.title ?: st?.title?.value.orEmpty()
-        val artist = if (ad) "" else song?.singer ?: st?.singer?.value.orEmpty()
-        val rawCover = if (ad) null else song?.coverUri ?: st?.coverUri?.value
+        val rawTitle = song?.title ?: st?.title?.value.orEmpty()
+        val rawArtist = song?.singer ?: st?.singer?.value.orEmpty()
+        val rawAlbum = song?.album ?: st?.album?.value.orEmpty()
+        val rawCover = song?.coverUri ?: st?.coverUri?.value
         val trackUri = _nowPlaying.value.uri
-        val cover = if (ad) {
-            null
-        } else {
-            val resolved = app.myspoti.host.android.PlaybackService.resolveTransientCoverUrl(
-                id = trackUri,
-                title = title,
-                coverUrl = rawCover,
-                lastNonAdTrackId = lastNonAdNotificationUri,
-                lastNonAdCoverUrl = lastNonAdNotificationCoverUrl,
-            )
+        val resolved = OnlinePlaybackLogic.resolveCardNotification(
+            adPlaying = ad,
+            adLabel = Graph.app.getString(app.myspoti.engine.R.string.ad_playing),
+            incomingId = trackUri,
+            incomingTitle = rawTitle,
+            incomingArtist = rawArtist,
+            incomingAlbum = rawAlbum,
+            incomingCoverUrl = rawCover,
+            incomingDurationMs = getDuration(),
+            incomingPositionMs = getCurrentPosition(),
+            incomingPlaying = isPlaying(),
+            incomingBuffering = isBuffering,
+            incomingLiked = liked,
+            incomingEpisode = isEpisode,
+            lastMusicalCard = lastMusicalCard,
+            lastNonAdCoverTrackId = lastNonAdNotificationUri,
+            lastNonAdCoverUrl = lastNonAdNotificationCoverUrl,
+        )
+        lastMusicalCard = resolved.updatedLastCard
+        if (!ad && resolved.hasMusicalCard) {
             if (!rawCover.isNullOrBlank()) {
-                if (trackUri.isNotBlank()) lastNonAdNotificationUri = trackUri
+                if (resolved.id.isNotBlank()) lastNonAdNotificationUri = resolved.id
                 lastNonAdNotificationCoverUrl = rawCover
-            } else if (resolved == null) {
-                if (trackUri.isNotBlank()) lastNonAdNotificationUri = trackUri
+            } else if (resolved.coverUrl == null) {
+                if (resolved.id.isNotBlank()) lastNonAdNotificationUri = resolved.id
                 lastNonAdNotificationCoverUrl = null
             }
-            resolved
         }
         PlaybackService.update(Graph.app, NowPlayingInfo(
-            id = if (ad) "spotify:ad" else _nowPlaying.value.uri,
-            title = title,
-            artist = artist,
-            album = if (ad) "" else song?.album ?: st?.album?.value.orEmpty(),
-            coverUrl = cover,
-            durationMs = if (ad) 0L else getDuration(),
-            positionMs = if (ad) 0L else getCurrentPosition(),
-            playing = isPlaying() && !ad,
-            buffering = isBuffering && !ad,
-            liked = !ad && liked,
+            id = resolved.id,
+            title = resolved.title,
+            artist = resolved.artist,
+            album = resolved.album,
+            coverUrl = resolved.coverUrl,
+            durationMs = resolved.durationMs,
+            positionMs = resolved.positionMs,
+            playing = resolved.playing,
+            buffering = resolved.buffering,
+            liked = resolved.liked,
             // The car and the lock screen flip what they read here: the local queue's own on an
             // extension's song, or their shuffle button could only ever turn it on (reported).
             shuffle = isShuffleOn(),
-            episode = !ad && isEpisode,
+            episode = resolved.episode,
         ))
         com.music.spotui.widget.NowPlayingWidget.show(Graph.app,
-            title = title,
-            artist = artist,
-            coverUrl = cover,
-            playing = isPlaying() && !ad)
+            title = resolved.title,
+            artist = resolved.artist,
+            coverUrl = resolved.coverUrl,
+            playing = resolved.playing)
     }
 
     /** The hidden songs ("Not interested") skipped in a row; one met twice means the list holds nothing else. */
@@ -1020,7 +1200,7 @@ object SongPlayer {
         bufferingState.value = nowBuffering
         SpeakerKeepAlive.set(playing && _activeDevice.value == null)
         val lengthBefore = durationMs
-        durationMs = item?.durationMs ?: 0L
+        durationMs = item?.durationMs ?: if (lastMusicalCard.hasConfirmedTrack) durationMs else 0L
         val reported = posUpdate.reportedPositionMs
         posUpdate.rollbackDiagnostic?.let { app.myspoti.host.android.Logbook.log(it) }
         if (posUpdate.applyPosition) {
@@ -1068,16 +1248,18 @@ object SongPlayer {
             registerContextName(effectiveCtxUri, effectiveCtxName)
         }
         if (item != null) { checkEndOfTrackTimer(id); currentTrackId = id }
-        _nowPlaying.value = NowPlaying(
-            contextUri = effectiveCtxUri,
-            contextName = effectiveCtxName,
-            provider = item?.provider.orEmpty(),
-            uri = uri,
-            explicit = item?.explicit == true,
-            albumUri = item?.album?.uri.orEmpty(),
-            prev = if (com.music.spotui.ai.AiDjSessionManager.isActiveSession()) _nowPlaying.value.prev else s.previous?.let(::songOf),
-            next = if (com.music.spotui.ai.AiDjSessionManager.isActiveSession()) _nowPlaying.value.next else s.next?.let(::songOf),
-        )
+        if (item != null || !lastMusicalCard.hasConfirmedTrack) {
+            _nowPlaying.value = NowPlaying(
+                contextUri = effectiveCtxUri,
+                contextName = effectiveCtxName,
+                provider = item?.provider.orEmpty(),
+                uri = uri,
+                explicit = item?.explicit == true,
+                albumUri = item?.album?.uri.orEmpty(),
+                prev = if (com.music.spotui.ai.AiDjSessionManager.isActiveSession()) _nowPlaying.value.prev else s.previous?.let(::songOf),
+                next = if (com.music.spotui.ai.AiDjSessionManager.isActiveSession()) _nowPlaying.value.next else s.next?.let(::songOf),
+            )
+        }
         if (item != null && com.music.spotui.ai.AiDjSessionManager.isActiveSession() &&
             !com.music.spotui.ai.AiDjSessionManager.isSwitchingTrack && !LocalPlayer.active.value
         ) {
@@ -2585,7 +2767,7 @@ object SongPlayer {
         Haptics.click()
         if (com.music.spotui.ai.AiDjSessionManager.isActiveSession()) {
             val pos = getCurrentPosition()
-            if (pos > 3_000L) {
+            if (decidePreviousAction(pos) == PreviousStepAction.RESTART_CURRENT) {
                 com.music.spotui.ai.PlaybackTelemetry.onSeek(fromPositionMs = pos, toPositionMs = 0L)
                 seekTo(0L)
             } else {

@@ -274,4 +274,159 @@ class MediaSessionPositionAndTransitionTest {
             ),
         )
     }
+
+    @Test
+    fun `resolveCardNotification preserves musical card across track to ad to empty to next track`() {
+        val track1Cover = "https://i.scdn.co/image/track1"
+        val track2Cover = "https://i.scdn.co/image/track2"
+
+        // 1. Confirmed musical track playing
+        val step1 = OnlinePlaybackLogic.resolveCardNotification(
+            adPlaying = false,
+            adLabel = "Реклама",
+            incomingId = "spotify:track:one",
+            incomingTitle = "PUNK TACTICS",
+            incomingArtist = "Joey Valence & Brae",
+            incomingAlbum = "PUNK TACTICS",
+            incomingCoverUrl = track1Cover,
+            incomingDurationMs = 180_000L,
+            incomingPositionMs = 42_000L,
+            incomingPlaying = true,
+            incomingBuffering = false,
+            incomingLiked = true,
+            incomingEpisode = false,
+            lastMusicalCard = OnlinePlaybackLogic.MusicalCardSnapshot(),
+            lastNonAdCoverTrackId = "",
+            lastNonAdCoverUrl = null,
+        )
+        assertTrue(step1.hasMusicalCard)
+        assertFalse(step1.adStatusActive)
+        assertEquals("spotify:track:one", step1.id)
+        assertEquals("PUNK TACTICS", step1.title)
+        assertEquals("Joey Valence & Brae", step1.artist)
+        assertEquals(track1Cover, step1.coverUrl)
+
+        // 2. 10s ad arrives -> keep previous musical card, artist, cover, and non-ad identity while signaling adStatusActive
+        val step2 = OnlinePlaybackLogic.resolveCardNotification(
+            adPlaying = true,
+            adLabel = "Реклама",
+            incomingId = "spotify:track:one",
+            incomingTitle = "PUNK TACTICS",
+            incomingArtist = "Joey Valence & Brae",
+            incomingAlbum = "PUNK TACTICS",
+            incomingCoverUrl = track1Cover,
+            incomingDurationMs = 180_000L,
+            incomingPositionMs = 42_000L,
+            incomingPlaying = false,
+            incomingBuffering = false,
+            incomingLiked = true,
+            incomingEpisode = false,
+            lastMusicalCard = step1.updatedLastCard,
+            lastNonAdCoverTrackId = "spotify:track:one",
+            lastNonAdCoverUrl = track1Cover,
+        )
+        assertTrue(step2.hasMusicalCard)
+        assertTrue(step2.adStatusActive)
+        assertEquals("spotify:track:one", step2.id)
+        assertEquals("PUNK TACTICS", step2.title)
+        assertEquals("Joey Valence & Brae", step2.artist)
+        assertEquals(track1Cover, step2.coverUrl)
+        assertFalse(step2.playing)
+
+        // 3. Empty engine snapshot after ad -> still keep last confirmed musical card intact
+        val step3 = OnlinePlaybackLogic.resolveCardNotification(
+            adPlaying = false,
+            adLabel = "Реклама",
+            incomingId = "",
+            incomingTitle = "",
+            incomingArtist = "",
+            incomingAlbum = "",
+            incomingCoverUrl = null,
+            incomingDurationMs = 0L,
+            incomingPositionMs = 0L,
+            incomingPlaying = false,
+            incomingBuffering = true,
+            incomingLiked = true,
+            incomingEpisode = false,
+            lastMusicalCard = step2.updatedLastCard,
+            lastNonAdCoverTrackId = "spotify:track:one",
+            lastNonAdCoverUrl = track1Cover,
+        )
+        assertTrue(step3.hasMusicalCard)
+        assertFalse(step3.adStatusActive)
+        assertEquals("spotify:track:one", step3.id)
+        assertEquals("PUNK TACTICS", step3.title)
+        assertEquals("Joey Valence & Brae", step3.artist)
+        assertEquals(track1Cover, step3.coverUrl)
+
+        // 4. Next confirmed musical track arrives -> replace card with next track
+        val step4 = OnlinePlaybackLogic.resolveCardNotification(
+            adPlaying = false,
+            adLabel = "Реклама",
+            incomingId = "spotify:track:two",
+            incomingTitle = "Alright",
+            incomingArtist = "Kendrick Lamar",
+            incomingAlbum = "To Pimp a Butterfly",
+            incomingCoverUrl = track2Cover,
+            incomingDurationMs = 219_000L,
+            incomingPositionMs = 500L,
+            incomingPlaying = true,
+            incomingBuffering = false,
+            incomingLiked = false,
+            incomingEpisode = false,
+            lastMusicalCard = step3.updatedLastCard,
+            lastNonAdCoverTrackId = "spotify:track:one",
+            lastNonAdCoverUrl = track1Cover,
+        )
+        assertTrue(step4.hasMusicalCard)
+        assertFalse(step4.adStatusActive)
+        assertEquals("spotify:track:two", step4.id)
+        assertEquals("Alright", step4.title)
+        assertEquals("Kendrick Lamar", step4.artist)
+        assertEquals(track2Cover, step4.coverUrl)
+        assertTrue(step4.playing)
+    }
+
+    @Test
+    fun `cold start into ad uses neutral ad status and skips history and saveLastTrack`() {
+        val coldAd = OnlinePlaybackLogic.resolveCardNotification(
+            adPlaying = true,
+            adLabel = "Реклама",
+            incomingId = "",
+            incomingTitle = "",
+            incomingArtist = "",
+            incomingAlbum = "",
+            incomingCoverUrl = null,
+            incomingDurationMs = 0L,
+            incomingPositionMs = 0L,
+            incomingPlaying = true,
+            incomingBuffering = false,
+            incomingLiked = false,
+            incomingEpisode = false,
+            lastMusicalCard = OnlinePlaybackLogic.MusicalCardSnapshot(),
+            lastNonAdCoverTrackId = "",
+            lastNonAdCoverUrl = null,
+        )
+        assertFalse(coldAd.hasMusicalCard)
+        assertTrue(coldAd.adStatusActive)
+        assertEquals(NowPlayingInfo.AD_ID, coldAd.id)
+        assertEquals("Реклама", coldAd.title)
+        assertEquals("", coldAd.artist)
+        assertNull(coldAd.coverUrl)
+        assertFalse(coldAd.playing)
+        assertFalse(coldAd.updatedLastCard.hasConfirmedTrack)
+
+        assertTrue(OnlinePlaybackLogic.shouldSkipListenHistory(adPlaying = true, key = coldAd.id, title = coldAd.title))
+        assertTrue(OnlinePlaybackLogic.shouldSkipSaveLastTrack(adPlaying = true, uri = coldAd.id, title = coldAd.title))
+        assertTrue(OnlinePlaybackLogic.shouldSkipSaveLastTrack(adPlaying = false, uri = "", title = "Реклама"))
+        assertTrue(OnlinePlaybackLogic.shouldSkipSaveLastTrack(adPlaying = false, uri = "spotify:track:x", title = "   "))
+        assertFalse(OnlinePlaybackLogic.shouldSkipSaveLastTrack(adPlaying = false, uri = "spotify:track:x", title = "Alright"))
+    }
+
+    @Test
+    fun `decidePreviousAction matches 3000ms boundary across all players`() {
+        assertEquals(PreviousStepAction.GO_PREVIOUS, decidePreviousAction(2_999L))
+        assertEquals(PreviousStepAction.RESTART_CURRENT, decidePreviousAction(3_000L))
+        assertEquals(PreviousStepAction.RESTART_CURRENT, decidePreviousAction(3_001L))
+    }
 }

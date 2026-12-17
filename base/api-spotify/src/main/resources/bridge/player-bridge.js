@@ -242,7 +242,7 @@
     try {
       const sdk = services && services.resolve('PlayerSDK');
       const p = sdk && sdk.harmony && sdk.harmony._streamer && sdk.harmony._streamer._player;
-      if (p) cachedPlayer = p;
+      if (p && (!cachedPlayer || !(p instanceof HTMLMediaElement))) cachedPlayer = p;
     } catch (e) { /* no player */ }
     return cachedPlayer;
   };
@@ -354,6 +354,36 @@
   const unlockSilenced = (el, opId, force = false) => {
     if (!el || !el.__mspSilenced) return;
     if (force || el.__mspSilenced.opId <= opId) el.__mspSilenced = null;
+  };
+
+  let silenceStateGen = 0;
+  const hasActiveTransitionLock = () => !!(activeOp && !activeOp.done && !activeOp.cancelled);
+  const currentPlayerEl = player => {
+    if (!player) return null;
+    if (player instanceof HTMLMediaElement) return player;
+    const p = player._player;
+    return p instanceof HTMLMediaElement ? p : (p && typeof p === 'object' ? p : null);
+  };
+  const applySilenceState = (player, els) => {
+    const curEl = currentPlayerEl(player);
+    const silencedByFlags = shouldSilence();
+    const transitionLocked = hasActiveTransitionLock();
+    for (const el of els) {
+      silence(el);
+      if (silencedByFlags) {
+        el.muted = false;
+        el.volume = SILENT;
+        continue;
+      }
+      // Restore ONLY the currently active player element when all silence reasons are cleared.
+      // Never unlock or restore retired/non-active elements or elements locked by an opId.
+      if (!curEl || el !== curEl || transitionLocked || el.__mspSilenced) {
+        if (el.__mspSilenced && el.volume > SILENT) el.volume = SILENT;
+        continue;
+      }
+      el.muted = false;
+      el.volume = ownLevel(player);
+    }
   };
 
   const setVol = (el, val, opId, initiator, ev = 'vol_step') => {
@@ -483,17 +513,26 @@
     let el = first;
     let highWater = Number(first.currentTime) || 0;
     let clockResetSeen = false;
+    let loadedDataSeen = false;
     let prev = highWater;
 
-    const markReset = () => {
+    const markClockReset = () => {
       if (!activeOp || activeOp.gen !== gen || op.done || op.cancelled) return;
       clockResetSeen = true;
     };
+    const markLoadedData = () => {
+      if (!activeOp || activeOp.gen !== gen || op.done || op.cancelled) return;
+      loadedDataSeen = true;
+      const t = Number(first.currentTime) || 0;
+      if (t < highWater - 0.05 || t <= 0.25) clockResetSeen = true;
+    };
     if (first && typeof first.addEventListener === 'function') {
-      for (const evName of ['seeked', 'loadstart', 'emptied', 'loadeddata']) {
-        first.addEventListener(evName, markReset);
-        op.cleanups.push(() => { if (typeof first.removeEventListener === 'function') first.removeEventListener(evName, markReset); });
+      for (const evName of ['seeked', 'loadstart', 'emptied']) {
+        first.addEventListener(evName, markClockReset);
+        op.cleanups.push(() => { if (typeof first.removeEventListener === 'function') first.removeEventListener(evName, markClockReset); });
       }
+      first.addEventListener('loadeddata', markLoadedData);
+      op.cleanups.push(() => { if (typeof first.removeEventListener === 'function') first.removeEventListener('loadeddata', markLoadedData); });
     }
 
     const completeRise = (targetEl, initiator) => {
@@ -524,20 +563,24 @@
         const curSrc = String(cur.currentSrc || '');
         const elemSwapped = cur !== first;
         const srcSwapped = cur === first && curSrc.length > 0 && curSrc !== firstSrc;
-        const confirmedSameSrcRestart = cur === first && op.confirmed && (op.sameUri || firstSrc.length === 0) && clockResetSeen;
+        const confirmedSameSrcRepeat = cur === first && op.confirmed && (op.sameUri || firstSrc.length === 0) && clockResetSeen;
+        const confirmedSameSrcNewUri = cur === first && op.confirmed && !op.sameUri && clockResetSeen && (loadedDataSeen || firstSrc.length === 0);
 
-        if (elemSwapped || srcSwapped || confirmedSameSrcRestart) {
+        if (elemSwapped || srcSwapped || confirmedSameSrcRepeat || confirmedSameSrcNewUri) {
           op.switched = true;
           el = cur;
           // The fade-out is over: its last steps must not land on the new song.
           clearFadeTimers();
           if (elemSwapped) {
             lockSilenced(first, op, false);
-            unlockSilenced(el, op.opId);
+            unlockSilenced(el, op.opId, !op.opId);
           }
           lockSilenced(el, op, true);
           prev = Number(el.currentTime) || 0;
-          logFade('elem_swap', op.opId, el, el.volume, elemSwapped ? 'new_elem' : (srcSwapped ? 'new_src' : 'same_uri_repeat'), {
+          const swapReason = elemSwapped
+            ? 'new_elem'
+            : (srcSwapped ? 'new_src' : (op.sameUri ? 'same_uri_repeat' : 'same_src_new_uri'));
+          logFade('elem_swap', op.opId, el, el.volume, swapReason, {
             oldEl: elemId(first),
             oldSrc: srcId(firstSrc),
           });
@@ -756,19 +799,24 @@
     // new song, a restart, a seek) muted or at volume 0, and the song after the ad stayed
     // paused. A volume of SILENT is not heard and keeps playback going.
     'media.mute': async a => {
-      cancelFade();
-      window.__mspMuted = !!a.on;
-      window.__mspAdMuted = !!a.on;
+      const gen = ++silenceStateGen;
+      const on = !!a.on;
+      if (on && activeOp && activeOp.mode !== 'switch') cancelFade();
+      window.__mspMuted = on;
+      window.__mspAdMuted = on;
+      if (on) {
+        const sync = mediaElementsSync();
+        applySilenceState(sync.player, sync.els);
+      }
       const player = await localPlayer().catch(() => null);
-      const els = new Set([...(window.__mspMedia || []), ...document.querySelectorAll('audio, video'), ...await playerMedia()]);
+      if (gen !== silenceStateGen) return 0;
+      const mediaList = await playerMedia().catch(() => []);
+      if (gen !== silenceStateGen) return 0;
       // The end of an ad's mute leaves a hushed page unheard ('media.hush'): seen, the page heard
       // over the local player it mirrors after an ad, on an element the hush had not reached yet.
-      for (const el of els) {
-        silence(el);
-        unlockSilenced(el, highestOpId, true);
-        el.muted = false;
-        el.volume = a.on || window.__mspHushed ? SILENT : (player && el === player._player ? ownLevel(player) : 1);
-      }
+      const els = new Set([...(window.__mspMedia || []), ...document.querySelectorAll('audio, video'), ...mediaList]);
+      if (player && player._player) els.add(player._player);
+      applySilenceState(player, els);
       return els.size;
     },
 
@@ -777,14 +825,21 @@
     // unheard volume as above. Held against the page's own volume sets (a new song, a fade, a
     // volume change) by a listener on each element; an ad's mute keeps the upper hand. {on} -> elements.
     'media.hush': async a => {
-      window.__mspHushed = !!a.on;
-      const player = await localPlayer().catch(() => null);
-      const els = new Set([...(window.__mspMedia || []), ...document.querySelectorAll('audio, video'), ...await playerMedia()]);
-      for (const el of els) {
-        silence(el);
-        if (a.on) { cancelFade(); unlockSilenced(el, highestOpId, true); el.muted = false; el.volume = SILENT; }
-        else if (!window.__mspMuted && !window.__mspAdMuted) { unlockSilenced(el, highestOpId, true); el.volume = player && el === player._player ? ownLevel(player) : 1; }
+      const gen = ++silenceStateGen;
+      const on = !!a.on;
+      if (on && activeOp && activeOp.mode !== 'switch') cancelFade();
+      window.__mspHushed = on;
+      if (on) {
+        const sync = mediaElementsSync();
+        applySilenceState(sync.player, sync.els);
       }
+      const player = await localPlayer().catch(() => null);
+      if (gen !== silenceStateGen) return 0;
+      const mediaList = await playerMedia().catch(() => []);
+      if (gen !== silenceStateGen) return 0;
+      const els = new Set([...(window.__mspMedia || []), ...document.querySelectorAll('audio, video'), ...mediaList]);
+      if (player && player._player) els.add(player._player);
+      applySilenceState(player, els);
       return els.size;
     },
 
@@ -1112,33 +1167,25 @@
   const mediaElementsSync = () => {
     const player = syncPlayer();
     const els = new Set([...(window.__mspMedia || []), ...document.querySelectorAll('audio, video')]);
-    if (player && player._player instanceof HTMLMediaElement) els.add(player._player);
-    else if (player && player._player) els.add(player._player);
+    const curEl = currentPlayerEl(player);
+    if (curEl) els.add(curEl);
     return { player, els };
   };
 
   const silenceAdMediaSync = () => {
+    ++silenceStateGen;
     window.__mspAdMuted = true;
-    cancelFade();
-    const { els } = mediaElementsSync();
-    for (const el of els) {
-      silence(el);
-      unlockSilenced(el, highestOpId, true);
-      el.muted = false;
-      el.volume = SILENT;
-    }
+    if (activeOp && activeOp.mode !== 'switch') cancelFade();
+    const { player, els } = mediaElementsSync();
+    applySilenceState(player, els);
   };
 
   const clearAdMuteSync = () => {
+    ++silenceStateGen;
     window.__mspAdMuted = false;
-    if (window.__mspMuted || window.__mspHushed) return;
-    if (activeOp && !activeOp.done) return;
+    if (shouldSilence() || hasActiveTransitionLock()) return;
     const { player, els } = mediaElementsSync();
-    for (const el of els) {
-      if (el.__mspSilenced) continue;
-      el.muted = false;
-      el.volume = player && el === player._player ? ownLevel(player) : 1;
-    }
+    applySilenceState(player, els);
   };
 
   let lastState = '';
@@ -1169,6 +1216,7 @@
     events.addListener('queue_update', pushQueue);
     // Ads off from the first moment: a break queued before the bridge attached never starts.
     try { adsOff(); } catch (e) { /* no service yet */ }
+    localPlayer().catch(() => null);
     traceSkips();
   };
 

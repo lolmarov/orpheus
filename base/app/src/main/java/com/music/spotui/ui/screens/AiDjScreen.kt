@@ -102,6 +102,7 @@ import com.music.spotui.ai.AiDjSessionManager
 import com.music.spotui.ai.AiDjSessionState
 import com.music.spotui.ai.DjCharacterMode
 import com.music.spotui.ai.DjSessionPhase
+import com.music.spotui.ai.buildActiveOrbitalCovers
 import com.music.spotui.data.repository.DualTrackItem
 import com.music.spotui.di.Graph
 import com.music.spotui.ui.components.bottomBarsSpace
@@ -477,7 +478,7 @@ fun shouldAnimateAiDjVisual(
 
 object AiDjDeckBuilder {
     private const val SEVEN_DAYS_MS = 7L * 24L * 60L * 60L * 1000L
-    const val MAX_ACTIVE_COVERS = 9
+    const val MAX_ACTIVE_COVERS = AiDjSessionState.MAX_ORBITAL_COVERS
 
     fun visualMode(
         covers: List<AiDjCoverItem>,
@@ -497,23 +498,16 @@ object AiDjDeckBuilder {
     fun buildActiveCovers(
         currentTrack: DualTrackItem?,
         upcomingTracks: List<DualTrackItem>,
-    ): List<AiDjCoverItem> {
-        if (currentTrack == null) return emptyList()
-        val seen = LinkedHashMap<String, AiDjCoverItem>()
-        val ordered = listOf(currentTrack) + upcomingTracks
-        for (track in ordered) {
-            if (seen.size >= MAX_ACTIVE_COVERS) break
-            val key = normalizeAlbumKey(track.album, track.artist, track.uri.ifBlank { track.id })
-            if (key in seen) continue
-            seen[key] = AiDjCoverItem(
-                key = key,
-                title = track.album.ifBlank { track.title },
-                artist = track.artist,
-                coverUri = track.coverUri,
+    ): List<AiDjCoverItem> =
+        buildActiveOrbitalCovers(currentTrack, upcomingTracks, MAX_ACTIVE_COVERS).map { art ->
+            AiDjCoverItem(
+                key = art.albumKey,
+                title = art.title,
+                artist = art.artist,
+                coverUri = art.coverUri,
+                reason = art.reason,
             )
         }
-        return seen.values.toList()
-    }
 
     fun buildDailyPreviewCovers(
         listens: List<AiDjListenSample>,

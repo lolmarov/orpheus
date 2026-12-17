@@ -580,11 +580,30 @@ fun MiniPlayer() {
                     }
                     Column(modifier = Modifier.padding(start = 12.dp, end = 8.dp)
                         .graphicsLayer { alpha = if (page == 1) blend?.wordsAlpha() ?: 1f else 1f }) {
+                        val hasMusicalTrack = m.title.isNotBlank()
+                        val showAdIndicator = adPlaying && page == 1
                         Text(
-                            text = if (adPlaying) stringResource(R.string.ad_playing) else (m.title), color = Color.White, fontSize = 13.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            text = if (showAdIndicator && !hasMusicalTrack) stringResource(R.string.ad_playing) else (m.title), color = Color.White, fontSize = 13.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             modifier = Modifier.fillMaxWidth().titleMarquee(iterations = Int.MAX_VALUE),
                         )
-                        if (!adPlaying) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        if (!showAdIndicator || hasMusicalTrack) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            if (showAdIndicator) {
+                                Text(
+                                    text = stringResource(R.string.ad_playing),
+                                    color = OrpheusColors.AccentCoral,
+                                    fontSize = 10.sp,
+                                    lineHeight = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    modifier = Modifier
+                                        .background(
+                                            color = OrpheusColors.AccentCoral.copy(alpha = 0.18f),
+                                            shape = RoundedCornerShape(4.dp),
+                                        )
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                                Spacer(Modifier.width(5.dp))
+                            }
                             Text(
                                 text = m.singer, color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, lineHeight = 15.sp,
                                 maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -992,6 +1011,8 @@ private fun HubMiniPlayer(
                 val adPlaying = SongPlayer.adPlaying
                 val shownTitle = s?.title ?: outgoing?.title ?: songTitle
                 val shownArtist = s?.singer ?: outgoing?.artist ?: songSinger
+                val hasMusicalTrack = shownTitle.isNotBlank()
+                val showAdIndicator = adPlaying && page == 1
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -999,7 +1020,7 @@ private fun HubMiniPlayer(
                         .graphicsLayer { alpha = if (page == 1) blend?.wordsAlpha() ?: 1f else 1f },
                 ) {
                     Text(
-                        text = if (adPlaying) stringResource(R.string.ad_playing) else shownTitle,
+                        text = if (showAdIndicator && !hasMusicalTrack) stringResource(R.string.ad_playing) else shownTitle,
                         color = OrpheusColors.TextPrimary,
                         fontSize = if (isFrostedPill) 13.5.sp else 14.sp,
                         lineHeight = 17.sp,
@@ -1008,18 +1029,37 @@ private fun HubMiniPlayer(
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth().titleMarquee(enabled = showScrollingTitle && page == activePage, iterations = Int.MAX_VALUE),
                     )
-                    if (!adPlaying) {
+                    if (!showAdIndicator || hasMusicalTrack) {
                         Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = shownArtist,
-                            color = if (isFrostedPill) Color.White.copy(alpha = 0.72f) else Color(0xFFD0D4E2).copy(alpha = 0.82f),
-                            fontSize = if (isFrostedPill) 12.sp else 11.5.sp,
-                            lineHeight = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth().titleMarquee(enabled = showScrollingTitle && page == activePage, iterations = Int.MAX_VALUE),
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            if (showAdIndicator) {
+                                Text(
+                                    text = stringResource(R.string.ad_playing),
+                                    color = OrpheusColors.AccentCoral,
+                                    fontSize = 10.sp,
+                                    lineHeight = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    modifier = Modifier
+                                        .background(
+                                            color = OrpheusColors.AccentCoral.copy(alpha = 0.18f),
+                                            shape = RoundedCornerShape(4.dp),
+                                        )
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                                Spacer(Modifier.width(5.dp))
+                            }
+                            Text(
+                                text = shownArtist,
+                                color = if (isFrostedPill) Color.White.copy(alpha = 0.72f) else Color(0xFFD0D4E2).copy(alpha = 0.82f),
+                                fontSize = if (isFrostedPill) 12.sp else 11.5.sp,
+                                lineHeight = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false).titleMarquee(enabled = showScrollingTitle && page == activePage, iterations = Int.MAX_VALUE),
+                            )
+                        }
                     }
                 }
             }

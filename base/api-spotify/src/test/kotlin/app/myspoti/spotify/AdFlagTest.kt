@@ -103,13 +103,15 @@ class AdFlagTest {
         val disguisedAd = """{"kind":"track","uri":"spotify:track:disguisedAd","advertiser":"Sponsor","provider":"ad","isAd":true,"name":"Ad Title","durationMs":15000}"""
         val disguisedState = """{"track":$disguisedAd,"contextUri":"spotify:ad:ctx1","next":null,"isPaused":false,"isBuffering":false,"positionMs":0,"timestamp":${System.currentTimeMillis()},"restrictions":{}}"""
         host.post("""{"type":"state","state":$disguisedState}""")
-        waitFor("disguised ad flagged") { player.adPlaying.value }
+        waitFor("disguised ad flagged") { player.adPlaying.value && player.state.value?.isBuffering == true }
         assertEquals("spotify:track:A", player.state.value?.item?.uri)
         assertEquals(true, player.state.value?.isBuffering)
 
         val ctxOnlyAd = """{"kind":"track","uri":"spotify:interruption:123","name":"","durationMs":15000}"""
         val ctxState = """{"track":$ctxOnlyAd,"contextUri":"spotify:playlist:C","next":null,"isPaused":false,"isBuffering":false,"positionMs":0,"timestamp":${System.currentTimeMillis()},"restrictions":{}}"""
         host.post("""{"type":"state","state":$ctxState}""")
+        delay(50)
+        assertEquals(true, player.adPlaying.value)
         assertEquals("spotify:track:A", player.state.value?.item?.uri)
     }
 }

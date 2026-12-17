@@ -171,33 +171,57 @@ data class AiDjSessionState(
     /**
      * Orbital covers to render on `AiDjScreen`:
      * - Idle: fixed daily 0..9 covers for current profile (0 -> Variant B fallback).
-     * - Active: current release in front + up to 2 next distinct releases (single-album OST -> 1 cover).
+     * - Active: current release in front + up to 8 next distinct releases with valid artwork (single-album OST -> 1 cover).
      */
     val activeOrbitalCovers: List<OrbitalAlbumArt>
         get() {
             val cur = currentTrack
             if (!active || cur == null) return dailyOrbitalCovers
-            val ordered = buildList {
-                add(cur)
-                upcomingEntries.forEach { add(it.track) }
-            }
-            val distinct = LinkedHashMap<String, OrbitalAlbumArt>()
-            for (t in ordered) {
-                val albName = t.album.ifBlank { t.title }
-                val key = TrackMatcher.fold("$albName|${t.artist.substringBefore(',')}")
-                    .ifBlank { t.id }
-                if (key !in distinct) {
-                    distinct[key] = OrbitalAlbumArt(
-                        albumKey = key,
-                        title = albName,
-                        artist = t.artist,
-                        coverUri = t.coverUri,
-                    )
-                    if (distinct.size >= 3) break
-                }
-            }
-            return distinct.values.toList()
+            return buildActiveOrbitalCovers(cur, upcomingEntries.map { it.track })
         }
+
+    companion object {
+        const val MAX_ORBITAL_COVERS = 9
+    }
+}
+
+/**
+ * Single unified calculation for active AI DJ orbital covers.
+ * Filters out blank cover URIs before deduplicating by normalized album+artist key,
+ * capping at [maxCovers] (default [AiDjSessionState.MAX_ORBITAL_COVERS] = 9).
+ */
+fun buildActiveOrbitalCovers(
+    currentTrack: DualTrackItem?,
+    upcomingTracks: List<DualTrackItem>,
+    maxCovers: Int = AiDjSessionState.MAX_ORBITAL_COVERS,
+): List<OrbitalAlbumArt> {
+    if (currentTrack == null || maxCovers <= 0) return emptyList()
+    val ordered = buildList(1 + upcomingTracks.size) {
+        add(currentTrack)
+        addAll(upcomingTracks)
+    }
+    val distinct = LinkedHashMap<String, OrbitalAlbumArt>()
+    for (t in ordered) {
+        if (t.coverUri.isBlank()) continue
+        val albName = t.album.ifBlank { t.title }
+        val cleanAlbum = TrackMatcher.fold(albName)
+        val cleanArtist = TrackMatcher.fold(t.artist.substringBefore(','))
+        val key = if (cleanAlbum.isNotBlank()) {
+            "$cleanAlbum|$cleanArtist"
+        } else {
+            TrackMatcher.fold(t.uri.ifBlank { t.id }).ifBlank { t.uri.ifBlank { t.id } }
+        }
+        if (key !in distinct) {
+            distinct[key] = OrbitalAlbumArt(
+                albumKey = key,
+                title = albName,
+                artist = t.artist,
+                coverUri = t.coverUri,
+            )
+            if (distinct.size >= maxCovers) break
+        }
+    }
+    return distinct.values.toList()
 }
 
 /**

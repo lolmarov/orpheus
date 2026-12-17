@@ -1,7 +1,12 @@
 package com.music.spotui.audio
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -229,5 +234,92 @@ class WaveformEnvelopeStoreTest {
         )
         assertEquals(WaveformEnvelopeStore.BAR_COUNT, silenceAndNan.size)
         assertTrue(silenceAndNan.all { it.isFinite() && it in WaveformEnvelopeStore.MIN_BAR_LEVEL..WaveformEnvelopeStore.MAX_BAR_LEVEL })
+    }
+
+    @Test
+    fun observeAnalysisReadyPicksUpLateEmissionAfterPrefetchedNeighbours() = runBlocking {
+        val readyFlow = MutableSharedFlow<String>(extraBufferCapacity = 4)
+        val subscribed = CompletableDeferred<Unit>()
+        var subscribedCount = 0
+        var matchedCount = 0
+
+        val job = launch {
+            WaveformEnvelopeStore.observeAnalysisReady(
+                candidates = listOf("ytmusic:track:current"),
+                analysisReady = readyFlow,
+                onSubscribed = {
+                    subscribedCount++
+                    subscribed.complete(Unit)
+                },
+                onMatched = { matchedCount++ },
+            )
+        }
+
+        subscribed.await()
+        assertEquals(1, subscribedCount)
+        assertEquals(0, matchedCount)
+
+        // Prefetched neighbour tracks must not trigger a false match.
+        readyFlow.emit("ytmusic:track:neighbour-1")
+        readyFlow.emit("ytmusic:track:neighbour-2")
+        kotlinx.coroutines.yield()
+        assertTrue("Observer must remain active waiting for current track", job.isActive)
+        assertEquals(0, matchedCount)
+
+        // Late analysisReady for the current track wakes the observer without timeout.
+        readyFlow.emit("ytmusic:track:current")
+        job.join()
+        assertEquals(1, matchedCount)
+    }
+
+    @Test
+    fun coldToWarmWf97AndAutoMixOffToggleKeepsOnlineNoLocalAnalysisAccurate() {
+        val key = "test:cold-warm-wf97:track-3"
+        val disk = HashMap<String, FloatArray>()
+        var autoMixOn = false
+
+        // 1. Cold start with AutoMix off and online-only stream -> ONLINE_NO_LOCAL_ANALYSIS.
+        val cold = WaveformEnvelopeStore.resolveEnvelopeCore(
+            trackKey = key,
+            readDisk = { disk[it] },
+            findAutoMixBarDb = { if (autoMixOn) WaveformEnvelopeStore.normalizeBarDb(floatArrayOf(-24f, -8f)) else null },
+            decodeLocalPcm = { null },
+            writeDisk = { k, v -> disk[k] = v },
+        )
+        assertNull(cold)
+        assertEquals(
+            WaveformEnvelopeStore.FallbackReason.ONLINE_NO_LOCAL_ANALYSIS,
+            WaveformEnvelopeStore.lastReason(key),
+        )
+
+        // 2. AutoMix toggled on and analysis arrives -> writes WF97 bytes to disk.
+        autoMixOn = true
+        val fromAutoMix = WaveformEnvelopeStore.resolveEnvelopeCore(
+            trackKey = key,
+            readDisk = { disk[it] },
+            findAutoMixBarDb = { if (autoMixOn) WaveformEnvelopeStore.normalizeBarDb(floatArrayOf(-24f, -8f)) else null },
+            decodeLocalPcm = { null },
+            writeDisk = { k, v -> disk[k] = v },
+        )
+        assertEquals(WaveformEnvelopeStore.FallbackReason.AUTOMIX_BAR_DB, fromAutoMix?.second)
+
+        // Verify WF97 round-trip serialization on the written envelope.
+        val serialized = ByteArrayOutputStream().also { out ->
+            WaveformEnvelopeStore.writeEnvelopeToStream(out, fromAutoMix!!.first)
+        }.toByteArray()
+        val warmWf97 = WaveformEnvelopeStore.readEnvelopeFromStream(ByteArrayInputStream(serialized))!!
+        assertArrayEquals(fromAutoMix!!.first, warmWf97, 0.0001f)
+
+        // 3. Even if AutoMix is later toggled off, warm WF97 disk cache still serves the envelope.
+        autoMixOn = false
+        val warmHit = WaveformEnvelopeStore.resolveEnvelopeCore(
+            trackKey = key,
+            readDisk = { warmWf97 },
+            findAutoMixBarDb = { null },
+            decodeLocalPcm = { null },
+            writeDisk = { _, _ -> },
+        )
+        assertEquals(WaveformEnvelopeStore.FallbackReason.CACHE_HIT_DISK, warmHit?.second)
+        assertFalse(warmHit?.first == null)
     }
 }

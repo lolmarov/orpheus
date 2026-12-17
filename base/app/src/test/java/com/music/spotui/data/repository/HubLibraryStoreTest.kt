@@ -506,4 +506,125 @@ class HubLibraryStoreTest {
         DataSaverGlide.resetDiagnosticsForTests()
         assertEquals(DataSaverGlide.DiagnosticsSnapshot(), DataSaverGlide.diagnostics())
     }
+
+    @Test
+    fun sameDisplayNameWithDifferentIdsAcrossSignOutNeverLeaksAndIsolatesBlankIds() = runBlocking {
+        val accA = AccountStatus(
+            spotifyConnected = true,
+            ytmConnected = true,
+            spotifyUser = "Alex",
+            ytmUser = "Alex",
+            spotifyAccountId = "sp_id_a",
+            ytmAccountKey = "ytm_channel_a",
+        )
+        val accB = AccountStatus(
+            spotifyConnected = true,
+            ytmConnected = true,
+            spotifyUser = "Alex",
+            ytmUser = "Alex",
+            spotifyAccountId = "sp_id_b",
+            ytmAccountKey = "ytm_channel_b",
+        )
+        val accBlankId = AccountStatus(
+            spotifyConnected = true,
+            ytmConnected = true,
+            spotifyUser = "Alex",
+            ytmUser = "Alex",
+            spotifyAccountId = null,
+            ytmAccountKey = "",
+        )
+
+        val keyA = buildLibraryIdentityKey(accA)
+        val keyB = buildLibraryIdentityKey(accB)
+        val keyBlank = buildLibraryIdentityKey(accBlankId)
+
+        assertFalse("Same display name with different IDs must produce distinct keys", keyA == keyB)
+        assertFalse("Temporarily blank ID must be isolated from ID-bound bucket A", keyBlank == keyA)
+        assertFalse("Temporarily blank ID must be isolated from ID-bound bucket B", keyBlank == keyB)
+
+        val source = FakeHubLibrarySource()
+        val lateGate = CompletableDeferred<Unit>()
+        val lateStarted = CompletableDeferred<Unit>()
+        var mode = "A"
+        source.spotifyEntriesFn = {
+            when (mode) {
+                "A" -> Result.success(
+                    listOf(LibraryEntry("a_pl", "A Private List", "Плейлист", "", true, uri = "spotify:playlist:a_pl")),
+                )
+                "A_SLOW" -> {
+                    lateStarted.complete(Unit)
+                    lateGate.await()
+                    Result.success(
+                        listOf(LibraryEntry("a_late", "A Late List", "Плейлист", "", true, uri = "spotify:playlist:a_late")),
+                    )
+                }
+                else -> Result.success(
+                    listOf(LibraryEntry("b_pl", "B List", "Плейлист", "", true, uri = "spotify:playlist:b_pl")),
+                )
+            }
+        }
+        source.ytmPlaylistsFn = {
+            when (mode) {
+                "A", "A_SLOW" -> Result.success(
+                    listOf(Playlist("ytmusic:playlist:VLa_yt", "A YTM", null, "Alex", emptyList(), 5)),
+                )
+                else -> Result.success(
+                    listOf(Playlist("ytmusic:playlist:VLb_yt", "B YTM", null, "Alex", emptyList(), 7)),
+                )
+            }
+        }
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val store = HubLibraryStoreController(
+                source = source,
+                scope = scope,
+                ioDispatcher = Dispatchers.Default,
+            )
+
+            // Load A and save scroll position
+            store.activateAccount(keyA, accA)
+            store.refresh(keyA, accA)
+            assertTrue(store.state.value.items.any { it.id == "a_pl" })
+            store.saveScrollPosition(keyA, index = 17, offset = 64)
+
+            // Normal re-entry for A preserves cached items & scroll position
+            val reenteredA = store.activateAccount(keyA, accA)
+            assertTrue(reenteredA.items.any { it.id == "a_pl" })
+            assertEquals(17, reenteredA.scrollIndex)
+            assertEquals(64, reenteredA.scrollOffset)
+
+            // Start a slow refresh for A, then sign out before A finishes
+            mode = "A_SLOW"
+            val slowAJob = launch { store.refresh(keyA, accA, force = true) }
+            lateStarted.await()
+
+            store.clearOnSignOut(spotify = true, ytm = true)
+            assertTrue("Sign-out must clear active state immediately", store.state.value.items.isEmpty())
+
+            // Activate B (with same display name "Alex"!) -> must never show A's items even on frame 1
+            mode = "B"
+            val frame1B = store.activateAccount(keyB, accB)
+            assertEquals(keyB, frame1B.accountKey)
+            assertFalse("B must never see A's Spotify item on frame 1", frame1B.items.any { it.id == "a_pl" })
+            assertFalse("B must never see A's YTM item on frame 1", frame1B.items.any { it.id == "a_yt" })
+            assertEquals(0, frame1B.scrollIndex)
+
+            // Release late response from A -> must be discarded
+            lateGate.complete(Unit)
+            slowAJob.join()
+            assertFalse(store.state.value.items.any { it.id == "a_late" })
+            assertFalse(store.state.value.items.any { it.id == "a_pl" })
+
+            // Refresh B -> only B's items appear
+            store.refresh(keyB, accB)
+            val loadedB = store.state.value
+            assertTrue(loadedB.items.any { it.id == "b_pl" })
+            assertTrue(loadedB.items.any { it.id == "b_yt" })
+            assertFalse(loadedB.items.any { it.id == "a_pl" })
+            assertFalse(loadedB.items.any { it.id == "a_late" })
+        } finally {
+            scope.cancel()
+        }
+    }
 }

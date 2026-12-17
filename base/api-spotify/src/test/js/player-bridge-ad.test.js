@@ -47,6 +47,7 @@ function createAdHarness({ keepAds = false } = {}) {
   }
 
   const elemA = new FakeHTMLMediaElement('elemA', 'https://adstudio-assets.scdn.co/ad1.mp3');
+  const elemB = new FakeHTMLMediaElement('elemB', 'https://audio-fa.scdn.co/audio/trackB.mp3');
   const localPlayerObj = { _player: elemA, _playerVolume: 1.0, _cubicVolume: false };
 
   let currentState = {
@@ -124,11 +125,11 @@ function createAdHarness({ keepAds = false } = {}) {
     document: doc,
     location: { pathname: '/preferences' },
     navigator: {},
-    performance: { now: () => 1000 },
+    performance: { now: () => Date.now() },
     setTimeout,
     clearTimeout,
     __mspKeepAds: keepAds,
-    __mspMedia: new Set([elemA]),
+    __mspMedia: new Set([elemA, elemB]),
   };
   sandbox.window = sandbox;
   sandbox.addEventListener = () => {};
@@ -146,6 +147,8 @@ function createAdHarness({ keepAds = false } = {}) {
   return {
     sandbox,
     elemA,
+    elemB,
+    localPlayerObj,
     hostMessages,
     volumeAtStatePost,
     setState: s => { currentState = s; },
@@ -243,6 +246,77 @@ test('3. media.mute({on:false}) clears __mspAdMuted and restores volume on real 
   assert.strictEqual(h.sandbox.__mspMuted, false);
   assert.strictEqual(h.sandbox.__mspAdMuted, false);
   assert.strictEqual(h.elemA.volume, 1.0);
+});
+
+test('4. pushState ad mute/clear keeps retired elemA SILENT after A -> B switch and respects media.hush', async () => {
+  const h = createAdHarness();
+  const FADE_OUT_STEPS = [0.5, 0.2, 0.05, 0.002];
+  h.elemA.currentTime = 20.0;
+
+  await h.call('media.fade', { opId: 1, steps: FADE_OUT_STEPS, ms: 16, rise: { ms: 80, wait: 12000 } });
+  await new Promise(r => setTimeout(r, 100));
+  h.localPlayerObj._player = h.elemB;
+  h.elemB.currentTime = 0.0;
+  h.elemB.paused = false;
+  h.elemB.dispatchEvent('loadeddata');
+  await h.call('media.rise', { opId: 1, ms: 80, wait: 4000, keep: true, confirmed: true, sameUri: false });
+  await new Promise(r => setTimeout(r, 30));
+  h.elemB.currentTime = 0.1;
+  await new Promise(r => setTimeout(r, 30));
+  h.elemB.currentTime = 0.2;
+  await new Promise(r => setTimeout(r, 180));
+  assert.strictEqual(h.elemB.volume, 1.0);
+  assert.ok(h.elemA.volume <= SILENT + 1e-6);
+
+  // Ad starts synchronously via pushState -> both elements SILENT, retired lock preserved on elemA
+  h.setState({
+    item: { type: 'ad', uri: 'spotify:ad:99', name: 'Ad' },
+    context: { uri: 'spotify:playlist:test' },
+    previousItems: [], nextItems: [],
+    isPaused: false, isBuffering: false, positionAsOfTimestamp: 0, timestamp: 2000,
+    duration: 30000, shuffle: false, repeat: 0, speed: 1, restrictions: {},
+  });
+  h.emitUpdate();
+  assert.strictEqual(h.sandbox.__mspAdMuted, true);
+  assert.ok(h.elemA.volume <= SILENT + 1e-6);
+  assert.ok(h.elemB.volume <= SILENT + 1e-6);
+
+  // Ad ends via pushState -> ONLY active elemB restores, retired elemA stays SILENT
+  h.setState({
+    item: { type: 'track', uri: 'spotify:track:B', name: 'Track B' },
+    context: { uri: 'spotify:playlist:test' },
+    previousItems: [], nextItems: [],
+    isPaused: false, isBuffering: false, positionAsOfTimestamp: 100, timestamp: 3000,
+    duration: 200000, shuffle: false, repeat: 0, speed: 1, restrictions: {},
+  });
+  h.emitUpdate();
+  assert.strictEqual(h.sandbox.__mspAdMuted, false);
+  assert.strictEqual(h.elemB.volume, 1.0, 'active elemB must restore after ad');
+  assert.ok(h.elemA.volume <= SILENT + 1e-6, 'retired elemA must stay SILENT after clearAdMuteSync');
+
+  // Overlapping hush: ad ends while media.hush is active -> elemB stays SILENT until hush clears
+  await h.call('media.hush', { on: true });
+  h.setState({
+    item: { type: 'ad', uri: 'spotify:ad:100', name: 'Ad 2' },
+    context: { uri: 'spotify:playlist:test' },
+    previousItems: [], nextItems: [],
+    isPaused: false, isBuffering: false, positionAsOfTimestamp: 0, timestamp: 4000,
+    duration: 30000, shuffle: false, repeat: 0, speed: 1, restrictions: {},
+  });
+  h.emitUpdate();
+  h.setState({
+    item: { type: 'track', uri: 'spotify:track:B2', name: 'Track B2' },
+    context: { uri: 'spotify:playlist:test' },
+    previousItems: [], nextItems: [],
+    isPaused: false, isBuffering: false, positionAsOfTimestamp: 100, timestamp: 5000,
+    duration: 200000, shuffle: false, repeat: 0, speed: 1, restrictions: {},
+  });
+  h.emitUpdate();
+  assert.strictEqual(h.sandbox.__mspAdMuted, false);
+  assert.ok(h.elemB.volume <= SILENT + 1e-6, 'elemB must stay SILENT while hush is active');
+  await h.call('media.hush', { on: false });
+  assert.strictEqual(h.elemB.volume, 1.0, 'elemB restores once hush clears');
+  assert.ok(h.elemA.volume <= SILENT + 1e-6, 'retired elemA still SILENT');
 });
 
 (async () => {

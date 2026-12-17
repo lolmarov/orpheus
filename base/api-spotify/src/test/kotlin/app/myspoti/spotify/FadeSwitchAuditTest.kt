@@ -296,4 +296,60 @@ class FadeSwitchAuditTest {
         assertEquals(cfOpId, riseArgs.longField("opId"), "crossfade rise confirmation must carry the same opId")
         assertEquals(SpotifyPlayer.CROSSFADE_IN_MS, riseArgs.longField("ms"))
     }
+
+    @Test fun `previous at 15s same-URI restart sends media rise with matching opId confirmed=true sameUri=true`() = runBlocking {
+        host.post("""{"type":"ready"}""")
+        waitFor("bridge ready") { bridge.ready.value }
+        host.post(stateJson("spotify:track:A", "Track A", positionMs = 15_000L, playbackId = "pb-A"))
+        waitFor("track A state") { player.state.value?.item?.uri == "spotify:track:A" }
+
+        player.previous()
+
+        val fadeCall = host.calls.lastOrNull { it.first == "media.fade" }
+        assertNotNull(fadeCall, "previous() must issue media.fade")
+        val opId = parseArgs(fadeCall!!.second).longField("opId")!!
+
+        host.post(stateJson("spotify:track:A", "Track A", positionMs = 120L, playbackId = "pb-A", buffering = false))
+        waitFor("media.rise sent for same-URI restart") { host.calls.any { it.first == "media.rise" } }
+        val riseArgs = parseArgs(host.calls.last { it.first == "media.rise" }.second)
+        assertEquals(opId, riseArgs.longField("opId"))
+        assertEquals(true, riseArgs.boolField("confirmed"))
+        assertEquals(true, riseArgs.boolField("sameUri"))
+    }
+
+    @Test fun `slow track switch and buffering over 4s keeps waiting and sends confirmed media rise with matching opId`() = runBlocking {
+        host.post("""{"type":"ready"}""")
+        waitFor("bridge ready") { bridge.ready.value }
+        host.post(stateJson("spotify:track:A", "Track A", positionMs = 15_000L, playbackId = "pb-A", nextUri = "spotify:track:B"))
+        waitFor("track A state") { player.state.value?.item?.uri == "spotify:track:A" }
+
+        player.next()
+        val initialOpId = parseArgs(host.calls.last { it.first == "media.fade" }.second).longField("opId")!!
+
+        delay(2_650)
+        assertTrue(host.calls.none { it.first == "media.rise" }, "Must not send media.rise before Track B arrives")
+        assertTrue(host.calls.none { it.first == "media.volume" }, "Must not restore prematurely past 2.5s")
+        val latestOpId = host.calls.last { it.first == "media.fade" || it.first == "media.ramp" }
+            .let { parseArgs(it.second).longField("opId")!! }
+        assertTrue(latestOpId >= initialOpId, "Any retry fade/ramp must preserve or increment opId monotonically")
+
+        host.post(stateJson("spotify:track:B", "Track B", positionMs = 0L, playbackId = "pb-B", buffering = true))
+        delay(1_600)
+        assertTrue(host.calls.none { it.first == "media.rise" }, "Must keep waiting while Track B buffers")
+
+        host.post(stateJson("spotify:track:B", "Track B", positionMs = 80L, playbackId = "pb-B", buffering = false))
+        waitFor("media.rise sent after >4s buffering") { host.calls.any { it.first == "media.rise" } }
+        val riseArgs = parseArgs(host.calls.last { it.first == "media.rise" }.second)
+        assertEquals(latestOpId, riseArgs.longField("opId"))
+        assertEquals(true, riseArgs.boolField("confirmed"))
+        assertEquals(false, riseArgs.boolField("sameUri"))
+    }
+
+    @Test fun `shouldRestartOnPreviousRefused uses 3000ms threshold matching Plan`() {
+        assertFalse(SpotifyPlayer.shouldRestartOnPreviousRefused(2_999L, hasBefore = true, hasContext = true))
+        assertTrue(SpotifyPlayer.shouldRestartOnPreviousRefused(3_000L, hasBefore = true, hasContext = true))
+        assertTrue(SpotifyPlayer.shouldRestartOnPreviousRefused(3_001L, hasBefore = true, hasContext = true))
+        assertTrue(SpotifyPlayer.shouldRestartOnPreviousRefused(500L, hasBefore = false, hasContext = true))
+        assertTrue(SpotifyPlayer.shouldRestartOnPreviousRefused(500L, hasBefore = true, hasContext = false))
+    }
 }

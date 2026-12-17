@@ -1511,11 +1511,11 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             }
             adState = s
             adStateAt = System.currentTimeMillis()
-            if (!_adPlaying.value) wake.trySend(Unit)
-            _adPlaying.value = true
             intent = intent?.copy(adSeen = true)
             _state.value = lastTrackState?.copy(isBuffering = true) ?: s.copy(item = null)
             showIntent()
+            if (!_adPlaying.value) wake.trySend(Unit)
+            _adPlaying.value = true
             return
         }
         val adJustEnded = _adPlaying.value
@@ -2463,8 +2463,9 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                 val pos = s?.positionAt(System.currentTimeMillis()) ?: 0L
                 val before = s?.previous?.takeIf { it.kind == ItemKind.TRACK }?.uri
                 val ctx = s?.contextUri
-                bridge.logger?.invoke("previous refused (${e.message}): ${if (pos > 3_000 || before == null || ctx == null) "song restarted" else "song before played"}")
-                if (pos > 3_000 || before == null || ctx == null) seek(0) else playNow(ctx, trackUri = before, order = lastOrder?.takeIf { it.first == ctx }?.second, origin = "previous refused")
+                val restart = shouldRestartOnPreviousRefused(pos, before != null, ctx != null)
+                bridge.logger?.invoke("previous refused (${e.message}): ${if (restart) "song restarted" else "song before played"}")
+                if (restart) seek(0) else playNow(ctx!!, trackUri = before, order = lastOrder?.takeIf { it.first == ctx }?.second, origin = "previous refused")
             }
         }
     }
@@ -2807,6 +2808,9 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
          * same URI as proof of a track change — skipping at 0.4s into a track used to trigger that
          * immediately on the old track and unmute its remaining buffer!
          */
+        internal fun shouldRestartOnPreviousRefused(posMs: Long, hasBefore: Boolean, hasContext: Boolean): Boolean =
+            posMs >= 3_000L || !hasBefore || !hasContext
+
         internal fun isTrackMovedForFade(
             state: PlayerState,
             from: String?,

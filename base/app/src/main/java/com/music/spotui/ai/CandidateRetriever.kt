@@ -1049,20 +1049,26 @@ class CandidateRetriever(
     /**
      * Collects immediately playable local/cached tracks (offline files + in-memory cached Spotify/YTM
      * seeds) with zero remote network round-trips so Open Flow can emit Wave 1 in <1s.
+     *
+     * Interleaves offline and online cached pools by [mode] BEFORE deduplication and `.take(limit)`
+     * so large offline catalogs (`>= limit`) never truncate online Spotify/YTM cached candidates.
      */
     suspend fun collectInstantLocalCandidates(
         offlineOnly: Boolean = false,
         limit: Int = DEFAULT_POOL_SIZE,
+        mode: DjCharacterMode = DjCharacterMode.BALANCE,
     ): List<CandidateTrack> = coroutineScope {
+        if (limit <= 0) return@coroutineScope emptyList()
+        val fetchLimit = limit.coerceAtLeast(32)
         val offlineDef = async {
             safeCatalogCall(INSTANT_LOCAL_TIMEOUT_MS, emptyList()) {
-                gateway.offlineTracks(limit = limit.coerceAtLeast(32))
+                gateway.offlineTracks(limit = fetchLimit)
             }.map { it.copy(isOfflineAvailable = true) }
         }
         val cachedDef = if (!offlineOnly) {
             async {
                 safeCatalogCall(INSTANT_LOCAL_TIMEOUT_MS, emptyList()) {
-                    gateway.cachedPlayableTracks(limit = limit.coerceAtLeast(32))
+                    gateway.cachedPlayableTracks(limit = fetchLimit)
                 }
             }
         } else null
@@ -1070,7 +1076,36 @@ class CandidateRetriever(
         val offline = offlineDef.await()
         val cached = cachedDef?.await().orEmpty()
         if (offline.isEmpty() && cached.isEmpty()) return@coroutineScope emptyList()
-        deduplicateAndEnrich(offline + cached).take(limit)
+        if (offlineOnly || cached.isEmpty()) return@coroutineScope deduplicateAndEnrich(offline).take(limit)
+        if (offline.isEmpty()) return@coroutineScope deduplicateAndEnrich(cached).take(limit)
+
+        val mixed = interleaveByMode(offline = offline, cached = cached, mode = mode)
+        deduplicateAndEnrich(mixed).take(limit)
+    }
+
+    private fun interleaveByMode(
+        offline: List<CandidateTrack>,
+        cached: List<CandidateTrack>,
+        mode: DjCharacterMode,
+    ): List<CandidateTrack> {
+        val (offlineBurst, cachedBurst) = when (mode) {
+            DjCharacterMode.DISCOVERY -> 1 to 2
+            DjCharacterMode.FAMILIAR -> 2 to 1
+            DjCharacterMode.BALANCE, DjCharacterMode.POPULAR -> 1 to 1
+        }
+        val out = ArrayList<CandidateTrack>(offline.size + cached.size)
+        var oi = 0
+        var ci = 0
+        while (oi < offline.size || ci < cached.size) {
+            if (mode == DjCharacterMode.DISCOVERY) {
+                repeat(cachedBurst) { if (ci < cached.size) out += cached[ci++] }
+                repeat(offlineBurst) { if (oi < offline.size) out += offline[oi++] }
+            } else {
+                repeat(offlineBurst) { if (oi < offline.size) out += offline[oi++] }
+                repeat(cachedBurst) { if (ci < cached.size) out += cached[ci++] }
+            }
+        }
+        return out
     }
 
     private suspend inline fun <T> safeCatalogCall(

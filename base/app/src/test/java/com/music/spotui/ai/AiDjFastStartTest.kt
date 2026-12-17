@@ -512,4 +512,114 @@ class AiDjFastStartTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `large offline catalog never truncates online spotify and ytm cached candidates across modes`() = runBlocking {
+        val offlinePool = (1..48).map { i ->
+            cand("off_$i", "Offline Artist $i", "Offline Track $i", service = ServiceSource.SPOTIFY, isOffline = true)
+        }
+        val interleavedCached = (1..24).flatMap { i ->
+            listOf(
+                cand("sp_cached_$i", "Spotify Artist $i", "Spotify Cached $i", service = ServiceSource.SPOTIFY, isOffline = false),
+                cand("ytm_cached_$i", "YTM Artist $i", "YTM Cached $i", service = ServiceSource.YTM, isOffline = false),
+            )
+        }
+        val gateway = HybridFastStartGateway(
+            offline = offlinePool,
+            cachedPlayable = interleavedCached,
+        )
+        val retriever = CandidateRetriever(gateway = gateway, analysisLookup = { null })
+        val limit = 24
+
+        // BALANCE: even 50/50 mix of offline and online cached (both Spotify & YTM)
+        val balanced = retriever.collectInstantLocalCandidates(offlineOnly = false, limit = limit, mode = DjCharacterMode.BALANCE)
+        assertEquals(limit, balanced.size)
+        val balOffline = balanced.count { it.id.startsWith("off_") }
+        val balSpotify = balanced.count { it.id.startsWith("sp_cached_") }
+        val balYtm = balanced.count { it.id.startsWith("ytm_cached_") }
+        assertEquals(12, balOffline)
+        assertTrue("Expected Spotify cached candidates in BALANCE", balSpotify > 0)
+        assertTrue("Expected YTM cached candidates in BALANCE", balYtm > 0)
+
+        // DISCOVERY: favors online cached over offline
+        val discovery = retriever.collectInstantLocalCandidates(offlineOnly = false, limit = limit, mode = DjCharacterMode.DISCOVERY)
+        assertEquals(limit, discovery.size)
+        val discOffline = discovery.count { it.id.startsWith("off_") }
+        val discCached = discovery.count { !it.id.startsWith("off_") }
+        assertTrue("DISCOVERY should favor online cached ($discCached) over offline ($discOffline)", discCached > discOffline)
+        assertTrue(discovery.any { it.id.startsWith("sp_cached_") })
+        assertTrue(discovery.any { it.id.startsWith("ytm_cached_") })
+
+        // FAMILIAR: favors offline over online cached while still keeping online candidates
+        val familiar = retriever.collectInstantLocalCandidates(offlineOnly = false, limit = limit, mode = DjCharacterMode.FAMILIAR)
+        assertEquals(limit, familiar.size)
+        val famOffline = familiar.count { it.id.startsWith("off_") }
+        val famCached = familiar.count { !it.id.startsWith("off_") }
+        assertTrue("FAMILIAR should favor offline ($famOffline) over online cached ($famCached)", famOffline > famCached)
+        assertTrue("FAMILIAR must still preserve online cached candidates", famCached > 0)
+
+        // OFFLINE-ONLY: strictly offline tracks
+        val offlineOnly = retriever.collectInstantLocalCandidates(offlineOnly = true, limit = limit, mode = DjCharacterMode.DISCOVERY)
+        assertEquals(limit, offlineOnly.size)
+        assertTrue("offlineOnly must return only offline tracks", offlineOnly.all { it.id.startsWith("off_") })
+    }
+
+    @Test
+    fun `fast start open flow mixes online cached tracks into wave 1 even when offline catalog exceeds pool limit`() = runBlocking {
+        val nowMs = 1_700_000_000_000L
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val largeOffline = (1..40).map { i ->
+                cand("off_$i", "Offline Artist $i", "Offline Song $i", service = ServiceSource.SPOTIFY, isOffline = true)
+            }
+            val onlineCached = (1..20).flatMap { i ->
+                listOf(
+                    cand("sp_$i", "Spotify Artist $i", "Spotify Hit $i", service = ServiceSource.SPOTIFY, isOffline = false),
+                    cand("ytm_$i", "YTM Artist $i", "YTM Hit $i", service = ServiceSource.YTM, isOffline = false),
+                )
+            }
+            val llm = SlowRemoteLlmClient(delayMs = 8_500L)
+            val gateway = HybridFastStartGateway(
+                offline = largeOffline,
+                cachedPlayable = onlineCached,
+                remoteDelayMs = 8_500L,
+                libraryDelayMs = 8_500L,
+            )
+            val engine = AiDjEngine(
+                llmClient = llm,
+                configProvider = { configuredAi },
+                catalogGateway = gateway,
+                tasteMemory = TasteMemory(clock = { nowMs }),
+                analysisLookup = { null },
+                clock = { nowMs },
+                prefetchScope = scope,
+                librarySyncTimeoutMs = 200L,
+            )
+            val bridge = RecordingBridge()
+            val controller = AiDjSessionController(
+                engine = engine,
+                configProvider = { configuredAi },
+                playbackBridge = bridge,
+                scope = scope,
+                ioDispatcher = Dispatchers.IO,
+                mainDispatcher = Dispatchers.Default,
+                waveSize = 8,
+                clock = { nowMs },
+            )
+
+            val t0 = System.nanoTime()
+            val wave = controller.startOpenFlowSession().getOrThrow()
+            val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+
+            assertTrue("Expected fast open-flow start <1000ms, got ${elapsedMs}ms", elapsedMs < 1_000L)
+            assertTrue(wave.usedFastLocalStart)
+            assertEquals(8, wave.tracks.size)
+            assertTrue(
+                "Online cached tracks must survive into Wave 1 even when offline.size >= pool limit",
+                wave.tracks.any { it.id.startsWith("sp_") || it.id.startsWith("ytm_") },
+            )
+        } finally {
+            scope.cancel()
+        }
+    }
 }

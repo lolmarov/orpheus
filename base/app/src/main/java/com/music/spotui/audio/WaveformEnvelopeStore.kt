@@ -7,6 +7,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.music.spotui.automix.AutoMix
 import com.music.spotui.automix.TrackDecoder
 import com.music.spotui.data.offline.OfflineStore
@@ -14,9 +16,10 @@ import com.music.spotui.di.Graph
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onSubscription
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -127,6 +130,7 @@ object WaveformEnvelopeStore {
         }
         val rev = revision
         val autoMixOn = AutoMix.on
+        var resumeTick by remember { mutableIntStateOf(0) }
         // Only the in-memory map is read while composing: a disk read here would stall the
         // frame (the cache directory is shared storage). Disk hits land by way of publish().
         val cached = remember(normalizedKey, rev) {
@@ -134,7 +138,14 @@ object WaveformEnvelopeStore {
                 recordReason(normalizedKey, FallbackReason.CACHE_HIT_MEM)
             }
         }
-        LaunchedEffect(normalizedKey, playbackUri, spotifyTrackId, autoMixOn) {
+        // Re-check WF97 cache / AutoMix analysis when returning from background without
+        // opening a second network stream or resetting the scrubber's position/gesture.
+        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+            if (normalizedKey.isNotBlank() && memoryEnvelope(normalizedKey) == null) {
+                resumeTick++
+            }
+        }
+        LaunchedEffect(normalizedKey, playbackUri, spotifyTrackId, autoMixOn, resumeTick) {
             // requestAsync re-reads the disk on the IO dispatcher and de-dupes in-flight work.
             // A late playbackUri or AutoMix toggle/analysisReady update is queued and retried.
             if (normalizedKey.isBlank()) {
@@ -154,18 +165,36 @@ object WaveformEnvelopeStore {
                 requestAsync(normalizedKey, trackUri, playbackUri, spotifyTrackId)
                 return@LaunchedEffect
             }
-            // Subscribe before the first check so we catch analysisReady for playbackUri,
-            // offlineUri, or parsed trackUri; ignore prefetched neighbours.
-            kotlinx.coroutines.withTimeoutOrNull(30_000L) {
-                AutoMix.analysisReady.onSubscription {
-                    requestAsync(normalizedKey, trackUri, playbackUri, spotifyTrackId)
-                }.first { readyUri -> readyUri in candidates }
-            }
-            if (memoryEnvelope(normalizedKey) == null) {
-                requestAsync(normalizedKey, trackUri, playbackUri, spotifyTrackId)
-            }
+            // Subscribe before the first check so we catch analysisReady even >30s later
+            // (e.g., slow track or returning from background); ignore prefetched neighbours.
+            observeAnalysisReady(
+                candidates = candidates,
+                analysisReady = AutoMix.analysisReady,
+                onSubscribed = { requestAsync(normalizedKey, trackUri, playbackUri, spotifyTrackId) },
+                onMatched = {
+                    if (memoryEnvelope(normalizedKey) == null) {
+                        requestAsync(normalizedKey, trackUri, playbackUri, spotifyTrackId)
+                    }
+                },
+            )
         }
         return cached
+    }
+
+    internal suspend fun <T> observeAnalysisReady(
+        candidates: List<T>,
+        analysisReady: SharedFlow<T>,
+        onSubscribed: () -> Unit,
+        onMatched: () -> Unit,
+    ) {
+        if (candidates.isEmpty()) {
+            onSubscribed()
+            return
+        }
+        analysisReady.onSubscription {
+            onSubscribed()
+        }.first { readyUri -> readyUri in candidates }
+        onMatched()
     }
 
     private fun memoryEnvelope(trackKey: String): FloatArray? {

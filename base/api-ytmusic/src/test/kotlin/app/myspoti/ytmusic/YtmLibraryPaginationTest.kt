@@ -1,5 +1,8 @@
 package app.myspoti.ytmusic
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.test.runTest
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -257,5 +260,216 @@ class YtmLibraryPaginationTest {
         lib.like("vid00000003")
         val refreshed = lib.likedTracks(0, 10)
         assertEquals(4, refreshed.items.size)
+    }
+
+    private fun nonSongAlbumItemJson(idx: Int): String = """
+        {
+          "musicResponsiveListItemRenderer": {
+            "flexColumns": [
+              {
+                "musicResponsiveListItemFlexColumnRenderer": {
+                  "text": {
+                    "runs": [{
+                      "text": "Album Row $idx",
+                      "navigationEndpoint": {
+                        "browseEndpoint": {
+                          "browseId": "MPREb_$idx",
+                          "browseEndpointContextSupportedConfigs": {
+                            "browseEndpointContextMusicConfig": {
+                              "pageType": "MUSIC_PAGE_TYPE_ALBUM"
+                            }
+                          }
+                        }
+                      }
+                    }]
+                  }
+                }
+              }
+            ]
+          }
+        }
+    """.trimIndent()
+
+    @Test
+    fun `concurrent same-page likedTracks calls serialize via per-browseId mutex without duplicate fetches`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val firstStarted = CompletableDeferred<Unit>()
+        val rec = Recorded { r, _ ->
+            val token = r.url.queryParameter("ctoken")
+            if (token == null) {
+                firstStarted.complete(Unit)
+                kotlinx.coroutines.runBlocking { gate.await() }
+                buildFirstPage((0 until 10).toList(), nextToken = "PAGE-1", headerTotal = 20)
+            } else {
+                buildContinuationPage((10 until 20).toList(), nextToken = null)
+            }
+        }
+
+        val lib = YtmLibrary(api(rec))
+        coroutineScope {
+            val first = async { lib.likedTracks(offset = 0, limit = 10) }
+            firstStarted.await()
+            val second = async { lib.likedTracks(offset = 0, limit = 10) }
+            gate.complete(Unit)
+            val p1 = first.await()
+            val p2 = second.await()
+            assertEquals(10, p1.items.size)
+            assertEquals(10, p2.items.size)
+            assertEquals(p1.items.map { it.uri }, p2.items.map { it.uri })
+        }
+    }
+
+    @Test
+    fun `repeated continuation token breaks cleanly without infinite loop`() = runTest {
+        val rec = Recorded { r, _ ->
+            val token = r.url.queryParameter("ctoken")
+            if (token == null) {
+                buildFirstPage((0 until 10).toList(), nextToken = "LOOP-TOKEN", headerTotal = 50)
+            } else {
+                // Repeats the exact same token forever if not guarded
+                buildContinuationPage((10 until 20).toList(), nextToken = "LOOP-TOKEN")
+            }
+        }
+
+        val lib = YtmLibrary(api(rec), maxPages = 20)
+        val page = lib.likedTracks(offset = 0, limit = 100)
+
+        assertEquals(20, page.items.size)
+        assertNull(page.nextOffset)
+        assertEquals(2, rec.requests.size)
+        assertFalse(lib.lastSongPageStats!!.hasMore)
+    }
+
+    @Test
+    fun `mid-browseMore like invalidates generation and prevents stale cursor publish`() = runTest {
+        val browseMoreStarted = CompletableDeferred<Unit>()
+        val browseMoreRelease = CompletableDeferred<Unit>()
+        var revision = 1
+
+        val rec = Recorded { r, _ ->
+            when {
+                r.url.encodedPath.endsWith("/like/like") -> """{"status":"STATUS_SUCCEEDED"}"""
+                r.url.queryParameter("ctoken") == "PAGE-1" -> {
+                    if (revision == 1 && !browseMoreStarted.isCompleted) {
+                        browseMoreStarted.complete(Unit)
+                        kotlinx.coroutines.runBlocking { browseMoreRelease.await() }
+                    }
+                    val ids = if (revision == 1) (10 until 20).toList() else (10 until 25).toList()
+                    buildContinuationPage(ids, nextToken = null)
+                }
+                else -> buildFirstPage(
+                    (0 until 10).toList(),
+                    nextToken = "PAGE-1",
+                    headerTotal = if (revision == 1) 20 else 25,
+                )
+            }
+        }
+
+        val lib = YtmLibrary(api(rec))
+        coroutineScope {
+            val inFlight = async { lib.likedTracks(offset = 0, limit = 20) }
+            browseMoreStarted.await()
+
+            // Mutate while browseMore is in flight
+            revision = 2
+            lib.like("vid00000024")
+            browseMoreRelease.complete(Unit)
+            val staleResult = inFlight.await()
+            assertEquals(20, staleResult.items.size)
+
+            // Next sequential call at offset=10 must NOT reuse the stale cursor; it must re-fetch revision 2
+            val freshPage = lib.likedTracks(offset = 10, limit = 20)
+            assertEquals(15, freshPage.items.size)
+            val initialBrowseCount = rec.requests.count { (r, _) ->
+                r.url.encodedPath.endsWith("/browse") && r.url.queryParameter("ctoken") == null
+            }
+            assertEquals(2, initialBrowseCount)
+        }
+    }
+
+    @Test
+    fun `489 header rows with duplicates and non-song rows report exact SongPageStats and never mark incomplete complete`() = runTest {
+        // 489 total rows: 406 unique songs + 50 duplicate songs + 33 non-song rows = 489 rows across 25 pages
+        val uniqueCount = 406
+        val dupCount = 50
+        val nonSongCount = 33
+        val headerTotal = 489
+
+        val allRows = buildList {
+            for (i in 0 until uniqueCount) add(songItemJson(i))
+            for (i in 0 until dupCount) add(songItemJson(i))
+            for (i in 0 until nonSongCount) add(nonSongAlbumItemJson(i))
+        }
+        val pages = allRows.chunked(20)
+        assertEquals(headerTotal, allRows.size)
+
+        val rec = Recorded { r, _ ->
+            val token = r.url.queryParameter("ctoken")
+            val pageIdx = token?.removePrefix("PAGE-")?.toInt() ?: 0
+            val next = if (pageIdx + 1 < pages.size) "PAGE-${pageIdx + 1}" else null
+            val itemsJson = buildList {
+                addAll(pages[pageIdx])
+                if (next != null) add(continuationItemJson(next))
+            }.joinToString(",")
+            if (pageIdx == 0) {
+                """
+                {
+                  "contents": {
+                    "singleColumnBrowseResultsRenderer": {
+                      "tabs": [{
+                        "tabRenderer": {
+                          "content": {
+                            "sectionListRenderer": {
+                              "contents": [{
+                                "musicPlaylistShelfRenderer": {
+                                  "contents": [$itemsJson]
+                                }
+                              }]
+                            }
+                          }
+                        }
+                      }]
+                    }
+                  },
+                  "header": {
+                    "musicResponsiveHeaderRenderer": {
+                      "title": { "runs": [{ "text": "Liked music" }] },
+                      "secondSubtitle": { "runs": [{ "text": "$headerTotal songs" }] }
+                    }
+                  }
+                }
+                """.trimIndent()
+            } else {
+                """
+                {
+                  "onResponseReceivedActions": [{
+                    "appendContinuationItemsAction": {
+                      "continuationItems": [$itemsJson]
+                    }
+                  }]
+                }
+                """.trimIndent()
+            }
+        }
+
+        // First check incomplete pagination (maxPages = 5): must NOT mark complete
+        val partialLib = YtmLibrary(api(rec), maxPages = 5)
+        val partialPage = partialLib.likedTracks(offset = 0, limit = 1000)
+        assertTrue(partialLib.lastSongPageStats!!.hasMore)
+        assertNotNull(partialPage.nextOffset)
+
+        // Full pagination: 489 headerCount vs 406 uniqueSongs explained by 50 duplicates + 33 non-song rows
+        val fullLib = YtmLibrary(api(rec), maxPages = 50)
+        val fullPage = fullLib.likedTracks(offset = 0, limit = 1000)
+        assertEquals(uniqueCount, fullPage.items.size)
+        assertEquals(uniqueCount, fullPage.total)
+        assertNull(fullPage.nextOffset)
+
+        val stats = fullLib.lastSongPageStats!!
+        assertEquals(headerTotal, stats.headerCount)
+        assertEquals(uniqueCount, stats.uniqueSongs)
+        assertEquals(dupCount, stats.duplicateRows)
+        assertEquals(nonSongCount, stats.nonSongRows)
+        assertFalse(stats.hasMore)
     }
 }

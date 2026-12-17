@@ -3,6 +3,7 @@ package com.music.spotui.di
 import app.myspoti.extensions.AudioStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -189,5 +190,139 @@ class HybridHeaderAndPreviousTest {
         assertTrue(updated)
         assertEquals("YouTube Music · OPUS 134 kbit/s", engine.streamOf("vidSupreme1")?.source)
         assertEquals("opus", engine.streamOf("vidSupreme1")?.codec)
+    }
+
+    @Test
+    fun `findDownloadedInDirection picks nearest downloaded track in step direction for A-B-C-D hybrid queue`() {
+        // Queue: A(dl=0), B(online=1), C(online=2), D(dl=3)
+        val downloaded = setOf(0, 3)
+
+        // Losing network on B -> Next steps to C(2), which is unavailable -> jumps forward to D(3).
+        assertEquals(
+            3,
+            OfflineSwitchLogic.findDownloadedInDirection(
+                size = 4,
+                currentIndex = 2,
+                direction = +1,
+                repeatAll = false,
+                isDownloaded = { it in downloaded },
+            ),
+        )
+        // Previous from C(2) steps to B(1), which is unavailable -> jumps backward to A(0).
+        assertEquals(
+            0,
+            OfflineSwitchLogic.findDownloadedInDirection(
+                size = 4,
+                currentIndex = 1,
+                direction = -1,
+                repeatAll = false,
+                isDownloaded = { it in downloaded },
+            ),
+        )
+        // Direct user selection (direction = 0) of unavailable track never silently jumps to A or D.
+        assertNull(
+            OfflineSwitchLogic.findDownloadedInDirection(
+                size = 4,
+                currentIndex = 1,
+                direction = 0,
+                repeatAll = true,
+                isDownloaded = { it in downloaded },
+            ),
+        )
+        assertEquals(
+            OfflineSwitchLogic.HybridSource.UNAVAILABLE_OFFLINE,
+            OfflineSwitchLogic.resolveTrackSource(online = false, preferOffline = true, isDownloaded = false),
+        )
+    }
+
+    @Test
+    fun `findDownloadedInDirection respects repeatAll boundaries, duplicates, and empty or invalid inputs`() {
+        // repeatAll off vs on at end boundary: [A(dl), B(online), C(online), D(online)]
+        assertNull(
+            OfflineSwitchLogic.findDownloadedInDirection(
+                size = 4,
+                currentIndex = 3,
+                direction = +1,
+                repeatAll = false,
+                isDownloaded = { it == 0 },
+            ),
+        )
+        assertEquals(
+            0,
+            OfflineSwitchLogic.findDownloadedInDirection(
+                size = 4,
+                currentIndex = 3,
+                direction = +1,
+                repeatAll = true,
+                isDownloaded = { it == 0 },
+            ),
+        )
+
+        // repeatAll off vs on at start boundary: [A(online), B(online), C(dl), D(online)]
+        assertNull(
+            OfflineSwitchLogic.findDownloadedInDirection(
+                size = 4,
+                currentIndex = 0,
+                direction = -1,
+                repeatAll = false,
+                isDownloaded = { it == 2 },
+            ),
+        )
+        assertEquals(
+            2,
+            OfflineSwitchLogic.findDownloadedInDirection(
+                size = 4,
+                currentIndex = 0,
+                direction = -1,
+                repeatAll = true,
+                isDownloaded = { it == 2 },
+            ),
+        )
+
+        // Duplicate entries: [A(dl), B(online), A(dl), C(online), D(dl)]
+        val dupDownloaded = setOf(0, 2, 4)
+        assertEquals(
+            2,
+            OfflineSwitchLogic.findDownloadedInDirection(
+                size = 5,
+                currentIndex = 1,
+                direction = +1,
+                repeatAll = false,
+                isDownloaded = { it in dupDownloaded },
+            ),
+        )
+        assertEquals(
+            2,
+            OfflineSwitchLogic.findDownloadedInDirection(
+                size = 5,
+                currentIndex = 3,
+                direction = -1,
+                repeatAll = false,
+                isDownloaded = { it in dupDownloaded },
+            ),
+        )
+
+        // Zero downloaded tracks: terminates in one bounded pass (at most size - 1 checks).
+        var checks = 0
+        assertNull(
+            OfflineSwitchLogic.findDownloadedInDirection(
+                size = 4,
+                currentIndex = 1,
+                direction = +1,
+                repeatAll = true,
+                isDownloaded = {
+                    checks++
+                    false
+                },
+            ),
+        )
+        assertEquals(3, checks)
+
+        // Empty, single-item, and out-of-bounds indices.
+        assertNull(OfflineSwitchLogic.findDownloadedInDirection(0, 0, +1, true) { true })
+        assertNull(OfflineSwitchLogic.findDownloadedInDirection(1, 0, +1, true) { true })
+        assertNull(OfflineSwitchLogic.findDownloadedInDirection(1, 0, -1, true) { true })
+        assertNull(OfflineSwitchLogic.findDownloadedInDirection(4, -1, +1, true) { true })
+        assertNull(OfflineSwitchLogic.findDownloadedInDirection(4, 4, -1, true) { true })
     }
 }
