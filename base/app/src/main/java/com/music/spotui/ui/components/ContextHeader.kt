@@ -91,6 +91,7 @@ data class ContextHeaderState(
     val isLiked: Boolean,
     val trackCount: Int,
     val downloadedCount: Int,
+    val unavailableCount: Int = 0,
     val totalDownloadable: Int,
     val downloadKeys: List<String>,
     val downloadBusy: Boolean,
@@ -118,7 +119,47 @@ data class ContextHeaderState(
 ) {
     companion object {
         fun uniqueDownloadableTracks(tracks: List<SongsModel>): List<SongsModel> =
-            tracks.filter { downloadKeyOf(it).isNotBlank() }.distinctBy(::downloadKeyOf)
+            tracks.filter { it.playable && !it.isEpisode && downloadKeyOf(it).isNotBlank() }.distinctBy(::downloadKeyOf)
+
+        data class DownloadAggregation(
+            val downloadKeys: List<String> = emptyList(),
+            val downloadedCount: Int = 0,
+            val unavailableCount: Int = 0,
+            val totalDownloadable: Int = 0,
+            val downloadBusy: Boolean = false,
+        )
+
+        fun computeDownloadAggregation(
+            uniqueDownloadable: List<SongsModel>,
+            isTrackDownloaded: (SongsModel) -> Boolean,
+            trackStatus: (String) -> OfflineStatus?,
+        ): DownloadAggregation {
+            val keys = ArrayList<String>(uniqueDownloadable.size)
+            var downloaded = 0
+            var unavailable = 0
+            var busy = false
+            for (song in uniqueDownloadable) {
+                val key = downloadKeyOf(song)
+                keys += key
+                val isDl = isTrackDownloaded(song)
+                val status = trackStatus(key)
+                if (isDl) {
+                    downloaded++
+                } else if (status == OfflineStatus.Unavailable) {
+                    unavailable++
+                }
+                if (!busy && (status == OfflineStatus.Queued || status is OfflineStatus.Downloading)) {
+                    busy = true
+                }
+            }
+            return DownloadAggregation(
+                downloadKeys = keys,
+                downloadedCount = downloaded,
+                unavailableCount = unavailable,
+                totalDownloadable = keys.size,
+                downloadBusy = busy,
+            )
+        }
 
         fun build(
             page: ContextPageModel,
@@ -142,6 +183,7 @@ data class ContextHeaderState(
             uniqueDownloadable: List<SongsModel> = uniqueDownloadableTracks(page.tracks),
             isTrackDownloaded: (SongsModel) -> Boolean = { false },
             trackStatus: (String) -> OfflineStatus? = { null },
+            precomputedAggregation: DownloadAggregation? = null,
         ): ContextHeaderState {
             val isYtm = page.uri.startsWith("ytmusic:")
             val isLiked = page.type == "liked" || page.type == "liked-artist" || page.type == "liked-ytm"
@@ -150,15 +192,15 @@ data class ContextHeaderState(
             val isHub = appMode == AppMode.HUB
             val findable = page.type == "liked" || isPlaylist
 
-            val downloadKeys = uniqueDownloadable.map { downloadKeyOf(it) }
-            val downloadedCount = uniqueDownloadable.count { song ->
-                val key = downloadKeyOf(song)
-                isTrackDownloaded(song) || trackStatus(key) == OfflineStatus.Unavailable
-            }
-            val downloadBusy = downloadKeys.any { key ->
-                val status = trackStatus(key)
-                status == OfflineStatus.Queued || status is OfflineStatus.Downloading
-            }
+            val aggregation = precomputedAggregation ?: computeDownloadAggregation(
+                uniqueDownloadable = uniqueDownloadable,
+                isTrackDownloaded = isTrackDownloaded,
+                trackStatus = trackStatus,
+            )
+            val downloadKeys = aggregation.downloadKeys
+            val downloadedCount = aggregation.downloadedCount
+            val unavailableCount = aggregation.unavailableCount
+            val downloadBusy = aggregation.downloadBusy
 
             val canAddSongs = isPlaylist && editableContext && !page.isBlend
             val canSearch = findable && visibleTrackCount > 0
@@ -182,7 +224,8 @@ data class ContextHeaderState(
                 isLiked = isLiked,
                 trackCount = visibleTrackCount,
                 downloadedCount = downloadedCount,
-                totalDownloadable = downloadKeys.size,
+                unavailableCount = unavailableCount,
+                totalDownloadable = aggregation.totalDownloadable,
                 downloadKeys = downloadKeys,
                 downloadBusy = downloadBusy,
                 listKeptOffline = listKeptOffline,

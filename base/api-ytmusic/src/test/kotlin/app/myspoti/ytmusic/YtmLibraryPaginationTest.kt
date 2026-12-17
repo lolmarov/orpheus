@@ -1,0 +1,261 @@
+package app.myspoti.ytmusic
+
+import kotlinx.coroutines.test.runTest
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class YtmLibraryPaginationTest {
+    private val cookie = "PREF=x; SAPISID=sapisid-test; SID=sid-test"
+
+    private class Recorded(private val answer: (Request, String) -> String) : Interceptor {
+        val requests = java.util.Collections.synchronizedList(ArrayList<Pair<Request, String>>())
+        override fun intercept(chain: Interceptor.Chain): Response {
+            val r = chain.request()
+            val body = Buffer().also { r.body!!.writeTo(it) }.readUtf8()
+            requests += r to body
+            return Response.Builder()
+                .request(r)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(answer(r, body).toResponseBody("application/json".toMediaType()))
+                .build()
+        }
+    }
+
+    private fun api(rec: Recorded) = InnerTube(
+        OkHttpClient.Builder().addInterceptor(rec).build(),
+        cookies = { cookie },
+        clientVersion = { "1.2.3" },
+        nowSeconds = { 1_700_000_000 },
+    )
+
+    private fun songItemJson(idx: Int): String {
+        val vid = "vid" + idx.toString().padStart(8, '0')
+        return """
+            {
+              "musicResponsiveListItemRenderer": {
+                "flexColumns": [
+                  {
+                    "musicResponsiveListItemFlexColumnRenderer": {
+                      "text": {
+                        "runs": [{
+                          "text": "Song $idx",
+                          "navigationEndpoint": {
+                            "watchEndpoint": {
+                              "videoId": "$vid",
+                              "watchEndpointMusicSupportedConfigs": {
+                                "watchEndpointMusicConfig": {
+                                  "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+                                }
+                              }
+                            }
+                          }
+                        }]
+                      }
+                    }
+                  },
+                  {
+                    "musicResponsiveListItemFlexColumnRenderer": {
+                      "text": {
+                        "runs": [{
+                          "text": "Artist $idx",
+                          "navigationEndpoint": {
+                            "browseEndpoint": {
+                              "browseId": "UCartist0000000000000001",
+                              "browseEndpointContextSupportedConfigs": {
+                                "browseEndpointContextMusicConfig": {
+                                  "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                                }
+                              }
+                            }
+                          }
+                        }]
+                      }
+                    }
+                  }
+                ],
+                "fixedColumns": [
+                  {
+                    "musicResponsiveListItemFixedColumnRenderer": {
+                      "text": { "runs": [{ "text": "3:10" }] }
+                    }
+                  }
+                ],
+                "playlistItemData": { "videoId": "$vid", "playlistSetVideoId": "set$idx" }
+              }
+            }
+        """.trimIndent()
+    }
+
+    private fun continuationItemJson(token: String): String = """
+        {
+          "continuationItemRenderer": {
+            "continuationEndpoint": {
+              "continuationCommand": { "token": "$token" }
+            }
+          }
+        }
+    """.trimIndent()
+
+    private fun buildFirstPage(indices: List<Int>, nextToken: String?, headerTotal: Int): String {
+        val items = buildList {
+            indices.forEach { add(songItemJson(it)) }
+            if (nextToken != null) add(continuationItemJson(nextToken))
+        }.joinToString(",")
+        return """
+            {
+              "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                  "tabs": [{
+                    "tabRenderer": {
+                      "content": {
+                        "sectionListRenderer": {
+                          "contents": [{
+                            "musicPlaylistShelfRenderer": {
+                              "contents": [$items]
+                            }
+                          }]
+                        }
+                      }
+                    }
+                  }]
+                }
+              },
+              "header": {
+                "musicResponsiveHeaderRenderer": {
+                  "title": { "runs": [{ "text": "Liked music" }] },
+                  "secondSubtitle": { "runs": [{ "text": "$headerTotal songs" }] }
+                }
+              }
+            }
+        """.trimIndent()
+    }
+
+    private fun buildContinuationPage(indices: List<Int>, nextToken: String?): String {
+        val items = buildList {
+            indices.forEach { add(songItemJson(it)) }
+            if (nextToken != null) add(continuationItemJson(nextToken))
+        }.joinToString(",")
+        return """
+            {
+              "onResponseReceivedActions": [{
+                "appendContinuationItemsAction": {
+                  "continuationItems": [$items]
+                }
+              }]
+            }
+        """.trimIndent()
+    }
+
+    @Test
+    fun `likedTracks loads all 489 tracks beyond old 20-page cap without truncating at 406`() = runTest {
+        // 25 pages: 24 pages of 20 tracks + 1 final page of 9 tracks = 489 unique tracks.
+        val pageSize = 20
+        val totalTracks = 489
+        val pages = (0 until totalTracks).chunked(pageSize)
+        val rec = Recorded { r, _ ->
+            val token = r.url.queryParameter("ctoken")
+            if (token == null) {
+                buildFirstPage(pages[0], nextToken = "PAGE-1", headerTotal = totalTracks)
+            } else {
+                val pageIdx = token.removePrefix("PAGE-").toInt()
+                val next = if (pageIdx + 1 < pages.size) "PAGE-${pageIdx + 1}" else null
+                buildContinuationPage(pages[pageIdx], nextToken = next)
+            }
+        }
+
+        val lib = YtmLibrary(api(rec))
+        val page = lib.likedTracks(offset = 0, limit = 2000)
+
+        assertEquals(totalTracks, page.items.size)
+        assertEquals(totalTracks, page.total)
+        assertNull(page.nextOffset)
+        assertEquals(pages.size, rec.requests.size)
+
+        val stats = lib.lastSongPageStats
+        assertNotNull(stats)
+        assertEquals(pages.size, stats!!.pagesFetched)
+        assertEquals(totalTracks, stats.uniqueSongs)
+        assertEquals(0, stats.duplicateRows)
+        assertFalse(stats.hasMore)
+    }
+
+    @Test
+    fun `sequential likedTracks pagination resumes from cached continuation cursor across page cap`() = runTest {
+        // Simulate 489 tracks with a small per-call maxPages=10 so multiple sequential calls are required.
+        // Without cursor caching, call 2 (offset=200) would restart from page 1 and stop at 200, truncating the list!
+        val pageSize = 20
+        val totalTracks = 489
+        val pages = (0 until totalTracks).chunked(pageSize)
+        val rec = Recorded { r, _ ->
+            val token = r.url.queryParameter("ctoken")
+            if (token == null) {
+                buildFirstPage(pages[0], nextToken = "PAGE-1", headerTotal = totalTracks)
+            } else {
+                val pageIdx = token.removePrefix("PAGE-").toInt()
+                val next = if (pageIdx + 1 < pages.size) "PAGE-${pageIdx + 1}" else null
+                buildContinuationPage(pages[pageIdx], nextToken = next)
+            }
+        }
+
+        val lib = YtmLibrary(api(rec), maxPages = 10)
+        val collected = ArrayList<String>()
+        var offset = 0
+        var calls = 0
+        while (true) {
+            calls++
+            val p = lib.likedTracks(offset = offset, limit = 2000)
+            collected += p.items.map { it.uri }
+            val next = p.nextOffset ?: break
+            assertTrue(next > offset, "nextOffset must strictly advance")
+            offset = next
+            assertTrue(calls <= 10, "Must not spin infinitely")
+        }
+
+        assertEquals(totalTracks, collected.size)
+        assertEquals(totalTracks, collected.toSet().size)
+        // Page 1 must be fetched only once because subsequent calls resumed the cached continuation cursor.
+        val initialBrowseCount = rec.requests.count { (r, _) -> r.url.queryParameter("ctoken") == null }
+        assertEquals(1, initialBrowseCount)
+        assertEquals(pages.size, rec.requests.size)
+    }
+
+    @Test
+    fun `likedTracks tracks duplicate count cleanly and invalidates cursor after like mutation`() = runTest {
+        var revision = 1
+        val rec = Recorded { r, body ->
+            when {
+                r.url.encodedPath.endsWith("/like/like") -> """{"status":"STATUS_SUCCEEDED"}"""
+                r.url.queryParameter("ctoken") == "PAGE-DUP" -> {
+                    // Repeats track 1 from page 1 and adds track 2 (and track 3 on revision 2).
+                    val ids = if (revision == 1) listOf(1, 2) else listOf(1, 2, 3)
+                    buildContinuationPage(ids, nextToken = null)
+                }
+                else -> buildFirstPage(listOf(0, 1), nextToken = "PAGE-DUP", headerTotal = if (revision == 1) 3 else 4)
+            }
+        }
+
+        val lib = YtmLibrary(api(rec))
+        val first = lib.likedTracks(0, 10)
+        assertEquals(3, first.items.size)
+        assertEquals(1, lib.lastSongPageStats?.duplicateRows)
+
+        revision = 2
+        lib.like("vid00000003")
+        val refreshed = lib.likedTracks(0, 10)
+        assertEquals(4, refreshed.items.size)
+    }
+}

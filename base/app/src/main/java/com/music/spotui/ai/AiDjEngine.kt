@@ -1,5 +1,6 @@
 package com.music.spotui.ai
 
+import android.util.Log
 import com.music.spotui.data.repository.DualTrackItem
 import com.music.spotui.data.repository.ServiceSource
 import kotlinx.coroutines.CancellationException
@@ -9,6 +10,8 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -19,6 +22,17 @@ import java.util.concurrent.atomic.AtomicInteger
 class AiNotConfiguredException(
     message: String = "ИИ API не настроен: укажите Base URL, ключ и модель в настройках",
 ) : IllegalStateException(message)
+
+/**
+ * Non-secret monotonic stage timings captured while building a wave.
+ */
+data class AiDjWaveTimings(
+    val librarySyncMs: Long = 0L,
+    val directiveMs: Long = 0L,
+    val retrievalMs: Long = 0L,
+    val verifyMs: Long = 0L,
+    val totalMs: Long = 0L,
+)
 
 /**
  * Result of the Orpheus AI DJ pipeline: verified tracks + live host intro + session plan + diagnostic state.
@@ -41,6 +55,8 @@ data class AiDjWave(
     val failedServices: Set<ServiceSource> = emptySet(),
     val usedKeylessLocal: Boolean = false,
     val latencyMs: Long = 0L,
+    val usedFastLocalStart: Boolean = false,
+    val stageTimings: AiDjWaveTimings = AiDjWaveTimings(),
 )
 
 /**
@@ -100,6 +116,8 @@ class AiDjEngine(
     listenBrainzClient: ListenBrainzGatewayClient = ListenBrainzGatewayClient.disabled(),
     private val hiddenTrackIdsProvider: () -> Set<String> = { emptySet() },
     private val gatewayProvider: () -> ListenBrainzGatewayClient? = { listenBrainzClient },
+    private val librarySyncTimeoutMs: Long = LIBRARY_SYNC_TIMEOUT_MS,
+    private val monotonicClockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     private val retriever = CandidateRetriever(catalogGateway, analysisLookup)
     private val verifier = CandidateVerifier(llmClient)
@@ -126,6 +144,15 @@ class AiDjEngine(
         lockedDirective: DjDirective? = null,
     ): Result<AiDjWave> {
         invalidatePrefetch()
+        if (prompt.isBlank() && lockedDirective == null) {
+            val fastWave = tryBuildFastOpenFlowWave(
+                waveSize = waveSize,
+                characterMode = characterMode,
+            )
+            if (fastWave != null) {
+                return Result.success(fastWave)
+            }
+        }
         return generateWave(
             prompt = prompt,
             islandRotationIndex = 0,
@@ -138,6 +165,123 @@ class AiDjEngine(
             lockedDirective = lockedDirective,
         )
     }
+
+    /**
+     * Emits an immediate local/cached opening wave for Open Flow (`prompt.isBlank()`) when
+     * immediately playable offline files or cached in-memory Spotify+YTM tracks already exist,
+     * avoiding blocking first audio on external LLM/catalog round-trips.
+     */
+    private suspend fun tryBuildFastOpenFlowWave(
+        waveSize: Int,
+        characterMode: DjCharacterMode,
+    ): AiDjWave? {
+        val tStartMono = monotonicClockMs()
+        val nowMs = clock()
+        val isOffline = isOfflineProvider()
+        val config = configProvider()
+        val isKeylessLocal = !config.isConfigured || isOffline
+
+        val tRetStart = monotonicClockMs()
+        val instantCandidates = retriever.collectInstantLocalCandidates(
+            offlineOnly = isOffline,
+            limit = (waveSize * 4).coerceAtLeast(32),
+        )
+        val retrievalMs = (monotonicClockMs() - tRetStart).coerceAtLeast(0L)
+        if (instantCandidates.isEmpty()) return null
+
+        val tasteMemory = activeTasteMemory()
+        val timeBucket = TimeBucket.current(nowMs, timeZone)
+        val tasteContext = tasteMemory.buildPromptContext(
+            timeBucket = timeBucket,
+            islandRotationIndex = 0,
+            nowMs = nowMs,
+        )
+        val tDirStart = monotonicClockMs()
+        val directive = DirectorFallback.build(
+            userPrompt = "",
+            tasteContext = tasteContext,
+            timeBucket = timeBucket,
+        )
+        val directiveMs = (monotonicClockMs() - tDirStart).coerceAtLeast(0L)
+
+        val effectiveExcludes = hiddenTrackIdsProvider()
+        val prepared = WaveScorer.prepareCandidates(
+            candidates = instantCandidates,
+            directive = directive,
+            tasteMemory = tasteMemory,
+            activeIsland = tasteContext.activeIsland,
+            timeBucket = timeBucket,
+            prompt = "",
+            excludeTrackKeys = effectiveExcludes,
+            waveSize = waveSize,
+            nowMs = nowMs,
+            characterMode = characterMode,
+        )
+        val selected = WaveScorer.finalizeDeterministicWave(prepared, directive, tasteMemory, nowMs)
+        if (selected.isEmpty()) return null
+
+        tasteMemory.recordWaveEmitted(selected, nowMs)
+        if (!isOffline) {
+            scheduleBackgroundLibrarySync(tasteMemory, nowMs)
+        }
+
+        val totalMs = (monotonicClockMs() - tStartMono).coerceAtLeast(0L)
+        val timings = AiDjWaveTimings(
+            librarySyncMs = 0L,
+            directiveMs = directiveMs,
+            retrievalMs = retrievalMs,
+            verifyMs = 0L,
+            totalMs = totalMs,
+        )
+        logStageTimings(
+            kind = "fast_open_flow",
+            tracksCount = selected.size,
+            timings = timings,
+            usedFallback = true,
+            usedVerifier = false,
+            offline = isOffline,
+        )
+        return AiDjWave(
+            waveId = "wave-${waveCounter.incrementAndGet()}-${UUID.randomUUID().toString().take(8)}",
+            tracks = selected,
+            djLine = directive.djLine,
+            directive = directive,
+            island = tasteContext.activeIsland,
+            usedFallback = true,
+            usedVerifier = false,
+            createdAtMs = nowMs,
+            usedKeylessLocal = isKeylessLocal,
+            latencyMs = totalMs,
+            usedFastLocalStart = !isOffline,
+            stageTimings = timings,
+        )
+    }
+
+    private fun scheduleBackgroundLibrarySync(tasteMemory: TasteMemory, atMs: Long) {
+        if (lastSyncedMemory === tasteMemory && atMs - lastLibrarySyncMs <= LIBRARY_SYNC_TTL_MS) return
+        prefetchScope.launch {
+            val snapshot = try {
+                withTimeoutOrNull(librarySyncTimeoutMs) {
+                    catalogGateway.readLibrarySnapshot()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            if (snapshot != null && snapshotHasData(snapshot)) {
+                tasteMemory.syncLibrarySnapshot(snapshot, clock())
+            }
+            lastSyncedMemory = tasteMemory
+            lastLibrarySyncMs = clock()
+        }
+    }
+
+    private fun snapshotHasData(snapshot: LibraryTasteSnapshot): Boolean =
+        snapshot.spotifyLikedTracks.isNotEmpty() ||
+            snapshot.ytmLikedTracks.isNotEmpty() ||
+            snapshot.topArtists.isNotEmpty() ||
+            snapshot.recentTracks.isNotEmpty()
 
     suspend fun shiftWave(
         session: AiDjSessionContext,
@@ -304,35 +448,44 @@ class AiDjEngine(
     ): Result<AiDjWave> = try {
         val tasteMemory = activeTasteMemory()
         val startedMs = clock()
+        val startedMonoMs = monotonicClockMs()
         val config = configProvider()
         val isOffline = isOfflineProvider()
         val isKeylessLocal = !config.isConfigured || isOffline
 
         val nowMs = startedMs
+        val timeBucket = TimeBucket.current(nowMs, timeZone)
+        val tLibStart = monotonicClockMs()
         if (!isOffline && syncLibraryIfNeeded &&
             (lastSyncedMemory !== tasteMemory || nowMs - lastLibrarySyncMs > LIBRARY_SYNC_TTL_MS)
         ) {
-            val snapshot = try {
-                catalogGateway.readLibrarySnapshot()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                null
+            val existingTaste = tasteMemory.buildPromptContext(
+                timeBucket = timeBucket,
+                islandRotationIndex = islandRotationIndex,
+                nowMs = nowMs,
+            )
+            if (existingTaste.libraryTrackCount > 0 || existingTaste.topArtists.isNotEmpty()) {
+                // Fresh/warm taste seeds already exist locally: refresh library in background without stalling startup.
+                scheduleBackgroundLibrarySync(tasteMemory, nowMs)
+            } else {
+                val snapshot = try {
+                    withTimeoutOrNull(librarySyncTimeoutMs) {
+                        catalogGateway.readLibrarySnapshot()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+                if (snapshot != null && snapshotHasData(snapshot)) {
+                    tasteMemory.syncLibrarySnapshot(snapshot, nowMs)
+                }
+                lastSyncedMemory = tasteMemory
+                lastLibrarySyncMs = nowMs
             }
-            if (snapshot != null && (
-                    snapshot.spotifyLikedTracks.isNotEmpty() ||
-                        snapshot.ytmLikedTracks.isNotEmpty() ||
-                        snapshot.topArtists.isNotEmpty() ||
-                        snapshot.recentTracks.isNotEmpty()
-                    )
-            ) {
-                tasteMemory.syncLibrarySnapshot(snapshot, nowMs)
-            }
-            lastSyncedMemory = tasteMemory
-            lastLibrarySyncMs = nowMs
         }
+        val librarySyncMs = (monotonicClockMs() - tLibStart).coerceAtLeast(0L)
 
-        val timeBucket = TimeBucket.current(nowMs, timeZone)
         val tasteContext = tasteMemory.buildPromptContext(
             timeBucket = timeBucket,
             islandRotationIndex = islandRotationIndex,
@@ -340,6 +493,7 @@ class AiDjEngine(
         )
 
         // Stage 1: Session Plan (reuses locked strict plan on continuation; keyless local uses DirectorFallback cleanly)
+        val tDirStart = monotonicClockMs()
         val (directive, usedFallback) = when {
             lockedDirective != null -> lockedDirective to isKeylessLocal
             isKeylessLocal -> DirectorFallback.build(prompt, tasteContext, timeBucket) to true
@@ -352,8 +506,10 @@ class AiDjEngine(
                 islandRotationIndex = islandRotationIndex,
             )
         }
+        val directiveMs = (monotonicClockMs() - tDirStart).coerceAtLeast(0L)
 
         // Stage 2: Cursor-paginated Multi-Source Retrieval (offline-only when offline)
+        val tRetStart = monotonicClockMs()
         var retrieval = retriever.retrieve(
             directive = directive,
             tasteContext = tasteContext,
@@ -376,6 +532,7 @@ class AiDjEngine(
             effectiveDirective = fallbackDirective
             effectiveFallback = true
         }
+        val retrievalMs = (monotonicClockMs() - tRetStart).coerceAtLeast(0L)
 
         // Optional non-blocking ListenBrainz enrichment (strictly skipped when disabled/offline; bounded timeout never stalls playback)
         val enrichedCandidates = enrichWithListenBrainzIfEnabled(retrieval.candidates, isOffline)
@@ -406,6 +563,7 @@ class AiDjEngine(
             prepared.scored.all { (c, _) -> c.isConfirmedOfficialRelease && c.releaseId in allConfirmedReleases }
 
         val shortlist = prepared.scored.map { it.first }.take(CandidateVerifier.DEFAULT_MAX_CANDIDATES)
+        val tVerifyStart = monotonicClockMs()
         val verificationResult: VerificationResult? = if (
             !isKeylessLocal &&
             !usedFallback &&
@@ -420,6 +578,7 @@ class AiDjEngine(
                 candidates = shortlist,
             )
         } else null
+        val verifyMs = (monotonicClockMs() - tVerifyStart).coerceAtLeast(0L)
 
         val newlyRejected = LinkedHashSet<String>(rejectedTrackKeys)
         var usedVerifier = false
@@ -471,7 +630,24 @@ class AiDjEngine(
             tasteMemory.recordWaveEmitted(selected, nowMs)
         }
 
-        val elapsed = (clock() - startedMs).coerceAtLeast(0L)
+        val elapsedWall = (clock() - startedMs).coerceAtLeast(0L)
+        val elapsedMono = (monotonicClockMs() - startedMonoMs).coerceAtLeast(0L)
+        val elapsed = maxOf(elapsedWall, elapsedMono)
+        val timings = AiDjWaveTimings(
+            librarySyncMs = librarySyncMs,
+            directiveMs = directiveMs,
+            retrievalMs = retrievalMs,
+            verifyMs = verifyMs,
+            totalMs = elapsedMono,
+        )
+        logStageTimings(
+            kind = if (prompt.isBlank()) "open_flow" else "prompt",
+            tracksCount = selected.size,
+            timings = timings,
+            usedFallback = effectiveFallback,
+            usedVerifier = usedVerifier,
+            offline = isOffline,
+        )
         val exhausted = selected.isEmpty() && !retrieval.hadTransientError
 
         Result.success(
@@ -495,6 +671,8 @@ class AiDjEngine(
                 failedServices = retrieval.failedServices,
                 usedKeylessLocal = isKeylessLocal,
                 latencyMs = elapsed,
+                usedFastLocalStart = false,
+                stageTimings = timings,
             ),
         )
     } catch (e: CancellationException) {
@@ -575,9 +753,30 @@ class AiDjEngine(
         return fallback to true
     }
 
+    private fun logStageTimings(
+        kind: String,
+        tracksCount: Int,
+        timings: AiDjWaveTimings,
+        usedFallback: Boolean,
+        usedVerifier: Boolean,
+        offline: Boolean,
+    ) {
+        runCatching {
+            Log.i(
+                TAG,
+                "wave($kind) tracks=$tracksCount librarySyncMs=${timings.librarySyncMs} " +
+                    "directiveMs=${timings.directiveMs} retrievalMs=${timings.retrievalMs} " +
+                    "verifyMs=${timings.verifyMs} totalMs=${timings.totalMs} " +
+                    "fallback=$usedFallback verifier=$usedVerifier offline=$offline",
+            )
+        }
+    }
+
     companion object {
+        private const val TAG = "AiDjStartup"
         const val PREFETCH_THRESHOLD_TRACKS = 2
         private const val LIBRARY_SYNC_TTL_MS = 30 * 60_000L
+        internal const val LIBRARY_SYNC_TIMEOUT_MS = 2_500L
 
         val shared: AiDjEngine by lazy {
             AiDjEngine(

@@ -61,6 +61,15 @@ internal fun isPlayableCollectionTrackKey(key: String): Boolean {
     return trimmed.isNotEmpty() && !trimmed.startsWith("podcast:") && !trimmed.startsWith("spotify:episode:")
 }
 
+internal fun canonicalCollectionTrackKey(rawKey: String): String {
+    val trimmed = rawKey.trim()
+    return when {
+        trimmed.startsWith("spotify:track:") -> trimmed.removePrefix("spotify:track:")
+        trimmed.startsWith("ytmusic:track:") -> "ytm:" + trimmed.removePrefix("ytmusic:track:").substringBefore('|')
+        else -> trimmed
+    }
+}
+
 fun computeCollectionOfflineSnapshot(
     composition: CollectionCompositionInput,
     downloadedTrackIds: Set<String>,
@@ -68,7 +77,7 @@ fun computeCollectionOfflineSnapshot(
     val uniqueIds = HashSet<String>(composition.trackIds.size)
     var downloaded = 0
     for (raw in composition.trackIds) {
-        val key = raw.trim()
+        val key = canonicalCollectionTrackKey(raw)
         if (!isPlayableCollectionTrackKey(key)) continue
         if (uniqueIds.add(key) && key in downloadedTrackIds) {
             downloaded++
@@ -128,7 +137,10 @@ class HubLibraryOfflineSummaryEngine {
         uniqueTracksByCollection.clear()
         trackToCollections.clear()
         downloadedTracks.clear()
-        downloadedTracks.addAll(downloadedTrackIds)
+        for (raw in downloadedTrackIds) {
+            val key = canonicalCollectionTrackKey(raw)
+            if (isPlayableCollectionTrackKey(key)) downloadedTracks.add(key)
+        }
         summaryMap.clear()
 
         for (col in collections) {
@@ -139,7 +151,7 @@ class HubLibraryOfflineSummaryEngine {
 
     @Synchronized
     fun onTrackDownloadChanged(trackId: String, downloaded: Boolean): Map<String, CollectionOfflineSnapshot> {
-        val key = trackId.trim()
+        val key = canonicalCollectionTrackKey(trackId)
         if (!isPlayableCollectionTrackKey(key)) return summaries
         val changed = if (downloaded) downloadedTracks.add(key) else downloadedTracks.remove(key)
         if (!changed) return summaries
@@ -157,7 +169,10 @@ class HubLibraryOfflineSummaryEngine {
     ): Map<String, CollectionOfflineSnapshot> {
         if (downloadedTrackIds != null) {
             downloadedTracks.clear()
-            downloadedTracks.addAll(downloadedTrackIds)
+            for (raw in downloadedTrackIds) {
+                val key = canonicalCollectionTrackKey(raw)
+                if (isPlayableCollectionTrackKey(key)) downloadedTracks.add(key)
+            }
         }
         val uri = canonicalLibraryCollectionUri(composition.canonicalUri)
         if (uri.isBlank()) return summaries
@@ -182,7 +197,7 @@ class HubLibraryOfflineSummaryEngine {
         var downloaded = 0
         for (rawId in normalized.trackIds) {
             trackInspectionCount++
-            val key = rawId.trim()
+            val key = canonicalCollectionTrackKey(rawId)
             if (!isPlayableCollectionTrackKey(key)) continue
             if (uniqueIds.add(key)) {
                 trackToCollections.getOrPut(key) { HashSet(2) }.add(uri)

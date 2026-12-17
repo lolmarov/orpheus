@@ -2,13 +2,17 @@ package com.music.spotui.data.offline
 
 import android.content.Context
 import android.net.Uri
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.local.LocalTrack
+import com.music.spotui.data.repository.TrackMatcher
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Why a track did not obtain a verified FLAC file (distinct from whether a compressed copy was saved). */
 enum class FlacMissReason {
@@ -143,10 +147,43 @@ object OfflineStore {
     private lateinit var root: File
     private val lock = Any()
 
+    /** Pre-normalized offline track entry stored in [indexedById] / [titleIndex] for O(1) lookup. */
+    private class IndexedOfflineTrack(
+        val track: OfflineTrack,
+        val normTitle: String,
+        val normArtists: List<String>,
+        val primaryArtist: String,
+        val normAlbum: String,
+        val variantMask: Long,
+        val extraVariantMask: Int,
+        val installments: Set<Pair<String, String>>,
+    )
+
+    private val tracksVersionCounter = AtomicInteger(0)
+    private val _tracksVersion = mutableIntStateOf(0)
+    /** Monotonically incremented on [tracks] or index mutations for lightweight Compose observation. */
+    val tracksVersion: Int get() = _tracksVersion.intValue
+
+    private val statusVersionCounter = AtomicInteger(0)
+    private val _statusVersion = mutableIntStateOf(0)
+    /** Monotonically incremented on [status] updates via [OfflineStore] helpers. */
+    val statusVersion: Int get() = _statusVersion.intValue
+
+    private fun bumpTracksVersion() {
+        _tracksVersion.intValue = tracksVersionCounter.incrementAndGet()
+    }
+
+    private fun bumpStatusVersion() {
+        _statusVersion.intValue = statusVersionCounter.incrementAndGet()
+    }
+
     /** Downloaded songs by Spotify track id; every screen reads this. */
     val tracks: SnapshotStateMap<String, OfflineTrack> = mutableStateMapOf()
-    /** Normalized-title index for fast cross-service offline matching, rebuilt under [lock]. */
-    @Volatile private var titleIndex: Map<String, List<OfflineTrack>> = emptyMap()
+    /** Normalized-title index for fast cross-service offline matching, updated incrementally under [lock]. */
+    private val indexedById = HashMap<String, IndexedOfflineTrack>()
+    private val titleIndex = ConcurrentHashMap<String, List<IndexedOfflineTrack>>()
+    /** Cross-catalog alias map (`requestedKey -> matchedOfflineTrackId`) cleared whenever the index mutates. */
+    private val crossCatalogAliases = ConcurrentHashMap<String, String>()
     /** Songs in the download queue, or whose last attempt did not succeed. */
     val status: SnapshotStateMap<String, OfflineStatus> = mutableStateMapOf()
     /** The download sources a [OfflineStatus.Failed] song waits for (not answering, inactive, still starting), by track id. */
@@ -214,7 +251,12 @@ object OfflineStore {
 
     /** Reads the downloads folder again (main thread): another account's downloads were put in its place. */
     fun reopen(context: Context) {
-        synchronized(lock) { status.clear(); notAnswering.clear(); missReasons.clear() }
+        synchronized(lock) {
+            status.clear()
+            notAnswering.clear()
+            missReasons.clear()
+            bumpStatusVersion()
+        }
         load(File(context.filesDir, "offline"))
     }
 
@@ -223,6 +265,9 @@ object OfflineStore {
         root = dir
         indexKnownValid = false
         tracks.clear()
+        indexedById.clear()
+        titleIndex.clear()
+        crossCatalogAliases.clear()
         audioDir.mkdirs(); coverDir.mkdirs()
         // The index lists only finished files; anything else in the folders is a leftover.
         // An index that cannot be read fully is never trusted to delete anything: the last
@@ -261,6 +306,7 @@ object OfflineStore {
             if (read != null && read.complete) writeIndex()
         }
         rebuildIndexLocked()
+        bumpTracksVersion()
         kept.map { File(audioDir, it.file) }
     }
 
@@ -301,6 +347,59 @@ object OfflineStore {
     internal val podcastPendingFile: File get() = File(root, "podcasts-pending.json")
     val tmpDir: File get() = File(root, "tmp").apply { mkdirs() }
 
+    fun setStatus(trackId: String, value: OfflineStatus?) {
+        if (trackId.isBlank()) return
+        if (value == null) {
+            if (status.remove(trackId) != null) bumpStatusVersion()
+        } else {
+            val prev = status.put(trackId, value)
+            if (prev != value) bumpStatusVersion()
+        }
+    }
+
+    fun clearStatus() {
+        if (status.isNotEmpty()) {
+            status.clear()
+            bumpStatusVersion()
+        }
+    }
+
+    internal fun canonicalTrackKey(rawKey: String): String {
+        val trimmed = rawKey.trim()
+        return when {
+            trimmed.startsWith("spotify:track:") -> trimmed.removePrefix("spotify:track:")
+            trimmed.startsWith("ytmusic:track:") -> YTM_PREFIX + trimmed.removePrefix("ytmusic:track:").substringBefore('|')
+            else -> trimmed
+        }
+    }
+
+    internal fun crossCatalogAliasFor(key: String): String? {
+        val norm = canonicalTrackKey(key)
+        if (norm.isBlank()) return null
+        val target = crossCatalogAliases[norm] ?: return null
+        return if (tracks.containsKey(target)) target else {
+            crossCatalogAliases.remove(norm, target)
+            null
+        }
+    }
+
+    internal fun reverseAliasesFor(targetTrackId: String): Set<String> {
+        val norm = canonicalTrackKey(targetTrackId)
+        if (norm.isBlank() || crossCatalogAliases.isEmpty()) return emptySet()
+        val out = HashSet<String>()
+        for ((alias, target) in crossCatalogAliases) {
+            if (target == norm) out += alias
+        }
+        return out
+    }
+
+    internal fun isDownloadedOrCrossCatalog(key: String): Boolean {
+        val norm = canonicalTrackKey(key)
+        if (norm.isBlank()) return false
+        if (tracks.containsKey(norm)) return true
+        return crossCatalogAliasFor(norm) != null
+    }
+
     fun isDownloaded(trackId: String) = trackId.isNotBlank() && tracks.containsKey(trackId)
 
     /** What the UI shows for a track: downloaded, in the queue, failed… or nothing. */
@@ -317,16 +416,87 @@ object OfflineStore {
         Regex("""\btv\s+size\b"""),
     )
 
+    private fun extraVariantBitmask(foldedText: String): Int {
+        var mask = 0
+        for (i in EXTRA_VARIANT_PATTERNS.indices) {
+            if (EXTRA_VARIANT_PATTERNS[i].containsMatchIn(foldedText)) {
+                mask = mask or (1 shl i)
+            }
+        }
+        return mask
+    }
+
     private const val CROSS_SERVICE_DURATION_TOLERANCE_MS = 4_000L
 
+    private fun buildIndexedEntry(t: OfflineTrack): IndexedOfflineTrack {
+        val normTitle = TrackMatcher.normalizeTitle(t.title)
+        val normArtists = TrackMatcher.normalizeArtists(t.artist)
+        val primaryArtist = normArtists.firstOrNull().orEmpty()
+        val normAlbum = TrackMatcher.normalizeTitle(t.album)
+        val foldedFull = TrackMatcher.fold("${t.title} ${t.artist} ${t.album}")
+        val foldedTitleArtist = TrackMatcher.fold("${t.title} ${t.artist}")
+        return IndexedOfflineTrack(
+            track = t,
+            normTitle = normTitle,
+            normArtists = normArtists,
+            primaryArtist = primaryArtist,
+            normAlbum = normAlbum,
+            variantMask = TrackMatcher.variantBitmask(foldedFull),
+            extraVariantMask = extraVariantBitmask(foldedTitleArtist),
+            installments = TrackMatcher.extractInstallments(foldedFull),
+        )
+    }
+
+    private fun indexPutLocked(t: OfflineTrack) {
+        indexRemoveLocked(t.trackId)
+        if (t.isEpisode) return
+        val entry = buildIndexedEntry(t)
+        indexedById[t.trackId] = entry
+        if (entry.normTitle.isNotBlank()) {
+            titleIndex.compute(entry.normTitle) { _, existing ->
+                if (existing == null) listOf(entry) else existing + entry
+            }
+        }
+        crossCatalogAliases.clear()
+    }
+
+    private fun indexRemoveLocked(trackId: String) {
+        val old = indexedById.remove(trackId) ?: return
+        if (old.normTitle.isNotBlank()) {
+            titleIndex.computeIfPresent(old.normTitle) { _, existing ->
+                val filtered = existing.filterNot { it.track.trackId == trackId }
+                if (filtered.isEmpty()) null else filtered
+            }
+        }
+        crossCatalogAliases.clear()
+    }
+
     private fun rebuildIndexLocked() {
-        val map = HashMap<String, MutableList<OfflineTrack>>(tracks.size)
+        indexedById.clear()
+        titleIndex.clear()
+        crossCatalogAliases.clear()
+        val grouped = HashMap<String, MutableList<IndexedOfflineTrack>>(tracks.size)
         for (t in tracks.values) {
             if (t.isEpisode) continue
-            val key = com.music.spotui.data.repository.TrackMatcher.normalizeTitle(t.title)
-            if (key.isNotBlank()) map.getOrPut(key) { ArrayList(2) }.add(t)
+            val entry = buildIndexedEntry(t)
+            indexedById[t.trackId] = entry
+            if (entry.normTitle.isNotBlank()) {
+                grouped.getOrPut(entry.normTitle) { ArrayList(2) }.add(entry)
+            }
         }
-        titleIndex = map
+        for ((k, list) in grouped) {
+            titleIndex[k] = list
+        }
+    }
+
+    private fun ensureIndexSynced() {
+        if (tracks.size != indexedById.size || (titleIndex.isEmpty() && tracks.isNotEmpty())) {
+            synchronized(lock) {
+                if (tracks.size != indexedById.size || (titleIndex.isEmpty() && tracks.isNotEmpty())) {
+                    rebuildIndexLocked()
+                }
+            }
+        }
     }
 
     /**
@@ -347,69 +517,64 @@ object OfflineStore {
         if (exactKey.isNotBlank()) {
             tracks[exactKey]?.let { return it }
         }
-        val normTitle = com.music.spotui.data.repository.TrackMatcher.normalizeTitle(title)
+        val normTitle = TrackMatcher.normalizeTitle(title)
         if (normTitle.isBlank()) return null
-        if (titleIndex.isEmpty() && tracks.isNotEmpty()) {
-            synchronized(lock) {
-                if (titleIndex.isEmpty() && tracks.isNotEmpty()) rebuildIndexLocked()
-            }
+        ensureIndexSynced()
+        var candidates = titleIndex[normTitle] ?: return null
+        // Guard against direct map replacement in tests without add/remove.
+        if (candidates.any { tracks[it.track.trackId] !== it.track }) {
+            synchronized(lock) { rebuildIndexLocked() }
+            candidates = titleIndex[normTitle] ?: return null
         }
-        val candidates = titleIndex[normTitle] ?: return null
-        val srcArtists = com.music.spotui.data.repository.TrackMatcher.normalizeArtists(artist)
+        val srcArtists = TrackMatcher.normalizeArtists(artist)
         val srcPrimary = srcArtists.firstOrNull().orEmpty()
         if (srcPrimary.isBlank()) return null
 
-        val sourceMatchable = com.music.spotui.data.repository.MatchableTrack(
-            id = exactKey,
-            title = title,
-            artist = artist,
-            album = album,
-            durationMs = durationMs,
-        )
-        val srcFolded = com.music.spotui.data.repository.TrackMatcher.fold("$title $artist")
-        val srcAlbum = com.music.spotui.data.repository.TrackMatcher.normalizeTitle(album)
+        val srcFoldedFull = TrackMatcher.fold("$title $artist $album")
+        val srcVariantMask = TrackMatcher.variantBitmask(srcFoldedFull)
+        val srcInstallments = TrackMatcher.extractInstallments(srcFoldedFull)
+        val srcFoldedTitleArtist = TrackMatcher.fold("$title $artist")
+        val srcExtraMask = extraVariantBitmask(srcFoldedTitleArtist)
 
-        val validCandidates = ArrayList<OfflineTrack>(2)
+        val validCandidates = ArrayList<IndexedOfflineTrack>(2)
         for (c in candidates) {
-            if (c.isEpisode) continue
-            if (durationMs > 0L && c.durationMs > 0L && kotlin.math.abs(durationMs - c.durationMs) > CROSS_SERVICE_DURATION_TOLERANCE_MS) {
+            if (c.track.isEpisode) continue
+            if (durationMs > 0L && c.track.durationMs > 0L && kotlin.math.abs(durationMs - c.track.durationMs) > CROSS_SERVICE_DURATION_TOLERANCE_MS) {
                 continue
             }
-            val candArtists = com.music.spotui.data.repository.TrackMatcher.normalizeArtists(c.artist)
-            val candPrimary = candArtists.firstOrNull().orEmpty()
-            val primaryOk = candPrimary == srcPrimary || candPrimary in srcArtists || srcPrimary in candArtists
+            val primaryOk = c.primaryArtist == srcPrimary || c.primaryArtist in srcArtists || srcPrimary in c.normArtists
             if (!primaryOk) continue
 
-            val candMatchable = com.music.spotui.data.repository.MatchableTrack(
-                id = c.trackId,
-                title = c.title,
-                artist = c.artist,
-                album = c.album,
-                durationMs = c.durationMs,
-            )
-            if (com.music.spotui.data.repository.TrackMatcher.hasDisallowedVariant(sourceMatchable, candMatchable)) continue
-            if (com.music.spotui.data.repository.TrackMatcher.hasDisallowedVariant(candMatchable, sourceMatchable)) continue
+            if (srcVariantMask != c.variantMask) continue
+            if (srcInstallments != c.installments) continue
+            if (srcExtraMask != c.extraVariantMask) continue
 
-            val candFolded = com.music.spotui.data.repository.TrackMatcher.fold("${c.title} ${c.artist}")
-            val variantMismatch = EXTRA_VARIANT_PATTERNS.any { pat ->
-                pat.containsMatchIn(srcFolded) != pat.containsMatchIn(candFolded)
-            }
-            if (variantMismatch) continue
-
-            if (validCandidates.none { it.trackId == c.trackId }) {
+            if (validCandidates.none { it.track.trackId == c.track.trackId }) {
                 validCandidates.add(c)
             }
         }
-        if (validCandidates.isEmpty()) return null
-        if (validCandidates.size == 1) return validCandidates[0]
-        if (srcAlbum.isNotBlank()) {
-            val albumMatches = validCandidates.filter { cand ->
-                val candAlbum = com.music.spotui.data.repository.TrackMatcher.normalizeTitle(cand.album)
-                candAlbum.isNotBlank() && candAlbum == srcAlbum
+        val matched = when {
+            validCandidates.isEmpty() -> null
+            validCandidates.size == 1 -> validCandidates[0].track
+            else -> {
+                val srcAlbum = TrackMatcher.normalizeTitle(album)
+                if (srcAlbum.isNotBlank()) {
+                    val albumMatches = validCandidates.filter { cand ->
+                        cand.normAlbum.isNotBlank() && cand.normAlbum == srcAlbum
+                    }
+                    if (albumMatches.size == 1) albumMatches[0].track else null
+                } else {
+                    null
+                }
             }
-            if (albumMatches.size == 1) return albumMatches[0]
         }
-        return null
+        if (matched != null && exactKey.isNotBlank()) {
+            val normExact = canonicalTrackKey(exactKey)
+            if (normExact.isNotBlank() && normExact != matched.trackId) {
+                crossCatalogAliases[normExact] = matched.trackId
+            }
+        }
+        return matched
     }
 
     fun findDownloaded(song: SongsModel): OfflineTrack? {
@@ -438,12 +603,24 @@ object OfflineStore {
         var replacedOldFile: File? = null
         synchronized(folderLock) {
             synchronized(lock) {
+                if (::root.isInitialized && (t.file.isBlank() || !File(audioDir, t.file).isFile)) {
+                    val stale = tracks.remove(t.trackId)
+                    val statusRemoved = status.remove(t.trackId) != null
+                    missReasons.remove(t.trackId)
+                    if (stale != null) {
+                        indexRemoveLocked(t.trackId)
+                        writeIndex()
+                        bumpTracksVersion()
+                    }
+                    if (statusRemoved) bumpStatusVersion()
+                    return
+                }
                 val previous = tracks[t.trackId]
                 tracks[t.trackId] = t
-                status.remove(t.trackId)
+                val statusRemoved = status.remove(t.trackId) != null
                 if (t.flacMissReason == FlacMissReason.NONE) missReasons.remove(t.trackId)
                 else missReasons[t.trackId] = t.flacMissReason
-                rebuildIndexLocked()
+                indexPutLocked(t)
                 val saved = writeIndex()
                 if (saved && previous != null && previous.file.isNotBlank() && previous.file != t.file && ::root.isInitialized) {
                     if (tracks.values.none { it.file == previous.file }) {
@@ -452,6 +629,8 @@ object OfflineStore {
                         replacedOldFile = oldFile
                     }
                 }
+                bumpTracksVersion()
+                if (statusRemoved) bumpStatusVersion()
             }
         }
         replacedOldFile?.let { replaced(it, t) }
@@ -467,9 +646,37 @@ object OfflineStore {
                 missing.forEach {
                     tracks.remove(it.trackId)
                     missReasons.remove(it.trackId)
+                    indexRemoveLocked(it.trackId)
                 }
-                rebuildIndexLocked()
                 writeIndex()
+                bumpTracksVersion()
+                deleted(missing)
+                missing.size
+            }
+        }
+    }
+
+    /** Checks physical file existence ONLY for [trackIds] on background/IO (never during UI draw). */
+    fun reconcileTracks(trackIds: Collection<String>): Int {
+        if (!::root.isInitialized || trackIds.isEmpty()) return 0
+        return synchronized(folderLock) {
+            synchronized(lock) {
+                val missing = ArrayList<OfflineTrack>()
+                for (raw in trackIds) {
+                    val key = canonicalTrackKey(raw)
+                    val t = tracks[key] ?: continue
+                    if (!File(audioDir, t.file).isFile) {
+                        missing += t
+                    }
+                }
+                if (missing.isEmpty()) return@synchronized 0
+                missing.forEach {
+                    tracks.remove(it.trackId)
+                    missReasons.remove(it.trackId)
+                    indexRemoveLocked(it.trackId)
+                }
+                writeIndex()
+                bumpTracksVersion()
                 deleted(missing)
                 missing.size
             }
@@ -485,8 +692,9 @@ object OfflineStore {
                 if (File(audioDir, t.file).isFile) return@synchronized false
                 tracks.remove(trackId)
                 missReasons.remove(trackId)
-                rebuildIndexLocked()
+                indexRemoveLocked(trackId)
                 writeIndex()
+                bumpTracksVersion()
                 deleted(listOf(t))
                 true
             }
@@ -498,11 +706,12 @@ object OfflineStore {
             synchronized(lock) {
                 val t = tracks.remove(trackId) ?: return
                 missReasons.remove(trackId)
-                rebuildIndexLocked()
+                indexRemoveLocked(trackId)
                 File(audioDir, t.file).delete()
                 if (t.cover.isNotBlank()) File(coverDir, t.cover).delete()
                 lyricsFile(trackId)?.delete()
                 writeIndex()
+                bumpTracksVersion()
                 deleted(listOf(t))
             }
         }
@@ -512,15 +721,20 @@ object OfflineStore {
         synchronized(folderLock) {
             synchronized(lock) {
                 val all = tracks.values.toList()
+                val hadStatus = status.isNotEmpty()
                 tracks.clear()
                 status.clear()
                 notAnswering.clear()
                 missReasons.clear()
-                rebuildIndexLocked()
+                indexedById.clear()
+                titleIndex.clear()
+                crossCatalogAliases.clear()
                 audioDir.listFiles()?.forEach { it.delete() }
                 coverDir.listFiles()?.forEach { it.delete() }
                 lyricsDir.listFiles()?.forEach { it.delete() }
                 writeIndex()
+                bumpTracksVersion()
+                if (hadStatus) bumpStatusVersion()
                 deleted(all)
             }
         }

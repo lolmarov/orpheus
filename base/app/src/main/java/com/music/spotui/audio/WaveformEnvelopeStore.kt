@@ -52,6 +52,15 @@ object WaveformEnvelopeStore {
     private const val MAX_MEMORY_ENTRIES = 128
     private val DIRECT_PLAYBACK_SCHEMES = setOf("file", "content", "ytmusic", "myspoti-ext")
 
+    enum class FallbackReason {
+        CACHE_HIT_MEM,
+        CACHE_HIT_DISK,
+        AUTOMIX_BAR_DB,
+        LOCAL_DECODE,
+        ONLINE_NO_LOCAL_ANALYSIS,
+        EMPTY_KEY,
+    }
+
     private data class Request(
         val trackKey: String,
         val trackUri: String,
@@ -66,12 +75,33 @@ object WaveformEnvelopeStore {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FloatArray>?): Boolean =
             size > MAX_MEMORY_ENTRIES
     }
+    private val reasons = object : LinkedHashMap<String, FallbackReason>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FallbackReason>?): Boolean =
+            size > MAX_MEMORY_ENTRIES
+    }
     private val inFlight: MutableSet<String> = Collections.synchronizedSet(HashSet())
     private val pending: MutableMap<String, Request> = Collections.synchronizedMap(HashMap())
 
     /** Increments whenever a background envelope decode finishes so Hub scrubbers recompose immediately. */
     var revision by mutableIntStateOf(0)
         private set
+
+    /** Returns the last non-secret envelope resolution/fallback reason for [trackKey], if known. */
+    fun lastReason(trackKey: String): FallbackReason? {
+        val key = trackKey.trim()
+        if (key.isEmpty()) return FallbackReason.EMPTY_KEY
+        synchronized(memoryLock) {
+            return reasons[key]
+        }
+    }
+
+    internal fun recordReason(trackKey: String, reason: FallbackReason) {
+        val key = trackKey.trim()
+        if (key.isEmpty()) return
+        synchronized(memoryLock) {
+            reasons[key] = reason
+        }
+    }
 
     private fun cacheDir(): File = File(Graph.app.cacheDir, "waveform96").apply { mkdirs() }
 
@@ -96,31 +126,43 @@ object WaveformEnvelopeStore {
             normalizeTrackKey(trackUri, spotifyTrackId)
         }
         val rev = revision
+        val autoMixOn = AutoMix.on
         // Only the in-memory map is read while composing: a disk read here would stall the
         // frame (the cache directory is shared storage). Disk hits land by way of publish().
         val cached = remember(normalizedKey, rev) {
-            memoryEnvelope(normalizedKey)
+            memoryEnvelope(normalizedKey)?.also {
+                recordReason(normalizedKey, FallbackReason.CACHE_HIT_MEM)
+            }
         }
-        LaunchedEffect(normalizedKey, playbackUri, spotifyTrackId) {
+        LaunchedEffect(normalizedKey, playbackUri, spotifyTrackId, autoMixOn) {
             // requestAsync re-reads the disk on the IO dispatcher and de-dupes in-flight work.
-            // A late playbackUri update is queued and retried, never silently dropped.
-            if (memoryEnvelope(normalizedKey) != null) return@LaunchedEffect
-            if (playbackUri == null || isLocalDecodableScheme(playbackUri.scheme)) {
+            // A late playbackUri or AutoMix toggle/analysisReady update is queued and retried.
+            if (normalizedKey.isBlank()) {
+                recordReason(normalizedKey, FallbackReason.EMPTY_KEY)
+                return@LaunchedEffect
+            }
+            if (memoryEnvelope(normalizedKey) != null) {
+                recordReason(normalizedKey, FallbackReason.CACHE_HIT_MEM)
+                return@LaunchedEffect
+            }
+            if (!autoMixOn) {
                 requestAsync(normalizedKey, trackUri, playbackUri, spotifyTrackId)
-            } else {
-                // Subscribe before the first cache check. Ignore analysis of prefetched neighbours.
-                if (!AutoMix.on) {
+                return@LaunchedEffect
+            }
+            val candidates = candidateAnalysisUris(trackUri, playbackUri, spotifyTrackId)
+            if (candidates.isEmpty()) {
+                requestAsync(normalizedKey, trackUri, playbackUri, spotifyTrackId)
+                return@LaunchedEffect
+            }
+            // Subscribe before the first check so we catch analysisReady for playbackUri,
+            // offlineUri, or parsed trackUri; ignore prefetched neighbours.
+            kotlinx.coroutines.withTimeoutOrNull(30_000L) {
+                AutoMix.analysisReady.onSubscription {
                     requestAsync(normalizedKey, trackUri, playbackUri, spotifyTrackId)
-                    return@LaunchedEffect
-                }
-                kotlinx.coroutines.withTimeoutOrNull(30_000L) {
-                    AutoMix.analysisReady.onSubscription {
-                        requestAsync(normalizedKey, trackUri, playbackUri, spotifyTrackId)
-                    }.first { it == playbackUri }
-                }
-                if (memoryEnvelope(normalizedKey) == null) {
-                    requestAsync(normalizedKey, trackUri, playbackUri, spotifyTrackId)
-                }
+                }.first { readyUri -> readyUri in candidates }
+            }
+            if (memoryEnvelope(normalizedKey) == null) {
+                requestAsync(normalizedKey, trackUri, playbackUri, spotifyTrackId)
             }
         }
         return cached
@@ -139,11 +181,18 @@ object WaveformEnvelopeStore {
      * off the main thread (composition reads [memoryEnvelope] only).
      */
     fun cachedEnvelope(trackKey: String): FloatArray? {
-        memoryEnvelope(trackKey)?.let { return it }
-        if (trackKey.isBlank()) return null
+        if (trackKey.isBlank()) {
+            recordReason(trackKey, FallbackReason.EMPTY_KEY)
+            return null
+        }
+        memoryEnvelope(trackKey)?.let {
+            recordReason(trackKey, FallbackReason.CACHE_HIT_MEM)
+            return it
+        }
         val disk = readFromDisk(trackKey) ?: return null
         synchronized(memoryLock) {
             memory[trackKey] = disk
+            reasons[trackKey] = FallbackReason.CACHE_HIT_DISK
         }
         return disk
     }
@@ -154,7 +203,10 @@ object WaveformEnvelopeStore {
         playbackUri: Uri?,
         spotifyTrackId: String?,
     ) {
-        if (trackKey.isBlank()) return
+        if (trackKey.isBlank()) {
+            recordReason(trackKey, FallbackReason.EMPTY_KEY)
+            return
+        }
         val request = Request(trackKey, trackUri, playbackUri, spotifyTrackId)
         synchronized(pending) {
             if (!inFlight.add(trackKey)) {
@@ -181,46 +233,92 @@ object WaveformEnvelopeStore {
 
     private suspend fun process(request: Request) {
         val trackKey = request.trackKey
-        // 1. Check disk cache first
-        readFromDisk(trackKey)?.let { loaded ->
-            publish(trackKey, loaded)
-            return
-        }
-
-        // 2. Resolve real playback URI (from LocalPlayer, OfflineStore, or direct local URI)
-        val resolvedLocalUri = resolveLocalPlaybackUri(
-            request.trackUri,
-            request.playbackUri,
-            request.spotifyTrackId,
-        )
-
-        // 3. Check :automix TrackAnalysis.barDb if available for playbackUri
-        if (resolvedLocalUri != null) {
-            AutoMix.analysis(resolvedLocalUri)?.let { analysis ->
-                if (analysis.barDb.isNotEmpty()) {
-                    val env = normalizeBarDb(
-                        barDb = analysis.barDb,
-                        barStarts = analysis.barStarts,
-                        durationSec = analysis.duration,
-                    )
-                    writeToDisk(trackKey, env)
-                    publish(trackKey, env)
-                    return
+        val resolved = resolveEnvelopeCore(
+            trackKey = trackKey,
+            readDisk = ::readFromDisk,
+            findAutoMixBarDb = {
+                val candidates = candidateAnalysisUris(
+                    request.trackUri,
+                    request.playbackUri,
+                    request.spotifyTrackId,
+                )
+                candidates.firstNotNullOfOrNull { candidate ->
+                    AutoMix.analysis(candidate)?.takeIf { it.barDb.isNotEmpty() }?.let { analysis ->
+                        normalizeBarDb(
+                            barDb = analysis.barDb,
+                            barStarts = analysis.barStarts,
+                            durationSec = analysis.duration,
+                        )
+                    }
                 }
-            }
+            },
+            decodeLocalPcm = {
+                val resolvedLocalUri = resolveLocalPlaybackUri(
+                    request.trackUri,
+                    request.playbackUri,
+                    request.spotifyTrackId,
+                )
+                if (resolvedLocalUri != null && isLocalDecodableScheme(resolvedLocalUri.scheme)) {
+                    runCatching {
+                        val pcm = TrackDecoder.decode(resolvedLocalUri) { false }
+                        fromPcm(pcm.mid, pcm.mid.size)
+                    }.getOrNull()
+                } else {
+                    null
+                }
+            },
+            writeDisk = ::writeToDisk,
+        )
+        if (resolved != null) {
+            publish(trackKey, resolved.first, resolved.second)
         }
+    }
 
-        // 4. Full-track decode only for local content. Never open an HTTP(S) stream just to draw.
-        if (resolvedLocalUri != null && isLocalDecodableScheme(resolvedLocalUri.scheme)) {
-            val decoded = runCatching {
-                val pcm = TrackDecoder.decode(resolvedLocalUri) { false }
-                fromPcm(pcm.mid, pcm.mid.size)
-            }.getOrNull()
-            if (decoded != null) {
-                writeToDisk(trackKey, decoded)
-                publish(trackKey, decoded)
-            }
+    internal inline fun resolveEnvelopeCore(
+        trackKey: String,
+        readDisk: (String) -> FloatArray?,
+        findAutoMixBarDb: () -> FloatArray?,
+        decodeLocalPcm: () -> FloatArray?,
+        writeDisk: (String, FloatArray) -> Unit,
+    ): Pair<FloatArray, FallbackReason>? {
+        if (trackKey.isBlank()) {
+            recordReason(trackKey, FallbackReason.EMPTY_KEY)
+            return null
         }
+        readDisk(trackKey)?.let { loaded ->
+            recordReason(trackKey, FallbackReason.CACHE_HIT_DISK)
+            return loaded to FallbackReason.CACHE_HIT_DISK
+        }
+        findAutoMixBarDb()?.let { env ->
+            writeDisk(trackKey, env)
+            recordReason(trackKey, FallbackReason.AUTOMIX_BAR_DB)
+            return env to FallbackReason.AUTOMIX_BAR_DB
+        }
+        decodeLocalPcm()?.let { decoded ->
+            writeDisk(trackKey, decoded)
+            recordReason(trackKey, FallbackReason.LOCAL_DECODE)
+            return decoded to FallbackReason.LOCAL_DECODE
+        }
+        recordReason(trackKey, FallbackReason.ONLINE_NO_LOCAL_ANALYSIS)
+        return null
+    }
+
+    internal fun candidateAnalysisUris(
+        trackUri: String,
+        playbackUri: Uri?,
+        spotifyTrackId: String?,
+    ): List<Uri> {
+        val out = ArrayList<Uri>(3)
+        fun addUnique(uri: Uri?) {
+            if (uri != null && uri !in out) out.add(uri)
+        }
+        addUnique(playbackUri)
+        addUnique(OfflineStore.offlineUriForTrack(trackUri, spotifyTrackId))
+        val parsedTrackUri = trackUri.trim().takeIf { it.isNotEmpty() }
+            ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            ?.takeIf { !it.scheme.isNullOrBlank() }
+        addUnique(parsedTrackUri)
+        return out
     }
 
     internal fun isLocalDecodableScheme(scheme: String?): Boolean =
@@ -231,15 +329,17 @@ object WaveformEnvelopeStore {
         playbackUri: Uri?,
         spotifyTrackId: String?,
     ): Uri? {
-        if (playbackUri != null) return playbackUri
+        if (playbackUri != null && isLocalDecodableScheme(playbackUri.scheme)) return playbackUri
         OfflineStore.offlineUriForTrack(trackUri, spotifyTrackId)?.let { return it }
+        if (playbackUri != null) return playbackUri
         val parsed = trackUri.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
         return parsed?.takeIf { it.scheme in DIRECT_PLAYBACK_SCHEMES }
     }
 
-    private suspend fun publish(trackKey: String, envelope: FloatArray) {
+    private suspend fun publish(trackKey: String, envelope: FloatArray, reason: FallbackReason) {
         synchronized(memoryLock) {
             memory[trackKey] = envelope
+            reasons[trackKey] = reason
         }
         withContext(Dispatchers.Main.immediate) {
             revision++

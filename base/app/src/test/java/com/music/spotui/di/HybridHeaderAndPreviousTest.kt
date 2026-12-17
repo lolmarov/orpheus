@@ -1,0 +1,193 @@
+package com.music.spotui.di
+
+import app.myspoti.extensions.AudioStream
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HybridHeaderAndPreviousTest {
+
+    @Test
+    fun `resolveLocalContextName preserves Liked Songs and playlist context instead of Local Files`() {
+        val known = mapOf(
+            "spotify:collection:tracks" to "Любимые треки",
+            "spotify:playlist:abc123" to "Night Drive",
+            "ytmusic:collection:liked" to "Любимые треки · YT Music",
+        )
+        val lookup: (String) -> String = { uri -> known[uri].orEmpty() }
+
+        // Flower -> Purple -> Flower in Offline mode: blank explicit context must NOT fall back to "Добавленные файлы".
+        assertEquals(
+            "Любимые треки",
+            resolveLocalContextName(
+                explicitContext = null,
+                contextUri = "spotify:collection:tracks",
+                knownContextName = lookup,
+                fallbackLocalFilesTitle = "Добавленные файлы",
+            ),
+        )
+        assertEquals(
+            "Любимые треки",
+            resolveLocalContextName(
+                explicitContext = "   ",
+                contextUri = "spotify:user:me:collection",
+                knownContextName = { "" },
+                fallbackLocalFilesTitle = "Добавленные файлы",
+            ),
+        )
+        assertEquals(
+            "Любимые треки · YT Music",
+            resolveLocalContextName(
+                explicitContext = null,
+                contextUri = "ytmusic:collection:liked",
+                knownContextName = { "" },
+                fallbackLocalFilesTitle = "Добавленные файлы",
+            ),
+        )
+        assertEquals(
+            "Night Drive",
+            resolveLocalContextName(
+                explicitContext = "",
+                contextUri = "spotify:playlist:abc123",
+                knownContextName = lookup,
+                fallbackLocalFilesTitle = "Добавленные файлы",
+            ),
+        )
+        // Only genuinely contextless local files fall back to "Добавленные файлы".
+        assertEquals(
+            "Добавленные файлы",
+            resolveLocalContextName(
+                explicitContext = null,
+                contextUri = "",
+                knownContextName = lookup,
+                fallbackLocalFilesTitle = "Добавленные файлы",
+            ),
+        )
+    }
+
+    @Test
+    fun `resolveOnlineHeaderContext keeps Liked Songs header when Spotify returns ephemeral order or blank context`() {
+        val known = mapOf("spotify:collection:tracks" to "Любимые треки")
+        val lookup: (String) -> String = { uri -> known[uri].orEmpty() }
+
+        // Ephemeral context:// URI with blank contextName from ordered hybrid online playback.
+        val (uri1, name1) = OnlinePlaybackLogic.resolveOnlineHeaderContext(
+            reportedContextUri = "context://spotify:collection:tracks?order=1797461308",
+            reportedContextName = "",
+            hybridContextUri = "spotify:collection:tracks",
+            hybridContextName = "Любимые треки",
+            knownContextName = lookup,
+        )
+        assertEquals("spotify:collection:tracks", uri1)
+        assertEquals("Любимые треки", name1)
+
+        // Blank context returned during Flower -> Purple online handoff.
+        val (uri2, name2) = OnlinePlaybackLogic.resolveOnlineHeaderContext(
+            reportedContextUri = "",
+            reportedContextName = null,
+            hybridContextUri = "spotify:collection:tracks",
+            hybridContextName = "",
+            knownContextName = lookup,
+        )
+        assertEquals("spotify:collection:tracks", uri2)
+        assertEquals("Любимые треки", name2)
+
+        // Spotify reports a synthetic playlist URI with blank name while hybrid Liked Songs is active.
+        val (uri3, name3) = OnlinePlaybackLogic.resolveOnlineHeaderContext(
+            reportedContextUri = "spotify:playlist:ephemeral_order",
+            reportedContextName = "",
+            hybridContextUri = "spotify:collection:tracks",
+            hybridContextName = "Любимые треки",
+            knownContextName = lookup,
+        )
+        assertEquals("spotify:collection:tracks", uri3)
+        assertEquals("Любимые треки", name3)
+
+        // User explicitly switched to a different real named playlist -> must not stick to old hybrid context.
+        val (uri4, name4) = OnlinePlaybackLogic.resolveOnlineHeaderContext(
+            reportedContextUri = "spotify:playlist:real123",
+            reportedContextName = "Cyberpunk Radio",
+            hybridContextUri = "spotify:collection:tracks",
+            hybridContextName = "Любимые треки",
+            knownContextName = lookup,
+        )
+        assertEquals("spotify:playlist:real123", uri4)
+        assertEquals("Cyberpunk Radio", name4)
+    }
+
+    @Test
+    fun `decidePreviousAction and hybrid index transitions handle under 3s and at or after 3s cleanly`() {
+        assertEquals(PreviousStepAction.GO_PREVIOUS, decidePreviousAction(0L))
+        assertEquals(PreviousStepAction.GO_PREVIOUS, decidePreviousAction(2_999L))
+        assertEquals(PreviousStepAction.RESTART_CURRENT, decidePreviousAction(3_000L))
+        assertEquals(PreviousStepAction.RESTART_CURRENT, decidePreviousAction(5_000L))
+
+        // Hybrid sequence: Fiery (0) -> City Ruins (1) -> Flower (2) -> Purple (3) -> back to Flower (2)
+        assertEquals(2, OfflineSwitchLogic.previousHybridIndex(currentIndex = 3, size = 4, repeatAll = false))
+        assertEquals(1, OfflineSwitchLogic.previousHybridIndex(currentIndex = 2, size = 4, repeatAll = false))
+        assertEquals(-1, OfflineSwitchLogic.previousHybridIndex(currentIndex = 0, size = 4, repeatAll = false))
+        assertEquals(3, OfflineSwitchLogic.previousHybridIndex(currentIndex = 0, size = 4, repeatAll = true))
+
+        assertEquals(3, OfflineSwitchLogic.nextHybridIndex(currentIndex = 2, size = 4, repeatAll = false))
+        assertEquals(-1, OfflineSwitchLogic.nextHybridIndex(currentIndex = 3, size = 4, repeatAll = false))
+        assertEquals(0, OfflineSwitchLogic.nextHybridIndex(currentIndex = 3, size = 4, repeatAll = true))
+    }
+
+    @Test
+    fun `paused load control policy avoids unnecessary upstream fetch while keeping playback buffer tuned`() {
+        val policy = DEFAULT_LOCAL_BUFFER_POLICY
+        assertTrue(policy.minBufferMs in 25_000..35_000)
+        assertTrue(policy.maxBufferMs >= 60_000)
+        assertTrue(policy.bufferForPlaybackMs in 1_000..1_500)
+        assertTrue(policy.bufferForPlaybackAfterRebufferMs in 2_000..3_000)
+
+        // While playing: always allowed to fill up to maxBufferMs.
+        assertTrue(shouldContinueLoadingWhilePaused(playWhenReady = true, bufferedDurationMs = 45_000L))
+        // While paused with <15s buffered: may finish small initial buffer.
+        assertTrue(shouldContinueLoadingWhilePaused(playWhenReady = false, bufferedDurationMs = 4_000L))
+        // While paused with >=15s buffered: stop loading so VPN/HTTP stream isn't reopened on pause.
+        assertFalse(shouldContinueLoadingWhilePaused(playWhenReady = false, bufferedDurationMs = 15_000L))
+        assertFalse(shouldContinueLoadingWhilePaused(playWhenReady = false, bufferedDurationMs = 25_000L))
+    }
+
+    @Test
+    fun `YtmAudioResolver codec and bitrate fallback exposes clean YT Music quality label`() {
+        assertEquals("opus", YtmAudioResolver.resolveCodecName(rawCodec = null, mimeType = "audio/webm", suffix = null))
+        assertEquals("aac", YtmAudioResolver.resolveCodecName(rawCodec = "mp4a.40.2", mimeType = "audio/mp4", suffix = null))
+        assertEquals("YouTube Music · OPUS 131 kbit/s", YtmAudioResolver.buildYtmSourceLabel("opus", 131))
+        assertEquals("YouTube Music · AAC 256 kbit/s", YtmAudioResolver.buildYtmSourceLabel("aac", 256))
+        assertEquals("YouTube Music · OPUS", YtmAudioResolver.buildYtmSourceLabel("opus", null))
+
+        // Engine cache enrichment when initial stream header missed codec & bitrate (e.g. A Like Supreme).
+        val engine = YtmResolverEngine(
+            hasAudioExtension = { false },
+            askExtension = { _, _ -> null },
+            fetchYoutube = { id, _, _ ->
+                AudioStream(
+                    url = "https://yt.example/$id",
+                    headers = emptyMap(),
+                    mimeType = null,
+                    durationMs = 220_000L,
+                    providerId = "ytmusic",
+                    codec = null,
+                    source = "YouTube Music",
+                )
+            },
+        )
+        val initial = engine.resolveBlocking(YtmTrackRequest("vidSupreme1", title = "A Like Supreme"))
+        assertEquals("YouTube Music", initial?.source)
+
+        val updated = engine.updateCached(
+            "vidSupreme1",
+            initial!!.copy(
+                codec = "opus",
+                mimeType = "audio/opus",
+                source = YtmAudioResolver.buildYtmSourceLabel("opus", 134),
+            ),
+        )
+        assertTrue(updated)
+        assertEquals("YouTube Music · OPUS 134 kbit/s", engine.streamOf("vidSupreme1")?.source)
+        assertEquals("opus", engine.streamOf("vidSupreme1")?.codec)
+    }
+}

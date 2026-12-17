@@ -469,10 +469,7 @@ fun shouldAnimateAiDjVisual(
     isPlaying: Boolean,
     isVisible: Boolean,
     reduceMotion: Boolean,
-): Boolean {
-    if (!isVisible || reduceMotion) return false
-    return !hasTrack || isPlaying
-}
+): Boolean = isVisible && !reduceMotion
 
 // -----------------------------------------------------------------------------
 // Cover & Idea Selection Helpers
@@ -480,10 +477,14 @@ fun shouldAnimateAiDjVisual(
 
 object AiDjDeckBuilder {
     private const val SEVEN_DAYS_MS = 7L * 24L * 60L * 60L * 1000L
+    const val MAX_ACTIVE_COVERS = 9
 
-    fun visualMode(covers: List<AiDjCoverItem>, hasTrack: Boolean = false): AiDjVisualMode = when {
+    fun visualMode(
+        covers: List<AiDjCoverItem>,
+        @Suppress("UNUSED_PARAMETER") hasTrack: Boolean = false,
+    ): AiDjVisualMode = when {
         covers.isEmpty() -> AiDjVisualMode.WAVEFORM_FALLBACK
-        hasTrack || covers.size < 3 -> AiDjVisualMode.STATIC_DECK
+        covers.size < 3 -> AiDjVisualMode.STATIC_DECK
         else -> AiDjVisualMode.ORBITAL_DECK
     }
 
@@ -501,7 +502,7 @@ object AiDjDeckBuilder {
         val seen = LinkedHashMap<String, AiDjCoverItem>()
         val ordered = listOf(currentTrack) + upcomingTracks
         for (track in ordered) {
-            if (seen.size >= 3) break
+            if (seen.size >= MAX_ACTIVE_COVERS) break
             val key = normalizeAlbumKey(track.album, track.artist, track.uri.ifBlank { track.id })
             if (key in seen) continue
             seen[key] = AiDjCoverItem(
@@ -698,7 +699,7 @@ fun AiDjScreenContent(
     var inputText by remember(state.initialInput) { mutableStateOf(state.initialInput) }
     var inputFocused by remember { mutableStateOf(false) }
 
-    val visualMode = AiDjDeckBuilder.visualMode(state.covers, hasTrack = state.hasTrack)
+    val visualMode = AiDjDeckBuilder.visualMode(state.covers)
     val shouldAnimate = shouldAnimateAiDjVisual(
         hasTrack = state.hasTrack,
         isPlaying = state.isPlaying,
@@ -707,8 +708,9 @@ fun AiDjScreenContent(
     )
     val cycleCoverCount = state.covers.size.coerceAtLeast(1)
     var phaseRad by remember(visualMode, cycleCoverCount) { mutableDoubleStateOf(0.0) }
+    val waveformPlayingKey = if (visualMode == AiDjVisualMode.WAVEFORM_FALLBACK) state.isPlaying else false
 
-    LaunchedEffect(shouldAnimate, state.isPlaying, cycleCoverCount, visualMode) {
+    LaunchedEffect(shouldAnimate, waveformPlayingKey, cycleCoverCount, visualMode) {
         if (!shouldAnimate || visualMode == AiDjVisualMode.STATIC_DECK) return@LaunchedEffect
         val deck = visualMode == AiDjVisualMode.ORBITAL_DECK
         val periodMs = when {

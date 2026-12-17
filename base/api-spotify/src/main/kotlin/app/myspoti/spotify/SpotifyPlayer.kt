@@ -290,7 +290,10 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         scope.launch {
             bridge.events.collect { (type, payload) ->
                 when (type) {
-                    "state" -> onState(playerState(payload))
+                    "state" -> {
+                        lastPlaybackId = ((payload as? JsonObject)?.get("playbackId") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                        onState(playerState(payload))
+                    }
                     "queue" -> queue(payload)?.let { q -> _queue.value = q.copy(nextUp = q.nextUp.filter { it.kind != ItemKind.AD }) }
                     "refused" -> onRefused(
                         late = ((payload as? JsonObject)?.get("late") as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull == true,
@@ -1474,8 +1477,19 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                 item?.kind == ItemKind.AD -> disarmCrossfade()
                 item != null && item.uri != crossfadeUri -> {
                     val from = crossfadeUri
-                    disarmCrossfade()
-                    riseWhenSongPlays(from, lastMedia?.own?.takeIf { it > 0.01 } ?: 1.0, CROSSFADE_IN_MS)
+                    val cfOpId = disarmCrossfade()
+                    val opId = cfOpId.takeIf { it > 0L && it == activeFadeOpId }
+                        ?: fadeOpIds.incrementAndGet().also { activeFadeOpId = it }
+                    riseWhenSongPlays(
+                        opId = opId,
+                        from = from,
+                        fromPlaybackId = null,
+                        startPositionMs = 0L,
+                        startStateSeq = stateSeq - 1,
+                        allowSameUriRestart = false,
+                        target = lastMedia?.own?.takeIf { it > 0.01 } ?: 1.0,
+                        riseMs = CROSSFADE_IN_MS,
+                    )
                 }
             }
         }
@@ -1638,6 +1652,12 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     // ── Fades: a song cut off at full volume pops in the phone's speaker. Each skip or play
     // lowers the sound over ~0.2 s first and brings it back once the next song's sound starts. ──
 
+    /** Monotonic transition ID shared with player-bridge.js to bind fade, riseOnSwitch, rise, and cancel. */
+    private val fadeOpIds = java.util.concurrent.atomic.AtomicLong(0L)
+    /** The latest fade/switch/pause/resume transition owned by Kotlin. Older callbacks are ignored. */
+    @Volatile private var activeFadeOpId = 0L
+    /** The playbackId seen on the latest state message from player-bridge.js. */
+    @Volatile private var lastPlaybackId: String? = null
     /** The volume a fade comes back to, while one is under way. */
     @Volatile private var fadeBackTo: Double? = null
     /** Level ramps of our own going down (a pause's), which the volume guard must not take for a lost fade. */
@@ -1646,9 +1666,13 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     @Volatile private var levelHeldUntil = 0L
     private var fadeBack: kotlinx.coroutines.Job? = null
 
-    /** The element back to the page player's own volume. */
-    private suspend fun restoreLevel() {
-        bridge.call("media.volume", buildJsonObject { put("restore", true) }, timeoutMs = LEVEL_TIMEOUT_MS, quiet = true)
+    /** The element back to the page player's own volume (optionally scoped to cancelling [opId]). */
+    private suspend fun restoreLevel(opId: Long? = null, cancel: Boolean = false) {
+        bridge.call("media.volume", buildJsonObject {
+            put("restore", true)
+            if (opId != null && opId > 0L) put("opId", opId)
+            if (cancel) put("cancel", true)
+        }, timeoutMs = LEVEL_TIMEOUT_MS, quiet = true)
     }
 
     /**
@@ -1661,8 +1685,16 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
      * long once the next song's own sound starts ('media.fade' rise, see riseOnSwitch), or after
      * [riseWaitMs] whatever happened.
      */
-    private suspend fun fade(levels: List<Double>, restore: Boolean = false, ms: Long = FADE_STEP_MS, riseMs: Long? = null, riseWaitMs: Long = 0L) {
+    private suspend fun fade(
+        levels: List<Double>,
+        restore: Boolean = false,
+        ms: Long = FADE_STEP_MS,
+        riseMs: Long? = null,
+        riseWaitMs: Long = 0L,
+        opId: Long? = null,
+    ) {
         bridge.call("media.fade", buildJsonObject {
+            if (opId != null && opId > 0L) put("opId", opId)
             putJsonArray("steps") { levels.forEach { add(kotlinx.serialization.json.JsonPrimitive(it.coerceIn(0.0, 1.0))) } }
             put("ms", ms)
             put("restore", restore)
@@ -1672,80 +1704,195 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     /**
      * After a skip or the end of a crossfade: the page holds the sound until the next song's own
-     * sound starts (see [fade]). This is the fall-back for a change it cannot see (the element
-     * going on with the next song on the same clock): once the next song is reported playing, or
-     * none was in [FADE_BACK_MAX_MS] (the skip was lost, the song before plays on), the level comes
-     * up from wherever the page holds it. [from]: the song the change starts from.
+     * sound starts (see [fade]). Once the state confirms a track change (or genuine same-URI
+     * restart) and finishes buffering, this sends a matching [opId] confirmation via `media.rise`
+     * without cancelling `riseOnSwitch` or unmuting the old element. Slow buffering (>2.5s) keeps
+     * waiting up to the bounded deadline instead of prematurely unmuting the old track.
      */
-    private fun riseWhenSongPlays(from: String?, target: Double, riseMs: Long) {
+    private fun riseWhenSongPlays(
+        opId: Long,
+        from: String?,
+        fromPlaybackId: String?,
+        startPositionMs: Long,
+        startStateSeq: Int,
+        allowSameUriRestart: Boolean,
+        target: Double,
+        riseMs: Long,
+    ) {
         fadeBackTo = target
         fadeBack?.cancel()
         fadeBack = scope.launch {
-            val moved = withTimeoutOrNull(FADE_BACK_MAX_MS) {
-                _state.first { it != null && !it.isPaused && (it.item?.uri != from || it.positionMs < 1_500) }
+            val started = System.currentTimeMillis()
+            val maxWaitMs = (SWITCH_HOLD_MAX_MS - 500L).coerceAtLeast(FADE_BACK_MAX_MS)
+            var moved = withTimeoutOrNull(FADE_BACK_MAX_MS) {
+                _state.first { s ->
+                    activeFadeOpId != opId || (s != null && isTrackMovedForFade(
+                        state = s,
+                        from = from,
+                        fromPlaybackId = fromPlaybackId,
+                        currentPlaybackId = lastPlaybackId,
+                        startPositionMs = startPositionMs,
+                        stateAdvanced = stateSeq > startStateSeq,
+                        allowSameUriRestart = allowSameUriRestart,
+                    ))
+                }
             }
+            if (activeFadeOpId != opId) return@launch
+            // Distinguish slow start/buffering (>2.5s) from command failure: keep waiting within
+            // the bounded switch hold window rather than prematurely unmuting the old track.
+            if (moved == null) {
+                val remaining = (maxWaitMs - (System.currentTimeMillis() - started)).coerceAtLeast(0L)
+                if (remaining > 0L) {
+                    moved = withTimeoutOrNull(remaining) {
+                        _state.first { s ->
+                            activeFadeOpId != opId || (s != null && isTrackMovedForFade(
+                                state = s,
+                                from = from,
+                                fromPlaybackId = fromPlaybackId,
+                                currentPlaybackId = lastPlaybackId,
+                                startPositionMs = startPositionMs,
+                                stateAdvanced = stateSeq > startStateSeq,
+                                allowSameUriRestart = allowSameUriRestart,
+                            ))
+                        }
+                    }
+                }
+            }
+            if (activeFadeOpId != opId) return@launch
             if (moved != null) {
                 // Buffering is nothing heard: waited for, bounded (a page that keeps saying
-                // "buffering" while it plays must not leave the song's start down for long).
-                withTimeoutOrNull(SWITCH_BUFFER_MAX_MS) { _state.first { it == null || !it.isBuffering } }
-                delay(SWITCH_GRACE_MS)
+                // "buffering" while it plays must not leave the song's start down forever).
+                withTimeoutOrNull(SWITCH_BUFFER_MAX_MS) {
+                    _state.first { activeFadeOpId != opId || it == null || !it.isBuffering || it.isPaused }
+                }
+                if (activeFadeOpId != opId) return@launch
+                if (_state.value?.isPaused == true) {
+                    if (activeFadeOpId == opId) fadeBackTo = null
+                    return@launch
+                }
+                val sameUri = from != null && _state.value?.item?.uri == from
+                bridge.logger?.invoke("fade #$opId confirm (sameUri=$sameUri)")
+                // Ends on the page player's own volume: a volume change during the fade is kept.
+                // Bound to opId so player-bridge.js never cancels an active riseOnSwitch or unmutes the old element.
+                runCatching {
+                    bridge.call("media.rise", buildJsonObject {
+                        put("opId", opId)
+                        put("ms", riseMs)
+                        put("wait", RISE_WAIT_MS)
+                        put("keep", true)
+                        put("confirmed", true)
+                        put("sameUri", sameUri)
+                    }, timeoutMs = LEVEL_TIMEOUT_MS, quiet = true)
+                }.onFailure {
+                    if (activeFadeOpId == opId) runCatching { restoreLevel(opId = opId, cancel = true) }
+                }
+                if (activeFadeOpId == opId) {
+                    // The call answers as the rise starts/confirms: the guard waits for the ramp to be over.
+                    levelHeldUntil = System.currentTimeMillis() + riseMs + LEVEL_HELD_GRACE_MS
+                    fadeBackTo = null
+                }
+            } else {
+                // Bounded safety fallback: page never moved within SWITCH_HOLD_MAX_MS.
+                if (activeFadeOpId == opId) {
+                    if (_state.value?.isPaused != true) {
+                        bridge.logger?.invoke("fade #$opId deadline without track change: restoring volume")
+                        runCatching { restoreLevel(opId = opId, cancel = true) }
+                    }
+                    levelHeldUntil = System.currentTimeMillis() + LEVEL_HELD_GRACE_MS
+                    fadeBackTo = null
+                }
             }
-            // Ends on the page player's own volume: a volume change during the fade is kept.
-            runCatching {
-                bridge.call("media.rise", buildJsonObject { put("ms", riseMs); put("wait", RISE_WAIT_MS); put("keep", true) },
-                    timeoutMs = LEVEL_TIMEOUT_MS, quiet = true)
-            }.onFailure { runCatching { restoreLevel() } }
-            // The call answers as the rise starts: the guard waits for the ramp to be over.
-            levelHeldUntil = System.currentTimeMillis() + riseMs + LEVEL_HELD_GRACE_MS
-            fadeBackTo = null
         }
     }
 
-    private suspend fun withFade(block: suspend () -> Unit) {
+    private suspend fun withFade(allowSameUriRestart: Boolean = false, block: suspend () -> Unit) {
         // A crossfade under way owns the level. Its ramp is ended without putting the level back:
         // a skip it is fading into (the song before an ad, played a second before the end) went up
         // to full volume for that second, which undid the crossfade.
         val crossfading = crossfadeArmed
-        if (crossfading) disarmCrossfade()
+        val crossfadeOp = if (crossfading) disarmCrossfade() else 0L
         val s = _state.value
         // Nothing heard (paused, an ad muted): nothing to fade.
-        if (s == null || s.isPaused || _adPlaying.value || adMuted) { if (crossfading) runCatching { restoreLevel() }; block(); return }
+        if (s == null || s.isPaused || _adPlaying.value || adMuted) {
+            if (crossfading) runCatching { restoreLevel(opId = crossfadeOp.takeIf { it > 0L }, cancel = true) }
+            block()
+            return
+        }
         // The level as the watcher last read it: no extra round trip before the skip.
         val seen = lastMedia
-        if (seen?.active == false) { if (crossfading) runCatching { restoreLevel() }; block(); return }
+        if (seen?.active == false) {
+            if (crossfading) runCatching { restoreLevel(opId = crossfadeOp.takeIf { it > 0L }, cancel = true) }
+            block()
+            return
+        }
+        val alreadyFading = fadeBackTo != null || fadeBack?.isActive == true
         val target = fadeBackTo ?: seen?.own?.takeIf { crossfading && it > 0.01 } ?: seen?.level?.takeIf { it > 0.01 } ?: 1.0
         val from = s.item?.uri
+        val fromPlaybackId = lastPlaybackId
+        val startPositionMs = s.positionAt(System.currentTimeMillis())
+        val startStateSeq = stateSeq
+        val opId = fadeOpIds.incrementAndGet()
+        activeFadeOpId = opId
         val startedAt = System.currentTimeMillis()
         fadeBackTo = target
         fadeBack?.cancel()
         // The ramp runs in the page, so it goes down while the command is already on its way; the
-        // page then holds the sound until the next song's own sound starts. From a crossfade, the
-        // sound goes on down from where it is (a ramp along the curve), and the next song rises as
-        // after a crossfade.
+        // page then holds the sound until the next song's own sound starts. From a crossfade or
+        // superseded fade, the sound ramps down monotonically from where it is.
         val riseMs = if (crossfading) CROSSFADE_IN_MS else SKIP_RISE_MS
+        bridge.logger?.invoke("fade #$opId start (${if (crossfading) "crossfade-skip" else if (alreadyFading) "supersede-skip" else "skip"}, pos=${startPositionMs}ms)")
         runCatching {
-            if (crossfading) {
-                bridge.call("media.ramp", buildJsonObject { put("to", 0); put("ms", FADE_OUT_STEP_MS * FADE_OUT_STEPS.size) }, timeoutMs = LEVEL_TIMEOUT_MS, quiet = true)
-                bridge.call("media.rise", buildJsonObject { put("ms", riseMs); put("wait", SWITCH_HOLD_MAX_MS); put("switch", true) }, timeoutMs = LEVEL_TIMEOUT_MS, quiet = true)
-            } else fade(FADE_OUT_STEPS.map { it * target }, ms = FADE_OUT_STEP_MS, riseMs = riseMs, riseWaitMs = SWITCH_HOLD_MAX_MS)
+            if (crossfading || alreadyFading) {
+                bridge.call("media.ramp", buildJsonObject {
+                    put("opId", opId)
+                    put("to", 0)
+                    put("ms", FADE_OUT_STEP_MS * FADE_OUT_STEPS.size)
+                    put("rise", buildJsonObject { put("ms", riseMs); put("wait", SWITCH_HOLD_MAX_MS) })
+                }, timeoutMs = LEVEL_TIMEOUT_MS, quiet = true)
+            } else {
+                fade(
+                    FADE_OUT_STEPS.map { it * target },
+                    ms = FADE_OUT_STEP_MS,
+                    riseMs = riseMs,
+                    riseWaitMs = SWITCH_HOLD_MAX_MS,
+                    opId = opId,
+                )
+            }
         }
         var sent = false
         try {
             // The page changes song a few ms after the command: sent at once, the old song was cut
             // while still at -6 to -9 dB (heard as a click on every skip). The fade has to be down
             // before it goes; what the fade call and the caller took already counts. A sound
-            // already down (a crossfade nearly over) waits for nothing. Cancelled or failed here,
-            // the level comes back below like for any command that is not sent.
-            val low = crossfading && (seen?.level ?: target) < target * SKIP_HOLD_LEVEL
-            if (!low) delay(SKIP_HOLD_MS - (System.currentTimeMillis() - startedAt))
+            // already down (a crossfade nearly over or superseded skip) waits for nothing.
+            val low = alreadyFading || (crossfading && (seen?.level ?: target) < target * SKIP_HOLD_LEVEL)
+            if (!low) {
+                val wait = SKIP_HOLD_MS - (System.currentTimeMillis() - startedAt)
+                if (wait > 0) delay(wait)
+            }
             block()
             sent = true
         } finally {
-            if (sent) riseWhenSongPlays(from, target, riseMs)
-            else {
-                // Not sent (refused, the page reloading): the song before plays on, heard again now.
-                fadeBackTo = null
-                withContext(NonCancellable) { runCatching { restoreLevel() } }
+            if (sent) {
+                if (activeFadeOpId == opId) {
+                    riseWhenSongPlays(
+                        opId = opId,
+                        from = from,
+                        fromPlaybackId = fromPlaybackId,
+                        startPositionMs = startPositionMs,
+                        startStateSeq = startStateSeq,
+                        allowSameUriRestart = allowSameUriRestart,
+                        target = target,
+                        riseMs = riseMs,
+                    )
+                }
+            } else {
+                // Not sent (command failed or cancelled): restore ONLY if this exact opId was not superseded.
+                if (activeFadeOpId == opId) {
+                    fadeBackTo = null
+                    bridge.logger?.invoke("fade #$opId cancelled: restoring volume")
+                    withContext(NonCancellable) { runCatching { restoreLevel(opId = opId, cancel = true) } }
+                }
             }
         }
     }
@@ -1817,8 +1964,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             // of a fade nobody wants any more.
             if (v == 0) {
                 val was = crossfadeArmed
-                disarmCrossfade()
-                if (was) scope.launch { runCatching { restoreLevel() } }
+                val cfOp = disarmCrossfade()
+                if (was) scope.launch { runCatching { restoreLevel(opId = cfOp.takeIf { it > 0L }, cancel = true) } }
             }
         }
 
@@ -1829,6 +1976,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     @Volatile private var crossfadeArmed = false
     /** The song the ramp belongs to: the song after it (another uri) ends the fade-out. */
     @Volatile private var crossfadeUri: String? = null
+    /** The fade opId associated with the currently armed crossfade (0 if none). */
+    @Volatile private var crossfadeOpId = 0L
     /** When the ramp will have reached its floor; past that the next song must have come. */
     @Volatile private var crossfadeUntil = 0L
     /** The fail-safe that puts the level back if the page never moved on. */
@@ -1836,19 +1985,22 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     /** Arms the fade-out on the dot when its window opens between two watcher ticks. */
     private var crossfadeTimer: kotlinx.coroutines.Job? = null
 
-    private fun disarmCrossfade() {
+    private fun disarmCrossfade(): Long {
+        val op = crossfadeOpId
         crossfadeArmed = false
         crossfadeUri = null
+        crossfadeOpId = 0L
         crossfadeUntil = 0L
         crossfadeJob?.cancel()
         crossfadeJob = null
+        return op
     }
 
     /** Ends a crossfade; [restore] puts the element back on the page player's own volume. */
     private suspend fun endCrossfade(restore: Boolean) {
         if (!crossfadeArmed) return
-        disarmCrossfade()
-        if (restore) runCatching { restoreLevel() }
+        val op = disarmCrossfade()
+        if (restore) runCatching { restoreLevel(opId = op.takeIf { it > 0L }, cancel = true) }
     }
 
     /**
@@ -1904,8 +2056,11 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             val p = 1.0 - (1.0 - floor) * i / steps
             (own * p * p * p).coerceAtLeast(CROSSFADE_SILENT)
         }
+        val opId = fadeOpIds.incrementAndGet()
+        activeFadeOpId = opId
         crossfadeArmed = true
         crossfadeUri = uri
+        crossfadeOpId = opId
         crossfadeUntil = System.currentTimeMillis() + remainingMs + CROSSFADE_FAILSAFE_MS
         crossfadeJob?.cancel()
         // The hard floor: whatever the page does (a stall, a lost state, a reload, a song that
@@ -1913,18 +2068,18 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         // is the one failure the user cannot work around.
         crossfadeJob = scope.launch {
             delay(remainingMs + CROSSFADE_FAILSAFE_MS)
-            if (crossfadeArmed) {
-                bridge.logger?.invoke("crossfade left the sound down ${(remainingMs + CROSSFADE_FAILSAFE_MS) / 1000}s: volume restored")
+            if (crossfadeArmed && crossfadeOpId == opId) {
+                bridge.logger?.invoke("crossfade #$opId left the sound down ${(remainingMs + CROSSFADE_FAILSAFE_MS) / 1000}s: volume restored")
                 endCrossfade(restore = true)
             }
         }
-        bridge.logger?.invoke("crossfade: ${remainingMs / 1000.0}s out on ${_state.value?.item?.name}")
+        bridge.logger?.invoke("crossfade #$opId: ${remainingMs / 1000.0}s out on ${_state.value?.item?.name}")
         // One call: the page runs the whole ramp itself (see [fade]), then holds the sound through
         // the change of song and brings the next one up once its sound starts. It was brought up
         // on the state's word before: the page sets its own level on a new song, so the next one
         // mostly started at full volume, no fade-in heard (reported: "crossfade does nothing").
-        runCatching { fade(levels, ms = per, riseMs = CROSSFADE_IN_MS, riseWaitMs = remainingMs + CROSSFADE_FAILSAFE_MS) }
-            .onFailure { endCrossfade(restore = true) }
+        runCatching { fade(levels, ms = per, riseMs = CROSSFADE_IN_MS, riseWaitMs = remainingMs + CROSSFADE_FAILSAFE_MS, opId = opId) }
+            .onFailure { if (crossfadeOpId == opId) endCrossfade(restore = true) }
     }
 
     /**
@@ -2007,7 +2162,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         // The play starts the page on its own options: what it reports next is no answer to a set of ours.
         repeatRestoreUntil = System.currentTimeMillis() + REPEAT_RESTORE_MS
         repeatHeldUntil = 0L
-        withFade {
+        val sameTrackPlay = trackUri != null && trackUri == _state.value?.item?.uri
+        withFade(allowSameUriRestart = sameTrackPlay) {
             try {
                 command("player.play", timeoutMs = PLAY_TIMEOUT_MS, label = origin, args = buildJsonObject {
                     put("contextUri", contextUri)
@@ -2061,16 +2217,18 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         if (fadeMs <= 0L) return
         val quiet = _adPlaying.value || adMuted || localMuted || clipHushed || lastMedia?.active == false
         if (quiet) return
+        val opId = fadeOpIds.incrementAndGet()
+        activeFadeOpId = opId
         fadeBackTo = lastMedia?.own?.takeIf { it > 0.01 } ?: 1.0
         fadeBack?.cancel()
         scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             runCatching {
-                bridge.call("media.rise", buildJsonObject { put("ms", fadeMs); put("wait", RISE_WAIT_MS) },
+                bridge.call("media.rise", buildJsonObject { put("opId", opId); put("ms", fadeMs); put("wait", RISE_WAIT_MS) },
                     timeoutMs = LEVEL_TIMEOUT_MS, quiet = true)
             }
         }
         fadeBack = scope.launch {
-            try { delay(RISE_WAIT_MS + fadeMs + 200) } finally { fadeBackTo = null }
+            try { delay(RISE_WAIT_MS + fadeMs + 200) } finally { if (activeFadeOpId == opId) fadeBackTo = null }
         }
     }
 
@@ -2089,7 +2247,10 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         }
         val level = lastMedia?.level?.takeIf { it > 0.01 }
         val fadeOut = level != null && !_adPlaying.value && !adMuted && lastMedia?.active != false
+        var pauseOpId = 0L
         if (fadeOut) {
+            pauseOpId = fadeOpIds.incrementAndGet()
+            activeFadeOpId = pauseOpId
             fadeBack?.cancel()
             // A rise cancelled here leaves no one to end its mark; the pause owns the level now.
             fadeBackTo = null
@@ -2100,7 +2261,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         try {
             if (fadeOut) {
                 runCatching {
-                    bridge.call("media.ramp", buildJsonObject { put("to", 0); put("ms", fadeMs) }, timeoutMs = LEVEL_TIMEOUT_MS, quiet = true)
+                    bridge.call("media.ramp", buildJsonObject { put("opId", pauseOpId); put("to", 0); put("ms", fadeMs) }, timeoutMs = LEVEL_TIMEOUT_MS, quiet = true)
                 }
                 delay(fadeMs)
             } else if (fadeMs > PAUSE_MS) delay(fadeMs)   // nothing to fade (another device plays): the pause still comes at the end
@@ -2114,7 +2275,9 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             if (fadeOut) {
                 // The element back at its level while paused (not heard): a new song started next
                 // must not begin at the bottom of the fade.
-                withContext(NonCancellable) { runCatching { fade(listOf(level!!), restore = true, ms = 1) } }
+                if (activeFadeOpId == pauseOpId) {
+                    withContext(NonCancellable) { runCatching { fade(listOf(level!!), restore = true, ms = 1, opId = pauseOpId) } }
+                }
                 levelHeldUntil = System.currentTimeMillis() + LEVEL_HELD_GRACE_MS
                 levelRamps.decrementAndGet()
             }
@@ -2185,28 +2348,32 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         }
         val quiet = _adPlaying.value || adMuted || localMuted || clipHushed || crossfadeArmed || _state.value?.isPaused == false || lastMedia?.active == false
         if (quiet) { command("player.resume"); return }
+        val opId = fadeOpIds.incrementAndGet()
+        activeFadeOpId = opId
         fadeBackTo = lastMedia?.own?.takeIf { it > 0.01 } ?: 1.0
         fadeBack?.cancel()
-        bridge.logger?.invoke("resume: rising from silence over $RISE_MS ms once the sound starts")
+        bridge.logger?.invoke("resume #$opId: rising from silence over $RISE_MS ms once the sound starts")
         // The rise is not waited for: it answers only once the sound has risen, and the resume
         // waited behind that answer. Started undispatched, its call is already on its way to the
         // page (ahead of the resume) when the launch returns; the page arms the silence and then
         // waits for the element's clock, as when it was awaited.
         scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             runCatching {
-                bridge.call("media.rise", buildJsonObject { put("ms", RISE_MS); put("wait", RISE_WAIT_MS) },
+                bridge.call("media.rise", buildJsonObject { put("opId", opId); put("ms", RISE_MS); put("wait", RISE_WAIT_MS) },
                     timeoutMs = LEVEL_TIMEOUT_MS, quiet = true)
             }
         }
         try {
             command("player.resume")
         } catch (e: Throwable) {
-            runCatching { restoreLevel() }
-            fadeBackTo = null
+            if (activeFadeOpId == opId) {
+                runCatching { restoreLevel(opId = opId, cancel = true) }
+                fadeBackTo = null
+            }
             throw e
         }
         fadeBack = scope.launch {
-            try { delay(RISE_WAIT_MS + RISE_MS + 200) } finally { fadeBackTo = null }
+            try { delay(RISE_WAIT_MS + RISE_MS + 200) } finally { if (activeFadeOpId == opId) fadeBackTo = null }
         }
     }
     override suspend fun seek(positionMs: Long) { endCrossfade(restore = true); command("player.seek", buildJsonObject { put("positionMs", positionMs) }) }
@@ -2238,7 +2405,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         val after = base?.next?.takeIf { it.kind == ItemKind.TRACK || it.kind == ItemKind.EPISODE }
         if (!elsewhere && after != null && base.item?.kind != ItemKind.AD) intent = Intent(base.contextUri, after, base.item?.uri, System.currentTimeMillis())
         val sent = intent.takeUnless { elsewhere }
-        runCatching { withFade { command("player.next") } }.onFailure { e ->
+        runCatching { withFade(allowSameUriRestart = _state.value?.repeat == Repeat.TRACK) { command("player.next") } }.onFailure { e ->
             if (!heldError(e, base?.restrictions?.canSkipNext != false)) throw e
             stepIntent(1)
             return
@@ -2285,7 +2452,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             seek(0)
             return
         }
-        withFade {
+        withFade(allowSameUriRestart = true) {
             val s = _state.value
             runCatching { command("player.previous") }.onFailure { e ->
                 // Refused because of an ad or a reload: kept for after it, never a seek (that
@@ -2634,6 +2801,31 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         const val SWITCH_GRACE_MS = 1_000L
         const val FADE_STEP_MS = 12L
         /** A skip the page reports no next song for in that long was lost: the song before is heard again. */
+        /**
+         * Determines whether [state] represents a genuine track switch (or confirmed same-URI restart)
+         * for [riseWhenSongPlays]. Deliberately does NOT treat a small `positionMs < 1_500` on the
+         * same URI as proof of a track change — skipping at 0.4s into a track used to trigger that
+         * immediately on the old track and unmute its remaining buffer!
+         */
+        internal fun isTrackMovedForFade(
+            state: PlayerState,
+            from: String?,
+            fromPlaybackId: String?,
+            currentPlaybackId: String?,
+            startPositionMs: Long,
+            stateAdvanced: Boolean,
+            allowSameUriRestart: Boolean,
+        ): Boolean {
+            if (state.isPaused) return false
+            val uri = state.item?.uri ?: return false
+            if (from != null && uri != from) return true
+            if (fromPlaybackId != null && currentPlaybackId != null && currentPlaybackId != fromPlaybackId) return true
+            if (allowSameUriRestart && stateAdvanced && from != null && uri == from && startPositionMs >= 2_000L && state.positionMs < 1_000L) {
+                return true
+            }
+            return false
+        }
+
         const val FADE_BACK_MAX_MS = 2_500L
         /** Crossfade: the setting's range (seconds, 0 = off). */
         const val CROSSFADE_MAX_SECONDS = 12

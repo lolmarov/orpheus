@@ -152,21 +152,28 @@ object AdBlock {
      * metadata carries (the same ones the host's relay and the bridge's `isAd` look for). Only a
      * pre-check: [isAdTrack] decides, on the track itself.
      */
-    private val AD_HINT = Regex("\"AD\"|spotify:ad:|\"is_advertisement\"|\"ad_id\"")
+    private val AD_HINT = Regex("\"AD\"|spotify:ad:|spotify:interruption:|\"is_advertisement\"|\"ad_id\"|\"advertisement_id\"|\"track_type\"\\s*:\\s*\"ad\"|\"is_ad\"|\"advertiser\"", RegexOption.IGNORE_CASE)
 
     /**
      * A track of a state machine that is an ad: `content_type` "AD", or metadata flagging it
-     * (`is_advertisement` true, an `spotify:ad:` uri, an `ad_id`). Seen in every capture so far:
+     * (`is_advertisement`/`is_ad` true, `spotify:ad:`/`spotify:interruption:` uri, `ad_id`,
+     * `advertisement_id`, `advertiser`, `track_type` "ad"). Seen in every capture so far:
      * all four on each ad, none on a song; a song whose name or album merely says "ad" is no ad.
      */
     fun isAdTrack(track: JsonObject?): Boolean {
         track ?: return false
-        if ((track["content_type"] as? JsonPrimitive)?.contentOrNull == "AD") return true
+        if ((track["content_type"] as? JsonPrimitive)?.contentOrNull.equals("AD", ignoreCase = true)) return true
         val metadata = track["metadata"] as? JsonObject ?: return false
         val flag = (metadata["is_advertisement"] as? JsonPrimitive)?.contentOrNull
         if (flag.equals("true", ignoreCase = true)) return true
-        if ((metadata["uri"] as? JsonPrimitive)?.contentOrNull?.startsWith("spotify:ad:") == true) return true
-        return !(metadata["ad_id"] as? JsonPrimitive)?.contentOrNull.isNullOrBlank()
+        val isAdFlag = (metadata["is_ad"] as? JsonPrimitive)?.contentOrNull
+        if (isAdFlag.equals("true", ignoreCase = true)) return true
+        if ((metadata["track_type"] as? JsonPrimitive)?.contentOrNull.equals("ad", ignoreCase = true)) return true
+        val uri = (metadata["uri"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        if (uri.startsWith("spotify:ad:", ignoreCase = true) || uri.startsWith("spotify:interruption:", ignoreCase = true)) return true
+        if (!(metadata["ad_id"] as? JsonPrimitive)?.contentOrNull.isNullOrBlank()) return true
+        if (!(metadata["advertisement_id"] as? JsonPrimitive)?.contentOrNull.isNullOrBlank()) return true
+        return !(metadata["advertiser"] as? JsonPrimitive)?.contentOrNull.isNullOrBlank()
     }
 
     /**

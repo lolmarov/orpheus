@@ -108,19 +108,37 @@
   };
 
   // Ads come in the same queue as tracks, with `type: "ad"` and a title instead of a name.
-  // Some markets give them a track-like uri: the metadata still flags them.
-  const isAd = item => item.type === 'ad' || /^spotify:ad:/.test(item.uri || '') ||
-    item.provider === 'ad' || !!item.advertiser ||
-    (item.metadata && (item.metadata.is_advertisement === 'true' || item.metadata.is_advertisement === true || !!item.metadata.ad_id));
-  const kind = item => isAd(item) ? 'ad'
-    : /^spotify:episode:/.test(item.uri) ? 'episode' : 'track';
+  // Some markets give them a track-like uri or interruption wrapper: metadata still flags them.
+  const isAd = (item, ctx) => {
+    if (!item && !(ctx && /^spotify:(ad|interruption):/i.test(ctx.uri || ''))) return false;
+    if (ctx && /^spotify:(ad|interruption):/i.test(ctx.uri || '')) return true;
+    const m = item.metadata;
+    return item.type === 'ad' ||
+      String(item.contentType || item.content_type || '').toUpperCase() === 'AD' ||
+      item.isAd === true ||
+      item.isAdvertisement === true ||
+      /^spotify:(ad|interruption):/i.test(item.uri || '') ||
+      item.provider === 'ad' ||
+      !!item.advertiser ||
+      !!item.adId ||
+      !!item.advertisementId ||
+      !!(m && (
+        m.is_advertisement === 'true' || m.is_advertisement === true ||
+        m.is_ad === 'true' || m.is_ad === true ||
+        String(m.track_type || '').toLowerCase() === 'ad' ||
+        m.ad_id || m.advertisement_id || m.advertiser || m.ad_url || m.click_url
+      ));
+  };
+  const kind = (item, ctx) => isAd(item, ctx) ? 'ad'
+    : /^spotify:episode:/i.test((item && item.uri) || '') ? 'episode' : 'track';
 
-  const track = item => item && {
-    kind: kind(item),
+  const track = (item, ctx) => item && {
+    kind: kind(item, ctx),
+    isAd: isAd(item, ctx),
     uri: item.uri,
     uid: item.uid || null,
     name: item.name || item.title || '',
-    advertiser: item.advertiser || null,
+    advertiser: item.advertiser || (item.metadata && item.metadata.advertiser) || null,
     durationMs: item.duration ? item.duration.milliseconds : null,
     artists: (item.artists || []).map(a => ({ uri: a.uri, name: a.name })),
     album: item.album ? { uri: item.album.uri, name: item.album.name } : null,
@@ -132,7 +150,7 @@
 
   const lastReal = items => (items || []).filter(i => kind(i) !== 'ad');
   const mapState = s => s && {
-    track: track(s.item),
+    track: track(s.item, s.context),
     contextUri: s.context ? s.context.uri : null,
     contextName: s.context && s.context.metadata ? s.context.metadata.context_description || null : null,
     previous: track(lastReal(s.previousItems).slice(-1)[0]),
@@ -219,26 +237,140 @@
   };
 
   // The page's own audio player (PlayerSDK.harmony's streamer), once it exists.
+  let cachedPlayer = null;
+  const syncPlayer = () => {
+    try {
+      const sdk = services && services.resolve('PlayerSDK');
+      const p = sdk && sdk.harmony && sdk.harmony._streamer && sdk.harmony._streamer._player;
+      if (p) cachedPlayer = p;
+    } catch (e) { /* no player */ }
+    return cachedPlayer;
+  };
   const localPlayer = async () => {
     const sdk = need().resolve('PlayerSDK');
     const streamer = sdk && sdk.harmony && sdk.harmony._streamer;
     if (!streamer || !streamer._playerPromise) return null;
-    return Promise.race([streamer._playerPromise, new Promise(r => setTimeout(() => r(null), 2000))]);
+    const p = await Promise.race([streamer._playerPromise, new Promise(r => setTimeout(() => r(null), 2000))]);
+    if (p) cachedPlayer = p;
+    return p;
   };
 
   // Not heard, yet not "muted audio" to Chromium (see 'media.mute').
   const SILENT = 0.001;
 
+  // Compact non-secret monotonic IDs for media elements and sources (never log raw URLs/query params).
+  const elemIds = new WeakMap();
+  let nextElemId = 0;
+  const elemId = el => {
+    if (!el || typeof el !== 'object') return 0;
+    let id = elemIds.get(el);
+    if (!id) { id = ++nextElemId; elemIds.set(el, id); }
+    return id;
+  };
+  const srcIds = new Map();
+  let nextSrcId = 0;
+  const srcId = src => {
+    const s = String(src || '');
+    if (!s) return 0;
+    let id = srcIds.get(s);
+    if (!id) {
+      if (srcIds.size > 128) srcIds.clear();
+      id = ++nextSrcId;
+      srcIds.set(s, id);
+    }
+    return id;
+  };
+
+  const FADE_LOG_MAX = 200;
+  const fadeLog = [];
+  const logFade = (ev, opId, el, vol, initiator, extra) => {
+    const entry = {
+      t: Math.round(performance.now()),
+      opId: opId || 0,
+      ev,
+      by: initiator || '',
+      el: elemId(el),
+      src: el ? srcId(el.currentSrc) : 0,
+      vol: typeof vol === 'number' ? Math.round(vol * 10000) / 10000 : null,
+      muted: el ? !!el.muted : false,
+      ct: el && typeof el.currentTime === 'number' ? Math.round(el.currentTime * 1000) / 1000 : null,
+    };
+    if (extra && typeof extra === 'object') Object.assign(entry, extra);
+    fadeLog.push(entry);
+    if (fadeLog.length > FADE_LOG_MAX) fadeLog.shift();
+    if (ev !== 'vol_step') post({ type: 'fade', ...entry });
+  };
+
   // Holds an element unheard while an ad is muted or the page hushed: the page sets its own volume
   // again after a mute (a new song, its fade-in, a Spotify Connect volume), and a one-off set left
   // the ad heard until the next mute two seconds later. The host's document-start hook puts the
   // same guard on every element from its first play (window.__mspSilence); this one is the fallback.
+  const shouldSilence = () => !!(window.__mspMuted || window.__mspAdMuted || window.__mspHushed);
+
   const silence = window.__mspSilence || (el => {
     if (el.__mspGuard) return;
-    el.__mspGuard = () => { if ((window.__mspMuted || window.__mspHushed) && !el.muted && el.volume > SILENT) el.volume = SILENT; };
+    el.__mspGuard = () => { if ((shouldSilence() || (typeof window.__mspIsAdNow === 'function' && window.__mspIsAdNow())) && !el.muted && el.volume > SILENT) el.volume = SILENT; };
     el.addEventListener('volumechange', el.__mspGuard);
     el.addEventListener('playing', el.__mspGuard);
   });
+
+  window.__mspIsAdNow = () => {
+    try {
+      if (window.__mspKeepAds || !services || !services.player) return false;
+      const raw = services.player.getState();
+      return !!(raw && isAd(raw.item, raw.context));
+    } catch (e) { return false; }
+  };
+
+  // Guard for a silenced transition element: once a switch fade reaches SILENT, the old element
+  // must never receive non-zero (> SILENT) volume again unless its exact opId is explicitly cancelled.
+  const guardSilenced = el => {
+    if (!el || el.__mspFadeGuard) return;
+    el.__mspFadeGuard = () => {
+      const lock = el.__mspSilenced;
+      if (!lock) return;
+      if (el.volume > SILENT) {
+        el.volume = SILENT;
+        logFade('clamp_old', lock.opId, el, SILENT, 'page_guard');
+      }
+    };
+    if (typeof el.addEventListener === 'function') {
+      el.addEventListener('volumechange', el.__mspFadeGuard);
+      el.addEventListener('playing', el.__mspFadeGuard);
+    }
+  };
+
+  const lockSilenced = (el, op, hold = false) => {
+    if (!el) return;
+    guardSilenced(el);
+    const prev = el.__mspSilenced;
+    el.__mspSilenced = { opId: op.opId, gen: op.gen, src: String(el.currentSrc || ''), hold: !!hold };
+    if (el.volume > SILENT) el.volume = SILENT;
+    if (!prev || prev.opId !== op.opId || prev.hold !== !!hold) {
+      logFade(hold ? 'hold_silent' : 'silenced', op.opId, el, el.volume, hold ? 'switch_hold' : 'fade_silent');
+    }
+  };
+
+  const unlockSilenced = (el, opId, force = false) => {
+    if (!el || !el.__mspSilenced) return;
+    if (force || el.__mspSilenced.opId <= opId) el.__mspSilenced = null;
+  };
+
+  const setVol = (el, val, opId, initiator, ev = 'vol_step') => {
+    if (!el) return SILENT;
+    let target = Math.min(1, Math.max(SILENT, Number(val) || 0));
+    if (shouldSilence()) target = SILENT;
+    const lock = el.__mspSilenced;
+    if (lock && target > SILENT) {
+      target = SILENT;
+      if (el.volume > SILENT) el.volume = SILENT;
+      logFade('clamp_old', lock.opId, el, SILENT, initiator || 'lock_block');
+      return SILENT;
+    }
+    el.volume = target;
+    logFade(ev, opId, el, el.volume, initiator);
+    return el.volume;
+  };
 
   // A fade is a list of setTimeout steps: a second fade, a plain volume set or a mute must
   // cancel the pending ones, or they would override it seconds later (the up-ramp of a
@@ -246,66 +378,220 @@
   let fadeTimers = [];
   // The watch of a change of song (riseOnSwitch): apart, as it outlives the fade-out it follows.
   let riseTimers = [];
-  const cancelFade = () => { fadeTimers.forEach(clearTimeout); fadeTimers = []; riseTimers.forEach(clearTimeout); riseTimers = []; };
+  let fadeGen = 0;
+  let highestOpId = 0;
+  let lastCompletedOpId = 0;
+  let activeOp = null;
+
+  const clearFadeTimers = () => { fadeTimers.forEach(clearTimeout); fadeTimers = []; };
+  const clearRiseTimers = () => { riseTimers.forEach(clearTimeout); riseTimers = []; };
+  const clearOpListeners = op => {
+    if (!op || !op.cleanups) return;
+    const fns = op.cleanups.splice(0, op.cleanups.length);
+    for (const fn of fns) { try { fn(); } catch (e) { /* ignore */ } }
+  };
+
+  const parseOpId = raw => {
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  };
+
+  const cancelFade = () => {
+    clearFadeTimers();
+    clearRiseTimers();
+    if (activeOp) {
+      clearOpListeners(activeOp);
+      activeOp.cancelled = true;
+      activeOp = null;
+    }
+  };
+
+  const beginOp = (rawOpId, mode, first) => {
+    const explicit = parseOpId(rawOpId);
+    if (explicit && explicit < highestOpId) {
+      logFade('ignore_stale', explicit, first, first ? first.volume : null, mode, { hi: highestOpId });
+      return null;
+    }
+    const opId = explicit;
+    if (explicit && explicit > highestOpId) highestOpId = explicit;
+    clearFadeTimers();
+    clearRiseTimers();
+    if (activeOp) {
+      clearOpListeners(activeOp);
+      activeOp.cancelled = true;
+    }
+    const gen = ++fadeGen;
+    const op = {
+      opId,
+      gen,
+      mode,
+      first,
+      firstSrc: first ? String(first.currentSrc || '') : '',
+      silenced: false,
+      switched: false,
+      confirmed: false,
+      sameUri: false,
+      done: false,
+      cancelled: false,
+      riseMs: 80,
+      check: null,
+      cleanups: [],
+    };
+    activeOp = op;
+    return op;
+  };
 
   // A ramp heard as even: the gain follows a cubic curve (the usual "audio taper", the one the
   // page applies to its own volume when _cubicVolume is set), so equal times give equal steps
   // to the ear. A linear or stepped ramp was heard as a jump: most of it in the first moments.
   // Ticks every 16 ms; each sets the level the clock is at (a late tick never stretches it).
   // fromK/toK: positions on that curve (0 = silent, 1 = the player's own level, read at every
-  // tick so a volume change meanwhile is kept). -> a function that starts it.
-  const ramp = (el, player, fromK, toK, ms, done) => () => {
-    cancelFade();
+  // tick so a volume change meanwhile is kept).
+  const startRamp = (el, player, fromK, toK, ms, op, initiator, done) => {
+    clearFadeTimers();
+    const gen = op.gen;
     const t0 = performance.now();
+    const dur = Math.max(1, ms);
     const tick = () => {
-      const k = Math.min(1, (performance.now() - t0) / ms);
+      if (!activeOp || activeOp.gen !== gen || op.cancelled) return;
+      const k = Math.min(1, (performance.now() - t0) / dur);
       const p = fromK + (toK - fromK) * k;
-      el.volume = Math.min(1, Math.max(SILENT, ownLevel(player) * p * p * p));
+      let target = Math.min(1, Math.max(SILENT, ownLevel(player) * p * p * p));
+      if (toK < fromK) target = Math.min(el.volume, target);
+      const ev = k >= 1 ? (toK > fromK ? 'rise_done' : 'ramp_done') : 'vol_step';
+      setVol(el, target, op.opId, initiator, ev);
       if (k < 1) fadeTimers.push(setTimeout(tick, 16));
       else if (done) done();
     };
     tick();
   };
+
   // The sound held down through a change of song, and up along the curve over {ms} once the next
-  // song's own sound starts. Reported: a skip faded the old song out, and the level came back on
-  // the state's word that the next song was there, while the element still played the old one's
-  // last buffered moments (heard as a fragment of it, or a pop). The change is the element's own:
-  // another element, another source, or its clock jumping (a new song starts from 0, or where it
-  // was asked to). Until then the fade-out that came with it goes on; from then the element stays
-  // at SILENT (the page sets its own level on a new song) until its clock moves. Never left down:
-  // the level comes back after {wait} ms whatever happened. Any other fade or volume set ends it.
-  const riseOnSwitch = (player, ms, wait) => {
-    const first = player._player;
-    const src = first.currentSrc;
+  // song's own sound starts. Once the fade-out reaches SILENT, the old element is locked silent
+  // and never receives > SILENT volume again unless this exact opId is explicitly cancelled.
+  // A bare currentTime reset/jump on the same element+src is NOT treated as a swap.
+  // Unmutes the new source ONCE after verified track swap AND real positive time progression,
+  // with a bounded safety deadline so permanent silence never happens.
+  const riseOnSwitch = (op, player, ms, wait) => {
+    clearRiseTimers();
+    clearOpListeners(op);
+    const gen = op.gen;
+    const first = op.first || player._player;
+    const firstSrc = op.firstSrc;
+    op.riseMs = Math.max(1, Number(ms) || 80);
     const now = () => (player._player instanceof HTMLMediaElement ? player._player : first);
-    let el = first, switched = false, prev = first.currentTime, at = performance.now();
-    const tick = () => {
+    let el = first;
+    let highWater = Number(first.currentTime) || 0;
+    let clockResetSeen = false;
+    let prev = highWater;
+
+    const markReset = () => {
+      if (!activeOp || activeOp.gen !== gen || op.done || op.cancelled) return;
+      clockResetSeen = true;
+    };
+    if (first && typeof first.addEventListener === 'function') {
+      for (const evName of ['seeked', 'loadstart', 'emptied', 'loadeddata']) {
+        first.addEventListener(evName, markReset);
+        op.cleanups.push(() => { if (typeof first.removeEventListener === 'function') first.removeEventListener(evName, markReset); });
+      }
+    }
+
+    const completeRise = (targetEl, initiator) => {
+      if (!activeOp || activeOp.gen !== gen || op.done || op.cancelled) return;
+      op.done = true;
+      if (op.opId) lastCompletedOpId = Math.max(lastCompletedOpId, op.opId);
+      clearOpListeners(op);
+      clearRiseTimers();
+      clearFadeTimers();
+      // Keep the old element permanently locked silent if we swapped to a different element.
+      if (targetEl !== first) lockSilenced(first, op, false);
+      unlockSilenced(targetEl, op.opId, true);
+      logFade('rise_start', op.opId, targetEl, targetEl.volume, initiator);
+      startRamp(targetEl, player, 0, 1, op.riseMs, op, initiator, () => {
+        if (activeOp && activeOp.gen === gen) activeOp = null;
+      });
+    };
+
+    const tick = (scheduleNext = true) => {
+      if (!activeOp || activeOp.gen !== gen || op.done || op.cancelled) return;
       const cur = now();
-      if (!switched) {
-        const t = cur.currentTime, wall = performance.now();
-        // What the clock should have done since the last look: anything else is a jump (a late
-        // timer on a busy page is not one).
-        const expected = cur.paused ? 0 : (wall - at) / 1000 * (cur.playbackRate || 1);
-        if (cur !== first || cur.currentSrc !== src || Math.abs(t - prev - expected) > 1) {
-          switched = true;
+      if (!op.switched) {
+        if (cur === first) {
+          const t = Number(cur.currentTime) || 0;
+          if (t > highWater) highWater = t;
+          if (t < highWater - 0.05) clockResetSeen = true;
+        }
+        const curSrc = String(cur.currentSrc || '');
+        const elemSwapped = cur !== first;
+        const srcSwapped = cur === first && curSrc.length > 0 && curSrc !== firstSrc;
+        const confirmedSameSrcRestart = cur === first && op.confirmed && (op.sameUri || firstSrc.length === 0) && clockResetSeen;
+
+        if (elemSwapped || srcSwapped || confirmedSameSrcRestart) {
+          op.switched = true;
           el = cur;
-          // The fade-out is over: its last steps would land on the new song.
-          fadeTimers.forEach(clearTimeout); fadeTimers = [];
-          el.volume = SILENT;
-          prev = el.currentTime;
-        } else { prev = t; at = wall; }
-        riseTimers.push(setTimeout(tick, 16));
+          // The fade-out is over: its last steps must not land on the new song.
+          clearFadeTimers();
+          if (elemSwapped) {
+            lockSilenced(first, op, false);
+            unlockSilenced(el, op.opId);
+          }
+          lockSilenced(el, op, true);
+          prev = Number(el.currentTime) || 0;
+          logFade('elem_swap', op.opId, el, el.volume, elemSwapped ? 'new_elem' : (srcSwapped ? 'new_src' : 'same_uri_repeat'), {
+            oldEl: elemId(first),
+            oldSrc: srcId(firstSrc),
+          });
+          if (scheduleNext) riseTimers.push(setTimeout(() => tick(true), 16));
+          return;
+        }
+        if (op.silenced && first.volume > SILENT) {
+          lockSilenced(first, op, false);
+        }
+        if (scheduleNext) riseTimers.push(setTimeout(() => tick(true), 16));
         return;
       }
-      if (cur !== el) { el = cur; prev = el.currentTime; }
-      if (el.volume > SILENT) el.volume = SILENT;
-      const t = el.currentTime, step = t - prev;
+
+      if (cur !== el) {
+        lockSilenced(el, op, false);
+        el = cur;
+        unlockSilenced(el, op.opId);
+        lockSilenced(el, op, true);
+        prev = Number(el.currentTime) || 0;
+        logFade('elem_swap', op.opId, el, el.volume, 'chained_elem');
+        if (scheduleNext) riseTimers.push(setTimeout(() => tick(true), 16));
+        return;
+      }
+
+      if (el.volume > SILENT) lockSilenced(el, op, true);
+      const t = Number(el.currentTime) || 0;
+      const step = t - prev;
       prev = t;
-      if (!el.paused && step > 0.005 && step < 0.5) { ramp(el, player, 0, 1, Math.max(1, ms))(); return; }
-      riseTimers.push(setTimeout(tick, 16));
+      const ready = el.readyState === undefined || el.readyState >= 2;
+      if (!el.paused && ready && step > 0.005 && step < 0.5) {
+        completeRise(el, 'switch_progress');
+        return;
+      }
+      if (scheduleNext) riseTimers.push(setTimeout(() => tick(true), 16));
     };
-    riseTimers.push(setTimeout(() => { cancelFade(); now().volume = ownLevel(player); }, Math.max(500, Number(wait) || 3000)));
-    tick();
+
+    op.check = () => tick(false);
+
+    // Bounded safety deadline so permanent silence never happens.
+    riseTimers.push(setTimeout(() => {
+      if (!activeOp || activeOp.gen !== gen || op.done || op.cancelled) return;
+      const cur = now();
+      op.done = true;
+      if (op.opId) lastCompletedOpId = Math.max(lastCompletedOpId, op.opId);
+      clearOpListeners(op);
+      clearFadeTimers();
+      clearRiseTimers();
+      if (cur !== first) lockSilenced(first, op, false);
+      unlockSilenced(cur, op.opId, true);
+      setVol(cur, ownLevel(player), op.opId, 'safety_deadline', 'safety_deadline');
+      if (activeOp && activeOp.gen === gen) activeOp = null;
+    }, Math.max(500, Number(wait) || 3000)));
+
+    tick(true);
   };
   // Where the element stands on that curve now.
   const curveAt = (el, player) => {
@@ -472,12 +758,14 @@
     'media.mute': async a => {
       cancelFade();
       window.__mspMuted = !!a.on;
+      window.__mspAdMuted = !!a.on;
       const player = await localPlayer().catch(() => null);
       const els = new Set([...(window.__mspMedia || []), ...document.querySelectorAll('audio, video'), ...await playerMedia()]);
       // The end of an ad's mute leaves a hushed page unheard ('media.hush'): seen, the page heard
       // over the local player it mirrors after an ad, on an element the hush had not reached yet.
       for (const el of els) {
         silence(el);
+        unlockSilenced(el, highestOpId, true);
         el.muted = false;
         el.volume = a.on || window.__mspHushed ? SILENT : (player && el === player._player ? ownLevel(player) : 1);
       }
@@ -494,8 +782,8 @@
       const els = new Set([...(window.__mspMedia || []), ...document.querySelectorAll('audio, video'), ...await playerMedia()]);
       for (const el of els) {
         silence(el);
-        if (a.on) { cancelFade(); el.muted = false; el.volume = SILENT; }
-        else if (!window.__mspMuted) el.volume = player && el === player._player ? ownLevel(player) : 1;
+        if (a.on) { cancelFade(); unlockSilenced(el, highestOpId, true); el.muted = false; el.volume = SILENT; }
+        else if (!window.__mspMuted && !window.__mspAdMuted) { unlockSilenced(el, highestOpId, true); el.volume = player && el === player._player ? ownLevel(player) : 1; }
       }
       return els.size;
     },
@@ -522,85 +810,221 @@
     },
     // The media element's volume, on this phone only: no Spotify Connect command (refused on
     // some accounts, slow on a busy network) and nothing reported to Spotify, as the player's
-    // own setVolume would. Fades go through it. {level} | {restore: true} (the player's own
-    // volume back) -> the level set.
+    // own setVolume would. Fades go through it.
+    // {level} | {restore: true, opId?, cancel?: true} -> the level set (or null if stale).
     'media.volume': async a => {
       const player = await localPlayer();
       const el = player && player._player;
       if (!(el instanceof HTMLMediaElement)) return null;
+      const explicit = parseOpId(a.opId);
+      if (a.cancel) {
+        // Explicit abort/cancel of a transition (e.g. command failed): restore ONLY if this exact
+        // opId is still the current uncompleted transition.
+        if (explicit && (explicit < highestOpId || explicit <= lastCompletedOpId)) {
+          logFade('ignore_stale', explicit, el, el.volume, 'cancel_restore', { hi: highestOpId });
+          return null;
+        }
+        if (explicit && activeOp && activeOp.opId && activeOp.opId !== explicit) {
+          logFade('ignore_stale', explicit, el, el.volume, 'cancel_mismatch', { cur: activeOp.opId });
+          return null;
+        }
+        const opToLog = explicit || (activeOp ? activeOp.opId : 0);
+        cancelFade();
+        unlockSilenced(el, opToLog || highestOpId, true);
+        return setVol(el, a.restore ? ownLevel(player) : Number(a.level) || 0, opToLog, 'cancel_restore', 'cancel_restore');
+      }
+      if (explicit && explicit < highestOpId) {
+        logFade('ignore_stale', explicit, el, el.volume, 'media.volume', { hi: highestOpId });
+        return null;
+      }
+      if (explicit && explicit > highestOpId) highestOpId = explicit;
       cancelFade();
-      // Never 0: see 'media.mute'.
-      el.volume = a.restore ? ownLevel(player) : Math.min(1, Math.max(SILENT, Number(a.level) || 0));
-      return el.volume;
+      unlockSilenced(el, explicit || highestOpId, true);
+      return setVol(el, a.restore ? ownLevel(player) : Number(a.level) || 0, explicit || highestOpId, 'media.volume', 'vol_set');
     },
 
     // A whole fade in one call: the page applies the steps itself, so the host sends the play
     // command while the sound goes down instead of waiting for every step (a round trip each).
-    // {steps: [level, ...], ms, restore: true?, rise: {ms, wait}?} -> true. Levels are never 0: see
-    // 'media.mute'. rise: the sound is then held through the change of song (riseOnSwitch).
+    // {steps: [level, ...], ms, restore: true?, rise: {ms, wait}?, opId?} -> true | false (stale).
+    // Levels are never 0: see 'media.mute'. rise: held through the change of song (riseOnSwitch).
     'media.fade': async a => {
       const player = await localPlayer();
       const el = player && player._player;
       if (!(el instanceof HTMLMediaElement)) return null;
+      const isSwitch = !!a.rise;
+      const op = beginOp(a.opId, isSwitch ? 'switch' : 'fade', el);
+      if (!op) return false;
+      const gen = op.gen;
       const steps = (Array.isArray(a.steps) ? a.steps : []).map(Number);
       const per = Math.max(1, Number(a.ms) || 12);
-      const set = v => { el.volume = Math.min(1, Math.max(SILENT, v)); };
-      // A ramp replaces the one before it (a crossfade's up-ramp must not be pulled back down
-      // by steps still pending from its down-ramp).
-      cancelFade();
-      // Each tick sets the step the clock is at, not the next one in line: a late timer (a busy
-      // or throttled page) lands on the right level instead of stretching the ramp.
-      const t0 = performance.now();
-      const tick = () => {
-        const i = Math.floor((performance.now() - t0) / per);
-        if (i >= steps.length) { if (a.restore) el.volume = ownLevel(player); else if (steps.length) set(steps[steps.length - 1]); return; }
-        set(steps[i]);
-        fadeTimers.push(setTimeout(tick, per - ((performance.now() - t0) % per)));
-      };
-      tick();
-      if (a.rise) riseOnSwitch(player, Number(a.rise.ms) || 80, Number(a.rise.wait));
+      logFade('fade_start', op.opId, el, el.volume, isSwitch ? 'media.fade_switch' : 'media.fade');
+      if (!isSwitch) unlockSilenced(el, op.opId, true);
+      // If a superseding switch starts while the element is already silenced, never jump volume up.
+      const alreadySilent = isSwitch && (el.volume <= SILENT + 0.0005 || (el.__mspSilenced && !el.__mspSilenced.hold));
+      if (alreadySilent) {
+        op.silenced = true;
+        lockSilenced(el, op, false);
+      } else {
+        const t0 = performance.now();
+        const tick = () => {
+          if (!activeOp || activeOp.gen !== gen || op.cancelled || op.switched) return;
+          const i = Math.floor((performance.now() - t0) / per);
+          if (i >= steps.length) {
+            if (a.restore && !isSwitch) {
+              setVol(el, ownLevel(player), op.opId, 'fade_restore', 'vol_set');
+              if (activeOp && activeOp.gen === gen) activeOp = null;
+            } else {
+              const endLevel = isSwitch ? SILENT : (steps.length ? Math.max(SILENT, steps[steps.length - 1]) : SILENT);
+              setVol(el, endLevel, op.opId, 'fade_end', 'vol_step');
+              if (isSwitch || endLevel <= SILENT) {
+                op.silenced = true;
+                lockSilenced(el, op, false);
+              } else if (activeOp && activeOp.gen === gen) {
+                activeOp = null;
+              }
+            }
+            return;
+          }
+          const rawStep = Math.max(SILENT, steps[i]);
+          // Monotonically non-increasing during a switch fade-out (never bumps volume back up).
+          const target = isSwitch ? Math.min(el.volume, rawStep) : rawStep;
+          setVol(el, target, op.opId, 'fade_step', 'vol_step');
+          if (isSwitch && target <= SILENT) {
+            op.silenced = true;
+            lockSilenced(el, op, false);
+            return;
+          }
+          fadeTimers.push(setTimeout(tick, Math.max(1, per - ((performance.now() - t0) % per))));
+        };
+        tick();
+      }
+      if (isSwitch) riseOnSwitch(op, player, Number(a.rise.ms) || 80, Number(a.rise.wait));
       return true;
     },
 
-    // The sound going down (a pause) or up, as one smooth ramp. {to: 0..1, ms} -> true
+    // The sound going down (a pause or superseded switch) or up, as one smooth ramp.
+    // {to: 0..1, ms, opId?, rise?: {ms, wait}} -> true | false (stale)
     'media.ramp': async a => {
       const player = await localPlayer();
       const el = player && player._player;
       if (!(el instanceof HTMLMediaElement)) return null;
-      ramp(el, player, curveAt(el, player), Math.min(1, Math.max(0, Number(a.to) || 0)), Math.max(1, Number(a.ms) || 150))();
+      const isSwitch = !!a.rise;
+      const toK = Math.min(1, Math.max(0, Number(a.to) || 0));
+      const op = beginOp(a.opId, isSwitch ? 'switch' : 'ramp', el);
+      if (!op) return false;
+      const gen = op.gen;
+      logFade('fade_start', op.opId, el, el.volume, isSwitch ? 'media.ramp_switch' : 'media.ramp');
+      if (!isSwitch) unlockSilenced(el, op.opId, true);
+      const alreadySilent = isSwitch && toK === 0 && (el.volume <= SILENT + 0.0005 || (el.__mspSilenced && !el.__mspSilenced.hold));
+      if (alreadySilent) {
+        op.silenced = true;
+        lockSilenced(el, op, false);
+      } else {
+        const fromK = curveAt(el, player);
+        startRamp(el, player, fromK, toK, Math.max(1, Number(a.ms) || 150), op, isSwitch ? 'ramp_switch' : 'media.ramp', () => {
+          if (!activeOp || activeOp.gen !== gen || op.cancelled) return;
+          if (isSwitch && toK === 0) {
+            op.silenced = true;
+            lockSilenced(el, op, false);
+          } else if (!isSwitch && activeOp && activeOp.gen === gen) {
+            activeOp = null;
+          }
+        });
+      }
+      if (isSwitch) riseOnSwitch(op, player, Number(a.rise.ms) || 80, Number(a.rise.wait));
       return true;
     },
 
-    // The sound rising back when a paused song plays again, as the official app does: silent
-    // now, then up along the curve once the element's clock really moves, the moment sound comes
-    // out. Not on the state saying "playing", nor on the element's own 'playing' event: after a
-    // long pause both came 0.5 to 0.9 s before the first sound (measured), and the whole ramp
-    // was spent on silence. Not playing within {wait} ms: the level comes back as it was.
-    // {ms, wait, keep?, switch?} -> true. switch: held through the change of song first
-    // (riseOnSwitch), the fade under way going on meanwhile.
+    // The sound rising back when a paused song plays again, or confirming a track switch from the host.
+    // {ms, wait, keep?, switch?, opId?, confirmed?, sameUri?} -> true | false (stale).
+    // When called with keep=true / confirmed=true for an active switch opId, it NEVER cancels
+    // riseOnSwitch or unmutes the old element: it only records host confirmation for same-src repeat
+    // detection and keeps waiting for real swap + positive time progression.
     'media.rise': async a => {
       const player = await localPlayer();
       const el = player && player._player;
       if (!(el instanceof HTMLMediaElement)) return null;
-      if (a.switch) { riseOnSwitch(player, Number(a.ms) || 80, Number(a.wait)); return true; }
-      cancelFade();
-      // keep: from where the element is now (the end of a crossfade), not from silence.
+      const explicit = parseOpId(a.opId);
+      if (explicit && explicit < highestOpId) {
+        logFade('ignore_stale', explicit, el, el.volume, 'media.rise', { hi: highestOpId });
+        return false;
+      }
+      if (explicit && explicit <= lastCompletedOpId && (!activeOp || activeOp.opId !== explicit)) {
+        logFade('ignore_stale', explicit, el, el.volume, 'media.rise_done', { done: lastCompletedOpId });
+        return true;
+      }
+      if (a.switch) {
+        if (activeOp && (!explicit || activeOp.opId === explicit)) {
+          activeOp.mode = 'switch';
+          riseOnSwitch(activeOp, player, Number(a.ms) || 80, Number(a.wait));
+          return true;
+        }
+        const op = beginOp(explicit, 'switch', el);
+        if (!op) return false;
+        riseOnSwitch(op, player, Number(a.ms) || 80, Number(a.wait));
+        return true;
+      }
+      // Host switch confirmation (keep=true / confirmed=true) while a switch transition is active:
+      // NEVER call cancelFade() and NEVER unmute the old element!
+      if ((a.keep || a.confirmed) && activeOp && activeOp.mode === 'switch' && (!explicit || activeOp.opId === explicit)) {
+        if (activeOp.done) {
+          logFade('ignore_stale', activeOp.opId, el, el.volume, 'rise_already_done');
+          return true;
+        }
+        activeOp.confirmed = true;
+        activeOp.sameUri = !!a.sameUri;
+        if (Number(a.ms) > 0) activeOp.riseMs = Number(a.ms);
+        logFade('rise_confirm', activeOp.opId, el, el.volume, 'host_confirm', { sameUri: activeOp.sameUri });
+        if (typeof activeOp.check === 'function') activeOp.check();
+        return true;
+      }
+      // If keep=true / confirmed=true arrived with an opId that already finished or matches a silenced
+      // switch element without an active switch op, never unmute an old silenced element blindly.
+      if ((a.keep || a.confirmed) && el.__mspSilenced && (!explicit || explicit <= el.__mspSilenced.opId)) {
+        logFade('ignore_stale', explicit || 0, el, el.volume, 'rise_blocked_silenced', { lockOp: el.__mspSilenced.opId });
+        return false;
+      }
+      const op = beginOp(explicit, 'rise', el);
+      if (!op) return false;
+      const gen = op.gen;
+      unlockSilenced(el, op.opId, true);
+      // keep: from where the element is now, not from silence.
       const from = a.keep ? curveAt(el, player) : 0;
-      if (!a.keep) el.volume = SILENT;
-      const rise = ramp(el, player, from, 1, Math.max(1, Number(a.ms) || 500));
+      if (!a.keep) setVol(el, SILENT, op.opId, 'rise_arm', 'vol_step');
+      const riseMs = Math.max(1, Number(a.ms) || 500);
       // Moving: ahead of the last look by a little (a new song's clock starting again from 0 is
       // a jump back, not sound; a seek is a jump, not sound either).
-      let prev = el.currentTime;
+      let prev = Number(el.currentTime) || 0;
       const waitSound = () => {
-        const t = el.currentTime, step = t - prev;
+        if (!activeOp || activeOp.gen !== gen || op.done || op.cancelled) return;
+        const t = Number(el.currentTime) || 0, step = t - prev;
         prev = t;
-        if (!el.paused && step > 0.005 && step < 0.5) rise();
-        else fadeTimers.push(setTimeout(waitSound, 16));
+        const ready = el.readyState === undefined || el.readyState >= 2;
+        if (!el.paused && ready && step > 0.005 && step < 0.5) {
+          op.done = true;
+          if (op.opId) lastCompletedOpId = Math.max(lastCompletedOpId, op.opId);
+          clearFadeTimers();
+          logFade('rise_start', op.opId, el, el.volume, 'resume_progress');
+          startRamp(el, player, from, 1, riseMs, op, 'resume_rise', () => {
+            if (activeOp && activeOp.gen === gen) activeOp = null;
+          });
+        } else {
+          fadeTimers.push(setTimeout(waitSound, 16));
+        }
       };
-      fadeTimers.push(setTimeout(() => { cancelFade(); el.volume = ownLevel(player); }, Math.max(500, Number(a.wait) || 3000)));
+      fadeTimers.push(setTimeout(() => {
+        if (!activeOp || activeOp.gen !== gen || op.done || op.cancelled) return;
+        op.done = true;
+        if (op.opId) lastCompletedOpId = Math.max(lastCompletedOpId, op.opId);
+        clearFadeTimers();
+        setVol(el, ownLevel(player), op.opId, 'rise_deadline', 'safety_deadline');
+        if (activeOp && activeOp.gen === gen) activeOp = null;
+      }, Math.max(500, Number(a.wait) || 3000)));
       waitSound();
       return true;
     },
+
+    'media.fadeLog': () => fadeLog.slice(),
 
     'volume.get': () => need().playback.getVolume(),
     'volume.set': a => need().playback.setVolume(a.level),
@@ -685,12 +1109,50 @@
 
   // --- events ---------------------------------------------------------------
 
+  const mediaElementsSync = () => {
+    const player = syncPlayer();
+    const els = new Set([...(window.__mspMedia || []), ...document.querySelectorAll('audio, video')]);
+    if (player && player._player instanceof HTMLMediaElement) els.add(player._player);
+    else if (player && player._player) els.add(player._player);
+    return { player, els };
+  };
+
+  const silenceAdMediaSync = () => {
+    window.__mspAdMuted = true;
+    cancelFade();
+    const { els } = mediaElementsSync();
+    for (const el of els) {
+      silence(el);
+      unlockSilenced(el, highestOpId, true);
+      el.muted = false;
+      el.volume = SILENT;
+    }
+  };
+
+  const clearAdMuteSync = () => {
+    window.__mspAdMuted = false;
+    if (window.__mspMuted || window.__mspHushed) return;
+    if (activeOp && !activeOp.done) return;
+    const { player, els } = mediaElementsSync();
+    for (const el of els) {
+      if (el.__mspSilenced) continue;
+      el.muted = false;
+      el.volume = player && el === player._player ? ownLevel(player) : 1;
+    }
+  };
+
   let lastState = '';
   const pushState = () => {
     if (!services) return;
-    const state = mapState(services.player.getState());
-    // An ad is on: the page's ad managers are turned off again (it re-arms them per break).
-    if (state && state.track && state.track.kind === 'ad') { try { adsOff(); } catch (e) { /* no service */ } }
+    const raw = services.player.getState();
+    const state = mapState(raw);
+    const adActive = !window.__mspKeepAds && !!(state && state.track && state.track.kind === 'ad');
+    if (adActive) {
+      silenceAdMediaSync();
+      try { adsOff(); } catch (e) { /* no service */ }
+    } else if (state && state.track && state.track.kind !== 'ad' && window.__mspAdMuted && !window.__mspMuted) {
+      clearAdMuteSync();
+    }
     const json = JSON.stringify(state);
     if (json === lastState) return;
     lastState = json;
@@ -791,7 +1253,7 @@
     pushState();
   };
 
-  window.Orpheus = { version: VERSION, call, announce, adsOff, adsSkip, methods: Object.keys(commands) };
+  window.Orpheus = { version: VERSION, call, announce, adsOff, adsSkip, fadeLog: () => fadeLog.slice(), methods: Object.keys(commands) };
 
   // The page's own UI is never seen. On the home page a song change redraws ~7000 nodes and
   // ~190 images, which held the main thread for ~1 s and delayed the next song's sound; the

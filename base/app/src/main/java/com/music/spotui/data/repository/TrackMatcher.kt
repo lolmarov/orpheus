@@ -72,12 +72,16 @@ object TrackMatcher {
     )
     private val ARTIST_SPLIT_RE = Regex("""\s*(?:,|;|&|×|\bx\b|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|•|·|/)\s*""", RegexOption.IGNORE_CASE)
     private val CHANNEL_SUFFIX_RE = Regex("""\s*-\s*topic$|(?<=.)vevo$""", RegexOption.IGNORE_CASE)
+    private val COMBINING_MARKS_RE = Regex("""\p{M}+""")
+    private val INNER_APOSTROPHE_RE = Regex("""(?<=\p{L})'(?=\p{L})""")
+    private val NON_ALNUM_RE = Regex("""[^\p{L}\p{N}]+""")
+    private val INSTALLMENT_RE = Regex("""\b(part|pt|vol(?:ume)?|chapter|ch|disc|cd|act|side)\.?\s*([0-9]+|[ivx]+)\b""")
 
     internal fun fold(raw: String): String =
         Normalizer.normalize(raw.replace('$', 's').replace('’', '\'').replace('‘', '\''), Normalizer.Form.NFD)
-            .replace(Regex("""\p{M}+"""), "")
+            .replace(COMBINING_MARKS_RE, "")
             .lowercase(Locale.ROOT)
-            .replace(Regex("""(?<=\p{L})'(?=\p{L})"""), "")
+            .replace(INNER_APOSTROPHE_RE, "")
 
     private fun stripNoiseInsideBrackets(text: String): String {
         var cur = text
@@ -87,7 +91,7 @@ object TrackMatcher {
             cur = BRACKETS_RE.replace(cur) { match ->
                 val inner = match.value.substring(1, match.value.length - 1)
                 val cleanedInner = inner.replace(BRACKET_EDITION_NOISE_RE, " ")
-                    .split(Regex("""[^\p{L}\p{N}]+"""))
+                    .split(NON_ALNUM_RE)
                     .filter { it.isNotBlank() }
                     .joinToString(" ")
                 if (cleanedInner.isBlank()) " " else " $cleanedInner "
@@ -101,7 +105,7 @@ object TrackMatcher {
         val noFeat = noFeatBrackets.replace(FEAT_TAIL_RE, " ")
         val normalizedBrackets = stripNoiseInsideBrackets(noFeat)
         val cleaned = normalizedBrackets.replace(EDITION_NOISE_RE, " ")
-        return cleaned.split(Regex("""[^\p{L}\p{N}]+"""))
+        return cleaned.split(NON_ALNUM_RE)
             .filter { it.isNotBlank() }
             .joinToString(" ")
     }
@@ -117,16 +121,24 @@ object TrackMatcher {
                     prev = cur
                     cur = cur.replace(BRACKETS_RE, " ")
                 } while (cur != prev)
-                cur.split(Regex("""[^\p{L}\p{N}]+"""))
+                cur.split(NON_ALNUM_RE)
                     .filter { it.isNotBlank() }
                     .joinToString(" ")
             }
             .filter { it.isNotBlank() }
             .distinct()
 
-    private val INSTALLMENT_RE = Regex("""\b(part|pt|vol(?:ume)?|chapter|ch|disc|cd|act|side)\.?\s*([0-9]+|[ivx]+)\b""")
+    internal fun variantBitmask(foldedText: String): Long {
+        var mask = 0L
+        for (i in VARIANT_PATTERNS.indices) {
+            if (VARIANT_PATTERNS[i].containsMatchIn(foldedText)) {
+                mask = mask or (1L shl i)
+            }
+        }
+        return mask
+    }
 
-    private fun extractInstallments(folded: String): Set<Pair<String, String>> =
+    internal fun extractInstallments(folded: String): Set<Pair<String, String>> =
         INSTALLMENT_RE.findAll(folded).map { m ->
             val kind = when (val rawKind = m.groupValues[1]) {
                 "pt", "part" -> "part"

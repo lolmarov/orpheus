@@ -30,8 +30,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -508,7 +511,9 @@ class ContextViewModel(
 
         return when {
             type == "liked-ytm" -> {
-                val (tracks, totalCount) = loadAllYtmLikedTracks(lib)
+                val likedResult = loadAllYtmLikedTracks(lib)
+                val tracks = likedResult.tracks
+                val totalCount = likedResult.totalCount
                 val songs = ytmSongsOf(tracks)
                 val likedUris = songs.mapNotNull { s ->
                     val vid = s.url.removePrefix("ytmusic:track:")
@@ -521,9 +526,13 @@ class ContextViewModel(
                     name = "Любимые треки · YT Music",
                     coverUri = songs.firstOrNull()?.coverUri.orEmpty(),
                     ownerName = com.music.spotui.di.YtmSessionManager.userName.value.orEmpty(),
-                    metaLine = Graph.app.resources.getQuantityString(R.plurals.liked_songs_header_metadata_text, totalCount, totalCount),
+                    metaLine = ytmLikedHeaderMetaLine(
+                        loadedCount = songs.size,
+                        totalCount = totalCount,
+                        complete = likedResult.complete,
+                    ),
                     tracks = songs,
-                    complete = true,
+                    complete = likedResult.complete,
                 )
             }
             type == "album" || id.startsWith("ytmusic:album:") -> {
@@ -1116,15 +1125,73 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
             )
         },
     ) {
+    val tracksVersion = com.music.spotui.data.offline.OfflineStore.tracksVersion
+    val statusVersion = com.music.spotui.data.offline.OfflineStore.statusVersion
+    val uniqueDownloadable = remember(p.uri, p.tracks) {
+        com.music.spotui.ui.components.ContextHeaderState.uniqueDownloadableTracks(p.tracks)
+    }
+    val listKept = com.music.spotui.data.offline.OfflineCollections.isDownloaded(p.uri)
+    LaunchedEffect(p.uri, uniqueDownloadable, p.complete) {
+        withContext(Dispatchers.IO) {
+            com.music.spotui.data.offline.OfflineCollections.registerContextComposition(
+                uri = p.uri,
+                tracks = p.tracks,
+                completeSnapshot = p.complete,
+            )
+        }
+    }
+    LaunchedEffect(listKept, p.uri, p.complete, p.tracks.size) {
+        if (listKept && p.complete) com.music.spotui.data.offline.OfflineCollections.sync(p)
+    }
+    var downloadAggregation by remember(p.uri) {
+        mutableStateOf(
+            com.music.spotui.ui.components.ContextHeaderState.Companion.DownloadAggregation(
+                downloadKeys = uniqueDownloadable.map { com.music.spotui.data.offline.downloadKeyOf(it) },
+                totalDownloadable = uniqueDownloadable.size,
+            ),
+        )
+    }
+    var downloadedTrackKeys by remember(p.uri) { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(p.uri, uniqueDownloadable, tracksVersion, statusVersion, listKept) {
+        val targetUri = p.uri
+        val snapshotSongs = uniqueDownloadable
+        val (computed, resolvedKeys) = withContext(Dispatchers.Default) {
+            val keys = ArrayList<String>(snapshotSongs.size)
+            val downloadedSet = HashSet<String>(snapshotSongs.size)
+            var downloaded = 0
+            var unavailable = 0
+            var busy = false
+            for (song in snapshotSongs) {
+                val key = com.music.spotui.data.offline.downloadKeyOf(song)
+                keys += key
+                val isDl = com.music.spotui.data.offline.OfflineStore.isDownloaded(song)
+                val status = com.music.spotui.data.offline.OfflineStore.status[key]
+                if (isDl) {
+                    downloaded++
+                    downloadedSet += key
+                } else if (status == com.music.spotui.data.offline.OfflineStatus.Unavailable) {
+                    unavailable++
+                }
+                if (!busy && (status == com.music.spotui.data.offline.OfflineStatus.Queued || status is com.music.spotui.data.offline.OfflineStatus.Downloading)) {
+                    busy = true
+                }
+            }
+            com.music.spotui.ui.components.ContextHeaderState.Companion.DownloadAggregation(
+                downloadKeys = keys,
+                downloadedCount = downloaded,
+                unavailableCount = unavailable,
+                totalDownloadable = keys.size,
+                downloadBusy = busy,
+            ) to downloadedSet
+        }
+        if (p.uri == targetUri) {
+            downloadAggregation = computed
+            downloadedTrackKeys = resolvedKeys
+        }
+    }
+
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize().nestedScroll(revealPull)) {
         item {
-            val uniqueDownloadable = remember(p.tracks) {
-                com.music.spotui.ui.components.ContextHeaderState.uniqueDownloadableTracks(p.tracks)
-            }
-            val listKept = com.music.spotui.data.offline.OfflineCollections.isDownloaded(p.uri)
-            LaunchedEffect(listKept, p.complete, p.tracks.size) {
-                if (listKept && p.complete) com.music.spotui.data.offline.OfflineCollections.sync(p)
-            }
             val appMode = com.music.spotui.data.preferences.AppModePref.mode
             val isHubMode = appMode == com.music.spotui.data.preferences.AppMode.HUB
             val headerState = com.music.spotui.ui.components.ContextHeaderState.build(
@@ -1147,8 +1214,7 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                 listKeptOffline = listKept,
                 tint = tint,
                 uniqueDownloadable = uniqueDownloadable,
-                isTrackDownloaded = com.music.spotui.data.offline.OfflineStore::isDownloaded,
-                trackStatus = { com.music.spotui.data.offline.OfflineStore.status[it] },
+                precomputedAggregation = downloadAggregation,
             )
             val headerActions = com.music.spotui.ui.components.ContextHeaderActions(
                 onBack = { navController.navigateUp() },
@@ -1223,6 +1289,14 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                     color = AppMuted, fontSize = 13.sp, modifier = Modifier.padding(start = 10.dp))
             }
         }
+        if (p.uri == "ytmusic:collection:liked" && !p.complete && p.metaLine.isNotBlank()) item(key = "ytm-liked-incomplete") {
+            Text(
+                text = p.metaLine,
+                color = AppMuted,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+        }
         if (p.isBlend) item(key = "blend") {
             androidx.compose.animation.AnimatedVisibility(extrasShown, enter = UnfoldIn, exit = FoldOut) {
                 com.music.spotui.ui.components.BlendPanel(p.uri)
@@ -1251,11 +1325,28 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
         val onlineAvailable = com.music.spotui.data.offline.NetworkMonitor.online.value && !com.music.spotui.data.DataSaver.active
         itemsIndexed(listed, key = { i, _ -> keys[i] }) { _, song ->
             val dlKey = com.music.spotui.data.offline.downloadKeyOf(song)
-            val dimOffline = !onlineAvailable && dlKey.isNotBlank() && !com.music.spotui.data.offline.OfflineStore.isDownloaded(song)
+            val isRowDownloaded = dlKey.isNotBlank() && (
+                dlKey in downloadedTrackKeys || com.music.spotui.data.offline.OfflineStore.isDownloaded(dlKey)
+                )
+            val dimOffline = !onlineAvailable && dlKey.isNotBlank() && !isRowDownloaded
             val isYtmRow = song.url.startsWith("ytmusic:track:")
             val rowService = if (isYtmRow) com.music.spotui.data.repository.ServiceSource.YTM else com.music.spotui.data.repository.ServiceSource.SPOTIFY
             val rowTrackId = if (isYtmRow) song.url.removePrefix("ytmusic:track:").substringBefore('|') else song.spotifyTrackId
-            val rowSaved = if (isYtmRow) SongPlayer.library[song.url] == true else com.music.spotui.di.trackSaved(song.spotifyTrackId, saved)
+            val rowSaved: Boolean? = when {
+                p.type == "liked" || p.type == "liked-artist" -> {
+                    if (isYtmRow) SongPlayer.library[song.url] != false
+                    else SongPlayer.library["spotify:track:${song.spotifyTrackId}"] != false
+                }
+                isYtmRow -> SongPlayer.library[song.url]
+                else -> {
+                    val spUri = "spotify:track:${song.spotifyTrackId}"
+                    when {
+                        SongPlayer.library.containsKey(spUri) -> SongPlayer.library[spUri]
+                        spUri in saved -> true
+                        else -> null
+                    }
+                }
+            }
             com.music.spotui.ui.components.SwipeToQueue(song, if (reordering) movableRow(drag, song, tone(0xFF2A2A2A)) else animatedRow()) { TrackRow(
                 song = song,
                 showCover = true,
@@ -1263,18 +1354,19 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                 isCurrent = song.id == currentSongId,
                 saved = rowSaved,
                 showLikeButton = rowTrackId.isNotBlank(),
-                offline = com.music.spotui.data.offline.OfflineStore.statusOf(song),
+                offline = if (isRowDownloaded) com.music.spotui.data.offline.OfflineStatus.Done else dlKey.takeIf { it.isNotBlank() }?.let { com.music.spotui.data.offline.OfflineStore.status[it] },
                 addedBy = vm.adders.value.let { a -> a["row:" + song.rowUid] ?: a["song:" + song.spotifyTrackId] },
                 onClick = { dismissKeyboard(); if (SmartShuffle.on.value == p.uri) vm.playSmart(p, song) else vm.play(p, song, sort) },
                 onMore = { menuSong = song },
                 onToggleLike = {
+                    val targetLiked = !(rowSaved ?: false)
                     com.music.spotui.data.repository.DualCatalogService.toggleSingleLike(
                         service = rowService,
                         id = rowTrackId,
                         title = song.title,
                         artist = song.singer,
                         durationMs = song.durationMs.toLong(),
-                        liked = !rowSaved,
+                        liked = targetLiked,
                     )
                 },
                 doubleLikeRequestProvider = {
@@ -1286,7 +1378,7 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                             artist = song.singer,
                             album = song.album,
                             durationMs = song.durationMs.toLong(),
-                            currentlyLiked = rowSaved,
+                            currentlyLiked = rowSaved ?: false,
                         )
                     }
                 },
@@ -1314,21 +1406,50 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
     }
     }
     com.music.spotui.ui.components.FastScrollbar(listState, Modifier.align(Alignment.CenterEnd))
+    // Status-bar backdrop scrim: fades in as soon as the list begins to scroll so the large
+    // header title never collides with the system clock or status-bar icons before the collapsed
+    // top bar takes over.
+    val statusScrimAlpha = remember(listState) {
+        derivedStateOf {
+            if (listState.firstVisibleItemIndex > 0) 1f else {
+                val h = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.size?.toFloat() ?: return@derivedStateOf 0f
+                if (listState.firstVisibleItemScrollOffset <= 0) 0f
+                else (listState.firstVisibleItemScrollOffset / (h * 0.12f).coerceAtLeast(1f)).coerceIn(0f, 1f)
+            }
+        }
+    }
+    val statusScrimShown by remember(listState) { derivedStateOf { statusScrimAlpha.value > 0f } }
+    if (statusScrimShown) {
+        val scrimTop = headerTint(tint, 0.55f)
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .windowInsetsTopHeight(WindowInsets.statusBars)
+                .graphicsLayer { alpha = statusScrimAlpha.value }
+                .background(
+                    Brush.verticalGradient(
+                        listOf(scrimTop, scrimTop.copy(alpha = 0.88f)),
+                    ),
+                ),
+        )
+    }
     // As in the official app: once the header has mostly scrolled away, a bar in the page's colour
     // fades in at the top with the back arrow and the name; the list no longer runs bare under the
     // status bar. Its opacity follows the scroll in the draw phase (no recomposition per frame).
     val barAlpha = remember(listState) {
-        androidx.compose.runtime.derivedStateOf {
+        derivedStateOf {
             if (listState.firstVisibleItemIndex > 0) 1f else {
                 val h = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.size?.toFloat() ?: return@derivedStateOf 0f
-                ((listState.firstVisibleItemScrollOffset - h * 0.6f) / (h * 0.2f)).coerceIn(0f, 1f)
+                ((listState.firstVisibleItemScrollOffset - h * 0.45f) / (h * 0.22f).coerceAtLeast(1f)).coerceIn(0f, 1f)
             }
         }
     }
-    val barShown by remember(listState) { androidx.compose.runtime.derivedStateOf { barAlpha.value > 0f } }
+    val barShown by remember(listState) { derivedStateOf { barAlpha.value > 0f } }
     if (barShown) Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
+            .align(Alignment.TopCenter)
             .fillMaxWidth()
             .graphicsLayer { alpha = barAlpha.value }
             .background(headerTint(tint, 0.45f))
@@ -1556,7 +1677,7 @@ private fun TrackRow(
     showCover: Boolean,
     fallbackCoverUri: String = "",
     isCurrent: Boolean,
-    saved: Boolean,
+    saved: Boolean?,
     showLikeButton: Boolean,
     offline: com.music.spotui.data.offline.OfflineStatus?,
     onClick: () -> Unit,
@@ -1636,7 +1757,7 @@ private fun TrackRow(
             com.music.spotui.ui.components.ProfileAvatar(m.imageUrl, m.name, 20.dp)
             Spacer(Modifier.width(14.dp))
         }
-        if (showLikeButton) {
+        if (showLikeButton && saved != null) {
             com.music.spotui.ui.components.DoubleLikeHeartButton(
                 liked = saved,
                 requestProvider = doubleLikeRequestProvider,
@@ -1820,20 +1941,39 @@ data class TrackOrder(val sort: TrackSort = TrackSort.CUSTOM, val reversed: Bool
     }
 }
 
+internal data class YtmLikedLoadResult(
+    val tracks: List<app.myspoti.api.Track>,
+    val totalCount: Int,
+    val complete: Boolean,
+)
+
 internal fun ytmLikedTotalCount(loadedCount: Int, pageTotal: Int, hasMore: Boolean): Int =
     if (!hasMore) loadedCount
     else if (pageTotal > loadedCount + 1) pageTotal
     else loadedCount
 
+internal fun ytmLikedHeaderMetaLine(loadedCount: Int, totalCount: Int, complete: Boolean): String {
+    if (complete) {
+        return Graph.app.resources.getQuantityString(R.plurals.liked_songs_header_metadata_text, totalCount, totalCount)
+    }
+    val base = if (totalCount > loadedCount) {
+        "Загружено $loadedCount из $totalCount"
+    } else {
+        "Загружено $loadedCount+ треков (список загружен не полностью)"
+    }
+    return base
+}
+
 internal suspend fun loadAllYtmLikedTracks(
     lib: app.myspoti.api.account.AccountLibrary,
     maxTracks: Int = 2000,
-): Pair<List<app.myspoti.api.Track>, Int> {
+): YtmLikedLoadResult {
     val collected = ArrayList<app.myspoti.api.Track>()
     val seenUris = HashSet<String>()
     var offset = 0
     var pageTotal = 0
     var hasMore = false
+    var stoppedIncomplete = false
     while (collected.size < maxTracks) {
         val remaining = maxTracks - collected.size
         val page = lib.likedTracks(offset, remaining)
@@ -1848,15 +1988,30 @@ internal suspend fun loadAllYtmLikedTracks(
             }
         }
         val next = page.nextOffset
-        if (next == null || next <= offset || added == 0) break
+        if (next == null) {
+            hasMore = false
+            break
+        }
+        if (next <= offset || added == 0) {
+            stoppedIncomplete = true
+            break
+        }
         offset = next
     }
+    if (hasMore && collected.size >= maxTracks) {
+        stoppedIncomplete = true
+    }
+    val complete = !hasMore && !stoppedIncomplete
     val totalCount = ytmLikedTotalCount(
         loadedCount = collected.size,
         pageTotal = pageTotal,
-        hasMore = hasMore,
+        hasMore = hasMore || stoppedIncomplete,
     )
-    return collected to totalCount
+    return YtmLikedLoadResult(
+        tracks = collected,
+        totalCount = totalCount,
+        complete = complete,
+    )
 }
 
 /** "More like this" under an album: Spotify's similar albums, from its first song. */

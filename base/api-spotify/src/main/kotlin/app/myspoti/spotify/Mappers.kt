@@ -222,10 +222,14 @@ internal fun <T> page(node: JsonElement?, offset: Int, map: (JsonElement) -> T?)
 
 internal fun nowPlaying(t: JsonElement?): NowPlaying? {
     val uri = t.str("uri") ?: return null
-    val kind = when (t.str("kind")) {
-        "ad" -> ItemKind.AD
-        "episode" -> ItemKind.EPISODE
-        else -> if (uri.startsWith("spotify:ad:")) ItemKind.AD else ItemKind.TRACK
+    val provider = t.str("provider")
+    val isAdFlag = t.bool("isAd") == true || !t.str("advertiser").isNullOrBlank() || provider.equals("ad", ignoreCase = true)
+    val kind = when {
+        isAdFlag || t.str("kind").equals("ad", ignoreCase = true) ||
+            uri.startsWith("spotify:ad:", ignoreCase = true) ||
+            uri.startsWith("spotify:interruption:", ignoreCase = true) -> ItemKind.AD
+        t.str("kind") == "episode" -> ItemKind.EPISODE
+        else -> ItemKind.TRACK
     }
     return NowPlaying(
         kind = kind,
@@ -237,7 +241,7 @@ internal fun nowPlaying(t: JsonElement?): NowPlaying? {
         imageUrl = t.str("image"),
         durationMs = t.long("durationMs") ?: 0,
         explicit = t.bool("explicit") ?: false,
-        provider = t.str("provider"),
+        provider = provider,
         mediaType = t.str("mediaType"),
     )
 }
@@ -245,9 +249,14 @@ internal fun nowPlaying(t: JsonElement?): NowPlaying? {
 internal fun playerState(s: JsonElement?): PlayerState? {
     if (s == null || s.obj("restrictions") == null && s.at("isPaused") == null) return null
     val r = s.obj("restrictions")
+    val contextUri = s.str("contextUri")
+    val parsedItem = nowPlaying(s.obj("track"))
+    val item = if (parsedItem != null && parsedItem.kind != ItemKind.AD && contextUri?.startsWith("spotify:ad:", ignoreCase = true) == true) {
+        parsedItem.copy(kind = ItemKind.AD)
+    } else parsedItem
     return PlayerState(
-        item = nowPlaying(s.obj("track")),
-        contextUri = s.str("contextUri"),
+        item = item,
+        contextUri = contextUri,
         contextName = s.str("contextName"),
         previous = nowPlaying(s.obj("previous")),
         next = nowPlaying(s.obj("next")),

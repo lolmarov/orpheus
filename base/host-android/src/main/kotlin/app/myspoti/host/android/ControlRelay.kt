@@ -799,7 +799,7 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
                 (if (restrictions.isNotEmpty()) " restrictions: $restrictions" else "")).take(700)
         }.getOrNull()
 
-        private val AD_MARK = Regex("\"is_advertisement\"\\s*:\\s*\"?true|spotify:ad:|\"ad_id\"")
+        private val AD_MARK = Regex("\"is_advertisement\"\\s*:\\s*\"?true|spotify:ad:|spotify:interruption:|\"ad_id\"|\"advertisement_id\"|\"track_type\"\\s*:\\s*\"ad\"|\"is_ad\"\\s*:\\s*\"?true", RegexOption.IGNORE_CASE)
 
         /** Wraps window.fetch; the same pattern as [RELAYED]. */
         private val SCRIPT = """
@@ -831,9 +831,10 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
               window.__mspMedia = media;
               // Held silent from its first play while the flags stand: the page raises its own
               // volume after a mute (a new song, its fade-in, a Connect volume), which left an ad heard.
+              const shouldSilence = () => !!(window.__mspMuted || window.__mspAdMuted || window.__mspHushed || (typeof window.__mspIsAdNow === 'function' && window.__mspIsAdNow()));
               const silence = el => {
                 if (el.__mspGuard) return;
-                el.__mspGuard = () => { if ((window.__mspMuted || window.__mspHushed) && !el.muted && el.volume > 0.001) el.volume = 0.001; };
+                el.__mspGuard = () => { if (shouldSilence() && !el.muted && el.volume > 0.001) el.volume = 0.001; };
                 el.addEventListener('volumechange', el.__mspGuard);
                 el.addEventListener('playing', el.__mspGuard);
               };
@@ -842,7 +843,7 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
               HTMLMediaElement.prototype.play = function () {
                 media.add(this);
                 silence(this);
-                if (window.__mspMuted || window.__mspHushed) { this.muted = false; this.volume = 0.001; }
+                if (shouldSilence()) { this.muted = false; this.volume = 0.001; }
                 return play.apply(this, arguments);
               };
               const relayed = /^https:\/\/([a-z0-9-]+\.)*spotify\.com\/(connect-state|track-playback)\/v1\//;

@@ -476,7 +476,7 @@ class AiDjUiTest {
         assertEquals(AiDjVisualMode.STATIC_DECK, AiDjDeckBuilder.visualMode(sampleCovers(1)))
         assertEquals(AiDjVisualMode.STATIC_DECK, AiDjDeckBuilder.visualMode(sampleCovers(2)))
         assertEquals(AiDjVisualMode.ORBITAL_DECK, AiDjDeckBuilder.visualMode(sampleCovers(3), hasTrack = false))
-        assertEquals(AiDjVisualMode.STATIC_DECK, AiDjDeckBuilder.visualMode(sampleCovers(3), hasTrack = true))
+        assertEquals(AiDjVisualMode.ORBITAL_DECK, AiDjDeckBuilder.visualMode(sampleCovers(3), hasTrack = true))
 
         // Single-album OST collapses to 1 cover in active session.
         val ostTracks = (1..5).map { idx ->
@@ -495,7 +495,7 @@ class AiDjUiTest {
         assertEquals(1, activeOstCovers.size)
         assertEquals("https://example.com/gachiakuta.jpg", activeOstCovers.first().coverUri)
 
-        // Multi-album queue shows current release in front + up to 2 distinct upcoming releases.
+        // Multi-album queue shows current release in front + up to 8 distinct upcoming releases (cap 9).
         val mixed = listOf(
             DualTrackItem(id = "t1", uri = "spotify:track:t1", title = "Song 1", artist = "A1", album = "Alb 1", coverUri = "https://ex/1.jpg", service = ServiceSource.SPOTIFY, playUrl = "spotify:track:t1"),
             DualTrackItem(id = "t2", uri = "spotify:track:t2", title = "Song 2", artist = "A1", album = "Alb 1", coverUri = "https://ex/1.jpg", service = ServiceSource.SPOTIFY, playUrl = "spotify:track:t2"),
@@ -504,7 +504,7 @@ class AiDjUiTest {
             DualTrackItem(id = "t5", uri = "spotify:track:t5", title = "Song 5", artist = "A4", album = "Alb 4", coverUri = "https://ex/4.jpg", service = ServiceSource.SPOTIFY, playUrl = "spotify:track:t5"),
         )
         val activeMixed = AiDjDeckBuilder.buildActiveCovers(mixed.first(), mixed.drop(1))
-        assertEquals(listOf("https://ex/1.jpg", "https://ex/2.jpg", "https://ex/3.jpg"), activeMixed.map { it.coverUri })
+        assertEquals(listOf("https://ex/1.jpg", "https://ex/2.jpg", "https://ex/3.jpg", "https://ex/4.jpg"), activeMixed.map { it.coverUri })
     }
 
     @Test
@@ -563,7 +563,7 @@ class AiDjUiTest {
     fun animationPauseRulesAndVariantBDragMapping() {
         assertTrue(shouldAnimateAiDjVisual(hasTrack = false, isPlaying = false, isVisible = true, reduceMotion = false))
         assertTrue(shouldAnimateAiDjVisual(hasTrack = true, isPlaying = true, isVisible = true, reduceMotion = false))
-        assertFalse(shouldAnimateAiDjVisual(hasTrack = true, isPlaying = false, isVisible = true, reduceMotion = false))
+        assertTrue(shouldAnimateAiDjVisual(hasTrack = true, isPlaying = false, isVisible = true, reduceMotion = false))
         assertFalse(shouldAnimateAiDjVisual(hasTrack = false, isPlaying = false, isVisible = false, reduceMotion = false))
         assertFalse(shouldAnimateAiDjVisual(hasTrack = false, isPlaying = false, isVisible = true, reduceMotion = true))
 

@@ -128,6 +128,9 @@ object MusicVideoController {
     private val streamStore = StreamPreloadStore<SourceKey, VideoSource>(maxCached = 8) { it.url }
     private val hwDecoders = HashMap<String, Boolean>()
     private val hushLock = Mutex()
+    private val _firstFrameRendered = mutableStateOf(false)
+    val firstFrameRendered: State<Boolean> get() = _firstFrameRendered
+
     private var syncJob: Job? = null
     private var firstFrameListener: Player.Listener? = null
     private var boundTextureView: android.view.TextureView? = null
@@ -136,6 +139,13 @@ object MusicVideoController {
     @Volatile private var recoveryUsedForSurface = false
     @Volatile private var warmedFor: WarmKey? = null
     private var activeStartTrackId: String? = null
+
+    private fun setFirstFrameRendered(rendered: Boolean) {
+        renderedFirstFrame = rendered
+        if (_firstFrameRendered.value != rendered) {
+            _firstFrameRendered.value = rendered
+        }
+    }
 
     private val playbackPort = object : ClipPlaybackPort {
         override fun preload(videoUrl: String, quality: ClipQuality, fresh: Boolean, onReady: () -> Unit) {
@@ -206,7 +216,7 @@ object MusicVideoController {
             p.setSeekParameters(SeekParameters.EXACT)
             if (warmedFor != key || p.playbackState == Player.STATE_IDLE) {
                 activeStartTrackId = ready.trackId
-                renderedFirstFrame = false
+                setFirstFrameRendered(false)
                 if (p.playbackState != Player.STATE_IDLE) p.stop()
                 p.setMediaSource(if (withSound) MergingMediaSource(true, vs.source, audioSource) else vs.source)
                 p.seekTo(target)
@@ -219,7 +229,7 @@ object MusicVideoController {
             firstFrameListener?.let { p.removeListener(it) }
             val listener = object : Player.Listener {
                 override fun onRenderedFirstFrame() {
-                    renderedFirstFrame = true
+                    setFirstFrameRendered(true)
                     Log.i(TAG, "first frame ${SystemClock.elapsedRealtime() - t0} ms after the switch")
                     p.removeListener(this)
                     if (firstFrameListener === this) firstFrameListener = null
@@ -232,7 +242,7 @@ object MusicVideoController {
 
         override fun stop(clearMedia: Boolean) {
             syncJob?.cancel()
-            renderedFirstFrame = false
+            setFirstFrameRendered(false)
             warmedFor = null
             if (clearMedia) {
                 streamStore.bumpGlobalEpoch()
@@ -354,7 +364,7 @@ object MusicVideoController {
     fun attachSurface(player: ExoPlayer, view: android.view.TextureView) {
         val prevSurfaces = surfaces
         boundTextureView = view
-        renderedFirstFrame = false
+        setFirstFrameRendered(false)
         recoveryUsedForSurface = false
         boundSurfaceReady = view.isAvailable
         player.setVideoTextureView(view)
@@ -369,7 +379,7 @@ object MusicVideoController {
         if (boundTextureView === view) {
             boundTextureView = null
             boundSurfaceReady = false
-            renderedFirstFrame = false
+            setFirstFrameRendered(false)
             recoveryUsedForSurface = false
         }
         if (player != null && view != null) player.clearVideoTextureView(view)
@@ -553,7 +563,7 @@ object MusicVideoController {
             np.volume = 0f
             np.addListener(object : Player.Listener {
                 override fun onRenderedFirstFrame() {
-                    renderedFirstFrame = true
+                    setFirstFrameRendered(true)
                 }
 
                 override fun onVideoSizeChanged(videoSize: VideoSize) {

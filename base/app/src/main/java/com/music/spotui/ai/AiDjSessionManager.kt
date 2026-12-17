@@ -3,6 +3,7 @@ package com.music.spotui.ai
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.widget.Toast
 import app.myspoti.api.MediaKind
 import com.music.spotui.data.api.Api
@@ -234,6 +235,7 @@ class AiDjSessionController(
     private val likedAlbumsProvider: () -> List<OrbitalAlbumArt> = { emptyList() },
     private val hiddenTrackIdsProvider: () -> Set<String> = { emptySet() },
     private val startStageTickMs: Long = 1_000L,
+    private val monotonicClockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     private data class StartRequestSpec(
         val prompt: String,
@@ -888,6 +890,7 @@ class AiDjSessionController(
         val pendingTitle = deriveSessionTitle(cleanPrompt, wave = null)
         val characterMode = mutableState.value.characterMode
         val startedAtMs = clock()
+        val startedMonoMs = monotonicClockMs()
         val initialStage = startupStageText(cleanPrompt, config.isConfigured, elapsedMs = 0L)
 
         withContext(mainDispatcher) {
@@ -1033,8 +1036,11 @@ class AiDjSessionController(
                         startCancelled = false,
                     )
                     dispatchPlayAt(entries, 0, title)
+                    val firstAudioMs = (monotonicClockMs() - startedMonoMs).coerceAtLeast(0L)
+                    logFirstAudio(cleanPrompt, wave, firstAudioMs)
                     playbackBridge.openPlayerUi()
-                    maybePrefetchNextWaveLocked(currentEpochKey(phase, 1))
+                    val forceNextWavePrefetch = wave.usedFastLocalStart
+                    maybePrefetchNextWaveLocked(currentEpochKey(phase, 1), force = forceNextWavePrefetch)
                     committed = true
                 }
                 if (committed) Result.success(wave) else Result.failure(CancellationException("Session superseded"))
@@ -1565,7 +1571,20 @@ class AiDjSessionController(
         }
     }
 
-    private fun maybePrefetchNextWaveLocked(key: SessionEpochKey) {
+    private fun logFirstAudio(prompt: String, wave: AiDjWave, firstAudioMs: Long) {
+        val t = wave.stageTimings
+        runCatching {
+            Log.i(
+                STARTUP_TAG,
+                "firstAudio kind=${if (prompt.isBlank()) "open_flow" else "prompt"} " +
+                    "fastLocal=${wave.usedFastLocalStart} tracks=${wave.tracks.size} " +
+                    "librarySyncMs=${t.librarySyncMs} directiveMs=${t.directiveMs} " +
+                    "retrievalMs=${t.retrievalMs} verifyMs=${t.verifyMs} firstAudioMs=$firstAudioMs",
+            )
+        }
+    }
+
+    private fun maybePrefetchNextWaveLocked(key: SessionEpochKey, force: Boolean = false) {
         val cur = mutableState.value
         if (!cur.active || cur.isStaticMix || cur.loading || cur.shifting) return
         val stopFinite = cur.lastDirective?.constraints?.let { it.stopAfterLimit && it.finiteLimit != null } == true
@@ -1578,7 +1597,7 @@ class AiDjSessionController(
 
         val remaining = cur.remainingInCurrentWave
         val threshold = effectivePrefetchThreshold(cur)
-        if (remaining > threshold) return
+        if (!force && remaining > threshold) return
 
         val targetWave = curWave + 1
         if (prefetchTargetWave == targetWave && prefetchJob?.isActive == true) return
@@ -1597,7 +1616,7 @@ class AiDjSessionController(
                     currentTransientRetries = snapshotRetries,
                     remaining = remaining,
                     threshold = threshold,
-                    force = false,
+                    force = force,
                 )
             } ?: return@launch
 
@@ -2187,6 +2206,7 @@ class AiDjSessionController(
     }
 
     companion object {
+        private const val STARTUP_TAG = "AiDjStartup"
         const val SLOW_START_THRESHOLD_MS = 8_000L
         private const val MAX_HISTORY_TAIL = 6
         private const val MAX_TRANSIENT_RETRIES = 1

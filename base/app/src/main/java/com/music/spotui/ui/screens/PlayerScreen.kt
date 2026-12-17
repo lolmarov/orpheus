@@ -487,13 +487,16 @@ fun PlayerScreen(navController: NavController) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .graphicsLayer { alpha = 1f - cleanTransition * 0.65f }
                         .background(
                             Brush.verticalGradient(
-                                0.0f to Color(0x80080A0F),
-                                0.16f to Color.Transparent,
-                                0.54f to Color.Transparent,
-                                0.78f to Color(0x7A080A0F),
-                                1.0f to Color(0xB8080A0F),
+                                0.0f to Color(0xBA080A0F),
+                                0.14f to Color(0x7A080A0F),
+                                0.26f to Color.Transparent,
+                                0.46f to Color.Transparent,
+                                0.62f to Color(0x8C080A0F),
+                                0.78f to Color(0xBD080A0F),
+                                1.0f to Color(0xE0080A0F),
                             )
                         )
                 )
@@ -558,6 +561,8 @@ fun PlayerScreen(navController: NavController) {
                             showVideo = showVideo,
                             onIntent = session::dispatch,
                             isCurrentPage = true,
+                            coverUri = songCoverUri,
+                            firstFrameRendered = mv.firstFrameRendered.value,
                         )
                     }
 
@@ -762,10 +767,16 @@ fun PlayerScreen(navController: NavController) {
             ) {
                 val duration = outgoing?.durationMs ?: mv.duration()
                 val outgoingAt = blend?.takeIf { outgoing != null }
+                val scrubberTrackKey = if (outgoing != null) {
+                    "outgoing:${outgoing.title}:${outgoing.artist}:${outgoing.durationMs}"
+                } else {
+                    np.uri.ifBlank { displayedTrackId.ifBlank { songId.toString() } }
+                }
                 val scrubber = rememberClipScrubberState(
-                    durationProvider = mv::duration,
-                    positionProvider = mv::position,
+                    durationProvider = { if (outgoingAt != null) duration else mv.duration() },
+                    positionProvider = { outgoingAt?.positionMs() ?: mv.position() },
                     onSeekTo = { target -> session.dispatch(MediaIntent.SeekClip(target)) },
+                    trackKeyProvider = { scrubberTrackKey },
                 )
 
                 Spacer(Modifier.height(12.dp))
@@ -779,6 +790,7 @@ fun PlayerScreen(navController: NavController) {
                     },
                     onDrag = { scrubber.onDrag(it, enabled = !mediaState.canvasClean) },
                     onRelease = { scrubber.onRelease(enabled = !mediaState.canvasClean) },
+                    onCancel = { scrubber.onCancel(enabled = !mediaState.canvasClean) },
                     enabled = !mediaState.canvasClean,
                     playedColor = if (overCanvas) Color.White.copy(alpha = 0.94f) else OrpheusColors.AccentCoral,
                     unplayedColor = if (overCanvas) Color.White.copy(alpha = 0.28f) else Color(0xFF232A3E),
@@ -799,6 +811,7 @@ fun PlayerScreen(navController: NavController) {
                         position = outgoingAt?.let { o -> { o.positionMs() } } ?: mv::position,
                         format = playerViewModel::formatDuration,
                         color = if (overCanvas) Color.White.copy(alpha = 0.85f) else OrpheusColors.AccentCoral,
+                        scrubber = scrubber,
                     )
                     Text(
                         text = playerViewModel.formatDuration(duration.coerceAtLeast(0)),
@@ -816,6 +829,7 @@ fun PlayerScreen(navController: NavController) {
 
                 Spacer(Modifier.height(10.dp))
 
+                val isAiDj = aiDjState.active && !aiDjState.isStaticMix
                 OrpheusTransportRow(
                     songPlayingState = songPlayingState,
                     playerViewModel = playerViewModel,
@@ -824,17 +838,18 @@ fun PlayerScreen(navController: NavController) {
                     queueSongs = queueSongs,
                     enabled = !mediaState.canvasClean,
                     overCanvas = overCanvas,
-                    isAiDj = aiDjState.active && !aiDjState.isStaticMix,
+                    isAiDj = isAiDj,
                     onQueueClick = { showQueue = true },
                 )
 
                 Spacer(Modifier.height(18.dp))
 
-                // Frosted glass dock: Текст | Очередь | Таймер
+                // Frosted glass dock: Текст | Очередь | Таймер (or Текст | Таймер in AI DJ)
                 OrpheusUtilityDock(
                     enabled = !mediaState.canvasClean,
                     overCanvas = overCanvas,
                     sleepTimerLabel = sleepTimerLabel,
+                    showQueue = !isAiDj,
                     onLyricsClick = { showLyrics = true },
                     onQueueClick = { showQueue = true },
                     onSleepTimerClick = { showSleepTimer = true },
@@ -1382,6 +1397,7 @@ fun OrpheusWaveformScrubber(
     onDrag: (Float) -> Unit,
     onRelease: () -> Unit,
     modifier: Modifier = Modifier,
+    onCancel: () -> Unit = onRelease,
     enabled: Boolean = true,
     barCount: Int = ScrubberGeometry.WAVE_96_BAR_COUNT,
     style: ScrubberStyle = ScrubberStylePref.style,
@@ -1395,20 +1411,20 @@ fun OrpheusWaveformScrubber(
     val localPlaybackUri by com.music.spotui.di.LocalPlayer.currentPlaybackUri
     val adaptiveEnvelope = if (isHub && style == ScrubberStyle.WAVE_96) {
         val spotifyId = SongPlayer.currentTrackId.takeIf { it.isNotBlank() }
-        val resolvedPlaybackUri = localPlaybackUri
-            ?: com.music.spotui.data.offline.OfflineStore.offlineUriForTrack(np.uri, spotifyId)
         com.music.spotui.audio.WaveformEnvelopeStore.rememberEnvelope(
             trackUri = np.uri,
-            playbackUri = resolvedPlaybackUri,
+            playbackUri = localPlaybackUri,
             spotifyTrackId = spotifyId,
         )
     } else {
         null
     }
+    val currentEnvelope by rememberUpdatedState(adaptiveEnvelope)
     var widthPx by remember { mutableFloatStateOf(1f) }
     val currentFraction by rememberUpdatedState(fraction)
     val currentOnDrag by rememberUpdatedState(onDrag)
     val currentOnRelease by rememberUpdatedState(onRelease)
+    val currentOnCancel by rememberUpdatedState(onCancel)
     val seekDescription = stringResource(R.string.playback_seek_description)
     val semanticProgress = remember {
         derivedStateOf {
@@ -1444,7 +1460,7 @@ fun OrpheusWaveformScrubber(
                 detectHorizontalDragGestures(
                     onDragStart = { o -> currentOnDrag((o.x / widthPx).coerceIn(0f, 1f)) },
                     onDragEnd = { currentOnRelease() },
-                    onDragCancel = { currentOnRelease() },
+                    onDragCancel = { currentOnCancel() },
                 ) { change, _ ->
                     change.consume()
                     currentOnDrag((change.position.x / widthPx).coerceIn(0f, 1f))
@@ -1454,14 +1470,14 @@ fun OrpheusWaveformScrubber(
         val f = fraction().coerceIn(0f, 1f)
         val zone = mixZone()
         when {
-            isHub && style == ScrubberStyle.WAVE_96 && adaptiveEnvelope != null -> drawWave64Scrubber(
+            isHub && style == ScrubberStyle.WAVE_96 -> drawWave64Scrubber(
                 fraction = f,
                 barCount = barCount,
                 playedColor = playedColor,
                 headColor = headColor,
                 unplayedColor = unplayedColor,
                 mixZone = zone,
-                envelope = adaptiveEnvelope,
+                envelope = currentEnvelope,
             )
             else -> drawCleanRailScrubber(
                 fraction = f,
@@ -1683,15 +1699,17 @@ internal fun rememberSleepTimerLabel(
 }
 
 /**
- * Centered frosted glass utility dock: `Текст | Очередь | Таймер`.
+ * Centered frosted glass utility dock: `Текст | Очередь | Таймер` (or `Текст | Таймер` when
+ * [showQueue] is false, e.g. in AI DJ mode where queue lives in the transport row).
  */
 @Composable
 internal fun OrpheusUtilityDock(
     enabled: Boolean,
     overCanvas: Boolean,
     sleepTimerLabel: String? = null,
+    showQueue: Boolean = true,
     onLyricsClick: () -> Unit,
-    onQueueClick: () -> Unit,
+    onQueueClick: () -> Unit = {},
     onSleepTimerClick: () -> Unit = {},
 ) {
     val tint = Color.White.copy(alpha = 0.90f)
@@ -1742,38 +1760,40 @@ internal fun OrpheusUtilityDock(
                 )
             }
         }
-        Box(
-            modifier = Modifier
-                .width(1.dp)
-                .height(22.dp)
-                .background(Color.White.copy(alpha = 0.15f)),
-        )
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .semantics(mergeDescendants = true) { role = Role.Button }
-                .clickable(enabled = enabled) { onQueueClick() },
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+        if (showQueue) {
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(22.dp)
+                    .background(Color.White.copy(alpha = 0.15f)),
+            )
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .semantics(mergeDescendants = true) { role = Role.Button }
+                    .clickable(enabled = enabled) { onQueueClick() },
             ) {
-                Icon(
-                    imageVector = PlayerIcons.queue,
-                    contentDescription = null,
-                    tint = tint,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = "Очередь",
-                    color = tint,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = PlayerIcons.queue,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "Очередь",
+                        color = tint,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
         Box(

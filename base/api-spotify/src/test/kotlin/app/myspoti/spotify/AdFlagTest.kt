@@ -92,4 +92,24 @@ class AdFlagTest {
         waitFor("ad flag cleared", ms = 15_000) { !player.adPlaying.value }
         assertEquals("spotify:track:B", player.state.value?.item?.uri)
     }
+
+    @Test fun `ad markers with track kind or context uri still classify as ad and never expose blank track`() = runBlocking {
+        host.post("""{"type":"ready"}""")
+        waitFor("page ready") { bridge.ready.value }
+        host.post("""{"type":"state","state":${stateOf(track("A"))}}""")
+        waitFor("track A state") { player.state.value?.item?.uri == "spotify:track:A" }
+
+        // Ad delivered with track-like URI/kind + advertiser or provider='ad' or spotify:ad context
+        val disguisedAd = """{"kind":"track","uri":"spotify:track:disguisedAd","advertiser":"Sponsor","provider":"ad","isAd":true,"name":"Ad Title","durationMs":15000}"""
+        val disguisedState = """{"track":$disguisedAd,"contextUri":"spotify:ad:ctx1","next":null,"isPaused":false,"isBuffering":false,"positionMs":0,"timestamp":${System.currentTimeMillis()},"restrictions":{}}"""
+        host.post("""{"type":"state","state":$disguisedState}""")
+        waitFor("disguised ad flagged") { player.adPlaying.value }
+        assertEquals("spotify:track:A", player.state.value?.item?.uri)
+        assertEquals(true, player.state.value?.isBuffering)
+
+        val ctxOnlyAd = """{"kind":"track","uri":"spotify:interruption:123","name":"","durationMs":15000}"""
+        val ctxState = """{"track":$ctxOnlyAd,"contextUri":"spotify:playlist:C","next":null,"isPaused":false,"isBuffering":false,"positionMs":0,"timestamp":${System.currentTimeMillis()},"restrictions":{}}"""
+        host.post("""{"type":"state","state":$ctxState}""")
+        assertEquals("spotify:track:A", player.state.value?.item?.uri)
+    }
 }

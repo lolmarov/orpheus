@@ -39,8 +39,18 @@ data class YtmLibrarySnapshot(
 )
 
 /** The account's library on YouTube Music, read on the user's session ([api]): Liked music, its playlists, its history. */
-class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : AccountLibrary {
+class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 100) : AccountLibrary {
     override val provider: String get() = Ytm.PROVIDER
+
+    internal data class SongPageStats(
+        val browseId: String,
+        val pagesFetched: Int,
+        val uniqueSongs: Int,
+        val duplicateRows: Int,
+        val nonSongRows: Int,
+        val headerCount: Int?,
+        val hasMore: Boolean,
+    )
 
     private data class SongPages(
         val tracks: List<Track>,
@@ -48,35 +58,125 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
         val headerCount: Int?,
     )
 
-    /** The songs of a browse page and of its next pages, until [needed] are there (or the list ends). */
-    private suspend fun songs(browseId: String, needed: Int, firstAnswer: JsonObject? = null): SongPages {
-        val out = ArrayList<Track>()
-        val seenUris = HashSet<String>()
-        var answer: JsonObject = firstAnswer ?: api.browse(browseId)
-        val headerCount = YtmParse.headerCount(answer)
-        var pages = 1
-        while (true) {
-            YtmParse.rows(answer).filterIsInstance<Item.Song>().forEach { item ->
-                if (seenUris.add(item.track.uri)) out += item.track
+    private class SongCursor(
+        val browseId: String,
+        val tracks: MutableList<Track> = ArrayList(),
+        val seenUris: MutableSet<String> = HashSet(),
+        var continuation: String? = null,
+        var headerCount: Int? = null,
+        var pagesFetched: Int = 0,
+        var duplicateRows: Int = 0,
+        var nonSongRows: Int = 0,
+        var createdAtMs: Long = System.currentTimeMillis(),
+    )
+
+    private val cursorLock = Any()
+    private val songCursors = HashMap<String, SongCursor>()
+    @Volatile
+    internal var lastSongPageStats: SongPageStats? = null
+        private set
+
+    private fun ingestAnswer(cursor: SongCursor, answer: JsonObject) {
+        val rows = YtmParse.rows(answer)
+        var nonSong = 0
+        var dupes = 0
+        rows.forEach { item ->
+            if (item is Item.Song) {
+                if (cursor.seenUris.add(item.track.uri)) {
+                    cursor.tracks += item.track
+                } else {
+                    dupes++
+                }
+            } else {
+                nonSong++
             }
-            val token = YtmParse.continuation(answer)
-            if (token == null || out.size >= needed || pages >= maxPages) {
-                return SongPages(out, token != null, headerCount)
-            }
-            answer = api.browseMore(token)
-            pages++
         }
+        cursor.duplicateRows += dupes
+        cursor.nonSongRows += nonSong
+        cursor.continuation = YtmParse.continuation(answer)
+    }
+
+    /**
+     * Reads songs of [browseId] until [needed] unique tracks are collected (or the list ends / [maxPages] is hit).
+     * When [resumeFromOffset] > 0 and an active sequential session cursor exists for [browseId], continuation resumes
+     * from the cached cursor instead of re-fetching from page 1.
+     */
+    private suspend fun songs(
+        browseId: String,
+        needed: Int,
+        firstAnswer: JsonObject? = null,
+        resumeFromOffset: Int = 0,
+    ): SongPages {
+        val now = System.currentTimeMillis()
+        val cachedCursor = if (firstAnswer == null && resumeFromOffset > 0) {
+            synchronized(cursorLock) {
+                songCursors[browseId]?.takeIf {
+                    now - it.createdAtMs <= CURSOR_TTL_MS && resumeFromOffset <= it.tracks.size
+                }
+            }
+        } else null
+
+        val cursor = if (cachedCursor != null) {
+            cachedCursor
+        } else {
+            val answer = firstAnswer ?: api.browse(browseId)
+            SongCursor(
+                browseId = browseId,
+                headerCount = YtmParse.headerCount(answer),
+                pagesFetched = 1,
+                createdAtMs = now,
+            ).also { fresh ->
+                ingestAnswer(fresh, answer)
+            }
+        }
+
+        // Advance from the current cursor until we have enough items or run out of continuation/page budget.
+        // Each call can advance up to `maxPages` pages (and `maxPages * 4` total across sequential cursor calls),
+        // so even a small per-call page budget never stalls at page 1 when resuming sequentially.
+        var pagesThisCall = if (cachedCursor == null) 1 else 0
+        val sessionPageCap = maxOf(maxPages, maxPages.coerceAtMost(250) * 4)
+        while (cursor.tracks.size < needed) {
+            val token = cursor.continuation ?: break
+            if (pagesThisCall >= maxPages || cursor.pagesFetched >= sessionPageCap) break
+            val answer = api.browseMore(token)
+            cursor.pagesFetched++
+            pagesThisCall++
+            ingestAnswer(cursor, answer)
+        }
+
+        val snapshotTracks = ArrayList(cursor.tracks)
+        val hasMore = cursor.continuation != null
+        val headerCount = cursor.headerCount
+        synchronized(cursorLock) {
+            songCursors[browseId] = cursor
+        }
+        lastSongPageStats = SongPageStats(
+            browseId = browseId,
+            pagesFetched = cursor.pagesFetched,
+            uniqueSongs = snapshotTracks.size,
+            duplicateRows = cursor.duplicateRows,
+            nonSongRows = cursor.nonSongRows,
+            headerCount = headerCount,
+            hasMore = hasMore,
+        )
+        return SongPages(snapshotTracks, hasMore, headerCount)
     }
 
     private suspend fun page(browseId: String, offset: Int, limit: Int): Page<Track> {
-        val (all, more, headerCount) = songs(browseId, offset + limit)
-        val items = all.drop(offset).take(limit)
-        val hasNext = all.size > offset + limit || more
+        val safeOffset = offset.coerceAtLeast(0)
+        val safeLimit = limit.coerceAtLeast(1)
+        val (all, more, headerCount) = songs(
+            browseId = browseId,
+            needed = safeOffset + safeLimit,
+            resumeFromOffset = safeOffset,
+        )
+        val items = all.drop(safeOffset).take(safeLimit)
+        val hasNext = all.size > safeOffset + safeLimit || more
         val total = if (more) maxOf(all.size + 1, headerCount ?: 0) else all.size
         // Never report the same offset again on an empty page; a continuation-only tail is
         // reachable by requesting a larger limit, but has no advancing offset.
-        val nextOffset = if (items.isNotEmpty() && hasNext) offset + items.size else null
-        return Page(items, offset, total, nextOffset)
+        val nextOffset = if (items.isNotEmpty() && hasNext) safeOffset + items.size else null
+        return Page(items, safeOffset, total, nextOffset)
     }
 
     override suspend fun likedTracks(offset: Int, limit: Int): Page<Track> = page(LIKED_MUSIC, offset, limit)
@@ -273,10 +373,12 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
 
     suspend fun like(videoId: String) {
         api.like(videoId)
+        invalidateSongCursor(LIKED_MUSIC)
     }
 
     suspend fun removeLike(videoId: String) {
         api.removeLike(videoId)
+        invalidateSongCursor(LIKED_MUSIC)
     }
 
     suspend fun createPlaylist(
@@ -287,22 +389,32 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20) : A
 
     suspend fun addToPlaylist(playlistId: String, videoId: String) {
         api.addToPlaylist(playlistId, videoId)
+        invalidateSongCursor(if (playlistId.startsWith("VL")) playlistId else "VL$playlistId")
     }
 
     suspend fun addTracksToPlaylist(playlistId: String, videoIds: List<String>) {
         videoIds.filter { it.isNotBlank() }.chunked(50).forEach { chunk ->
             api.addTracksToPlaylist(playlistId, chunk)
         }
+        invalidateSongCursor(if (playlistId.startsWith("VL")) playlistId else "VL$playlistId")
     }
 
     suspend fun removeFromPlaylist(playlistId: String, videoId: String, setVideoId: String) {
         api.removeFromPlaylist(playlistId, videoId, setVideoId)
+        invalidateSongCursor(if (playlistId.startsWith("VL")) playlistId else "VL$playlistId")
+    }
+
+    internal fun invalidateSongCursor(browseId: String? = null) {
+        synchronized(cursorLock) {
+            if (browseId == null) songCursors.clear() else songCursors.remove(browseId)
+        }
     }
 
     suspend fun searchVideos(query: String): List<YtmParse.YtmVideoCard> =
         dualSearchPages(api, query, YtmSearchFilter.VIDEOS, assumeVideo = true).videos
 
     companion object {
+        private const val CURSOR_TTL_MS = 2 * 60_000L
         const val HOME = "FEmusic_home"
         const val MIXED_FOR_YOU = "FEmusic_mixed_for_you"
         const val SAMPLES = "FEmusic_immersive"

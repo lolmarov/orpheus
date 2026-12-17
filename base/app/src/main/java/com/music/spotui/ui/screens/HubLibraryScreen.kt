@@ -21,7 +21,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,6 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -56,6 +59,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -63,20 +67,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
-import app.myspoti.api.best
-import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
-import com.music.spotui.data.api.Api
+import com.bumptech.glide.load.engine.DiskCacheStrategy
 import com.music.spotui.data.api.ProfileCache
-import com.music.spotui.data.api.Response
-import com.music.spotui.data.api.ScreenCache
 import com.music.spotui.data.local.CollectionCompositionInput
-import com.music.spotui.data.local.CollectionOfflineSnapshot
 import com.music.spotui.data.local.HubLibraryFacets
 import com.music.spotui.data.local.HubLibraryItem
 import com.music.spotui.data.local.HubLibraryKind
-import com.music.spotui.data.local.HubLibraryOfflineSummaryEngine
 import com.music.spotui.data.local.HubLibrarySort
 import com.music.spotui.data.local.HubLibrarySortEngine
 import com.music.spotui.data.local.HubRecentOpenedStore
@@ -85,30 +83,27 @@ import com.music.spotui.data.offline.OfflineCollection
 import com.music.spotui.data.offline.OfflineCollections
 import com.music.spotui.data.offline.OfflineStore
 import com.music.spotui.data.offline.SnapshotUpdateStatus
-import com.music.spotui.data.offline.downloadKeyOf
 import com.music.spotui.data.repository.AccountRepository
 import com.music.spotui.data.repository.CrossServiceFeatures
+import com.music.spotui.data.repository.HubLibraryStore
 import com.music.spotui.data.repository.ServiceSource
-import com.music.spotui.di.Graph
-import com.music.spotui.di.YtmSessionManager
 import com.music.spotui.ui.components.LookSheet
 import com.music.spotui.ui.components.OrpheusProfileAvatar
 import com.music.spotui.ui.components.SearchClearButton
 import com.music.spotui.ui.components.bottomBarsSpace
 import com.music.spotui.ui.components.pressable
+import com.music.spotui.ui.components.spotifyImageUrl
 import com.music.spotui.ui.navigation.Routes
+import com.music.spotui.ui.navigation.TabReselect
 import com.music.spotui.ui.navigation.albumRoute
 import com.music.spotui.ui.navigation.artistRoute
 import com.music.spotui.ui.navigation.playlistRoute
 import com.music.spotui.ui.theme.OrpheusColors
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * Screen 19: Orpheus Hub Library.
@@ -139,285 +134,65 @@ fun HubLibraryScreen(navController: NavController) {
     var serviceSheetOpen by remember { mutableStateOf(false) }
     var kindSheetOpen by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
-    var loading by remember { mutableStateOf(true) }
     var combinedMixLoading by remember { mutableStateOf(false) }
     val combinedMixSeed = rememberSaveable { (System.currentTimeMillis() / 60_000L) xor 0x5A17L }
     val accountKey = "${account.spotifyConnected}:${account.spotifyUser.orEmpty()}|${account.ytmConnected}:${account.ytmUser.orEmpty()}"
-    var rawItems by remember(accountKey) { mutableStateOf<List<HubLibraryItem>>(emptyList()) }
-    var cachedCompositions by remember(accountKey) { mutableStateOf<Map<String, CollectionCompositionInput>>(emptyMap()) }
-    val summaryEngine = remember { HubLibraryOfflineSummaryEngine() }
-    var offlineSummaries by remember(accountKey) { mutableStateOf<Map<String, CollectionOfflineSnapshot>>(emptyMap()) }
+
+    // Synchronously seed from the process-scoped store on frame 1 (zero "Найдено 2" flash on re-entry).
+    val initialSnapshot = remember(accountKey) {
+        HubLibraryStore.activateAccount(accountKey, account)
+    }
+    val storeState by HubLibraryStore.state.collectAsState()
+    val activeState = if (storeState.accountKey == accountKey) storeState else initialSnapshot
+    val rawItems = activeState.items
+    val offlineSummaries = activeState.offlineSummaries
+    val loading = activeState.loading
+    val listState = rememberSaveable(accountKey, saver = LazyListState.Saver) {
+        LazyListState(initialSnapshot.scrollIndex, initialSnapshot.scrollOffset)
+    }
 
     val sort = HubRecentOpenedStore.sort
     val storeVersion = HubRecentOpenedStore.version
 
-    // Both local shortcuts are usable while a catalog is still fetching.
-    fun shortcuts() = buildList<HubLibraryItem> {
-        if (account.spotifyConnected) {
-        val likedUri = "spotify:collection:tracks"
-        add(HubLibraryItem(
-            id = Api.LIKED_SONGS_ID,
-            uri = likedUri,
-            name = "Любимые треки",
-            subtitle = "Spotify",
-            coverUri = Api.LIKED_COVER,
-            service = ServiceSource.SPOTIFY,
-            isPlaylist = true,
-            isPinnedLiked = true,
-            isDownloaded = false,
-            lastOpenedAt = HubRecentOpenedStore.lastOpenedAt(likedUri),
-        ))
-        }
-        if (account.ytmConnected) {
-        val likedYtmUri = "ytmusic:collection:liked"
-        add(HubLibraryItem(
-            id = "ytm-liked",
-            uri = likedYtmUri,
-            name = "Любимые треки",
-            subtitle = "YT Music",
-            coverUri = "",
-            service = ServiceSource.YTM,
-            isPlaylist = true,
-            isPinnedLiked = true,
-            isDownloaded = false,
-            lastOpenedAt = HubRecentOpenedStore.lastOpenedAt(likedYtmUri),
-            kind = HubLibraryKind.PLAYLIST,
-        ))
+    DisposableEffect(accountKey, listState) {
+        onDispose {
+            HubLibraryStore.saveScrollPosition(
+                accountKey = accountKey,
+                index = listState.firstVisibleItemIndex,
+                offset = listState.firstVisibleItemScrollOffset,
+            )
         }
     }
 
-    suspend fun loadItems() {
-        loading = true
-        val pinned = shortcuts()
-        if (rawItems.isEmpty()) rawItems = pinned
-        try {
-            val (loaded, localCompositions) = withContext(Dispatchers.IO) {
-            coroutineScope {
-                val spDef = if (account.spotifyConnected) {
-                    async {
-                        val resp = runCatching {
-                            Graph.api.getLibraryRoot().first { it !is Response.Loading }
-                        }.getOrNull() as? Response.Success
-                        resp?.data.orEmpty()
-                    }
-                } else null
-
-                val spArtistsDef = if (account.spotifyConnected) {
-                    async { runCatching { Graph.api.getFollowedArtists() }.getOrDefault(emptyList()) }
-                } else null
-
-                val ytmDef = if (account.ytmConnected) {
-                    async {
-                        runCatching { YtmSessionManager.library.playlists() }.getOrDefault(emptyList())
-                    }
-                } else null
-
-                val ytmAlbumsDef = if (account.ytmConnected) {
-                    async { runCatching { YtmSessionManager.library.albums() }.getOrDefault(emptyList()) }
-                } else null
-
-                val ytmArtistsDef = if (account.ytmConnected) {
-                    async { runCatching { YtmSessionManager.library.artists() }.getOrDefault(emptyList()) }
-                } else null
-
-                val spEntries = spDef?.await().orEmpty()
-                val spArtists = spArtistsDef?.await().orEmpty()
-                val ytmPlaylists = ytmDef?.await().orEmpty()
-                val ytmAlbums = ytmAlbumsDef?.await().orEmpty()
-                val ytmArtists = ytmArtistsDef?.await().orEmpty()
-
-                val out = ArrayList(pinned)
-
-                if (account.spotifyConnected) {
-                    spEntries.filter {
-                        !it.isFolder &&
-                            it.spotifyId != Api.LIKED_SONGS_ID &&
-                            it.spotifyId != Api.LOCAL_FILES_ID &&
-                            it.spotifyId != Api.DOWNLOADS_ID &&
-                            it.spotifyId != Api.EPISODES_ID &&
-                            !it.spotifyId.startsWith(LOCAL_PLAYLIST_PREFIX)
-                    }.forEach { e ->
-                        val itemUri = e.uri.ifBlank {
-                            if (e.isPlaylist) "spotify:playlist:${e.spotifyId}" else "spotify:album:${e.spotifyId}"
-                        }
-                        out += HubLibraryItem(
-                            id = e.spotifyId,
-                            uri = itemUri,
-                            name = e.name,
-                            subtitle = e.subtitle,
-                            coverUri = e.coverUri,
-                            service = ServiceSource.SPOTIFY,
-                            isPlaylist = e.isPlaylist,
-                            isPinnedLiked = false,
-                            isServicePinned = e.pinned,
-                            isDownloaded = false,
-                            lastOpenedAt = HubRecentOpenedStore.lastOpenedAt(itemUri),
-                            artists = e.artists,
-                            kind = if (e.isPlaylist) HubLibraryKind.PLAYLIST else HubLibraryKind.ALBUM,
-                        )
-                    }
-                    spArtists.filter { it.id.isNotBlank() }.forEach { a ->
-                        val itemUri = "spotify:artist:${a.id}"
-                        out += HubLibraryItem(
-                            id = a.id,
-                            uri = itemUri,
-                            name = a.name,
-                            subtitle = "Исполнитель",
-                            coverUri = a.coverUri,
-                            service = ServiceSource.SPOTIFY,
-                            isPlaylist = false,
-                            isDownloaded = false,
-                            lastOpenedAt = HubRecentOpenedStore.lastOpenedAt(itemUri),
-                            kind = HubLibraryKind.ARTIST,
-                        )
-                    }
-                }
-
-                if (account.ytmConnected) {
-                    ytmPlaylists.filterNot { it.uri.endsWith(":LM") }.forEach { pl ->
-                        val cleanId = pl.uri.substringAfterLast(':').removePrefix("VL")
-                        val itemUri = "ytmusic:playlist:$cleanId"
-                        val sub = listOfNotNull(
-                            pl.owner,
-                            pl.trackCount.takeIf { it > 0 }?.let { "$it треков" },
-                        ).joinToString(" · ").ifBlank { "Плейлист" }
-                        out += HubLibraryItem(
-                            id = cleanId,
-                            uri = itemUri,
-                            name = pl.name,
-                            subtitle = sub,
-                            coverUri = pl.images.best(250)?.url.orEmpty(),
-                            service = ServiceSource.YTM,
-                            isPlaylist = true,
-                            isPinnedLiked = false,
-                            isServicePinned = false,
-                            isDownloaded = false,
-                            lastOpenedAt = HubRecentOpenedStore.lastOpenedAt(itemUri),
-                            kind = HubLibraryKind.PLAYLIST,
-                        )
-                    }
-                    ytmAlbums.forEach { al ->
-                        val cleanId = al.uri.substringAfterLast(':')
-                        val itemUri = "ytmusic:album:$cleanId"
-                        val artistText = al.artists.joinToString(", ") { it.name }
-                        out += HubLibraryItem(
-                            id = cleanId,
-                            uri = itemUri,
-                            name = al.name,
-                            subtitle = artistText.ifBlank { "Альбом" },
-                            coverUri = al.images.best(250)?.url.orEmpty(),
-                            service = ServiceSource.YTM,
-                            isPlaylist = false,
-                            isDownloaded = false,
-                            lastOpenedAt = HubRecentOpenedStore.lastOpenedAt(itemUri),
-                            artists = artistText,
-                            kind = HubLibraryKind.ALBUM,
-                        )
-                    }
-                    ytmArtists.forEach { ar ->
-                        val cleanId = ar.uri.substringAfterLast(':')
-                        val itemUri = "ytmusic:artist:$cleanId"
-                        out += HubLibraryItem(
-                            id = cleanId,
-                            uri = itemUri,
-                            name = ar.name,
-                            subtitle = "Исполнитель",
-                            coverUri = ar.images.best(250)?.url.orEmpty(),
-                            service = ServiceSource.YTM,
-                            isPlaylist = false,
-                            isDownloaded = false,
-                            lastOpenedAt = HubRecentOpenedStore.lastOpenedAt(itemUri),
-                            kind = HubLibraryKind.ARTIST,
-                        )
-                    }
-                }
-                val deduped = out.distinctBy { "${it.service}:${it.kind}:${it.uri}" }
-                withContext(Dispatchers.Main.immediate) { rawItems = deduped }
-                val cachedMap = if (OfflineStore.tracks.isEmpty()) {
-                    emptyMap()
-                } else {
-                    buildMap {
-                        deduped.forEach { item ->
-                            val canonical = canonicalLibraryCollectionUri(item.uri)
-                            if (item.kind == HubLibraryKind.ARTIST || OfflineCollections.collections.containsKey(canonical)) {
-                                return@forEach
-                            }
-                            val input = when {
-                                canonical == "spotify:collection:tracks" -> ScreenCache.liked.read()?.let { songs ->
-                                    CollectionCompositionInput(
-                                        canonicalUri = canonical,
-                                        trackIds = songs.map(::downloadKeyOf),
-                                        isCompleteSnapshot = ScreenCache.likedFullAt() != null,
-                                        tracked = false,
-                                    )
-                                }
-                                item.kind == HubLibraryKind.ALBUM -> ScreenCache.albumPage(item.id).read()?.let { page ->
-                                    CollectionCompositionInput(
-                                        canonicalUri = canonical,
-                                        trackIds = page.tracks.map(::downloadKeyOf),
-                                        isCompleteSnapshot = page.complete,
-                                        tracked = false,
-                                    )
-                                }
-                                item.kind == HubLibraryKind.PLAYLIST -> ScreenCache.page(item.id).read()?.let { page ->
-                                    CollectionCompositionInput(
-                                        canonicalUri = canonical,
-                                        trackIds = page.tracks.map(::downloadKeyOf),
-                                        isCompleteSnapshot = page.complete,
-                                        tracked = false,
-                                    )
-                                }
-                                else -> null
-                            }
-                            if (input != null) put(canonical, input)
-                        }
-                    }
-                }
-                deduped to cachedMap
+    LaunchedEffect(listState) {
+        TabReselect.library.collect {
+            if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                listState.animateScrollToItem(0)
             }
-        }
-        rawItems = loaded
-        cachedCompositions = localCompositions
-        } finally {
-            loading = false
         }
     }
 
     LaunchedEffect(accountKey) {
-        summaryEngine.onAccountChanged(accountKey)
-        offlineSummaries = emptyMap()
-        cachedCompositions = emptyMap()
-    }
-
-    LaunchedEffect(accountKey, cachedCompositions) {
         snapshotFlow {
             val tracked = OfflineCollections.collections.values.toList()
             val downloadedIds = OfflineStore.tracks.keys.toSet()
             tracked to downloadedIds
         }
             .map { (tracked, downloadedIds) ->
-                val mergedInputs = LinkedHashMap<String, CollectionCompositionInput>(cachedCompositions.size + tracked.size)
-                mergedInputs.putAll(cachedCompositions)
-                tracked.forEach { col ->
-                    val input = toCollectionCompositionInput(col)
-                    mergedInputs[input.canonicalUri] = input
-                }
-                summaryEngine.rebuild(
+                HubLibraryStore.updateOfflineInputs(
                     accountKey = accountKey,
-                    collections = mergedInputs.values,
+                    trackedCollections = tracked.map(::toCollectionCompositionInput),
                     downloadedTrackIds = downloadedIds,
                 )
             }
             .flowOn(Dispatchers.Default)
-            .collect { published ->
-                offlineSummaries = published
-            }
+            .collect()
     }
 
     LaunchedEffect(accountKey) {
         HubRecentOpenedStore.init(context)
         ProfileCache.ensure(context)
-        loadItems()
+        HubLibraryStore.refresh(accountKey, account, force = false)
     }
 
     val preparedItems by remember(rawItems, offlineSummaries, storeVersion) {
@@ -710,7 +485,7 @@ fun HubLibraryScreen(navController: NavController) {
                 )
                 Spacer(Modifier.width(8.dp))
             }
-            if (!loading || rawItems.isNotEmpty()) {
+            if (!loading || activeState.hasCatalogData) {
                 Text(
                     text = "Найдено ${shown.size}",
                     color = OrpheusColors.TextSecondary,
@@ -756,7 +531,7 @@ fun HubLibraryScreen(navController: NavController) {
                 scope.launch {
                     refreshing = true
                     try {
-                        loadItems()
+                        HubLibraryStore.refresh(accountKey, account, force = true)
                     } finally {
                         refreshing = false
                     }
@@ -765,6 +540,7 @@ fun HubLibraryScreen(navController: NavController) {
             modifier = Modifier.fillMaxSize(),
         ) {
             LazyColumn(
+                state = listState,
                 contentPadding = PaddingValues(top = 6.dp, bottom = bottomBarsSpace() + 16.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
@@ -1031,18 +807,26 @@ internal fun HubLibraryRow(
             }
         } else {
             val coverShape = if (item.kind == HubLibraryKind.ARTIST) CircleShape else RoundedCornerShape(10.dp)
+            val coverUrl = remember(item.coverUri) {
+                spotifyImageUrl(item.coverUri) ?: item.coverUri
+            }
+            val thumbPx = with(LocalDensity.current) { 52.dp.roundToPx() }
             Box(
                 modifier = Modifier
                     .size(52.dp)
                     .clip(coverShape)
                     .background(OrpheusColors.SurfaceRaised),
             ) {
-                if (item.coverUri.isNotBlank()) {
+                if (coverUrl.isNotBlank()) {
                     GlideImage(
-                        transition = CrossFade,
-                        model = item.coverUri,
+                        model = coverUrl,
                         contentDescription = item.name,
                         contentScale = ContentScale.Crop,
+                        requestBuilderTransform = { builder ->
+                            builder
+                                .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+                                .override(thumbPx)
+                        },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }

@@ -122,4 +122,112 @@ class WaveformEnvelopeStoreTest {
             assertTrue(WaveformEnvelopeStore.isLocalDecodableScheme(scheme))
         }
     }
+
+    @Test
+    fun normalizeTrackKeyTrimsAndFallsBackToSpotifyId() {
+        assertEquals("ytmusic:track:abc", WaveformEnvelopeStore.normalizeTrackKey("  ytmusic:track:abc  ", "sp123"))
+        assertEquals("spotify:track:sp123", WaveformEnvelopeStore.normalizeTrackKey("   ", "  sp123  "))
+        assertEquals("", WaveformEnvelopeStore.normalizeTrackKey("   ", null))
+        assertEquals("", WaveformEnvelopeStore.normalizeTrackKey("", "  "))
+    }
+
+    @Test
+    fun fallbackReasonTracksEmptyKeyOnlineAndLateAutoMixRetryFlow() {
+        assertEquals(WaveformEnvelopeStore.FallbackReason.EMPTY_KEY, WaveformEnvelopeStore.lastReason(""))
+        assertEquals(WaveformEnvelopeStore.FallbackReason.EMPTY_KEY, WaveformEnvelopeStore.lastReason("   "))
+
+        val key = "test:late-automix-retry:track-1"
+        val disk = HashMap<String, FloatArray>()
+
+        // 1. Initial attempt on an online stream with no disk cache and no AutoMix analysis yet.
+        val first = WaveformEnvelopeStore.resolveEnvelopeCore(
+            trackKey = key,
+            readDisk = { disk[it] },
+            findAutoMixBarDb = { null },
+            decodeLocalPcm = { null },
+            writeDisk = { k, v -> disk[k] = v },
+        )
+        assertNull(first)
+        assertEquals(
+            WaveformEnvelopeStore.FallbackReason.ONLINE_NO_LOCAL_ANALYSIS,
+            WaveformEnvelopeStore.lastReason(key),
+        )
+
+        // 2. Late playbackUri / AutoMix analysisReady arrives with barDb -> transitions to AUTOMIX_BAR_DB.
+        val analyzed = WaveformEnvelopeStore.normalizeBarDb(floatArrayOf(-30f, -18f, -8f, -20f))
+        val second = WaveformEnvelopeStore.resolveEnvelopeCore(
+            trackKey = key,
+            readDisk = { disk[it] },
+            findAutoMixBarDb = { analyzed },
+            decodeLocalPcm = { null },
+            writeDisk = { k, v -> disk[k] = v },
+        )
+        assertEquals(WaveformEnvelopeStore.FallbackReason.AUTOMIX_BAR_DB, second?.second)
+        assertEquals(WaveformEnvelopeStore.FallbackReason.AUTOMIX_BAR_DB, WaveformEnvelopeStore.lastReason(key))
+        assertArrayEquals(analyzed, disk[key]!!, 0.0001f)
+
+        // 3. Returning to PlayerScreen hits disk cache first without re-analyzing.
+        val third = WaveformEnvelopeStore.resolveEnvelopeCore(
+            trackKey = key,
+            readDisk = { disk[it] },
+            findAutoMixBarDb = { error("Should not re-read AutoMix on disk cache hit") },
+            decodeLocalPcm = { error("Should not decode on disk cache hit") },
+            writeDisk = { _, _ -> },
+        )
+        assertEquals(WaveformEnvelopeStore.FallbackReason.CACHE_HIT_DISK, third?.second)
+        assertEquals(WaveformEnvelopeStore.FallbackReason.CACHE_HIT_DISK, WaveformEnvelopeStore.lastReason(key))
+    }
+
+    @Test
+    fun fallbackReasonTracksLocalDecodeAndMemoryCacheHit() {
+        val localKey = "test:local-decode:track-2"
+        val disk = HashMap<String, FloatArray>()
+        val decodedEnv = WaveformEnvelopeStore.fromPcm(FloatArray(400) { 0.25f })
+
+        val resolved = WaveformEnvelopeStore.resolveEnvelopeCore(
+            trackKey = localKey,
+            readDisk = { disk[it] },
+            findAutoMixBarDb = { null },
+            decodeLocalPcm = { decodedEnv },
+            writeDisk = { k, v -> disk[k] = v },
+        )
+        assertEquals(WaveformEnvelopeStore.FallbackReason.LOCAL_DECODE, resolved?.second)
+        assertEquals(WaveformEnvelopeStore.FallbackReason.LOCAL_DECODE, WaveformEnvelopeStore.lastReason(localKey))
+        assertArrayEquals(decodedEnv, disk[localKey]!!, 0.0001f)
+
+        WaveformEnvelopeStore.recordReason(localKey, WaveformEnvelopeStore.FallbackReason.CACHE_HIT_MEM)
+        assertEquals(WaveformEnvelopeStore.FallbackReason.CACHE_HIT_MEM, WaveformEnvelopeStore.lastReason(localKey))
+    }
+
+    @Test
+    fun normalizeBarDbAndFromPcmEdgeCasesAreBoundedAndFinite() {
+        val singleBar = WaveformEnvelopeStore.normalizeBarDb(floatArrayOf(-12f))
+        assertEquals(WaveformEnvelopeStore.BAR_COUNT, singleBar.size)
+        assertTrue(singleBar.all { it.isFinite() && it in WaveformEnvelopeStore.MIN_BAR_LEVEL..WaveformEnvelopeStore.MAX_BAR_LEVEL })
+
+        val flat = WaveformEnvelopeStore.normalizeBarDb(FloatArray(16) { -20f })
+        assertEquals(WaveformEnvelopeStore.BAR_COUNT, flat.size)
+        assertTrue(flat.all { it.isFinite() && it in WaveformEnvelopeStore.MIN_BAR_LEVEL..WaveformEnvelopeStore.MAX_BAR_LEVEL })
+
+        // Mismatched barStarts / non-positive durationSec falls back safely to linear sampling.
+        val mismatched = WaveformEnvelopeStore.normalizeBarDb(
+            barDb = floatArrayOf(-40f, -10f),
+            barStarts = doubleArrayOf(0.0),
+            durationSec = 0.0,
+            targetBars = 1,
+        )
+        assertEquals(1, mismatched.size)
+        assertTrue(mismatched[0] in WaveformEnvelopeStore.MIN_BAR_LEVEL..WaveformEnvelopeStore.MAX_BAR_LEVEL)
+
+        val emptyPcm = WaveformEnvelopeStore.fromPcm(FloatArray(0))
+        assertEquals(WaveformEnvelopeStore.BAR_COUNT, emptyPcm.size)
+        assertTrue(emptyPcm.all { it == WaveformEnvelopeStore.MIN_BAR_LEVEL })
+
+        val silenceAndNan = WaveformEnvelopeStore.fromPcm(
+            samples = floatArrayOf(0f, Float.NaN, Float.NEGATIVE_INFINITY, 0f),
+            count = 3,
+        )
+        assertEquals(WaveformEnvelopeStore.BAR_COUNT, silenceAndNan.size)
+        assertTrue(silenceAndNan.all { it.isFinite() && it in WaveformEnvelopeStore.MIN_BAR_LEVEL..WaveformEnvelopeStore.MAX_BAR_LEVEL })
+    }
 }

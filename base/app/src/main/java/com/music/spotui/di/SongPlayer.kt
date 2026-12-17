@@ -44,6 +44,111 @@ internal sealed interface SleepTimerAction {
     data class Reschedule(val fadeDelayMs: Long, val endDelayMs: Long) : SleepTimerAction
 }
 
+/** Pure JVM-testable position, listen-history, and hybrid header logic (decoupled from Android Handler/Looper). */
+internal object OnlinePlaybackLogic {
+    fun resolveOnlineHeaderContext(
+        reportedContextUri: String?,
+        reportedContextName: String?,
+        hybridContextUri: String,
+        hybridContextName: String,
+        knownContextName: (String) -> String,
+    ): Pair<String, String> {
+        val rawUri = reportedContextUri?.trim().orEmpty()
+        val rawName = reportedContextName?.trim().orEmpty()
+        val hybUri = hybridContextUri.trim()
+        val hybName = hybridContextName.trim()
+        val hybKey = com.music.spotui.data.preferences.OfflineModePref.canonicalKey(hybUri)
+        val rawKey = com.music.spotui.data.preferences.OfflineModePref.canonicalKey(rawUri)
+        val matchesHybrid = hybUri.isNotBlank() && (
+            rawUri.isBlank() ||
+                rawKey == hybKey ||
+                rawUri.startsWith("context://") ||
+                (hybKey == "spotify:collection" && rawUri.startsWith("spotify:playlist:") && rawName.isBlank())
+            )
+        val effectiveUri = when {
+            matchesHybrid -> hybUri
+            rawUri.startsWith("context://") -> rawUri.removePrefix("context://").substringBefore('?')
+            else -> rawUri
+        }
+        val effectiveName = when {
+            matchesHybrid -> OfflineSwitchLogic.resolveContextName(
+                explicitName = hybName.ifBlank { rawName },
+                contextUri = effectiveUri,
+                knownContextName = knownContextName,
+            )
+            else -> OfflineSwitchLogic.resolveContextName(
+                explicitName = rawName,
+                contextUri = effectiveUri,
+                knownContextName = knownContextName,
+            )
+        }
+        return effectiveUri to effectiveName
+    }
+
+    data class OnlinePositionUpdate(
+        val reportedPositionMs: Long,
+        val acceptSnapshot: Boolean,
+        val applyPosition: Boolean,
+        val staleRejected: Boolean,
+        val rollbackDiagnostic: String? = null,
+    )
+
+    fun resolveOnlinePositionUpdate(
+        state: PlayerState,
+        nowWallMs: Long,
+        predictedPositionMs: Long,
+        wasPlaying: Boolean,
+        nowPlaying: Boolean,
+        wasBuffering: Boolean,
+        nowBuffering: Boolean,
+        soundStalled: Boolean,
+        seeking: Boolean,
+        trackChanged: Boolean,
+        lastStateUri: String,
+        lastStateTimestampMs: Long,
+    ): OnlinePositionUpdate {
+        val uri = state.item?.uri.orEmpty()
+        val durationCap = state.item?.durationMs?.takeIf { it > 0L } ?: Long.MAX_VALUE
+        val rawPosition = state.positionMs.coerceIn(0L, durationCap)
+        val sameUri = !trackChanged && uri.isNotEmpty() && uri == lastStateUri
+        if (sameUri && !seeking && state.timestampMs > 0L && lastStateTimestampMs > 0L && state.timestampMs < lastStateTimestampMs) {
+            return OnlinePositionUpdate(
+                reportedPositionMs = rawPosition,
+                acceptSnapshot = false,
+                applyPosition = false,
+                staleRejected = true,
+                rollbackDiagnostic = null,
+            )
+        }
+        val reported = if (state.isBuffering || state.isPaused || soundStalled) {
+            rawPosition
+        } else {
+            state.positionAt(nowWallMs).coerceIn(0L, durationCap)
+        }
+        val smallNudgeWhileRunning = wasPlaying && nowPlaying && !wasBuffering && !nowBuffering &&
+            kotlin.math.abs(reported - predictedPositionMs) < 1_000L
+        val applyPosition = !seeking && !smallNudgeWhileRunning
+        val rollbackDiagnostic = if (!trackChanged && !seeking && reported + 1_500L < predictedPositionMs) {
+            "pos rollback uri=$uri raw=${state.positionMs} reported=$reported predicted=$predictedPositionMs " +
+                "tsDelta=${state.timestampMs - lastStateTimestampMs} buf=${state.isBuffering} paused=${state.isPaused} stalled=$soundStalled"
+        } else null
+        return OnlinePositionUpdate(
+            reportedPositionMs = reported,
+            acceptSnapshot = true,
+            applyPosition = applyPosition,
+            staleRejected = false,
+            rollbackDiagnostic = rollbackDiagnostic,
+        )
+    }
+
+    fun shouldSkipListenHistory(adPlaying: Boolean, key: String, title: String?): Boolean =
+        adPlaying ||
+            key.equals("spotify:ad", ignoreCase = true) ||
+            key.startsWith("spotify:ad:", ignoreCase = true) ||
+            key.startsWith("spotify:interruption:", ignoreCase = true) ||
+            title.isNullOrBlank()
+}
+
 object SleepTimerFormat {
     fun formatChipLabel(sleepEndsAt: Long?, nowElapsedMs: Long): String? {
         val target = sleepEndsAt ?: return null
@@ -164,6 +269,10 @@ object SongPlayer {
     @Volatile private var positionAt = 0L
     /** The page says it plays, but nothing is heard (see [onSoundStalled]): the clock waits. */
     @Volatile private var soundStalled = false
+    @Volatile private var lastStateUri = ""
+    @Volatile private var lastStateTimestampMs = 0L
+    @Volatile private var lastNonAdNotificationUri = ""
+    @Volatile private var lastNonAdNotificationCoverUrl: String? = null
     @Volatile var currentTrackId: String = ""
         private set
     @Volatile var currentContextUri: String = ""
@@ -521,10 +630,15 @@ object SongPlayer {
         // the song in it (alone, the list was lost at every launch).
         val contextUri = p.getString("contextUri", "").orEmpty()
         val contextName = p.getString("contextName", "").orEmpty()
-        registerContextName(contextUri, contextName)
+        val resolvedContextName = OfflineSwitchLogic.resolveContextName(
+            explicitName = contextName,
+            contextUri = contextUri,
+            knownContextName = ::knownContextName,
+        )
+        registerContextName(contextUri, resolvedContextName)
         currentContextUri = contextUri
         val restoredCover = app.myspoti.api.resolveYtmCoverUri(p.getString("cover", "").orEmpty(), uri)
-        _nowPlaying.value = NowPlaying(uri = uri, contextUri = contextUri, contextName = contextName)
+        _nowPlaying.value = NowPlaying(uri = uri, contextUri = contextUri, contextName = resolvedContextName)
         state.updateSongState(
             coverUri = restoredCover,
             title = title,
@@ -615,6 +729,10 @@ object SongPlayer {
         // Its own end puts nothing back on screen: the seq it ends with is no longer the last.
         seekSeq++; seekJob?.cancel(); seekUntil = 0L; seekUri = ""
         stateSeen = false
+        lastStateUri = ""
+        lastStateTimestampMs = 0L
+        lastNonAdNotificationUri = ""
+        lastNonAdNotificationCoverUrl = null
         playing = false; bufferingState.value = false; adState.value = false; durationMs = 0L; positionMs = 0L
         currentTrackId = ""; currentContextUri = ""
         activeEntryContext = com.music.spotui.data.local.EntryContext.UNKNOWN
@@ -703,7 +821,27 @@ object SongPlayer {
         val ad = adState.value
         val title = if (ad) Graph.app.getString(app.myspoti.engine.R.string.ad_playing) else song?.title ?: st?.title?.value.orEmpty()
         val artist = if (ad) "" else song?.singer ?: st?.singer?.value.orEmpty()
-        val cover = if (ad) null else song?.coverUri ?: st?.coverUri?.value
+        val rawCover = if (ad) null else song?.coverUri ?: st?.coverUri?.value
+        val trackUri = _nowPlaying.value.uri
+        val cover = if (ad) {
+            null
+        } else {
+            val resolved = app.myspoti.host.android.PlaybackService.resolveTransientCoverUrl(
+                id = trackUri,
+                title = title,
+                coverUrl = rawCover,
+                lastNonAdTrackId = lastNonAdNotificationUri,
+                lastNonAdCoverUrl = lastNonAdNotificationCoverUrl,
+            )
+            if (!rawCover.isNullOrBlank()) {
+                if (trackUri.isNotBlank()) lastNonAdNotificationUri = trackUri
+                lastNonAdNotificationCoverUrl = rawCover
+            } else if (resolved == null) {
+                if (trackUri.isNotBlank()) lastNonAdNotificationUri = trackUri
+                lastNonAdNotificationCoverUrl = null
+            }
+            resolved
+        }
         PlaybackService.update(Graph.app, NowPlayingInfo(
             id = if (ad) "spotify:ad" else _nowPlaying.value.uri,
             title = title,
@@ -767,6 +905,56 @@ object SongPlayer {
         if (playingNow) next(by = "not interested")
     }
 
+    /**
+     * Resolves the effective context URI and display name for an online Spotify state, preventing
+     * ephemeral `order=` playback or a blank Web Player context from overwriting a known hybrid
+     * collection/playlist header (e.g. "Любимые треки") with "Spotify · Плейлист" or an album title.
+     */
+    internal fun resolveOnlineHeaderContext(
+        reportedContextUri: String?,
+        reportedContextName: String?,
+        hybridContextUri: String,
+        hybridContextName: String,
+        knownContextName: (String) -> String,
+    ): Pair<String, String> = OnlinePlaybackLogic.resolveOnlineHeaderContext(
+        reportedContextUri = reportedContextUri,
+        reportedContextName = reportedContextName,
+        hybridContextUri = hybridContextUri,
+        hybridContextName = hybridContextName,
+        knownContextName = knownContextName,
+    )
+
+    internal fun resolveOnlinePositionUpdate(
+        state: PlayerState,
+        nowWallMs: Long,
+        predictedPositionMs: Long,
+        wasPlaying: Boolean,
+        nowPlaying: Boolean,
+        wasBuffering: Boolean,
+        nowBuffering: Boolean,
+        soundStalled: Boolean,
+        seeking: Boolean,
+        trackChanged: Boolean,
+        lastStateUri: String,
+        lastStateTimestampMs: Long,
+    ): OnlinePlaybackLogic.OnlinePositionUpdate = OnlinePlaybackLogic.resolveOnlinePositionUpdate(
+        state = state,
+        nowWallMs = nowWallMs,
+        predictedPositionMs = predictedPositionMs,
+        wasPlaying = wasPlaying,
+        nowPlaying = nowPlaying,
+        wasBuffering = wasBuffering,
+        nowBuffering = nowBuffering,
+        soundStalled = soundStalled,
+        seeking = seeking,
+        trackChanged = trackChanged,
+        lastStateUri = lastStateUri,
+        lastStateTimestampMs = lastStateTimestampMs,
+    )
+
+    internal fun shouldSkipListenHistory(adPlaying: Boolean, key: String, title: String?): Boolean =
+        OnlinePlaybackLogic.shouldSkipListenHistory(adPlaying, key, title)
+
     /** The autoplay item already paused on, so it is paused once, not on every state. */
     private var autoplayHandledUri = ""
 
@@ -783,6 +971,14 @@ object SongPlayer {
         }
         val item = s.item
         val uri = item?.uri.orEmpty()
+        val adContext = s.contextUri?.startsWith("spotify:ad:", ignoreCase = true) == true
+        if (item?.kind == ItemKind.AD ||
+            uri.startsWith("spotify:ad:", ignoreCase = true) ||
+            uri.startsWith("spotify:interruption:", ignoreCase = true) ||
+            adContext
+        ) {
+            return
+        }
         if (uri.isNotEmpty()) lastPageUri = uri
         // The song the extensions are asked for shows meanwhile, not what the engine paused on.
         if (routing && !LocalPlayer.active.value) return
@@ -798,22 +994,46 @@ object SongPlayer {
         val wasPlaying = playing
         val wasBuffering = isBuffering
         val predicted = getCurrentPosition()
-        playing = resolvePlaying(s.isPaused)
-        bufferingState.value = waiting(s)
-        SpeakerKeepAlive.set(playing && _activeDevice.value == null)
-        val lengthBefore = durationMs
-        durationMs = item?.durationMs ?: 0L
-        val reported = s.positionAt(System.currentTimeMillis())
+        val nowPlaying = resolvePlaying(s.isPaused)
+        val nowBuffering = s.isBuffering || soundStalled || (nowPlaying && s.isPaused)
         // A seek on its way: the page's old position does not take the clock back (see [seekTo]).
         if (seekHeld(uri) && seekLanded(s)) seekUntil = 0L
         val seeking = seekHeld(uri)
-        // Keep the running clock when the player only nudges it (< 1 s).
-        if (!seeking && !(wasPlaying && playing && !wasBuffering && !isBuffering && kotlin.math.abs(reported - predicted) < 1000)) {
+        val leftId = trackIdOf(_nowPlaying.value.uri)
+        val trackChanged = uri != _nowPlaying.value.uri
+        val posUpdate = resolveOnlinePositionUpdate(
+            state = s,
+            nowWallMs = System.currentTimeMillis(),
+            predictedPositionMs = predicted,
+            wasPlaying = wasPlaying,
+            nowPlaying = nowPlaying,
+            wasBuffering = wasBuffering,
+            nowBuffering = nowBuffering,
+            soundStalled = soundStalled,
+            seeking = seeking,
+            trackChanged = trackChanged,
+            lastStateUri = lastStateUri,
+            lastStateTimestampMs = lastStateTimestampMs,
+        )
+        if (!posUpdate.acceptSnapshot) return
+        playing = nowPlaying
+        bufferingState.value = nowBuffering
+        SpeakerKeepAlive.set(playing && _activeDevice.value == null)
+        val lengthBefore = durationMs
+        durationMs = item?.durationMs ?: 0L
+        val reported = posUpdate.reportedPositionMs
+        posUpdate.rollbackDiagnostic?.let { app.myspoti.host.android.Logbook.log(it) }
+        if (posUpdate.applyPosition) {
             positionMs = reported
             positionAt = SystemClock.elapsedRealtime()
         }
-        val leftId = trackIdOf(_nowPlaying.value.uri)
-        val trackChanged = uri != _nowPlaying.value.uri
+        if (trackChanged) {
+            lastStateUri = uri
+            lastStateTimestampMs = s.timestampMs.takeIf { it > 0L } ?: 0L
+        } else {
+            if (uri.isNotEmpty()) lastStateUri = uri
+            if (s.timestampMs > 0L) lastStateTimestampMs = s.timestampMs
+        }
         // Repeat once on a Spotify song: the page's repeat-track loops for good. The page seen
         // starting the song again is its one replay: repeat goes off there, and that replay ends
         // into the next song. Another song under repeat-track (a skip, a pick) cancels it.
@@ -836,11 +1056,21 @@ object SongPlayer {
             if (!s.isPaused) pauseSilently()
         }
         if (item != null && trackChanged && playing && !adState.value && uri.startsWith(SPOTIFY_TRACK_PREFIX)) skipHidden(id, uri)
-        currentContextUri = s.contextUri.orEmpty()
+        val (effectiveCtxUri, effectiveCtxName) = resolveOnlineHeaderContext(
+            reportedContextUri = s.contextUri,
+            reportedContextName = s.contextName,
+            hybridContextUri = OfflineSwitchController.activeHybridContextUri(),
+            hybridContextName = OfflineSwitchController.activeHybridContextName(),
+            knownContextName = ::knownContextName,
+        )
+        currentContextUri = effectiveCtxUri
+        if (effectiveCtxUri.isNotBlank() && effectiveCtxName.isNotBlank()) {
+            registerContextName(effectiveCtxUri, effectiveCtxName)
+        }
         if (item != null) { checkEndOfTrackTimer(id); currentTrackId = id }
         _nowPlaying.value = NowPlaying(
-            contextUri = s.contextUri.orEmpty(),
-            contextName = s.contextName.orEmpty(),
+            contextUri = effectiveCtxUri,
+            contextName = effectiveCtxName,
             provider = item?.provider.orEmpty(),
             uri = uri,
             explicit = item?.explicit == true,
@@ -919,7 +1149,7 @@ object SongPlayer {
             album = song.album,
         )
         pushNotification(song, liked)
-        saveLastTrack(song, uri, liked, s.contextUri.orEmpty(), s.contextName.orEmpty(), queue = spotifyQueueOf(id))
+        saveLastTrack(song, uri, liked, effectiveCtxUri, effectiveCtxName, queue = spotifyQueueOf(id))
         trackListen(
             key = uri,
             song = song,
@@ -930,8 +1160,8 @@ object SongPlayer {
             positionMs = getCurrentPosition(),
             durationMs = durationMs,
             liked = liked,
-            contextUri = s.contextUri.orEmpty(),
-            contextName = s.contextName.orEmpty(),
+            contextUri = effectiveCtxUri,
+            contextName = effectiveCtxName,
         )
         // A song never asked about (the one restored at launch is not a change): its state is asked
         // once, not read as "not liked" until the next song. A failed ask is not repeated by every state.
@@ -939,7 +1169,7 @@ object SongPlayer {
         if (trackChanged) {
             refreshCurrentLiked()
             refreshDevice()
-            if (!adState.value && OfflineSwitchController.onOnlineTrackChanged(id, s.contextUri.orEmpty())) return
+            if (!adState.value && OfflineSwitchController.onOnlineTrackChanged(id, effectiveCtxUri)) return
             // The engine moved on by itself from a song no extension had: the new one is asked there.
             if (playing && !adState.value) main.post {
                 if (_nowPlaying.value.uri == uri) backToExtensions(song, leftId, upcomingSongs(song)) { intendPlaying(); playing = true; transport { api.player.resume() } }
@@ -1137,7 +1367,7 @@ object SongPlayer {
         val nowElapsed = SystemClock.elapsedRealtime()
         val nowWall = System.currentTimeMillis()
         listenTracker.privateSession = com.music.spotui.data.local.ListenHistory.privateSession
-        if (song == null) {
+        if (song == null || shouldSkipListenHistory(adState.value, key, song.title)) {
             listenTracker.flush(nowElapsed, nowWall)
             return
         }
@@ -1384,11 +1614,22 @@ object SongPlayer {
 
     /** [name] of the list at [contextUri], for the player header and the queue sheet. */
     fun registerContextName(contextUri: String, name: String) {
-        if (contextUri.isNotBlank() && name.isNotBlank()) contextNames[contextUri] = name
+        val cleanUri = contextUri.trim()
+        val cleanName = name.trim()
+        if (cleanUri.isBlank() || cleanName.isBlank()) return
+        contextNames[cleanUri] = cleanName
+        val canonical = com.music.spotui.data.preferences.OfflineModePref.canonicalKey(cleanUri)
+        if (canonical.isNotBlank()) contextNames[canonical] = cleanName
     }
 
     /** The app's name for [contextUri], "" when the app never played from it (B26). */
-    fun knownContextName(contextUri: String): String = contextNames[contextUri].orEmpty()
+    fun knownContextName(contextUri: String): String {
+        val cleanUri = contextUri.trim()
+        if (cleanUri.isBlank()) return ""
+        return contextNames[cleanUri]
+            ?: contextNames[com.music.spotui.data.preferences.OfflineModePref.canonicalKey(cleanUri)]
+            ?: ""
+    }
 
     /** Liked Songs plays as its own context: Spotify maps it to the account's liked list. */
     fun registerLikedSongs(urls: List<String>) = registerContext(urls, LIKED_CONTEXT)
@@ -1485,6 +1726,39 @@ object SongPlayer {
             else if (sent != null) smartPlayed = ctx
         }
         playedByHand = itemUri
+        // Seed metadata and context immediately when switching from LocalPlayer/hybrid into Spotify online
+        // so the player never flashes a blank title, cover, or stale header while WebView buffers.
+        val pickedSong = songs?.firstOrNull {
+            (episodeId == null && it.spotifyTrackId == trackId) || it.url == song
+        }
+        val effectiveCtxUri = ctx.orEmpty()
+        val effectiveCtxName = OfflineSwitchLogic.resolveContextName(
+            explicitName = if (keepHybrid) OfflineSwitchController.activeHybridContextName() else null,
+            contextUri = effectiveCtxUri,
+            knownContextName = ::knownContextName,
+        )
+        if (effectiveCtxUri.isNotBlank()) {
+            currentContextUri = effectiveCtxUri
+            if (effectiveCtxName.isNotBlank()) registerContextName(effectiveCtxUri, effectiveCtxName)
+        }
+        if (pickedSong != null) {
+            currentTrackId = if (episodeId != null) "" else trackId
+            _nowPlaying.value = _nowPlaying.value.copy(
+                contextUri = effectiveCtxUri.ifBlank { _nowPlaying.value.contextUri },
+                contextName = effectiveCtxName.ifBlank { _nowPlaying.value.contextName },
+                uri = itemUri,
+                provider = "",
+            )
+            boundState?.updateSongState(
+                coverUri = pickedSong.coverUri,
+                title = pickedSong.title,
+                singer = pickedSong.singer,
+                playingState = !startPaused,
+                songId = pickedSong.id,
+                songIndex = 0,
+                album = pickedSong.album,
+            )
+        }
         markPending(if (episodeId != null) "" else trackId, itemUri)
         transport { isLatest ->
             playChecked(itemUri, isLatest) {
@@ -2104,6 +2378,7 @@ object SongPlayer {
             return
         }
         if (LocalPlayer.active.value) { LocalPlayer.next(); return }
+        if (OfflineSwitchController.onOnlineNext(currentTrackIdOrUri(), currentContextUriValue())) return
         if (!com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)) return
         cancelRepeatOnce("next")
         com.music.spotui.extensions.Extensions.skipAsked("forward")
@@ -2319,9 +2594,17 @@ object SongPlayer {
             return
         }
         if (LocalPlayer.active.value) { LocalPlayer.previous(); return }
+        val pos = getCurrentPosition()
+        val prevAction = decidePreviousAction(pos)
+        app.myspoti.host.android.Logbook.log("engine=spotify previous posMs=$pos action=$prevAction ctx=${currentContextUriValue()}")
+        if (prevAction == PreviousStepAction.GO_PREVIOUS &&
+            OfflineSwitchController.onOnlinePrevious(currentTrackIdOrUri(), currentContextUriValue())
+        ) {
+            return
+        }
         if (!com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)) return
         cancelRepeatOnce("previous")
-        if (getCurrentPosition() <= 3_000) com.music.spotui.extensions.Extensions.skipAsked("backward")
+        if (prevAction == PreviousStepAction.GO_PREVIOUS) com.music.spotui.extensions.Extensions.skipAsked("backward")
         intendPlaying()
         // A previous counts as -1 in the burst. Skips still waiting to be sent (nexts tapped
         // within SKIP_BURST_MS) just lose one: next, next, previous is one next, and nothing
@@ -2344,7 +2627,7 @@ object SongPlayer {
             return
         }
         // Off a song Spotify played for want of an extension (a previous that goes back a song).
-        if (getCurrentPosition() <= 3_000) _nowPlaying.value.prev?.let { t ->
+        if (prevAction == PreviousStepAction.GO_PREVIOUS) _nowPlaying.value.prev?.let { t ->
             val songs = listOf(t) + upcomingSongs(_queue.value.current ?: t).filter { it.spotifyTrackId != t.spotifyTrackId }
             if (backToExtensions(t, trackIdOf(_nowPlaying.value.uri), songs, forward = false) { intendPlaying(); transport(pullBack = false) { api.player.previous() } }) return
         }
@@ -3665,7 +3948,7 @@ object SongPlayer {
     fun getCurrentPosition(): Long {
         if (LocalPlayer.active.value && !routing) return LocalPlayer.position()
         val base = positionMs
-        if (!playing || isBuffering) return base
+        if (!playing || isBuffering || soundStalled) return base
         val now = base + (SystemClock.elapsedRealtime() - positionAt)
         return if (durationMs > 0) now.coerceAtMost(durationMs) else now
     }
@@ -3676,7 +3959,7 @@ object SongPlayer {
      * stands still too, for seconds with an extension's stream; the lyrics hold meanwhile.
      */
     fun positionMoving(): Boolean =
-        if (LocalPlayer.active.value && !routing) LocalPlayer.isPlaying() else playing && !isBuffering
+        if (LocalPlayer.active.value && !routing) LocalPlayer.isPlaying() else playing && !isBuffering && !soundStalled
 
     /**
      * A tap on a synced lyric line, for the diagnostic: where it jumps, which player plays (and
@@ -3776,9 +4059,22 @@ object SongPlayer {
                 else -> "local:${t.id}"
             }
             val songChanged = _nowPlaying.value.uri != uri
+            val resolvedContextName = OfflineSwitchLogic.resolveContextName(
+                explicitName = LocalPlayer.contextName,
+                contextUri = LocalPlayer.contextUri,
+                knownContextName = ::knownContextName,
+            )
             // From the list, its song radio, or the songs the user queued (as Spotify's player says).
-            val shown = NowPlaying(uri = uri, contextUri = LocalPlayer.contextUri, contextName = LocalPlayer.contextName,
-                provider = if (LocalPlayer.fromQueue()) "queue" else "")
+            val shown = NowPlaying(
+                uri = uri,
+                contextUri = LocalPlayer.contextUri,
+                contextName = resolvedContextName,
+                provider = if (LocalPlayer.fromQueue()) "queue" else "",
+            )
+            if (LocalPlayer.contextUri.isNotBlank()) {
+                currentContextUri = LocalPlayer.contextUri
+                if (resolvedContextName.isNotBlank()) registerContextName(LocalPlayer.contextUri, resolvedContextName)
+            }
             if (_nowPlaying.value.let { it.uri != uri || it.contextUri != shown.contextUri || it.contextName != shown.contextName || it.provider != shown.provider })
                 _nowPlaying.value = shown
             val song = localSong(t, dur)
@@ -3821,14 +4117,14 @@ object SongPlayer {
                 durationMs = dur,
                 liked = liked,
                 contextUri = LocalPlayer.contextUri,
-                contextName = LocalPlayer.contextName,
+                contextName = resolvedContextName,
             )
             // An extension's stream or a download (it has a Spotify id): kept to come back to at launch.
             if (likeUri != null) {
                 val saveKey = "$likeUri|$isPlaying|$liked|${com.music.spotui.data.preferences.LastSession.SOURCE_LOCAL}|${LocalPlayer.contextUri}"
                 if (saveKey != savedLast) {
                     val rest = LocalPlayer.upcoming().map { localSong(it.second) }.filter { it.spotifyTrackId.isNotBlank() }
-                    saveLastTrack(song.copy(coverUri = cover), likeUri, liked, LocalPlayer.contextUri, LocalPlayer.contextName,
+                    saveLastTrack(song.copy(coverUri = cover), likeUri, liked, LocalPlayer.contextUri, resolvedContextName,
                         com.music.spotui.data.preferences.LastSession.SOURCE_LOCAL, listOf(song) + rest)
                 }
             }
@@ -3855,7 +4151,18 @@ object SongPlayer {
         if (list.isEmpty()) return false
         // In the list it was played in, as the extensions' resume does.
         val np = _nowPlaying.value
-        LocalPlayer.play(list, 0, startMs = getCurrentPosition(), context = np.contextName.ifBlank { null }, contextUri = np.contextUri)
+        val resolvedName = OfflineSwitchLogic.resolveContextName(
+            explicitName = np.contextName,
+            contextUri = np.contextUri,
+            knownContextName = ::knownContextName,
+        )
+        LocalPlayer.play(
+            list,
+            0,
+            startMs = getCurrentPosition(),
+            context = resolvedName.ifBlank { null },
+            contextUri = np.contextUri,
+        )
         return true
     }
 

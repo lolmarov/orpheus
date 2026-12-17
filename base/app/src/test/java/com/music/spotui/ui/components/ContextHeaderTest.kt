@@ -69,7 +69,8 @@ class ContextHeaderTest {
 
         assertEquals(listOf("sp1", "ytm:vid2", "sp3"), state.downloadKeys)
         assertEquals(3, state.totalDownloadable)
-        assertEquals(2, state.downloadedCount)
+        assertEquals(1, state.downloadedCount)
+        assertEquals(1, state.unavailableCount)
         assertTrue(state.downloadBusy)
         assertTrue(state.showDeleteDownloads)
     }

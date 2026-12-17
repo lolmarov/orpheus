@@ -1,7 +1,10 @@
 package com.music.spotui.ui.components
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -40,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import kotlin.math.roundToLong
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,6 +56,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -64,6 +69,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import app.myspoti.engine.R
+import com.bumptech.glide.integration.compose.CrossFade
+import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
+import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.data.preferences.ClipQuality
 import com.music.spotui.data.preferences.PreferredMediaMode
 import com.music.spotui.data.repository.DoubleLikeRequest
@@ -78,6 +86,7 @@ import com.music.spotui.video.MusicVideoController
 import kotlinx.coroutines.delay
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 private class ClipTextureView(context: android.content.Context) : android.view.TextureView(context) {
     private var exoListener: SurfaceTextureListener? = null
@@ -152,6 +161,7 @@ fun VideoSurface(
     androidx.compose.ui.viewinterop.AndroidView(
         factory = { ctx ->
             ClipTextureView(ctx).also { tv ->
+                tv.isOpaque = false
                 tv.onSurfaceAvailableCallback = { readyView ->
                     if (currentAttached) {
                         MusicVideoController.onSurfaceTextureAvailable(readyView)
@@ -166,7 +176,6 @@ fun VideoSurface(
                 if (fitHeight) Modifier.aspectRatio(ratio, matchHeightConstraintsFirst = true)
                 else Modifier.fillMaxWidth().aspectRatio(ratio)
             )
-            .background(Color.Black)
             .then(
                 if (onTap != null) Modifier.clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -320,6 +329,7 @@ internal fun shouldShowQualityPopup(
  * Shared portrait `16:10` clip frame with tap-to-toggle floating frosted pill `[⚙ <quality> | ⛶]`
  * and [ClipQualityPopover], driven entirely by [MediaSessionState] and [MediaIntent].
  */
+@OptIn(ExperimentalGlideComposeApi::class)
 @Composable
 fun PortraitClipOverlay(
     mediaState: MediaSessionState,
@@ -327,19 +337,43 @@ fun PortraitClipOverlay(
     onIntent: (MediaIntent) -> Unit,
     modifier: Modifier = Modifier,
     isCurrentPage: Boolean = true,
+    coverUri: String = "",
+    firstFrameRendered: Boolean = MusicVideoController.firstFrameRendered.value,
 ) {
+    val videoVisible = showVideo && firstFrameRendered
+    val videoAlpha by animateFloatAsState(
+        targetValue = if (videoVisible) 1f else 0f,
+        animationSpec = tween(160),
+        label = "portraitClipVideoAlpha",
+    )
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(16f / 10f)
             .clip(RoundedCornerShape(22.dp))
-            .background(Color.Black)
-            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp)),
+            .background(OrpheusColors.Surface)
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = { onIntent(MediaIntent.TapClipSurface) },
+            ),
     ) {
+        if (coverUri.isNotBlank() && videoAlpha < 0.99f) {
+            GlideImage(
+                transition = CrossFade,
+                model = app.myspoti.host.android.Covers.large(coverUri),
+                contentScale = ContentScale.Crop,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         if (showVideo) {
             VideoSurface(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { alpha = videoAlpha },
                 onTap = { onIntent(MediaIntent.TapClipSurface) },
             )
         }
@@ -436,32 +470,153 @@ class ClipScrubberState(
     private val positionProvider: () -> Long,
     private val onDragChanged: (Boolean) -> Unit,
     private val onSeekTo: (Long) -> Unit,
+    private val trackKeyProvider: () -> String = { "" },
+    private val clockMs: () -> Long = { SystemClock.elapsedRealtime() },
 ) {
+    companion object {
+        internal const val SEEK_SETTLE_TOLERANCE_MS = 1_500L
+        internal const val PENDING_SEEK_TIMEOUT_MS = 3_000L
+    }
+
     var isDragging by mutableStateOf(false)
         private set
     var dragValue by mutableFloatStateOf(0f)
         private set
+    var pendingSeekMs by mutableStateOf<Long?>(null)
+        private set
+    var pendingSeekTrackKey by mutableStateOf<String?>(null)
+        private set
+    var confirmedPositionMs by mutableLongStateOf(positionProvider().coerceAtLeast(0L))
+        private set
 
-    fun overrideMs(duration: Long = durationProvider()): Long? =
-        if (isDragging) (dragValue * duration).toLong() else null
+    private var pendingSeekSetAtMs: Long = 0L
+    private var activeTrackKey: String = trackKeyProvider()
 
-    fun fraction(duration: Long = durationProvider(), position: Long = positionProvider()): Float =
-        if (isDragging) dragValue
-        else if (duration > 0L) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
+    fun displayedPositionMs(
+        duration: Long = durationProvider(),
+        livePosition: Long = confirmedPositionMs,
+    ): Long {
+        val safeDur = duration.coerceAtLeast(0L)
+        if (isDragging) {
+            val dragged = (dragValue.coerceIn(0f, 1f).toDouble() * safeDur.toDouble()).roundToLong()
+            return if (safeDur > 0L) dragged.coerceIn(0L, safeDur) else 0L
+        }
+        val currentKey = trackKeyProvider()
+        val pending = pendingSeekMs
+        if (pending != null && pendingSeekTrackKey == currentKey) {
+            return if (safeDur > 0L) pending.coerceIn(0L, safeDur) else pending.coerceAtLeast(0L)
+        }
+        val safeLive = livePosition.coerceAtLeast(0L)
+        return if (safeDur > 0L) safeLive.coerceIn(0L, safeDur) else safeLive
+    }
+
+    fun overrideMs(duration: Long = durationProvider()): Long? {
+        val safeDur = duration.coerceAtLeast(0L)
+        if (isDragging) {
+            val dragged = (dragValue.coerceIn(0f, 1f).toDouble() * safeDur.toDouble()).roundToLong()
+            return if (safeDur > 0L) dragged.coerceIn(0L, safeDur) else 0L
+        }
+        val currentKey = trackKeyProvider()
+        val pending = pendingSeekMs
+        if (pending != null && pendingSeekTrackKey == currentKey) {
+            return if (safeDur > 0L) pending.coerceIn(0L, safeDur) else pending.coerceAtLeast(0L)
+        }
+        return null
+    }
+
+    fun fraction(duration: Long = durationProvider(), position: Long = confirmedPositionMs): Float {
+        if (isDragging) return dragValue.coerceIn(0f, 1f)
+        // Read confirmedPositionMs so paused Canvas scrubbers invalidate on confirmed syncs.
+        val observedConfirmed = confirmedPositionMs
+        val live = if (position >= 0L) position else observedConfirmed
+        val shown = displayedPositionMs(duration = duration, livePosition = live)
+        return if (duration > 0L) (shown.toFloat() / duration).coerceIn(0f, 1f) else 0f
+    }
 
     fun onDrag(value: Float, enabled: Boolean = true) {
         if (!enabled) return
+        val clamped = if (value.isFinite()) value.coerceIn(0f, 1f) else 0f
         if (!isDragging) onDragChanged(true)
         isDragging = true
-        dragValue = value
+        dragValue = clamped
     }
 
     fun onRelease(enabled: Boolean = true) {
         if (!enabled) return
-        val target = (dragValue * durationProvider()).toLong()
-        onSeekTo(target)
+        val duration = durationProvider().coerceAtLeast(0L)
+        val target = (dragValue.coerceIn(0f, 1f).toDouble() * duration.toDouble()).roundToLong().coerceIn(0L, duration)
+        val currentKey = trackKeyProvider()
+        activeTrackKey = currentKey
+        pendingSeekMs = target
+        pendingSeekTrackKey = currentKey
+        pendingSeekSetAtMs = clockMs()
         isDragging = false
         onDragChanged(false)
+        onSeekTo(target)
+    }
+
+    fun onCancel(enabled: Boolean = true) {
+        if (!enabled && !isDragging) return
+        if (isDragging) {
+            isDragging = false
+            onDragChanged(false)
+        }
+    }
+
+    fun confirmPosition(positionMs: Long, trackKey: String = trackKeyProvider()): Boolean {
+        val currentKey = trackKeyProvider()
+        if (trackKey != currentKey) return false
+        val safePos = positionMs.coerceAtLeast(0L)
+        if (activeTrackKey != currentKey) {
+            activeTrackKey = currentKey
+            pendingSeekMs = null
+            pendingSeekTrackKey = null
+            if (isDragging) {
+                isDragging = false
+                onDragChanged(false)
+            }
+            confirmedPositionMs = safePos
+            return true
+        }
+        val pending = pendingSeekMs
+        if (pending != null) {
+            if (pendingSeekTrackKey != currentKey) {
+                pendingSeekMs = null
+                pendingSeekTrackKey = null
+                confirmedPositionMs = safePos
+                return true
+            }
+            val settled = abs(safePos - pending) <= SEEK_SETTLE_TOLERANCE_MS
+            val timedOut = clockMs() - pendingSeekSetAtMs >= PENDING_SEEK_TIMEOUT_MS
+            if (settled || timedOut) {
+                pendingSeekMs = null
+                pendingSeekTrackKey = null
+                confirmedPositionMs = safePos
+                return true
+            }
+            return false
+        }
+        if (confirmedPositionMs != safePos) {
+            confirmedPositionMs = safePos
+        }
+        return true
+    }
+
+    fun syncFromProvider() {
+        val currentKey = trackKeyProvider()
+        val pos = positionProvider().coerceAtLeast(0L)
+        if (currentKey != activeTrackKey) {
+            activeTrackKey = currentKey
+            pendingSeekMs = null
+            pendingSeekTrackKey = null
+            if (isDragging) {
+                isDragging = false
+                onDragChanged(false)
+            }
+            confirmedPositionMs = pos
+            return
+        }
+        confirmPosition(pos, currentKey)
     }
 }
 
@@ -471,19 +626,30 @@ fun rememberClipScrubberState(
     positionProvider: () -> Long,
     onDragChanged: (Boolean) -> Unit = {},
     onSeekTo: (Long) -> Unit,
+    trackKeyProvider: () -> String = { "" },
+    clockMs: () -> Long = { SystemClock.elapsedRealtime() },
 ): ClipScrubberState {
     val dur by rememberUpdatedState(durationProvider)
     val pos by rememberUpdatedState(positionProvider)
     val dragCb by rememberUpdatedState(onDragChanged)
     val seekCb by rememberUpdatedState(onSeekTo)
-    return remember {
+    val keyCb by rememberUpdatedState(trackKeyProvider)
+    val clkCb by rememberUpdatedState(clockMs)
+    val state = remember {
         ClipScrubberState(
             durationProvider = { dur() },
             positionProvider = { pos() },
             onDragChanged = { dragCb(it) },
             onSeekTo = { seekCb(it) },
+            trackKeyProvider = { keyCb() },
+            clockMs = { clkCb() },
         )
     }
+    val currentTrackKey = trackKeyProvider()
+    LaunchedEffect(state, currentTrackKey) {
+        state.syncFromProvider()
+    }
+    return state
 }
 
 @Composable
@@ -495,22 +661,43 @@ fun OrpheusElapsedLabel(
     format: (Long) -> String = ::formatClipTime,
     color: Color = OrpheusColors.AccentCoral,
     fontWeight: FontWeight = FontWeight.SemiBold,
+    scrubber: ClipScrubberState? = null,
 ) {
     val at by rememberUpdatedState(position)
     var now by remember { mutableLongStateOf(position()) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(playing, clipOn, lifecycle) {
+    val hasPendingSeek = scrubber?.pendingSeekMs != null
+    LaunchedEffect(scrubber, playing, clipOn, hasPendingSeek, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                now = at()
-                if (!playing) break
-                delay(250L)
+                if (scrubber != null) {
+                    scrubber.syncFromProvider()
+                } else {
+                    now = at()
+                }
+                val intervalMs = when {
+                    hasPendingSeek -> 100L
+                    playing -> 250L
+                    else -> 500L
+                }
+                delay(intervalMs)
             }
         }
     }
-    LaunchedEffect(override, position) { if (override == null) now = position() }
+    LaunchedEffect(scrubber, override, position) {
+        if (scrubber != null) {
+            scrubber.syncFromProvider()
+        } else if (override == null) {
+            now = position()
+        }
+    }
+    val displayedMs = if (scrubber != null) {
+        override ?: scrubber.displayedPositionMs()
+    } else {
+        override ?: now
+    }
     Text(
-        text = format(override ?: now),
+        text = format(displayedMs),
         color = color,
         fontSize = 11.5.sp,
         fontWeight = fontWeight,
@@ -564,6 +751,7 @@ fun VideoFullscreenOverlay(
             if (dragging) onIntent(MediaIntent.TouchOverlayControls)
         },
         onSeekTo = { target -> onIntent(MediaIntent.SeekClip(target)) },
+        trackKeyProvider = { mediaState.trackKey.ifBlank { mediaState.activeMediaTrackKey } },
     )
 
     val qualityOpen by rememberUpdatedState(mediaState.qualityMenuVisible)
@@ -835,17 +1023,22 @@ fun VideoFullscreenOverlay(
                                 format = ::formatClipTime,
                                 color = OrpheusColors.AccentCoral,
                                 fontWeight = FontWeight.Medium,
+                                scrubber = scrubber,
                             )
                             OrpheusWaveformScrubber(
                                 fraction = {
                                     frame.value
-                                    scrubber.fraction()
+                                    scrubber.fraction(
+                                        duration = MusicVideoController.duration(),
+                                        position = MusicVideoController.position(),
+                                    )
                                 },
                                 onDrag = {
                                     onIntent(MediaIntent.TouchOverlayControls)
                                     scrubber.onDrag(it)
                                 },
                                 onRelease = { scrubber.onRelease() },
+                                onCancel = { scrubber.onCancel() },
                                 unplayedColor = Color(0xFF343C54),
                                 modifier = Modifier.weight(1f),
                             )

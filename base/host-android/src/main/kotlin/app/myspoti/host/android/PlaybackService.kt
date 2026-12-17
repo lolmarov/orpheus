@@ -73,6 +73,23 @@ data class NowPlayingInfo(
     }
 }
 
+/** Pure JVM-testable cover preservation helper for [PlaybackService]. */
+object MediaSessionCoverLogic {
+    fun resolveTransientCoverUrl(
+        id: String,
+        title: String,
+        coverUrl: String?,
+        lastNonAdTrackId: String?,
+        lastNonAdCoverUrl: String?,
+    ): String? {
+        val cleanCover = coverUrl?.takeIf { it.isNotBlank() }
+        if (id == NowPlayingInfo.AD_ID) return cleanCover
+        if (cleanCover != null) return cleanCover
+        val sameTrack = id.isNotBlank() && id == lastNonAdTrackId
+        return if (sameTrack || title.isBlank()) lastNonAdCoverUrl else null
+    }
+}
+
 /**
  * A row of the queue the car shows (Android Auto, some lock screens). [id] is all the car hands back
  * on a tap ([PlaybackControls.skipToQueueItem]); [iconUri] a content:// URI, the car loads no web image.
@@ -117,6 +134,9 @@ class PlaybackService : MediaBrowserServiceCompat() {
     private var lastCoverUrl: String? = null
     private var cover: Bitmap? = null
     private var coverJob: Job? = null
+    private var lastNonAdTrackId: String? = null
+    private var lastNonAdCoverUrl: String? = null
+    private var lastNonAdCover: Bitmap? = null
     /**
      * The last covers: a song heard again, or the one after an ad, shows its artwork at once
      * instead of leaving the notification bare until the download ends. Bitmaps are never
@@ -282,12 +302,31 @@ class PlaybackService : MediaBrowserServiceCompat() {
     }
 
     private fun apply(raw: NowPlayingInfo) {
+        val normalizedRawCover = raw.coverUrl?.takeIf { it.isNotBlank() }?.let { Covers.large(it) }
+        val effectiveCoverUrl = resolveTransientCoverUrl(
+            id = raw.id,
+            title = raw.title,
+            coverUrl = normalizedRawCover,
+            lastNonAdTrackId = lastNonAdTrackId,
+            lastNonAdCoverUrl = lastNonAdCoverUrl,
+        )
         // Every surface fed from here (notification, lock screen, car, Bluetooth) is large: the queue and
         // the lists hand over the 64/300 px id, whatever the caller did; also the key of the cover cache.
-        val info = raw.coverUrl?.let { raw.copy(coverUrl = Covers.large(it)) } ?: raw
+        val info = raw.copy(coverUrl = effectiveCoverUrl)
         // A bitmap recycled behind our back (issue #77: "cannot use a recycled source in createBitmap"
         // thrown by MediaMetadata.Builder.build) is dropped and fetched again, never handed to the session.
         if (cover?.isRecycled == true) { cover = null; lastCoverUrl = null }
+        if (lastNonAdCover?.isRecycled == true) { lastNonAdCover = null }
+        if (raw.id != NowPlayingInfo.AD_ID) {
+            if (normalizedRawCover != null) {
+                if (raw.id.isNotBlank()) lastNonAdTrackId = raw.id
+                lastNonAdCoverUrl = normalizedRawCover
+            } else if (effectiveCoverUrl == null) {
+                if (raw.id.isNotBlank()) lastNonAdTrackId = raw.id
+                lastNonAdCoverUrl = null
+                lastNonAdCover = null
+            }
+        }
         // Before the metadata: a cached cover is in it at once. A cover that failed (offline, Doze with the screen off, a 5xx) is asked again on the next
         // real state change: it used to stay bare until the next song.
         if (info.coverUrl != lastCoverUrl || (cover == null && !info.coverUrl.isNullOrBlank() && coverJob?.isActive != true)) {
@@ -353,6 +392,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
         coverJob?.cancel()
         lastCoverUrl = url
         cover = url?.let { covers.get(it) }?.takeIf { !it.isRecycled }
+            ?: lastNonAdCover?.takeIf { url != null && url == lastNonAdCoverUrl && !it.isRecycled }
         if (url.isNullOrBlank() || cover != null) return
         coverJob = scope.launch {
             // Retried with a growing pause: a failed load used to be forgotten.
@@ -361,6 +401,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
                 val bitmap = withContext(Dispatchers.IO) { fetchCover(url) }
                 if (bitmap != null) {
                     covers.put(url, bitmap)
+                    if (url == lastNonAdCoverUrl) lastNonAdCover = bitmap
                     if (url == lastCoverUrl) {
                         cover = bitmap
                         current?.let { apply(it); show(it) }
@@ -732,6 +773,24 @@ class PlaybackService : MediaBrowserServiceCompat() {
         /** Set once by the app. */
         @Volatile var controls: PlaybackControls? = null
         @Volatile var library: MediaLibrary? = null
+
+        /**
+         * Preserves the previous non-ad cover URL when a non-ad state temporarily lacks artwork
+         * (e.g. blank transient metadata or a post-ad/buffering state for the same track).
+         */
+        fun resolveTransientCoverUrl(
+            id: String,
+            title: String,
+            coverUrl: String?,
+            lastNonAdTrackId: String?,
+            lastNonAdCoverUrl: String?,
+        ): String? = MediaSessionCoverLogic.resolveTransientCoverUrl(
+            id = id,
+            title = title,
+            coverUrl = coverUrl,
+            lastNonAdTrackId = lastNonAdTrackId,
+            lastNonAdCoverUrl = lastNonAdCoverUrl,
+        )
 
         /** Pushes the now-playing state; starts the service when playback starts. */
         fun update(context: Context, info: NowPlayingInfo) {

@@ -47,10 +47,20 @@ object ExtStreamCache {
         }
 
         override fun open(dataSpec: DataSpec): Long {
-            active = if (isCachedScheme(dataSpec.uri))
+            val cached = isCachedScheme(dataSpec.uri)
+            active = if (cached)
                 (cache ?: cachedSource().also { c -> listeners.forEach(c::addTransferListener); cache = c })
             else plain
-            return active.open(dataSpec)
+            val startMs = android.os.SystemClock.elapsedRealtime()
+            val len = active.open(dataSpec)
+            if (cached) {
+                val openMs = android.os.SystemClock.elapsedRealtime() - startMs
+                val key = youtubeKey(dataSpec.uri.lastPathSegment.orEmpty())
+                app.myspoti.host.android.Logbook.log(
+                    "stream-cache: open key=$key pos=${dataSpec.position} len=$len openMs=$openMs",
+                )
+            }
+            return len
         }
 
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int = active.read(buffer, offset, length)

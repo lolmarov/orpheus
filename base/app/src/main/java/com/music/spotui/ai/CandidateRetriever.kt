@@ -8,6 +8,7 @@ import app.myspoti.automix.TrackAnalysis
 import app.myspoti.host.android.MyspotiRuntime
 import app.myspoti.ytmusic.YtmParse
 import com.music.spotui.automix.AutoMix
+import com.music.spotui.data.api.Api
 import com.music.spotui.data.offline.OfflineStore
 import com.music.spotui.data.offline.YTM_PREFIX
 import com.music.spotui.data.repository.AccountRepository
@@ -18,9 +19,11 @@ import com.music.spotui.data.repository.MatchableTrack
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.data.repository.TrackMatcher
 import com.music.spotui.di.YtmSessionManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -218,6 +221,13 @@ interface CatalogGateway {
     suspend fun ytmSupermixTracks(limit: Int = 25): List<CandidateTrack> = emptyList()
     suspend fun ytmUpNextTracks(videoId: String, limit: Int = 15): List<CandidateTrack> = emptyList()
     suspend fun offlineTracks(limit: Int = 60): List<CandidateTrack> = emptyList()
+
+    /**
+     * Instant in-memory playable candidates (cached Spotify liked tracks, YTM quick picks, etc.)
+     * with zero network I/O so Open Flow can start without waiting on external catalogs.
+     */
+    suspend fun cachedPlayableTracks(limit: Int = 60): List<CandidateTrack> = emptyList()
+
     suspend fun readLibrarySnapshot(): LibraryTasteSnapshot = LibraryTasteSnapshot()
 }
 
@@ -573,54 +583,80 @@ class DefaultCatalogGateway : CatalogGateway {
         }
     }
 
-    override suspend fun relatedArtistTracks(artistQuery: String, limit: Int): List<CandidateTrack> {
+    override suspend fun relatedArtistTracks(artistQuery: String, limit: Int): List<CandidateTrack> = coroutineScope {
         val clean = artistQuery.trim()
-        if (clean.isEmpty()) return emptyList()
+        if (clean.isEmpty()) return@coroutineScope emptyList()
 
         if (spotifyConnected()) {
-            val artist = runCatching { MyspotiRuntime.api.search.artists(clean, 0, 2).items.firstOrNull() }.getOrNull()
-            if (artist != null) {
-                val related = runCatching { MyspotiRuntime.api.catalog.relatedArtists(artist.uri) }.getOrDefault(emptyList())
-                val out = ArrayList<CandidateTrack>()
-                for (rel in related.take(3)) {
-                    val top = runCatching { MyspotiRuntime.api.catalog.artistTopTracks(rel.uri) }.getOrDefault(emptyList())
-                    top.take(4).forEachIndexed { idx, t ->
-                        out += t.toCandidate(
-                            service = ServiceSource.SPOTIFY,
-                            sourceKind = CandidateSource.RELATED_ARTIST,
-                            position = idx,
-                            popularity = (0.78 - idx * 0.04).coerceIn(0.52, 0.80),
-                            popularitySource = PopularitySource.HEURISTIC,
-                        )
-                    }
-                    if (out.size >= limit) break
+            val artist = runCatching {
+                withTimeoutOrNull(NEIGHBOR_CALL_TIMEOUT_MS) {
+                    MyspotiRuntime.api.search.artists(clean, 0, 2).items.firstOrNull()
                 }
-                if (out.isNotEmpty()) return out.take(limit)
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+            if (artist != null) {
+                val related = runCatching {
+                    withTimeoutOrNull(NEIGHBOR_CALL_TIMEOUT_MS) {
+                        MyspotiRuntime.api.catalog.relatedArtists(artist.uri)
+                    }
+                }.onFailure { if (it is CancellationException) throw it }.getOrNull().orEmpty()
+                val out = related.take(3).map { rel ->
+                    async {
+                        runCatching {
+                            withTimeoutOrNull(NEIGHBOR_CALL_TIMEOUT_MS) {
+                                MyspotiRuntime.api.catalog.artistTopTracks(rel.uri)
+                            }
+                        }.onFailure { if (it is CancellationException) throw it }.getOrNull().orEmpty()
+                            .take(4)
+                            .mapIndexed { idx, t ->
+                                t.toCandidate(
+                                    service = ServiceSource.SPOTIFY,
+                                    sourceKind = CandidateSource.RELATED_ARTIST,
+                                    position = idx,
+                                    popularity = (0.78 - idx * 0.04).coerceIn(0.52, 0.80),
+                                    popularitySource = PopularitySource.HEURISTIC,
+                                )
+                            }
+                    }
+                }.awaitAll().flatten()
+                if (out.isNotEmpty()) return@coroutineScope out.take(limit)
             }
         }
 
         if (ytmConnected()) {
-            val artist = runCatching { YtmSessionManager.metadata.artists(clean, 0, 2).items.firstOrNull() }.getOrNull()
-            if (artist != null) {
-                val related = runCatching { YtmSessionManager.metadata.relatedArtists(artist.uri) }.getOrDefault(emptyList())
-                val out = ArrayList<CandidateTrack>()
-                for (rel in related.take(2)) {
-                    val top = runCatching { YtmSessionManager.metadata.artistTopTracks(rel.uri) }.getOrDefault(emptyList())
-                    top.take(4).forEachIndexed { idx, t ->
-                        out += t.toCandidate(
-                            service = ServiceSource.YTM,
-                            sourceKind = CandidateSource.RELATED_ARTIST,
-                            position = idx,
-                            popularity = (0.74 - idx * 0.04).coerceIn(0.50, 0.76),
-                            popularitySource = PopularitySource.HEURISTIC,
-                        )
-                    }
-                    if (out.size >= limit) break
+            val artist = runCatching {
+                withTimeoutOrNull(NEIGHBOR_CALL_TIMEOUT_MS) {
+                    YtmSessionManager.metadata.artists(clean, 0, 2).items.firstOrNull()
                 }
-                return out.take(limit)
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+            if (artist != null) {
+                val related = runCatching {
+                    withTimeoutOrNull(NEIGHBOR_CALL_TIMEOUT_MS) {
+                        YtmSessionManager.metadata.relatedArtists(artist.uri)
+                    }
+                }.onFailure { if (it is CancellationException) throw it }.getOrNull().orEmpty()
+                val out = related.take(2).map { rel ->
+                    async {
+                        runCatching {
+                            withTimeoutOrNull(NEIGHBOR_CALL_TIMEOUT_MS) {
+                                YtmSessionManager.metadata.artistTopTracks(rel.uri)
+                            }
+                        }.onFailure { if (it is CancellationException) throw it }.getOrNull().orEmpty()
+                            .take(4)
+                            .mapIndexed { idx, t ->
+                                t.toCandidate(
+                                    service = ServiceSource.YTM,
+                                    sourceKind = CandidateSource.RELATED_ARTIST,
+                                    position = idx,
+                                    popularity = (0.74 - idx * 0.04).coerceIn(0.50, 0.76),
+                                    popularitySource = PopularitySource.HEURISTIC,
+                                )
+                            }
+                    }
+                }.awaitAll().flatten()
+                return@coroutineScope out.take(limit)
             }
         }
-        return emptyList()
+        emptyList()
     }
 
     override suspend fun trackRadio(
@@ -645,21 +681,59 @@ class DefaultCatalogGateway : CatalogGateway {
 
     override suspend fun ytmSupermixTracks(limit: Int): List<CandidateTrack> {
         if (!ytmConnected()) return emptyList()
-        val home = runCatching { YtmSessionManager.library.home() }.getOrNull()
-        val supermixPl = home?.shelves.orEmpty()
-            .flatMap { it.items }
-            .filterIsInstance<YtmParse.Item.PlaylistItem>()
-            .map { it.playlist }
-            .firstOrNull {
-                val n = it.name.lowercase(Locale.ROOT)
-                "supermix" in n || "супермикс" in n
+        val cachedHome = runCatching { DualHomeRepository.homeState.value }.getOrNull()
+        val cachedSupermixUri = cachedHome?.let { state ->
+            (state.ytmShelf + state.ytmShelves.flatMap { it.cards })
+                .firstOrNull { card ->
+                    card.kind == MediaKind.PLAYLIST &&
+                        card.uri.isNotBlank() &&
+                        card.title.lowercase(Locale.ROOT).let { "supermix" in it || "супермикс" in it }
+                }?.uri
+        }
+        val uri = cachedSupermixUri ?: "ytmusic:playlist:RDTMAK5uy_kset8DisdE7LSD4TNjEVvrKRTmG7a56sY"
+        val playlistItems = runCatching {
+            withTimeoutOrNull(CATALOG_CALL_TIMEOUT_MS) {
+                YtmSessionManager.library.playlistTracks(uri, 0, limit).items
             }
-        val uri = supermixPl?.uri ?: "ytmusic:playlist:RDTMAK5uy_kset8DisdE7LSD4TNjEVvrKRTmG7a56sY"
-        val playlistItems = runCatching { YtmSessionManager.library.playlistTracks(uri, 0, limit).items }
-            .getOrDefault(emptyList())
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull().orEmpty()
+        if (playlistItems.isNotEmpty()) {
+            return playlistItems.take(limit).mapIndexed { idx, t ->
+                t.toCandidate(
+                    service = ServiceSource.YTM,
+                    sourceKind = CandidateSource.YTM_SUPERMIX,
+                    position = idx,
+                    popularity = (0.74 - idx * 0.012).coerceIn(0.48, 0.76),
+                    popularitySource = PopularitySource.HEURISTIC,
+                )
+            }
+        }
+        val cachedQuick = cachedHome?.ytmQuickPicks.orEmpty()
+        if (cachedQuick.isNotEmpty()) {
+            return cachedQuick.take(limit).mapIndexed { idx, t ->
+                CandidateTrack(
+                    id = t.id,
+                    uri = t.uri,
+                    title = t.title,
+                    artist = t.artist,
+                    album = t.album,
+                    coverUri = t.coverUri,
+                    durationMs = t.durationMs,
+                    service = ServiceSource.YTM,
+                    playUrl = t.playUrl.ifBlank { t.uri },
+                    explicit = t.explicit,
+                    sourceKind = CandidateSource.YTM_SUPERMIX,
+                    playlistPosition = idx,
+                    popularityScore = (0.74 - idx * 0.012).coerceIn(0.48, 0.76),
+                    popularitySource = PopularitySource.HEURISTIC,
+                    versionKind = inferVersionKind(t.title, t.album),
+                )
+            }
+        }
+        val home = runCatching {
+            withTimeoutOrNull(CATALOG_CALL_TIMEOUT_MS) { YtmSessionManager.library.home() }
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
         val fallbackQuick = home?.quickPicks.orEmpty()
-        val sourceList = playlistItems.ifEmpty { fallbackQuick }
-        return sourceList.take(limit).mapIndexed { idx, t ->
+        return fallbackQuick.take(limit).mapIndexed { idx, t ->
             t.toCandidate(
                 service = ServiceSource.YTM,
                 sourceKind = CandidateSource.YTM_SUPERMIX,
@@ -727,19 +801,109 @@ class DefaultCatalogGateway : CatalogGateway {
                         service = service,
                         playUrl = uri,
                         sourceKind = CandidateSource.TASTE_ISLAND_SEED,
-                        popularityScore = 0.65,
+                        popularityScore = 0.78,
                         playable = true,
                         isOfflineAvailable = true,
+                        versionKind = inferVersionKind(t.title, t.album),
                     )
                 }
                 .toList()
         }.getOrDefault(emptyList())
     }
 
+    override suspend fun cachedPlayableTracks(limit: Int): List<CandidateTrack> {
+        if (limit <= 0) return emptyList()
+        val spCached = runCatching {
+            if (!spotifyConnected()) return@runCatching emptyList()
+            Api.LikedCache.tracks.orEmpty()
+                .asSequence()
+                .filter { it.playable && it.title.isNotBlank() }
+                .mapNotNull { s ->
+                    val id = s.spotifyTrackId.trim().ifBlank {
+                        if (s.url.startsWith("spotify:track:")) {
+                            s.url.removePrefix("spotify:track:").substringBefore('|').trim()
+                        } else ""
+                    }
+                    if (id.isBlank() || ':' in id) return@mapNotNull null
+                    val uri = "spotify:track:$id"
+                    CandidateTrack(
+                        id = id,
+                        uri = uri,
+                        title = s.title,
+                        artist = s.singer,
+                        album = s.album,
+                        coverUri = s.coverUri,
+                        durationMs = s.durationMs.toLong().coerceAtLeast(0L),
+                        service = ServiceSource.SPOTIFY,
+                        playUrl = spotifyPlayUrl(id, s.title, s.singer),
+                        explicit = s.explicit,
+                        sourceKind = CandidateSource.TASTE_ISLAND_SEED,
+                        popularityScore = 0.72,
+                        playable = true,
+                        liked = true,
+                        versionKind = inferVersionKind(s.title, s.album),
+                    )
+                }
+                .take(limit)
+                .toList()
+        }.getOrDefault(emptyList())
+
+        val ytmCached = runCatching {
+            if (!ytmConnected()) return@runCatching emptyList()
+            val home = DualHomeRepository.homeState.value
+            val items = buildList {
+                addAll(home.ytmQuickPicks)
+                addAll(home.ytmChipQuickPicks)
+                home.ytmShelves.forEach { addAll(it.tracks) }
+                home.lastHistoryTrack?.takeIf { it.service == ServiceSource.YTM }?.let { add(it) }
+            }
+            items.asSequence()
+                .filter { it.id.isNotBlank() && it.title.isNotBlank() }
+                .distinctBy { it.uri }
+                .map { t ->
+                    val uri = t.uri.ifBlank { "ytmusic:track:${t.id}" }
+                    CandidateTrack(
+                        id = t.id,
+                        uri = uri,
+                        title = t.title,
+                        artist = t.artist,
+                        album = t.album,
+                        coverUri = t.coverUri,
+                        durationMs = t.durationMs,
+                        service = ServiceSource.YTM,
+                        playUrl = t.playUrl.ifBlank { uri },
+                        explicit = t.explicit,
+                        sourceKind = CandidateSource.TASTE_ISLAND_SEED,
+                        popularityScore = 0.70,
+                        playable = true,
+                        versionKind = inferVersionKind(t.title, t.album),
+                    )
+                }
+                .take(limit)
+                .toList()
+        }.getOrDefault(emptyList())
+
+        if (spCached.isEmpty() && ytmCached.isEmpty()) return emptyList()
+        val out = ArrayList<CandidateTrack>(min(limit, spCached.size + ytmCached.size))
+        val seenUris = HashSet<String>()
+        val maxLen = max(spCached.size, ytmCached.size)
+        for (i in 0 until maxLen) {
+            if (out.size >= limit) break
+            if (i < spCached.size && seenUris.add(spCached[i].uri)) out += spCached[i]
+            if (out.size >= limit) break
+            if (i < ytmCached.size && seenUris.add(ytmCached[i].uri)) out += ytmCached[i]
+        }
+        return out
+    }
+
     override suspend fun readLibrarySnapshot(): LibraryTasteSnapshot = coroutineScope {
         val spLikedDef = if (spotifyConnected()) {
             async {
-                runCatching { MyspotiRuntime.api.library.likedTracks(0, 50).items }.getOrDefault(emptyList())
+                runCatching {
+                    withTimeoutOrNull(LIBRARY_PART_TIMEOUT_MS) {
+                        MyspotiRuntime.api.library.likedTracks(0, 50).items
+                    }
+                }.onFailure { if (it is CancellationException) throw it }.getOrNull().orEmpty()
                     .map { s ->
                         val t = s.track
                         TasteSeedTrack(
@@ -757,13 +921,21 @@ class DefaultCatalogGateway : CatalogGateway {
 
         val spTopDef = if (spotifyConnected()) {
             async {
-                runCatching { MyspotiRuntime.api.users.top(TimeRange.LONG_TERM, 20) }.getOrNull()
+                runCatching {
+                    withTimeoutOrNull(LIBRARY_PART_TIMEOUT_MS) {
+                        MyspotiRuntime.api.users.top(TimeRange.LONG_TERM, 20)
+                    }
+                }.onFailure { if (it is CancellationException) throw it }.getOrNull()
             }
         } else null
 
         val spRecentsDef = if (spotifyConnected()) {
             async {
-                runCatching { MyspotiRuntime.api.recents.recentEntries(0, 20).items }.getOrDefault(emptyList())
+                runCatching {
+                    withTimeoutOrNull(LIBRARY_PART_TIMEOUT_MS) {
+                        MyspotiRuntime.api.recents.recentEntries(0, 20).items
+                    }
+                }.onFailure { if (it is CancellationException) throw it }.getOrNull().orEmpty()
                     .mapNotNull { entry ->
                         val item = entry.item
                         if (item.kind != MediaKind.TRACK) return@mapNotNull null
@@ -781,7 +953,11 @@ class DefaultCatalogGateway : CatalogGateway {
 
         val ytmLikedDef = if (ytmConnected()) {
             async {
-                runCatching { YtmSessionManager.library.likedTracks(0, 50).items }.getOrDefault(emptyList())
+                runCatching {
+                    withTimeoutOrNull(LIBRARY_PART_TIMEOUT_MS) {
+                        YtmSessionManager.library.likedTracks(0, 50).items
+                    }
+                }.onFailure { if (it is CancellationException) throw it }.getOrNull().orEmpty()
                     .map { t ->
                         TasteSeedTrack(
                             id = t.uri.substringAfterLast(':'),
@@ -798,7 +974,11 @@ class DefaultCatalogGateway : CatalogGateway {
 
         val ytmHistDef = if (ytmConnected()) {
             async {
-                runCatching { YtmSessionManager.library.history(25) }.getOrDefault(emptyList())
+                runCatching {
+                    withTimeoutOrNull(LIBRARY_PART_TIMEOUT_MS) {
+                        YtmSessionManager.library.history(25)
+                    }
+                }.onFailure { if (it is CancellationException) throw it }.getOrNull().orEmpty()
                     .map { t ->
                         TasteSeedTrack(
                             id = t.uri.substringAfterLast(':'),
@@ -837,6 +1017,9 @@ class DefaultCatalogGateway : CatalogGateway {
     }
 
     companion object {
+        private const val CATALOG_CALL_TIMEOUT_MS = 4_500L
+        private const val NEIGHBOR_CALL_TIMEOUT_MS = 3_000L
+        private const val LIBRARY_PART_TIMEOUT_MS = 2_000L
         internal fun inferVersionKind(title: String, album: String = ""): TrackVersionKind {
             val text = TrackMatcher.fold("$title $album")
             return when {
@@ -860,7 +1043,64 @@ class DefaultCatalogGateway : CatalogGateway {
 class CandidateRetriever(
     private val gateway: CatalogGateway,
     private val analysisLookup: (String) -> TrackAudioProfile? = DefaultAnalysisLookup,
+    private val primaryCallTimeoutMs: Long = PRIMARY_CALL_TIMEOUT_MS,
+    private val neighborCallTimeoutMs: Long = NEIGHBOR_CALL_TIMEOUT_MS,
 ) {
+    /**
+     * Collects immediately playable local/cached tracks (offline files + in-memory cached Spotify/YTM
+     * seeds) with zero remote network round-trips so Open Flow can emit Wave 1 in <1s.
+     */
+    suspend fun collectInstantLocalCandidates(
+        offlineOnly: Boolean = false,
+        limit: Int = DEFAULT_POOL_SIZE,
+    ): List<CandidateTrack> = coroutineScope {
+        val offlineDef = async {
+            safeCatalogCall(INSTANT_LOCAL_TIMEOUT_MS, emptyList()) {
+                gateway.offlineTracks(limit = limit.coerceAtLeast(32))
+            }.map { it.copy(isOfflineAvailable = true) }
+        }
+        val cachedDef = if (!offlineOnly) {
+            async {
+                safeCatalogCall(INSTANT_LOCAL_TIMEOUT_MS, emptyList()) {
+                    gateway.cachedPlayableTracks(limit = limit.coerceAtLeast(32))
+                }
+            }
+        } else null
+
+        val offline = offlineDef.await()
+        val cached = cachedDef?.await().orEmpty()
+        if (offline.isEmpty() && cached.isEmpty()) return@coroutineScope emptyList()
+        deduplicateAndEnrich(offline + cached).take(limit)
+    }
+
+    private suspend inline fun <T> safeCatalogCall(
+        timeoutMs: Long,
+        default: T,
+        crossinline block: suspend () -> T,
+    ): T = try {
+        withTimeoutOrNull(timeoutMs) { block() } ?: default
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        default
+    }
+
+    private suspend inline fun <T> safeCatalogResult(
+        timeoutMs: Long,
+        crossinline block: suspend () -> T,
+    ): Result<T> = try {
+        val value = withTimeoutOrNull(timeoutMs) { block() }
+        if (value != null) {
+            Result.success(value)
+        } else {
+            Result.failure(IOException("Catalog request timed out after ${timeoutMs}ms"))
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Result.failure(t)
+    }
+
     suspend fun retrieve(
         directive: DjDirective,
         tasteContext: TastePromptContext,
@@ -870,9 +1110,9 @@ class CandidateRetriever(
         offlineOnly: Boolean = false,
     ): RetrievalResult = coroutineScope {
         if (offlineOnly) {
-            val offline = runCatching { gateway.offlineTracks(limit = targetPoolSize.coerceAtLeast(40)) }
-                .getOrDefault(emptyList())
-                .map { it.copy(isOfflineAvailable = true) }
+            val offline = safeCatalogCall(INSTANT_LOCAL_TIMEOUT_MS, emptyList()) {
+                gateway.offlineTracks(limit = targetPoolSize.coerceAtLeast(40))
+            }.map { it.copy(isOfflineAvailable = true) }
             val merged = deduplicateAndEnrich(offline)
             return@coroutineScope RetrievalResult(
                 candidates = merged,
@@ -903,13 +1143,21 @@ class CandidateRetriever(
         // 1. Mine albums (for OST / album prompts), playlists, and tracks in parallel.
         val albumSearchJobs = if (shouldSearchAlbums && !isOpEdScope) {
             queries.take(3).map { q ->
-                async { q to runCatching { gateway.searchAlbums(q, limit = 4) }.getOrDefault(emptyList()) }
+                async {
+                    q to safeCatalogCall(primaryCallTimeoutMs, emptyList()) {
+                        gateway.searchAlbums(q, limit = 4)
+                    }
+                }
             }
         } else emptyList()
 
         val playlistSearchJobs = if (!isStrictOfficialScore) {
             queries.map { q ->
-                async { q to runCatching { gateway.searchPlaylists(q, limit = 4) }.getOrDefault(emptyList()) }
+                async {
+                    q to safeCatalogCall(primaryCallTimeoutMs, emptyList()) {
+                        gateway.searchPlaylists(q, limit = 4)
+                    }
+                }
             }
         } else emptyList()
 
@@ -921,7 +1169,9 @@ class CandidateRetriever(
                     Triple(q, emptyList<CandidateTrack>(), prevCursor)
                 } else {
                     val offset = prevCursor?.nextOffset ?: 0
-                    val res = runCatching { gateway.searchTracksPage(q, offset = offset, limit = 12) }
+                    val res = safeCatalogResult(primaryCallTimeoutMs) {
+                        gateway.searchTracksPage(q, offset = offset, limit = 12)
+                    }
                     val items = res.getOrNull()
                     if (items == null) {
                         val transient = res.exceptionOrNull() is IOException
@@ -949,13 +1199,14 @@ class CandidateRetriever(
         // 2. Resolve Stage 1 anchor picks via catalog search.
         val anchorJobs = anchors.map { pick ->
             async {
-                val results = runCatching { gateway.searchTracks("${pick.artist} ${pick.title}", limit = 8) }
-                    .getOrDefault(emptyList())
+                val results = safeCatalogCall(primaryCallTimeoutMs, emptyList()) {
+                    gateway.searchTracks("${pick.artist} ${pick.title}", limit = 8)
+                }
                 pick to resolveBestAnchor(pick, results)
             }
         }
 
-        // 3. Global charts / Supermix strictly restricted to OPEN_FLOW.
+        // 3. Global charts / Supermix strictly restricted to OPEN_FLOW; Taste Island seeds run in parallel here.
         val allowGlobalChartsAndSupermix = directive.intentMode == DjIntentMode.OPEN_FLOW
         val allowTasteIsland = directive.intentMode == DjIntentMode.OPEN_FLOW ||
             (directive.intentMode == DjIntentMode.MOOD_ACTIVITY && hasExplicitPersonalBlendCue(userPrompt) && directive.tasteBlend >= 0.35f)
@@ -963,11 +1214,25 @@ class CandidateRetriever(
             (directive.intentMode == DjIntentMode.ARTIST_SEED && !constraints.strictOnly)
 
         val chartJob = if (allowGlobalChartsAndSupermix) {
-            async { runCatching { gateway.chartTracks(limit = 250) }.getOrDefault(emptyList()) }
+            async {
+                safeCatalogCall(primaryCallTimeoutMs, emptyList()) { gateway.chartTracks(limit = 250) }
+            }
         } else null
         val supermixJob = if (allowGlobalChartsAndSupermix) {
-            async { runCatching { gateway.ytmSupermixTracks(limit = 60) }.getOrDefault(emptyList()) }
+            async {
+                safeCatalogCall(primaryCallTimeoutMs, emptyList()) { gateway.ytmSupermixTracks(limit = 60) }
+            }
         } else null
+        val islandSeedJobs = if (allowTasteIsland) {
+            tasteContext.activeIsland?.seedTracks.orEmpty().take(4).map { pick ->
+                async {
+                    val found = safeCatalogCall(primaryCallTimeoutMs, emptyList()) {
+                        gateway.searchTracks("${pick.artist} ${pick.title}", limit = 4)
+                    }
+                    resolveBestAnchor(pick, found)?.copy(sourceKind = CandidateSource.TASTE_ISLAND_SEED)
+                }
+            }
+        } else emptyList()
 
         val albumPairs = albumSearchJobs.awaitAll()
         val candidateAlbums = albumPairs
@@ -996,7 +1261,7 @@ class CandidateRetriever(
                 var pagesFetched = 0
 
                 while (!exhausted && pagesFetched < MAX_ALBUM_PAGES) {
-                    val pageRes = runCatching {
+                    val pageRes = safeCatalogResult(primaryCallTimeoutMs) {
                         gateway.albumTracksPage(alb.uri, alb.service, offset = offset, limit = ALBUM_PAGE_SIZE)
                     }
                     val page = pageRes.getOrNull()
@@ -1073,7 +1338,7 @@ class CandidateRetriever(
                 } else {
                     val offset = prev?.nextOffset ?: 0
                     val tags = TasteMemory.inferTagsFromText("${pl.title} $query")
-                    val res = runCatching {
+                    val res = safeCatalogResult(primaryCallTimeoutMs) {
                         gateway.playlistTracksPage(pl.uri, pl.service, offset = offset, limit = PLAYLIST_PAGE_SIZE)
                     }
                     val page = res.getOrNull()
@@ -1136,7 +1401,7 @@ class CandidateRetriever(
             list.forEach { directTracks += it.copy(sourceQuery = q, tags = (it.tags + tags).distinct()) }
         }
 
-        // 4. Neighbor expansion: strictly skip random radio / UpNext / related artists on FRANCHISE_OST & strict queries.
+        // 4. Neighbor expansion (bounded timeouts): strictly skip random radio / UpNext / related artists on FRANCHISE_OST & strict queries.
         val spPlaylists = if (!isFranchiseOst && !constraints.strictOnly) {
             minedPlaylists.map { it.first }.filter { it.service == ServiceSource.SPOTIFY }.take(2)
         } else emptyList()
@@ -1150,32 +1415,30 @@ class CandidateRetriever(
         } else emptyList()
 
         val recJobs = spPlaylists.map { pl ->
-            async { runCatching { gateway.recommendedForPlaylist(pl.uri, limit = 16) }.getOrDefault(emptyList()) }
+            async {
+                safeCatalogCall(neighborCallTimeoutMs, emptyList()) {
+                    gateway.recommendedForPlaylist(pl.uri, limit = 16)
+                }
+            }
         }
         val radioJobs = anchorTracksForRadio.map { t ->
             async {
-                if (t.service == ServiceSource.YTM) {
-                    runCatching { gateway.ytmUpNextTracks(t.id, limit = 14) }.getOrDefault(emptyList())
-                } else {
-                    runCatching { gateway.trackRadio(t.uri, t.service, limit = 14) }.getOrDefault(emptyList())
+                safeCatalogCall(neighborCallTimeoutMs, emptyList()) {
+                    if (t.service == ServiceSource.YTM) {
+                        gateway.ytmUpNextTracks(t.id, limit = 14)
+                    } else {
+                        gateway.trackRadio(t.uri, t.service, limit = 14)
+                    }
                 }
             }
         }
         val relatedJobs = seedArtists.map { artist ->
-            async { runCatching { gateway.relatedArtistTracks(artist, limit = 10) }.getOrDefault(emptyList()) }
-        }
-
-        // 5. Taste Island seed resolution ONLY when explicitly allowed.
-        val islandSeedJob = if (allowTasteIsland) {
-            val seeds = tasteContext.activeIsland?.seedTracks.orEmpty().take(4)
             async {
-                seeds.mapNotNull { pick ->
-                    val found = runCatching { gateway.searchTracks("${pick.artist} ${pick.title}", limit = 4) }
-                        .getOrDefault(emptyList())
-                    resolveBestAnchor(pick, found)?.copy(sourceKind = CandidateSource.TASTE_ISLAND_SEED)
+                safeCatalogCall(neighborCallTimeoutMs, emptyList()) {
+                    gateway.relatedArtistTracks(artist, limit = 10)
                 }
             }
-        } else null
+        }
 
         val rawPool = ArrayList<CandidateTrack>(128)
         rawPool += resolvedAnchors
@@ -1186,7 +1449,7 @@ class CandidateRetriever(
         relatedJobs.awaitAll().forEach { rawPool += it }
         chartJob?.await()?.let { rawPool += it }
         supermixJob?.await()?.let { rawPool += it }
-        islandSeedJob?.await()?.let { rawPool += it }
+        islandSeedJobs.awaitAll().filterNotNull().forEach { rawPool += it }
         rawPool += directTracks
 
         val deduped = deduplicateAndEnrich(rawPool)
@@ -1355,6 +1618,9 @@ class CandidateRetriever(
         private const val PLAYLIST_PAGE_SIZE = 25
         private const val MAX_ALBUM_PAGES = 6
         private const val MAX_STRICT_OST_POOL = 240
+        internal const val PRIMARY_CALL_TIMEOUT_MS = 6_000L
+        internal const val NEIGHBOR_CALL_TIMEOUT_MS = 3_500L
+        internal const val INSTANT_LOCAL_TIMEOUT_MS = 400L
 
         private val PERSONAL_BLEND_CUE_RE = Regex(
             """(?<!\p{L})(мо[йеё]м?\s+вкус\w*|под\s+(?:мой\s+)?вкус|мои\w*\s+лайк\w*|мо[её]го\s+вкус\w*|в\s+мо[её]м\s+дух\w*|из\s+моих\s+трек\w*|на\s+основе\s+моих|my\s+taste|my\s+likes|my\s+library|for\s+me)(?!\p{L})""",
