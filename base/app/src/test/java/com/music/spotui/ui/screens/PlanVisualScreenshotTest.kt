@@ -676,9 +676,7 @@ class PlanVisualScreenshotTest {
     @Config(qualifiers = "w320dp-h740dp-port-xxhdpi")
     fun category_320dp() = shoot("category-320dp") { CategoryPlanComposition() }
 
-    @Composable
-    private fun ArtistHubPlanComposition() {
-        val nav = rememberNavController()
+    private fun buildArtistHubVmStore(): ViewModelStore {
         val vmStore = ViewModelStore()
         val vm = ArtistViewModel()
         val overview = ArtistOverviewModel(
@@ -711,7 +709,12 @@ class PlanVisualScreenshotTest {
         storeField.isAccessible = true
         @Suppress("UNCHECKED_CAST")
         (storeField.get(vmStore) as MutableMap<String, androidx.lifecycle.ViewModel>)["androidx.lifecycle.ViewModelProvider.DefaultKey:${ArtistViewModel::class.java.canonicalName}"] = vm
+        return vmStore
+    }
 
+    @Composable
+    private fun ArtistHubPlanComposition(vmStore: ViewModelStore) {
+        val nav = rememberNavController()
         val owner = object : ViewModelStoreOwner {
             override val viewModelStore: ViewModelStore = vmStore
         }
@@ -722,11 +725,17 @@ class PlanVisualScreenshotTest {
 
     @Test
     @Config(qualifiers = "w360dp-h920dp-port-xxhdpi")
-    fun artist_hub_360dp() = shoot("artist-hub-360dp") { ArtistHubPlanComposition() }
+    fun artist_hub_360dp() {
+        val vmStore = buildArtistHubVmStore()
+        shoot("artist-hub-360dp") { ArtistHubPlanComposition(vmStore) }
+    }
 
     @Test
     @Config(qualifiers = "w320dp-h920dp-port-xxhdpi")
-    fun artist_hub_320dp() = shoot("artist-hub-320dp") { ArtistHubPlanComposition() }
+    fun artist_hub_320dp() {
+        val vmStore = buildArtistHubVmStore()
+        shoot("artist-hub-320dp") { ArtistHubPlanComposition(vmStore) }
+    }
 
     // -------------------------------------------------------------------------
     // 3. LIBRARY (REAL HubLibraryOrder filtering) & SEARCH VIDEO/CLIPS FILTER

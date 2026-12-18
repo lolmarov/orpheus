@@ -52,7 +52,12 @@ data class NowPlayingInfo(
     val shuffle: Boolean = false,
     /** A podcast episode: the notification offers 15 s skips, the headset next / previous skip 15 s. */
     val episode: Boolean = false,
+    /** True when Spotify is actively in an ad break, even if the musical card metadata is preserved or blank. */
+    val adStatusActive: Boolean = false,
 ) {
+    /** True for any ad break state (either explicit [AD_ID] or active ad flag). */
+    val isAd: Boolean get() = id == AD_ID || adStatusActive
+
     /**
      * Audio goes on, or is about to: a song plays or loads, or an ad break runs. An ad is shown
      * "paused" ([playing] false, for the screens) but the page plays it (muted) and the app is busy
@@ -60,12 +65,13 @@ data class NowPlayingInfo(
      * minute let Android freeze the app (cached apps freezer, Android 14+) and, on Android 17,
      * silence a player with no foreground service (background audio hardening).
      */
-    val makesSound: Boolean get() = playing || buffering || id == AD_ID
+    val makesSound: Boolean get() = playing || buffering || isAd
 
     /** Everything but the position: a moving position alone is not a new state. */
     fun sameAs(other: NowPlayingInfo) = id == other.id && title == other.title && artist == other.artist &&
         album == other.album && coverUrl == other.coverUrl && durationMs == other.durationMs &&
-        playing == other.playing && buffering == other.buffering && liked == other.liked && shuffle == other.shuffle && episode == other.episode
+        playing == other.playing && buffering == other.buffering && liked == other.liked &&
+        shuffle == other.shuffle && episode == other.episode && adStatusActive == other.adStatusActive
 
     companion object {
         /** The [id] the app gives an ad break (the screens then say "Advertisement"). */
@@ -81,12 +87,164 @@ object MediaSessionCoverLogic {
         coverUrl: String?,
         lastNonAdTrackId: String?,
         lastNonAdCoverUrl: String?,
+        adStatusActive: Boolean = false,
     ): String? {
         val cleanCover = coverUrl?.takeIf { it.isNotBlank() }
-        if (id == NowPlayingInfo.AD_ID) return cleanCover
+        if (adStatusActive || id == NowPlayingInfo.AD_ID) return cleanCover
         if (cleanCover != null) return cleanCover
         val sameTrack = id.isNotBlank() && id == lastNonAdTrackId
-        return if (sameTrack || title.isBlank()) lastNonAdCoverUrl else null
+        val blankIdentity = id.isBlank() && title.isBlank()
+        return if (sameTrack || blankIdentity) lastNonAdCoverUrl else null
+    }
+}
+
+/**
+ * Pure JVM-testable artwork snapshot & request-generation coordinator for [PlaybackService].
+ * Keeps [requestedCoverUrl] strictly separate from the confirmed `(loadedCoverUrl, loadedCoverArt)`
+ * pair so a cache miss on track B never inherits track A's bitmap and late fetch callbacks are
+ * rejected by generation and URL.
+ */
+internal class CoverArtCoordinator<Art : Any>(
+    private val normalizeUrl: (String) -> String = Covers::large,
+    private val isValidArt: (Art) -> Boolean = { true },
+    private val lruGet: (String) -> Art?,
+    private val lruPut: (String, Art) -> Unit,
+) {
+    data class Snapshot<Art : Any>(
+        val info: NowPlayingInfo,
+        val art: Art?,
+        val fetchUrl: String?,
+        val fetchGeneration: Long,
+        val cancelInFlight: Boolean,
+    )
+
+    var requestedCoverUrl: String? = null
+        private set
+    var requestGeneration: Long = 0L
+        private set
+    var loadedCoverUrl: String? = null
+        private set
+    var loadedCoverArt: Art? = null
+        private set
+    var lastNonAdTrackId: String? = null
+        private set
+    var lastNonAdCoverUrl: String? = null
+        private set
+    var confirmedNonAdCoverUrl: String? = null
+        private set
+    var confirmedNonAdCoverArt: Art? = null
+        private set
+
+    private var inFlightUrl: String? = null
+    private var inFlightGeneration: Long = 0L
+
+    fun onTrackState(raw: NowPlayingInfo): Snapshot<Art> {
+        if (loadedCoverArt?.let(isValidArt) == false) {
+            loadedCoverUrl = null
+            loadedCoverArt = null
+        }
+        if (confirmedNonAdCoverArt?.let(isValidArt) == false) {
+            confirmedNonAdCoverUrl = null
+            confirmedNonAdCoverArt = null
+        }
+        val normalizedRawCover = raw.coverUrl?.takeIf { it.isNotBlank() }?.let(normalizeUrl)
+        val effectiveCoverUrl = MediaSessionCoverLogic.resolveTransientCoverUrl(
+            id = raw.id,
+            title = raw.title,
+            coverUrl = normalizedRawCover,
+            lastNonAdTrackId = lastNonAdTrackId,
+            lastNonAdCoverUrl = lastNonAdCoverUrl,
+            adStatusActive = raw.adStatusActive,
+        )
+        val info = raw.copy(coverUrl = effectiveCoverUrl)
+        if (!raw.isAd) {
+            if (normalizedRawCover != null) {
+                if (raw.id.isNotBlank()) lastNonAdTrackId = raw.id
+                lastNonAdCoverUrl = normalizedRawCover
+            } else if (effectiveCoverUrl == null) {
+                if (raw.id.isNotBlank()) lastNonAdTrackId = raw.id
+                lastNonAdCoverUrl = null
+            }
+        }
+        if (effectiveCoverUrl.isNullOrBlank()) {
+            val hadRequest = requestedCoverUrl != null || inFlightUrl != null
+            requestedCoverUrl = null
+            requestGeneration++
+            inFlightUrl = null
+            inFlightGeneration = 0L
+            loadedCoverUrl = null
+            loadedCoverArt = null
+            return Snapshot(info = info, art = null, fetchUrl = null, fetchGeneration = requestGeneration, cancelInFlight = hadRequest)
+        }
+        val currentLoaded = loadedCoverArt?.takeIf { loadedCoverUrl == effectiveCoverUrl && isValidArt(it) }
+        if (currentLoaded != null) {
+            requestedCoverUrl = effectiveCoverUrl
+            return Snapshot(info = info, art = currentLoaded, fetchUrl = null, fetchGeneration = requestGeneration, cancelInFlight = false)
+        }
+        val hit = lruGet(effectiveCoverUrl)?.takeIf(isValidArt)
+            ?: confirmedNonAdCoverArt?.takeIf { confirmedNonAdCoverUrl == effectiveCoverUrl && isValidArt(it) }
+        if (hit != null) {
+            val hadDifferentInFlight = inFlightUrl != null && inFlightUrl != effectiveCoverUrl
+            requestedCoverUrl = effectiveCoverUrl
+            requestGeneration++
+            inFlightUrl = null
+            inFlightGeneration = 0L
+            loadedCoverUrl = effectiveCoverUrl
+            loadedCoverArt = hit
+            if (!raw.isAd) {
+                confirmedNonAdCoverUrl = effectiveCoverUrl
+                confirmedNonAdCoverArt = hit
+            }
+            return Snapshot(info = info, art = hit, fetchUrl = null, fetchGeneration = requestGeneration, cancelInFlight = hadDifferentInFlight)
+        }
+        // Cache miss: clear any previous track's bitmap immediately so metadata publishes with null art.
+        loadedCoverUrl = null
+        loadedCoverArt = null
+        if (inFlightUrl == effectiveCoverUrl && requestedCoverUrl == effectiveCoverUrl) {
+            return Snapshot(info = info, art = null, fetchUrl = null, fetchGeneration = requestGeneration, cancelInFlight = false)
+        }
+        requestedCoverUrl = effectiveCoverUrl
+        requestGeneration++
+        inFlightUrl = effectiveCoverUrl
+        inFlightGeneration = requestGeneration
+        return Snapshot(info = info, art = null, fetchUrl = effectiveCoverUrl, fetchGeneration = requestGeneration, cancelInFlight = true)
+    }
+
+    fun onFetchCompleted(url: String, generation: Long, art: Art?): Boolean {
+        if (inFlightUrl == url && inFlightGeneration == generation) {
+            inFlightUrl = null
+            inFlightGeneration = 0L
+        }
+        if (art == null || !isValidArt(art)) return false
+        lruPut(url, art)
+        if (generation != requestGeneration || url != requestedCoverUrl) {
+            return false
+        }
+        loadedCoverUrl = url
+        loadedCoverArt = art
+        if (url == lastNonAdCoverUrl) {
+            confirmedNonAdCoverUrl = url
+            confirmedNonAdCoverArt = art
+        }
+        return true
+    }
+
+    fun artFor(coverUrl: String?): Art? {
+        if (coverUrl.isNullOrBlank()) return null
+        return loadedCoverArt?.takeIf { loadedCoverUrl == coverUrl && isValidArt(it) }
+    }
+
+    fun reset() {
+        requestedCoverUrl = null
+        requestGeneration++
+        loadedCoverUrl = null
+        loadedCoverArt = null
+        lastNonAdTrackId = null
+        lastNonAdCoverUrl = null
+        confirmedNonAdCoverUrl = null
+        confirmedNonAdCoverArt = null
+        inFlightUrl = null
+        inFlightGeneration = 0L
     }
 }
 
@@ -131,12 +289,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
     private lateinit var session: MediaSessionCompat
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var foreground = false
-    private var lastCoverUrl: String? = null
-    private var cover: Bitmap? = null
     private var coverJob: Job? = null
-    private var lastNonAdTrackId: String? = null
-    private var lastNonAdCoverUrl: String? = null
-    private var lastNonAdCover: Bitmap? = null
     /**
      * The last covers: a song heard again, or the one after an ad, shows its artwork at once
      * instead of leaving the notification bare until the download ends. Bitmaps are never
@@ -145,6 +298,12 @@ class PlaybackService : MediaBrowserServiceCompat() {
     private val covers = object : LruCache<String, Bitmap>(COVER_CACHE_BYTES) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
+    private val coverCoordinator = CoverArtCoordinator<Bitmap>(
+        normalizeUrl = Covers::large,
+        isValidArt = { !it.isRecycled },
+        lruGet = { url -> covers.get(url) },
+        lruPut = { url, bmp -> covers.put(url, bmp) },
+    )
 
     override fun onCreate() {
         super.onCreate()
@@ -302,36 +461,17 @@ class PlaybackService : MediaBrowserServiceCompat() {
     }
 
     private fun apply(raw: NowPlayingInfo) {
-        val normalizedRawCover = raw.coverUrl?.takeIf { it.isNotBlank() }?.let { Covers.large(it) }
-        val effectiveCoverUrl = resolveTransientCoverUrl(
-            id = raw.id,
-            title = raw.title,
-            coverUrl = normalizedRawCover,
-            lastNonAdTrackId = lastNonAdTrackId,
-            lastNonAdCoverUrl = lastNonAdCoverUrl,
-        )
-        // Every surface fed from here (notification, lock screen, car, Bluetooth) is large: the queue and
-        // the lists hand over the 64/300 px id, whatever the caller did; also the key of the cover cache.
-        val info = raw.copy(coverUrl = effectiveCoverUrl)
-        // A bitmap recycled behind our back (issue #77: "cannot use a recycled source in createBitmap"
-        // thrown by MediaMetadata.Builder.build) is dropped and fetched again, never handed to the session.
-        if (cover?.isRecycled == true) { cover = null; lastCoverUrl = null }
-        if (lastNonAdCover?.isRecycled == true) { lastNonAdCover = null }
-        if (raw.id != NowPlayingInfo.AD_ID) {
-            if (normalizedRawCover != null) {
-                if (raw.id.isNotBlank()) lastNonAdTrackId = raw.id
-                lastNonAdCoverUrl = normalizedRawCover
-            } else if (effectiveCoverUrl == null) {
-                if (raw.id.isNotBlank()) lastNonAdTrackId = raw.id
-                lastNonAdCoverUrl = null
-                lastNonAdCover = null
-            }
+        val snapshot = coverCoordinator.onTrackState(raw)
+        val info = snapshot.info
+        if (snapshot.cancelInFlight) {
+            coverJob?.cancel()
+            coverJob = null
         }
-        // Before the metadata: a cached cover is in it at once. A cover that failed (offline, Doze with the screen off, a 5xx) is asked again on the next
-        // real state change: it used to stay bare until the next song.
-        if (info.coverUrl != lastCoverUrl || (cover == null && !info.coverUrl.isNullOrBlank() && coverJob?.isActive != true)) {
-            loadCover(info.coverUrl)
+        val fetchUrl = snapshot.fetchUrl
+        if (fetchUrl != null) {
+            launchCoverFetch(fetchUrl, snapshot.fetchGeneration)
         }
+        val verifiedArt = snapshot.art
         val metadata = fun(withArt: Boolean) = (MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID, info.id)
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, info.title)
@@ -341,7 +481,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
             .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, info.durationMs)
             .apply {
                 // Both keys: the lock screen, the shade, Bluetooth and the car do not read the same one.
-                val art = cover.takeIf { withArt && info.coverUrl == lastCoverUrl && it?.isRecycled == false }
+                val art = verifiedArt.takeIf { withArt && it?.isRecycled == false }
                 putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, art)
                 putBitmap(MediaMetadataCompat.METADATA_KEY_ART, art)
             }
@@ -388,30 +528,27 @@ class PlaybackService : MediaBrowserServiceCompat() {
         }
     }
 
-    private fun loadCover(url: String?) {
+    private fun launchCoverFetch(url: String, generation: Long) {
         coverJob?.cancel()
-        lastCoverUrl = url
-        cover = url?.let { covers.get(it) }?.takeIf { !it.isRecycled }
-            ?: lastNonAdCover?.takeIf { url != null && url == lastNonAdCoverUrl && !it.isRecycled }
-        if (url.isNullOrBlank() || cover != null) return
         coverJob = scope.launch {
             // Retried with a growing pause: a failed load used to be forgotten.
             var attempt = 0
             while (true) {
                 val bitmap = withContext(Dispatchers.IO) { fetchCover(url) }
                 if (bitmap != null) {
-                    covers.put(url, bitmap)
-                    if (url == lastNonAdCoverUrl) lastNonAdCover = bitmap
-                    if (url == lastCoverUrl) {
-                        cover = bitmap
+                    if (coverCoordinator.onFetchCompleted(url, generation, bitmap)) {
                         current?.let { apply(it); show(it) }
                         val art = session.controller.metadata?.getBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART)
                         android.util.Log.d("Orpheus", "cover $url -> ${bitmap.width}x${bitmap.height}, session art ${art?.width}x${art?.height}")
                     }
                     return@launch
                 }
+                if (generation != coverCoordinator.requestGeneration || url != coverCoordinator.requestedCoverUrl) {
+                    return@launch
+                }
                 delay(COVER_RETRY_MS.getOrNull(attempt++) ?: break)
             }
+            coverCoordinator.onFetchCompleted(url, generation, null)
             android.util.Log.w("Orpheus", "cover not loaded: $url")
         }
     }
@@ -516,20 +653,36 @@ class PlaybackService : MediaBrowserServiceCompat() {
             // CPU lock dropped right then left a phone with the screen off free to sleep before
             // the next song had loaded.
             if (foreground) {
-                runCatching { NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notification) }
+                notifySafely(notification)
                 handler.removeCallbacks(leaveForeground)
                 handler.postDelayed(leaveForeground, PAUSE_GRACE_MS)
             } else {
                 holdLocks(false)
-                runCatching { NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notification) }
+                notifySafely(notification)
             }
+        }
+    }
+
+    private fun notifySafely(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.POST_NOTIFICATIONS,
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        try {
+            NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notification)
+        } catch (_: SecurityException) {
+            // POST_NOTIFICATIONS denied or revoked; keep MediaSession active without crashing.
         }
     }
 
     /** [always]: call startForeground() even when already in the foreground (a new foreground start). */
     private fun startForegroundSafely(notification: Notification, always: Boolean = false) {
         if (foreground && !always) {
-            runCatching { NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notification) }
+            notifySafely(notification)
             return
         }
         runCatching {
@@ -547,7 +700,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
             .setContentTitle(info?.title ?: "")
             .setContentText(info?.artist ?: "")
             .setSubText(info?.album)
-            .setLargeIcon(cover)
+            .setLargeIcon(coverCoordinator.artFor(info?.coverUrl))
             .setContentIntent(launchIntent())
             .setDeleteIntent(MediaButtonReceiver.buildMediaButtonPendingIntent(this, PlaybackStateCompat.ACTION_STOP))
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -791,12 +944,14 @@ class PlaybackService : MediaBrowserServiceCompat() {
             coverUrl: String?,
             lastNonAdTrackId: String?,
             lastNonAdCoverUrl: String?,
+            adStatusActive: Boolean = false,
         ): String? = MediaSessionCoverLogic.resolveTransientCoverUrl(
             id = id,
             title = title,
             coverUrl = coverUrl,
             lastNonAdTrackId = lastNonAdTrackId,
             lastNonAdCoverUrl = lastNonAdCoverUrl,
+            adStatusActive = adStatusActive,
         )
 
         /** Pushes the now-playing state; starts the service when playback starts. */
@@ -845,6 +1000,10 @@ class PlaybackService : MediaBrowserServiceCompat() {
             currentUpdatedAtMs = 0L
             queue = emptyList(); queueTitle = null; activeQueueId = MediaSessionCompat.QueueItem.UNKNOWN_ID.toLong()
             instance?.let { svc ->
+                svc.coverJob?.cancel()
+                svc.coverJob = null
+                svc.coverCoordinator.reset()
+                svc.covers.evictAll()
                 svc.applyQueue()
                 svc.handler.removeCallbacksAndMessages(null)
                 svc.holdLocks(false)

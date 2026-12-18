@@ -690,7 +690,10 @@ private fun DualLikedPillContent() {
 
 @Composable
 private fun PartialNotFoundPillContent(phase: DoubleLikePhase.PartialNotFound) {
-    val isRu = java.util.Locale.getDefault().language.equals("ru", ignoreCase = true)
+    val activeLocale = androidx.core.os.ConfigurationCompat.getLocales(
+        androidx.compose.ui.platform.LocalConfiguration.current
+    )[0] ?: androidx.compose.ui.text.intl.Locale.current.platformLocale
+    val isRu = activeLocale.language.equals("ru", ignoreCase = true)
     if (phase.writeFailed) {
         Text(
             text = partialNotFoundWriteFailedText(phase.isUnlike, isRu),

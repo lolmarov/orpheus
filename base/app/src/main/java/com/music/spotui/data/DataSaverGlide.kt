@@ -5,6 +5,7 @@ import com.bumptech.glide.Glide
 import com.bumptech.glide.GlideBuilder
 import com.bumptech.glide.Priority
 import com.bumptech.glide.load.DataSource
+import com.bumptech.glide.load.Key
 import com.bumptech.glide.load.Options
 import com.bumptech.glide.load.data.DataFetcher
 import com.bumptech.glide.load.engine.GlideException
@@ -125,6 +126,7 @@ object DataSaverGlide {
 
     /** Detects and trims baked-in 4:3 black letterbox strips on legacy `i.ytimg.com` thumbnails. */
     internal object YtLetterboxTrim {
+        internal const val CACHE_KEY_VERSION = "yt-trim-v2"
         private val LEGACY_4_3_YTIMG = Regex("""https?://i\.ytimg\.com/vi(?:_webp)?/[A-Za-z0-9_-]+/(?:hqdefault|sddefault|default)\.(?:jpg|webp)(?:\?.*)?$""", RegexOption.IGNORE_CASE)
 
         fun isLegacy43YtThumbUrl(url: String): Boolean {
@@ -133,38 +135,78 @@ object DataSaverGlide {
             return LEGACY_4_3_YTIMG.matches(url)
         }
 
+        internal fun sourceKeyForUrl(url: String, baseKey: Key): Key =
+            if (isLegacy43YtThumbUrl(url)) VersionedTrimKey(baseKey, CACHE_KEY_VERSION) else baseKey
+
         fun detectLetterboxBounds(width: Int, height: Int, lumaAt: (x: Int, y: Int) -> Int): Pair<Int, Int>? {
             if (width < 48 || height < 48) return null
             val ratio = width.toFloat() / height.toFloat()
             if (ratio < 1.20f || ratio > 1.50f) return null // only 4:3 frames
-            // Expected 16:9 picture inside 4:3 frame leaves ~12.5% top/bottom bars.
-            val bandH = (height / 10).coerceAtLeast(4)
-            val cols = 8
-            var topMaxLuma = 0
-            var bottomMaxLuma = 0
-            for (c in 0 until cols) {
-                val x = ((c + 0.5f) * width / cols).toInt().coerceIn(0, width - 1)
-                for (r in listOf(1, bandH / 2, bandH - 1)) {
-                    topMaxLuma = maxOf(topMaxLuma, lumaAt(x, r.coerceIn(0, height - 1)))
-                    bottomMaxLuma = maxOf(bottomMaxLuma, lumaAt(x, (height - 1 - r).coerceIn(0, height - 1)))
-                }
-            }
-            if (topMaxLuma > 24 || bottomMaxLuma > 24) return null
-            // Confirm center band actually has visible picture contrast (don't crop solid-black covers).
-            var centerMaxLuma = 0
-            val yStart = bandH + 2
-            val yEnd = height - bandH - 2
-            for (stepY in 0..4) {
-                val y = (yStart + (yEnd - yStart) * stepY / 4).coerceIn(0, height - 1)
-                for (c in 0 until cols) {
-                    val x = ((c + 0.5f) * width / cols).toInt().coerceIn(0, width - 1)
-                    centerMaxLuma = maxOf(centerMaxLuma, lumaAt(x, y))
-                }
-            }
-            if (centerMaxLuma < 36) return null
             val cropH = ((width * 9f) / 16f).toInt().coerceIn(height / 2, height - 2)
             val top = ((height - cropH) / 2).coerceAtLeast(1)
-            return top to (top + cropH)
+            val bottomStart = top + cropH
+            if (top < 6 || height - bottomStart < 6) return null
+
+            // Sample across the FULL expected bar height (up to top - 2) so narrower frames (e.g. 1.66:1)
+            // or genuine dark 4:3 covers with textured skies/grounds are never clipped.
+            val barScanEnd = (top - 2).coerceAtLeast(4)
+            val barRows = listOf(1, barScanEnd / 3, (barScanEnd * 2) / 3, barScanEnd).distinct()
+            val cols = 12
+            var topMaxLuma = 0
+            var topMinLuma = 255
+            var topSum = 0L
+            var bottomMaxLuma = 0
+            var bottomMinLuma = 255
+            var bottomSum = 0L
+            var barSamples = 0
+            for (c in 0 until cols) {
+                val x = ((c + 0.5f) * width / cols).toInt().coerceIn(0, width - 1)
+                for (r in barRows) {
+                    val tl = lumaAt(x, r.coerceIn(0, height - 1))
+                    val bl = lumaAt(x, (height - 1 - r).coerceIn(0, height - 1))
+                    topMaxLuma = maxOf(topMaxLuma, tl)
+                    topMinLuma = minOf(topMinLuma, tl)
+                    topSum += tl
+                    bottomMaxLuma = maxOf(bottomMaxLuma, bl)
+                    bottomMinLuma = minOf(bottomMinLuma, bl)
+                    bottomSum += bl
+                    barSamples++
+                }
+            }
+            if (barSamples == 0) return null
+            if (topMaxLuma > 18 || bottomMaxLuma > 18) return null
+            if (topMaxLuma - topMinLuma > 12 || bottomMaxLuma - bottomMinLuma > 12) return null
+            if (topSum / barSamples > 10L || bottomSum / barSamples > 10L) return null
+
+            // Confirm inner 16:9 region has genuine visible contrast (never crop dark artistic covers).
+            var centerMaxLuma = 0
+            var centerMinLuma = 255
+            var innerTopEdgeMax = 0
+            var innerBottomEdgeMax = 0
+            val yStart = (top + 2).coerceIn(0, height - 1)
+            val yEnd = (bottomStart - 3).coerceIn(yStart, height - 1)
+            for (c in 0 until cols) {
+                val x = ((c + 0.5f) * width / cols).toInt().coerceIn(0, width - 1)
+                innerTopEdgeMax = maxOf(
+                    innerTopEdgeMax,
+                    lumaAt(x, (top + 2).coerceIn(0, height - 1)),
+                    lumaAt(x, (top + 6).coerceIn(0, height - 1)),
+                )
+                innerBottomEdgeMax = maxOf(
+                    innerBottomEdgeMax,
+                    lumaAt(x, (bottomStart - 3).coerceIn(0, height - 1)),
+                    lumaAt(x, (bottomStart - 7).coerceIn(0, height - 1)),
+                )
+                for (stepY in 0..4) {
+                    val y = (yStart + (yEnd - yStart) * stepY / 4).coerceIn(0, height - 1)
+                    val l = lumaAt(x, y)
+                    centerMaxLuma = maxOf(centerMaxLuma, l)
+                    centerMinLuma = minOf(centerMinLuma, l)
+                }
+            }
+            if (centerMaxLuma < 40 || centerMaxLuma - centerMinLuma < 24) return null
+            if (innerTopEdgeMax < 24 && innerBottomEdgeMax < 24 && centerMaxLuma < 64) return null
+            return top to bottomStart
         }
 
         fun trimStreamIfBaked(url: String, stream: InputStream): InputStream {
@@ -204,7 +246,9 @@ object DataSaverGlide {
             // mobile network the covers stayed grey. 10 s, as the app's other clients.
             val timed = Options().apply { putAll(options); set(HttpGlideUrlLoader.TIMEOUT, TIMEOUT_MS) }
             val data = inner.buildLoadData(model, width, height, timed) ?: return null
-            return ModelLoader.LoadData(data.sourceKey, data.alternateKeys, Fetcher(model.toStringUrl(), data.fetcher))
+            val url = model.toStringUrl()
+            val sourceKey = YtLetterboxTrim.sourceKeyForUrl(url, data.sourceKey)
+            return ModelLoader.LoadData(sourceKey, data.alternateKeys, Fetcher(url, data.fetcher))
         }
         override fun handles(model: GlideUrl) = inner.handles(model)
     }
@@ -241,5 +285,22 @@ object DataSaverGlide {
         override fun cancel() = inner.cancel()
         override fun getDataClass(): Class<InputStream> = inner.dataClass
         override fun getDataSource(): DataSource = inner.dataSource
+    }
+
+    private class VersionedTrimKey(
+        private val inner: Key,
+        private val version: String,
+    ) : Key {
+        private val versionBytes = version.toByteArray(Key.CHARSET)
+
+        override fun updateDiskCacheKey(messageDigest: java.security.MessageDigest) {
+            inner.updateDiskCacheKey(messageDigest)
+            messageDigest.update(versionBytes)
+        }
+
+        override fun equals(other: Any?): Boolean =
+            other is VersionedTrimKey && inner == other.inner && version == other.version
+
+        override fun hashCode(): Int = 31 * inner.hashCode() + version.hashCode()
     }
 }

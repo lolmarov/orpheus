@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.AddCircleOutline
@@ -98,6 +99,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
@@ -142,6 +144,10 @@ import app.myspoti.power.EnergySettings
 import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
+import com.bumptech.glide.load.DataSource
+import com.bumptech.glide.load.engine.GlideException
+import com.bumptech.glide.request.RequestListener
+import com.bumptech.glide.request.target.Target
 import com.music.spotui.ai.AiDjSessionManager
 import com.music.spotui.ai.AiDjSessionState
 import com.music.spotui.data.entity.SongsModel
@@ -157,6 +163,8 @@ import com.music.spotui.di.SleepTimerFormat
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.components.AddToPlaylistSheet
 import com.music.spotui.ui.components.ArtistChooser
+import com.music.spotui.ui.components.ArtworkBoundsGeometry
+import com.music.spotui.ui.components.ArtworkSizeCache
 import com.music.spotui.ui.components.CanvasPlayer
 import com.music.spotui.ui.components.DoubleLikeHeartButton
 import com.music.spotui.ui.components.DownloadBadge
@@ -199,6 +207,7 @@ import com.music.spotui.ui.components.rememberMixPulse
 import com.music.spotui.ui.components.rememberPullToDismiss
 import com.music.spotui.ui.components.rememberSongBlend
 import com.music.spotui.ui.components.savedSomewhere
+import com.music.spotui.ui.components.shouldKeepClipScreenOn
 import com.music.spotui.ui.components.titleMarquee
 import com.music.spotui.ui.components.windowSize
 import com.music.spotui.ui.components.zoneOn
@@ -248,21 +257,22 @@ fun PlayerScreen(navController: NavController) {
 
     var showLyrics by rememberSaveable { mutableStateOf(false) }
     var showAddToPlaylist by rememberSaveable { mutableStateOf(false) }
+    var showOptionsSheet by rememberSaveable { mutableStateOf(false) }
     var showQueue by rememberSaveable { mutableStateOf(false) }
-    var showSleepTimer by rememberSaveable { mutableStateOf(false) }
     val sleepEndsAt by SongPlayer.sleepEndsAt
     val sleepTimerLabel = rememberSleepTimerLabel(sleepEndsAt)
 
     val mv = MusicVideoController
     val session = mv.session
     val mediaState by session.state.collectAsStateWithLifecycle()
-    BackHandler(enabled = showAddToPlaylist) { showAddToPlaylist = false }
-    BackHandler(enabled = showQueue && !showAddToPlaylist) { showQueue = false }
-    BackHandler(enabled = showLyrics && !showQueue && !showAddToPlaylist) { showLyrics = false }
-    BackHandler(enabled = mediaState.qualityMenuVisible && !mediaState.fullscreen && !showLyrics && !showQueue && !showAddToPlaylist) {
+    BackHandler(enabled = showOptionsSheet) { showOptionsSheet = false }
+    BackHandler(enabled = showAddToPlaylist && !showOptionsSheet) { showAddToPlaylist = false }
+    BackHandler(enabled = showQueue && !showAddToPlaylist && !showOptionsSheet) { showQueue = false }
+    BackHandler(enabled = showLyrics && !showQueue && !showAddToPlaylist && !showOptionsSheet) { showLyrics = false }
+    BackHandler(enabled = mediaState.qualityMenuVisible && !mediaState.fullscreen && !showLyrics && !showQueue && !showAddToPlaylist && !showOptionsSheet) {
         session.dispatch(MediaIntent.DismissQualityMenu)
     }
-    BackHandler(enabled = mediaState.canvasClean && !showLyrics && !showQueue && !showAddToPlaylist && !mediaState.fullscreen) {
+    BackHandler(enabled = mediaState.canvasClean && !showLyrics && !showQueue && !showAddToPlaylist && !showOptionsSheet && !mediaState.fullscreen) {
         session.dispatch(MediaIntent.ExitCanvasClean)
     }
 
@@ -370,7 +380,7 @@ fun PlayerScreen(navController: NavController) {
     }
 
     val settled by LocalPageSettled.current
-    var mediaReady by remember { mutableStateOf(false) }
+    var mediaReady by remember { mutableStateOf(settled) }
     LaunchedEffect(settled) { if (settled) mediaReady = true }
 
     val activeMediaKey = if (isYtm && ytmVideoId.isNotBlank()) "ytm:$ytmVideoId" else SongPlayer.currentTrackId
@@ -443,11 +453,18 @@ fun PlayerScreen(navController: NavController) {
 
     val pullToClose = rememberPullToDismiss { PlayerSheet.close() }
     pullToClose.enabled = !showLyrics && !showQueue && !mediaState.fullscreen && !mediaState.canvasClean
+    val keepClipScreenOn = shouldKeepClipScreenOn(
+        state = mediaState,
+        playerOpen = PlayerSheet.open.value,
+        lyricsOpen = showLyrics,
+        queueOpen = showQueue,
+    )
 
     BoxWithConstraints(
         modifier = Modifier
             .graphicsLayer { translationY = pullToClose.offset }
             .fillMaxSize()
+            .then(if (keepClipScreenOn) Modifier.keepScreenOn() else Modifier)
             .orpheusCoverBackdrop(
                 backdropColor = blend?.let { lerp(outgoingBackdrop, backdropColor, it.progress()) } ?: backdropColor,
                 washAlpha = { 1f - canvasProgress.value * 0.78f },
@@ -541,9 +558,16 @@ fun PlayerScreen(navController: NavController) {
                 enabled = !mediaState.canvasClean,
                 showClipSwitch = mediaState.effectiveIsClip && mediaState.showClipSwitch,
                 isClip = mediaState.effectiveIsClip,
+                clipFailed = mediaState.clipFailed,
+                sleepTimerActive = sleepTimerLabel != null,
                 onSelectAudio = { session.dispatch(MediaIntent.SetPreferredMode(PreferredMediaMode.AUDIO)) },
-                onSelectClip = {},
-                onAddClick = { showAddToPlaylist = true },
+                onSelectClip = {
+                    session.dispatch(
+                        if (mediaState.clipFailed) MediaIntent.RetryClip
+                        else MediaIntent.SetPreferredMode(PreferredMediaMode.CLIP)
+                    )
+                },
+                onMoreClick = { showOptionsSheet = true },
                 modifier = Modifier.graphicsLayer { alpha = chromeAlpha },
             )
         }
@@ -563,7 +587,7 @@ fun PlayerScreen(navController: NavController) {
                             onIntent = session::dispatch,
                             isCurrentPage = true,
                             coverUri = songCoverUri,
-                            firstFrameRendered = mv.firstFrameRendered.value,
+                            firstFrameRendered = mediaState.firstFrameRendered,
                         )
                     }
 
@@ -577,8 +601,14 @@ fun PlayerScreen(navController: NavController) {
                             if (mediaState.showClipSwitch && chromeAlpha > 0.01f) {
                                 OrpheusMediaSwitchPill(
                                     isClip = false,
+                                    clipFailed = mediaState.clipFailed,
                                     onSelectAudio = {},
-                                    onSelectClip = { session.dispatch(MediaIntent.SetPreferredMode(PreferredMediaMode.CLIP)) },
+                                    onSelectClip = {
+                                        session.dispatch(
+                                            if (mediaState.clipFailed) MediaIntent.RetryClip
+                                            else MediaIntent.SetPreferredMode(PreferredMediaMode.CLIP)
+                                        )
+                                    },
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
                                         .padding(bottom = 8.dp)
@@ -589,15 +619,15 @@ fun PlayerScreen(navController: NavController) {
                     }
 
                     else -> {
-                        // Screen 10: Standard Cover (346×316 dp, r=24 dp, sheen, lyre motif, 28×28 badge)
-                        val cardW = minOf(346.dp, maxW)
-                        val cardH = minOf(316.dp, (cardW * (316f / 346f)), maxH.coerceAtLeast(200.dp))
+                        // Full artwork bounds: fit image inside available slot without cropping or stretching.
+                        // Card radius, border, sheen, badges, and pill bind to the actual image bounds;
+                        // pulse scales outside clip so edges are never trimmed; outer slot stays fixed so controls don't jump.
+                        val slotW = maxW.value
+                        val slotH = maxH.value
                         Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(width = cardW, height = cardH)
-                                .clip(RoundedCornerShape(24.dp))
-                                .background(OrpheusColors.Surface)
-                                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(24.dp))
+                                .fillMaxSize()
                                 .pointerInput(Unit) {
                                     val threshold = 80.dp.toPx()
                                     val maxMs = 350L
@@ -633,70 +663,152 @@ fun PlayerScreen(navController: NavController) {
                                     pageNeighbor?.coverUri ?: songCoverUri,
                                     pageNeighbor?.let { it.url.ifBlank { it.spotifyTrackId } } ?: np.uri,
                                 )
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                                    if (cover.isNotBlank()) {
-                                        GlideImage(
-                                            transition = CrossFade,
-                                            model = app.myspoti.host.android.Covers.large(cover),
-                                            requestBuilderTransform = { full ->
-                                                // The visible page wins over speculative neighbours.
-                                                val activePage = page == 1
-                                                val priority = if (activePage) com.bumptech.glide.Priority.HIGH
-                                                    else com.bumptech.glide.Priority.LOW
-                                                full.priority(priority).thumbnail(com.bumptech.glide.Glide.with(context)
-                                                    .load(cover).override(128).priority(priority)
-                                                    .onlyRetrieveFromCache(true))
-                                            },
-                                            contentScale = ContentScale.Crop,
-                                            contentDescription = songTitle,
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .graphicsLayer {
-                                                    val beat = if (page == 1) 1f + 0.025f * (mixPulse?.level() ?: 0f) else 1f
-                                                    scaleX = beat; scaleY = beat
-                                                },
-                                        )
-                                    }
-                                    if (page == 1) {
-                                        SongBlendCover(
-                                            blend,
-                                            Modifier.fillMaxSize().mixBeat(mixPulse),
-                                        )
-                                    }
+                                val largeCover = remember(cover) {
+                                    if (cover.isBlank()) "" else app.myspoti.host.android.Covers.large(cover)
                                 }
-                            }
-
-                            // Diagonal sheen overlay
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                rotate(degrees = 22f, pivot = Offset(size.width * 0.55f, size.height * 0.4f)) {
-                                    drawRect(
-                                        color = Color.White.copy(alpha = 0.035f),
-                                        topLeft = Offset(size.width * 0.38f, -size.height * 0.25f),
-                                        size = Size(size.width * 0.65f, size.height * 1.5f),
-                                    )
+                                var imageSize by remember(largeCover) {
+                                    mutableStateOf(ArtworkSizeCache.get(largeCover))
                                 }
-                            }
-
-                            // Audio | Clip switch ONLY when track has a video
-                            if (mediaState.showClipSwitch) {
-                                OrpheusMediaSwitchPill(
-                                    isClip = false,
-                                    onSelectAudio = {},
-                                    onSelectClip = { session.dispatch(MediaIntent.SetPreferredMode(PreferredMediaMode.CLIP)) },
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(12.dp)
-                                        .zIndex(4f),
+                                val fitted = ArtworkBoundsGeometry.fit(
+                                    maxWidth = slotW,
+                                    maxHeight = slotH,
+                                    contentWidth = imageSize?.first?.toFloat() ?: 1f,
+                                    contentHeight = imageSize?.second?.toFloat() ?: 1f,
                                 )
-                            }
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = fitted.width.dp, height = fitted.height.dp)
+                                            .graphicsLayer {
+                                                val beat = if (page == 1) 1f + 0.025f * (mixPulse?.level() ?: 0f) else 1f
+                                                scaleX = beat; scaleY = beat
+                                            }
+                                            .clip(RoundedCornerShape(24.dp))
+                                            .background(OrpheusColors.Surface)
+                                            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(24.dp)),
+                                    ) {
+                                        if (largeCover.isNotBlank()) {
+                                            GlideImage(
+                                                transition = CrossFade,
+                                                model = largeCover,
+                                                requestBuilderTransform = { full ->
+                                                    // The visible page wins over speculative neighbours.
+                                                    val activePage = page == 1
+                                                    val priority = if (activePage) com.bumptech.glide.Priority.HIGH
+                                                    else com.bumptech.glide.Priority.LOW
+                                                    full.priority(priority)
+                                                        .thumbnail(
+                                                            com.bumptech.glide.Glide.with(context)
+                                                                .load(cover).override(128).priority(priority)
+                                                                .onlyRetrieveFromCache(true)
+                                                        )
+                                                        .addListener(object : RequestListener<android.graphics.drawable.Drawable> {
+                                                            override fun onLoadFailed(
+                                                                e: GlideException?,
+                                                                model: Any?,
+                                                                target: Target<android.graphics.drawable.Drawable>,
+                                                                isFirstResource: Boolean,
+                                                            ) = false
 
-                            // 28×28 dp service badge in bottom-left corner
-                            PlayerServiceBadge(
-                                service = service,
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .padding(12.dp),
-                            )
+                                                            override fun onResourceReady(
+                                                                resource: android.graphics.drawable.Drawable,
+                                                                model: Any,
+                                                                target: Target<android.graphics.drawable.Drawable>?,
+                                                                dataSource: DataSource,
+                                                                isFirstResource: Boolean,
+                                                            ): Boolean {
+                                                                val w = resource.intrinsicWidth
+                                                                val h = resource.intrinsicHeight
+                                                                if (w > 0 && h > 0) {
+                                                                    ArtworkSizeCache.put(largeCover, w, h)
+                                                                    if (imageSize != (w to h)) imageSize = w to h
+                                                                }
+                                                                return false
+                                                            }
+                                                        })
+                                                },
+                                                contentScale = ContentScale.Fit,
+                                                contentDescription = songTitle,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        }
+                                        if (page == 1) {
+                                            SongBlendCover(
+                                                blend,
+                                                Modifier.fillMaxSize().mixBeat(mixPulse),
+                                            )
+                                        }
+
+                                        // Diagonal sheen overlay bound to actual image bounds
+                                        Canvas(modifier = Modifier.fillMaxSize()) {
+                                            rotate(degrees = 22f, pivot = Offset(size.width * 0.55f, size.height * 0.4f)) {
+                                                drawRect(
+                                                    color = Color.White.copy(alpha = 0.035f),
+                                                    topLeft = Offset(size.width * 0.38f, -size.height * 0.25f),
+                                                    size = Size(size.width * 0.65f, size.height * 1.5f),
+                                                )
+                                            }
+                                        }
+
+                                        // Audio | Clip switch ONLY when track has a video (bound to image bounds)
+                                        if (mediaState.showClipSwitch && page == 1) {
+                                            OrpheusMediaSwitchPill(
+                                                isClip = false,
+                                                clipFailed = mediaState.clipFailed,
+                                                onSelectAudio = {},
+                                                onSelectClip = {
+                                                    session.dispatch(
+                                                        if (mediaState.clipFailed) MediaIntent.RetryClip
+                                                        else MediaIntent.SetPreferredMode(PreferredMediaMode.CLIP)
+                                                    )
+                                                },
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(12.dp)
+                                                    .zIndex(4f),
+                                            )
+                                        }
+
+                                        // Explicit retry affordance after final clip error
+                                        if (mediaState.clipFailed && mediaState.hasVideo && page == 1) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .padding(12.dp)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(Color(0xE00D1018))
+                                                    .border(1.dp, Color(0x40FF4F6D), RoundedCornerShape(14.dp))
+                                                    .clickable { session.dispatch(MediaIntent.RetryClip) }
+                                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                                    .zIndex(4f),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Refresh,
+                                                    contentDescription = null,
+                                                    tint = OrpheusColors.AccentCoral,
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                                Text(
+                                                    text = "Повторить",
+                                                    color = Color.White,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
+                                        }
+
+                                        // 28×28 dp service badge bound to bottom-left of actual image bounds
+                                        PlayerServiceBadge(
+                                            service = service,
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .padding(12.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -846,15 +958,13 @@ fun PlayerScreen(navController: NavController) {
 
                 Spacer(Modifier.height(18.dp))
 
-                // Frosted glass dock: Текст | Очередь | Таймер (or Текст | Таймер in AI DJ)
+                // Frosted glass dock: Текст | Очередь (or Текст only in AI DJ where mini queue button sits in transport row)
                 OrpheusUtilityDock(
                     enabled = !mediaState.canvasClean,
                     overCanvas = overCanvas,
-                    sleepTimerLabel = sleepTimerLabel,
                     showQueue = !isAiDj,
                     onLyricsClick = { showLyrics = true },
                     onQueueClick = { showQueue = true },
-                    onSleepTimerClick = { showSleepTimer = true },
                 )
 
                 // Extension buttons if present
@@ -967,14 +1077,23 @@ fun PlayerScreen(navController: NavController) {
             )
         }
 
-        if (showSleepTimer) {
-            SleepTimerSheet(onDismiss = { showSleepTimer = false })
+        if (showOptionsSheet) {
+            PlayerOptionsSheet(
+                navController = navController,
+                playerViewModel = playerViewModel,
+                context = context,
+                onDismiss = { showOptionsSheet = false },
+                onOpenQueue = {
+                    showOptionsSheet = false
+                    showQueue = true
+                },
+            )
         }
     }
 }
 
 @Composable
-private fun OrpheusPlayerHeader(
+internal fun OrpheusPlayerHeader(
     navController: NavController,
     np: SongPlayer.NowPlaying,
     service: ServiceSource,
@@ -984,9 +1103,11 @@ private fun OrpheusPlayerHeader(
     enabled: Boolean = true,
     showClipSwitch: Boolean = false,
     isClip: Boolean = false,
+    clipFailed: Boolean = false,
+    sleepTimerActive: Boolean = false,
     onSelectAudio: () -> Unit = {},
     onSelectClip: () -> Unit = {},
-    onAddClick: () -> Unit,
+    onMoreClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isAiDj = shouldShowPlayerAiDjBadge(aiDjState)
@@ -1045,6 +1166,7 @@ private fun OrpheusPlayerHeader(
                 ) {
                     OrpheusMediaSwitchPill(
                         isClip = isClip,
+                        clipFailed = clipFailed,
                         onSelectAudio = onSelectAudio,
                         onSelectClip = onSelectClip,
                     )
@@ -1119,19 +1241,26 @@ private fun OrpheusPlayerHeader(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier.width(sideWidth),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
+                Box(contentAlignment = Alignment.Center) {
                     HeaderIconButton(
                         enabled = enabled,
-                        onClick = onAddClick,
+                        onClick = onMoreClick,
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Add,
+                            imageVector = Icons.Default.MoreHoriz,
                             tint = iconTint,
-                            contentDescription = stringResource(R.string.context_menu_add_to_another_playlist),
+                            contentDescription = stringResource(R.string.content_description_context_menu),
                             modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    if (sleepTimerActive) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 6.dp, end = 6.dp)
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(OrpheusColors.AccentCoral),
                         )
                     }
                 }
@@ -1719,29 +1848,21 @@ internal fun rememberSleepTimerLabel(
 }
 
 /**
- * Centered frosted glass utility dock: `Текст | Очередь | Таймер` (or `Текст | Таймер` when
+ * Centered frosted glass utility dock: `Текст | Очередь` (or `Текст` when
  * [showQueue] is false, e.g. in AI DJ mode where queue lives in the transport row).
+ * Sleep timer lives inside the top-right `⋯` options menu ([PlayerOptionsSheet]).
  */
 @Composable
 internal fun OrpheusUtilityDock(
     enabled: Boolean,
     overCanvas: Boolean,
-    sleepTimerLabel: String? = null,
     showQueue: Boolean = true,
     onLyricsClick: () -> Unit,
     onQueueClick: () -> Unit = {},
-    onSleepTimerClick: () -> Unit = {},
 ) {
     val tint = Color.White.copy(alpha = 0.90f)
     val glassBg = if (overCanvas) Color(0x7A141822) else Color(0x8A141822)
     val borderColor = Color.White.copy(alpha = 0.14f)
-    val sleepContentDescBase = stringResource(R.string.np_content_desc_sleep_timer)
-    val sleepContentDesc = if (sleepTimerLabel != null) {
-        "$sleepContentDescBase: $sleepTimerLabel"
-    } else {
-        sleepContentDescBase
-    }
-    val sleepTint = if (sleepTimerLabel != null) OrpheusColors.AccentCoral else tint
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -1814,51 +1935,6 @@ internal fun OrpheusUtilityDock(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-            }
-        }
-        Box(
-            modifier = Modifier
-                .width(1.dp)
-                .height(22.dp)
-                .background(Color.White.copy(alpha = 0.15f)),
-        )
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .semantics(mergeDescendants = true) {
-                    role = Role.Button
-                    contentDescription = sleepContentDesc
-                }
-                .clickable(enabled = enabled) { onSleepTimerClick() },
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                modifier = if (sleepTimerLabel != null) {
-                    Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(OrpheusColors.AccentCoral.copy(alpha = 0.16f))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                } else {
-                    Modifier.padding(horizontal = 4.dp)
-                },
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Timer,
-                    contentDescription = null,
-                    tint = sleepTint,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = sleepTimerLabel ?: "Таймер",
-                    color = sleepTint,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
         }
     }

@@ -131,17 +131,23 @@ object MusicVideoController {
     private val _firstFrameRendered = mutableStateOf(false)
     val firstFrameRendered: State<Boolean> get() = _firstFrameRendered
 
+    private data class ClipAttempt(
+        val gen: Long,
+        val trackId: String,
+        val videoUrl: String,
+        val quality: ClipQuality,
+        val surfaceToken: Any?,
+        val startedAtMs: Long,
+    )
+
     private var syncJob: Job? = null
-    private var firstFrameListener: Player.Listener? = null
     private var boundTextureView: android.view.TextureView? = null
-    @Volatile private var renderedFirstFrame = false
     private var boundSurfaceReady = false
-    @Volatile private var recoveryUsedForSurface = false
+    @Volatile private var activeAttempt: ClipAttempt? = null
     @Volatile private var warmedFor: WarmKey? = null
     private var activeStartTrackId: String? = null
 
     private fun setFirstFrameRendered(rendered: Boolean) {
-        renderedFirstFrame = rendered
         if (_firstFrameRendered.value != rendered) {
             _firstFrameRendered.value = rendered
         }
@@ -214,6 +220,14 @@ object MusicVideoController {
             val key = WarmKey(sourceKey(ready.videoUrl, quality), withSound)
             val target = ready.map.toVideo((SongPlayer.getCurrentPosition() - outputLagMs()).coerceAtLeast(0)).coerceAtLeast(0L)
             p.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+            activeAttempt = ClipAttempt(
+                gen = s.clipAttemptGen,
+                trackId = ready.trackId,
+                videoUrl = ready.videoUrl,
+                quality = quality,
+                surfaceToken = boundTextureView,
+                startedAtMs = t0,
+            )
             if (warmedFor != key || p.playbackState == Player.STATE_IDLE) {
                 activeStartTrackId = ready.trackId
                 setFirstFrameRendered(false)
@@ -226,22 +240,22 @@ object MusicVideoController {
                 p.seekTo(target)
             }
             p.playWhenReady = SongPlayer.isPlaying() && !SongPlayer.isBuffering && session.state.value.surfaces > 0 && boundSurfaceReady
-            firstFrameListener?.let { p.removeListener(it) }
-            val listener = object : Player.Listener {
-                override fun onRenderedFirstFrame() {
-                    setFirstFrameRendered(true)
-                    Log.i(TAG, "first frame ${SystemClock.elapsedRealtime() - t0} ms after the switch")
-                    p.removeListener(this)
-                    if (firstFrameListener === this) firstFrameListener = null
-                }
-            }
-            firstFrameListener = listener
-            p.addListener(listener)
+            session.dispatch(
+                MediaIntent.ClipPlaybackStateChanged(
+                    attemptGen = s.clipAttemptGen,
+                    trackId = ready.trackId,
+                    videoUrl = ready.videoUrl,
+                    quality = quality,
+                    buffering = p.playbackState == Player.STATE_BUFFERING,
+                    positionAdvancing = true,
+                )
+            )
             sync(p, ready.map)
         }
 
         override fun stop(clearMedia: Boolean) {
             syncJob?.cancel()
+            activeAttempt = null
             setFirstFrameRendered(false)
             warmedFor = null
             if (clearMedia) {
@@ -249,7 +263,6 @@ object MusicVideoController {
                 activeStartTrackId = null
             }
             player?.let { p ->
-                firstFrameListener?.let { p.removeListener(it) }
                 if (p.playWhenReady) p.playWhenReady = false
                 // Always stop ExoPlayer when surfaces detach so the hardware MediaCodec releases
                 // instead of stalling on a PlaceholderSurface; VideoSource stays cached in `streamStore`.
@@ -258,7 +271,6 @@ object MusicVideoController {
                     p.clearMediaItems()
                 }
             }
-            firstFrameListener = null
         }
 
         override fun invalidateStreams(videoUrl: String?) {
@@ -329,6 +341,7 @@ object MusicVideoController {
                 _selectedQuality.value = s.selectedQuality
                 _activeHeight.intValue = s.activeHeight
                 _availableHeights.value = s.availableHeights
+                setFirstFrameRendered(s.firstFrameRendered)
             }
         }
         // One-way preference observation (no back-calls from PlayerPreferences/MusicVideoPref)
@@ -364,8 +377,8 @@ object MusicVideoController {
     fun attachSurface(player: ExoPlayer, view: android.view.TextureView) {
         val prevSurfaces = surfaces
         boundTextureView = view
+        activeAttempt = activeAttempt?.copy(surfaceToken = view)
         setFirstFrameRendered(false)
-        recoveryUsedForSurface = false
         boundSurfaceReady = view.isAvailable
         player.setVideoTextureView(view)
         surfaces++
@@ -379,8 +392,8 @@ object MusicVideoController {
         if (boundTextureView === view) {
             boundTextureView = null
             boundSurfaceReady = false
+            activeAttempt = activeAttempt?.copy(surfaceToken = null)
             setFirstFrameRendered(false)
-            recoveryUsedForSurface = false
         }
         if (player != null && view != null) player.clearVideoTextureView(view)
         if (decrementSurface) surfaces--
@@ -391,7 +404,7 @@ object MusicVideoController {
         if (boundTextureView !== view) return
         if (boundSurfaceReady) return
         boundSurfaceReady = true
-        recoveryUsedForSurface = false
+        activeAttempt = activeAttempt?.copy(surfaceToken = view)
         session.dispatch(MediaIntent.SurfaceAvailable)
     }
 
@@ -544,7 +557,14 @@ object MusicVideoController {
                 val ready = current.clipState as? ClipState.Ready ?: return@launch
                 if (current.trackKey == ready.trackId && ready.videoUrl == url &&
                     current.selectedQuality == quality && key == sourceKey(url, quality)) {
-                    session.dispatch(MediaIntent.VideoPlaybackError(ready.trackId, url))
+                    session.dispatch(
+                        MediaIntent.VideoPlaybackError(
+                            trackId = ready.trackId,
+                            videoUrl = url,
+                            attemptGen = current.clipAttemptGen,
+                            quality = quality,
+                        )
+                    )
                 }
             }
         }
@@ -563,21 +583,62 @@ object MusicVideoController {
             np.volume = 0f
             np.addListener(object : Player.Listener {
                 override fun onRenderedFirstFrame() {
-                    setFirstFrameRendered(true)
+                    val attempt = activeAttempt ?: return
+                    if (attempt.surfaceToken !== boundTextureView || !boundSurfaceReady) return
+                    Log.i(TAG, "first frame ${SystemClock.elapsedRealtime() - attempt.startedAtMs} ms after the switch")
+                    session.dispatch(
+                        MediaIntent.FirstFrameRendered(
+                            attemptGen = attempt.gen,
+                            trackId = attempt.trackId,
+                            videoUrl = attempt.videoUrl,
+                            quality = attempt.quality,
+                        )
+                    )
                 }
 
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    val attempt = activeAttempt ?: return
                     if (videoSize.width > 0 && videoSize.height > 0) {
                         val ratio = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
-                        session.dispatch(MediaIntent.VideoMetricsChanged(aspectRatio = ratio))
+                        session.dispatch(
+                            MediaIntent.VideoMetricsChanged(
+                                aspectRatio = ratio,
+                                attemptGen = attempt.gen,
+                                quality = attempt.quality,
+                            )
+                        )
+                    }
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    val attempt = activeAttempt ?: return
+                    if (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY) {
+                        session.dispatch(
+                            MediaIntent.ClipPlaybackStateChanged(
+                                attemptGen = attempt.gen,
+                                trackId = attempt.trackId,
+                                videoUrl = attempt.videoUrl,
+                                quality = attempt.quality,
+                                buffering = playbackState == Player.STATE_BUFFERING,
+                                positionAdvancing = true,
+                            )
+                        )
                     }
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    val attempt = activeAttempt ?: return
                     Log.w(TAG, "playback error: ${error.message}")
                     warmedFor = null
-                    val st = session.state.value.clipState as? ClipState.Ready ?: return
-                    session.dispatch(MediaIntent.VideoPlaybackError(st.trackId, st.videoUrl))
+                    activeAttempt = null
+                    session.dispatch(
+                        MediaIntent.VideoPlaybackError(
+                            trackId = attempt.trackId,
+                            videoUrl = attempt.videoUrl,
+                            attemptGen = attempt.gen,
+                            quality = attempt.quality,
+                        )
+                    )
                 }
             })
         }
@@ -697,7 +758,8 @@ object MusicVideoController {
         syncJob = scope.launch {
             var lastSeekAt = 0L
             var initialReadySynced = false
-            var readyWithoutFrameSinceMs = 0L
+            var lastObservedVideoPosMs = -1L
+            var lastProgressAtMs = SystemClock.elapsedRealtime()
             fun setSpeed(target: Float) {
                 if (abs(p.playbackParameters.speed - target) >= 0.01f) {
                     p.playbackParameters = PlaybackParameters(target)
@@ -718,46 +780,54 @@ object MusicVideoController {
                 val rate = if (LocalPlayer.active.value) LocalPlayer.rate() else 1f
                 if (!shown) {
                     initialReadySynced = false
-                    readyWithoutFrameSinceMs = 0L
+                    lastObservedVideoPosMs = -1L
+                    lastProgressAtMs = SystemClock.elapsedRealtime()
                     setSpeed(rate)
                     delay(500)
                     continue
                 }
                 if (p.playbackState == Player.STATE_READY) {
+                    val attempt = activeAttempt
                     if (p.duration > 0) {
-                        session.dispatch(MediaIntent.VideoMetricsChanged(videoDurationMs = p.duration))
+                        session.dispatch(
+                            MediaIntent.VideoMetricsChanged(
+                                videoDurationMs = p.duration,
+                                attemptGen = attempt?.gen,
+                                quality = attempt?.quality,
+                            )
+                        )
                     }
                     val target = map.toVideo((SongPlayer.getCurrentPosition() - outputLagMs()).coerceAtLeast(0)).coerceAtLeast(0L)
                     val now = SystemClock.elapsedRealtime()
-                    if (!renderedFirstFrame && !recoveryUsedForSurface && ready != null && ready.trackId == s.trackKey) {
-                        if (readyWithoutFrameSinceMs == 0L) {
-                            readyWithoutFrameSinceMs = now
-                        } else if (now - readyWithoutFrameSinceMs > 1_200L) {
-                            recoveryUsedForSurface = true
-                            readyWithoutFrameSinceMs = 0L
-                            val vs = freshSource(ready.videoUrl, s.selectedQuality)
-                            if (vs != null) {
-                                Log.w(TAG, "watchdog: no rendered frame within 1200 ms, rebuilding codec on live surface")
-                                val audioSource = vs.audio
-                                val withSound = s.clipSound && audioSource != null && !LocalPlayer.active.value
-                                val key = WarmKey(sourceKey(ready.videoUrl, s.selectedQuality), withSound)
-                                if (p.playbackState != Player.STATE_IDLE) p.stop()
-                                boundTextureView?.let { p.setVideoTextureView(it) }
-                                p.setMediaSource(if (withSound) MergingMediaSource(true, vs.source, audioSource) else vs.source)
-                                p.setSeekParameters(SeekParameters.EXACT)
-                                p.seekTo(target)
-                                p.prepare()
-                                warmedFor = key
-                                p.playWhenReady = true
-                                initialReadySynced = false
-                                delay(150)
-                                continue
-                            }
+                    val videoPos = p.currentPosition
+                    if (videoPos != lastObservedVideoPosMs) {
+                        lastObservedVideoPosMs = videoPos
+                        lastProgressAtMs = now
+                        if (s.clipStalled && attempt != null) {
+                            session.dispatch(
+                                MediaIntent.ClipPlaybackStateChanged(
+                                    attemptGen = attempt.gen,
+                                    trackId = attempt.trackId,
+                                    videoUrl = attempt.videoUrl,
+                                    quality = attempt.quality,
+                                    buffering = false,
+                                    positionAdvancing = true,
+                                )
+                            )
                         }
-                    } else {
-                        readyWithoutFrameSinceMs = 0L
+                    } else if (s.firstFrameRendered && !s.clipStalled && now - lastProgressAtMs >= 1_500L && attempt != null) {
+                        session.dispatch(
+                            MediaIntent.ClipPlaybackStateChanged(
+                                attemptGen = attempt.gen,
+                                trackId = attempt.trackId,
+                                videoUrl = attempt.videoUrl,
+                                quality = attempt.quality,
+                                buffering = false,
+                                positionAdvancing = false,
+                            )
+                        )
                     }
-                    val drift = p.currentPosition - target
+                    val drift = videoPos - target
                     val decision = evaluateClipSync(
                         driftMs = drift,
                         hushed = session.state.value.hushed,
@@ -772,7 +842,7 @@ object MusicVideoController {
                         SyncActionKind.HARD_SEEK -> {
                             lastSeekAt = now
                             Logbook.log("clip: ${drift} ms off at ${SongPlayer.getCurrentPosition()} ms of the song, put back")
-                            p.setSeekParameters(if (!renderedFirstFrame) SeekParameters.CLOSEST_SYNC else SeekParameters.EXACT)
+                            p.setSeekParameters(if (!s.firstFrameRendered) SeekParameters.CLOSEST_SYNC else SeekParameters.EXACT)
                             p.seekTo(target)
                             setSpeed(decision.speed)
                         }

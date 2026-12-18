@@ -1,5 +1,6 @@
 package com.music.spotui.ui.components
 
+import android.graphics.drawable.Drawable
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -69,9 +71,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import app.myspoti.engine.R
+import com.bumptech.glide.Glide
 import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
+import com.bumptech.glide.load.DataSource
+import com.bumptech.glide.load.engine.GlideException
+import com.bumptech.glide.request.RequestListener
+import com.bumptech.glide.request.target.Target
 import com.music.spotui.data.preferences.ClipQuality
 import com.music.spotui.data.preferences.PreferredMediaMode
 import com.music.spotui.data.repository.DoubleLikeRequest
@@ -119,6 +126,71 @@ private class ClipTextureView(context: android.content.Context) : android.view.T
     }
 }
 
+internal data class FittedArtworkBounds(
+    val width: Float,
+    val height: Float,
+    val left: Float,
+    val top: Float,
+)
+
+/**
+ * Pure shared fit-bounds geometry for player artwork and portrait clip poster/video surfaces.
+ * Computes `scale = min(maxW / w, maxH / h)` and centers `w * scale x h * scale` with zero crop.
+ */
+internal object ArtworkBoundsGeometry {
+    fun fit(
+        maxWidth: Float,
+        maxHeight: Float,
+        contentWidth: Float,
+        contentHeight: Float,
+    ): FittedArtworkBounds {
+        if (!maxWidth.isFinite() || !maxHeight.isFinite() || maxWidth <= 0f || maxHeight <= 0f) {
+            return FittedArtworkBounds(0f, 0f, 0f, 0f)
+        }
+        val safeW = if (contentWidth.isFinite() && contentWidth > 0f) contentWidth else 1f
+        val safeH = if (contentHeight.isFinite() && contentHeight > 0f) contentHeight else 1f
+        val scale = minOf(maxWidth / safeW, maxHeight / safeH)
+        val fittedW = safeW * scale
+        val fittedH = safeH * scale
+        return FittedArtworkBounds(
+            width = fittedW,
+            height = fittedH,
+            left = (maxWidth - fittedW) / 2f,
+            top = (maxHeight - fittedH) / 2f,
+        )
+    }
+
+    fun fitAspect(
+        maxWidth: Float,
+        maxHeight: Float,
+        aspectRatio: Float,
+    ): FittedArtworkBounds {
+        val safeRatio = if (aspectRatio.isFinite() && aspectRatio > 0f) aspectRatio else 1f
+        return fit(maxWidth, maxHeight, safeRatio, 1f)
+    }
+}
+
+/** Bounded in-memory cache of decoded cover dimensions keyed by resolved cover URL (avoids double download). */
+internal object ArtworkSizeCache {
+    private const val MAX_ENTRIES = 256
+    private val map = object : LinkedHashMap<String, Pair<Int, Int>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Int, Int>>?) =
+            size > MAX_ENTRIES
+    }
+
+    @Synchronized
+    fun get(key: String): Pair<Int, Int>? = if (key.isBlank()) null else map[key]
+
+    @Synchronized
+    fun put(key: String, width: Int, height: Int) {
+        if (key.isBlank() || width <= 0 || height <= 0) return
+        map[key] = width to height
+    }
+
+    @Synchronized
+    fun clear() = map.clear()
+}
+
 internal fun shouldKeepClipScreenOn(
     active: Boolean,
     mine: Boolean,
@@ -126,26 +198,47 @@ internal fun shouldKeepClipScreenOn(
     playing: Boolean,
 ): Boolean = active && mine && !pip && playing
 
+internal fun shouldKeepClipScreenOn(
+    state: MediaSessionState,
+    playerOpen: Boolean = true,
+    lyricsOpen: Boolean = state.lyricsVisible,
+    queueOpen: Boolean = state.queueVisible,
+): Boolean =
+    playerOpen &&
+        state.appVisible &&
+        !state.inPip &&
+        !state.hasRemoteDevice &&
+        !state.adPlaying &&
+        !state.clipFailed &&
+        !state.clipTimeoutPrompt &&
+        state.playing &&
+        state.effectiveIsClip &&
+        state.clipOn &&
+        (state.showFullscreenOverlay || (!lyricsOpen && !queueOpen))
+
 /**
  * The music video (YouTube, synced to Spotify/YTM by [MusicVideoController]) rendered by
  * ExoPlayer into a TextureView: a normal view, so it scrolls, clips and animates with
  * the rest of the UI. Only the [active] surface receives the frames.
+ *
+ * Keep-screen-on is owned at the visible Compose container level in [PlayerScreen],
+ * never written directly onto the swappable [ClipTextureView].
  */
 @Composable
 fun VideoSurface(
     modifier: Modifier = Modifier,
     active: Boolean = true,
     fitHeight: Boolean = false,
+    fitContainer: Boolean = false,
     pip: Boolean = false,
     onTap: (() -> Unit)? = null,
 ) {
-    val ratio = MusicVideoController.aspect.floatValue.coerceIn(0.4f, 3f)
+    val rawRatio = MusicVideoController.aspect.floatValue
+    val ratio = if (rawRatio.isFinite() && rawRatio > 0f) rawRatio else (16f / 9f)
     var view by remember { mutableStateOf<ClipTextureView?>(null) }
     // In the picture-in-picture window only its own surface shows the clip; outside it, never that one.
     val mine = pip == MusicVideoController.inPip.value
     val player = MusicVideoController.player ?: if (active && mine) MusicVideoController.ensurePlayerReady() else null
-    val playing = Graph.currentSongState.playingState.value
-    val keepAwake = shouldKeepClipScreenOn(active = active, mine = mine, pip = pip, playing = playing)
     val currentAttached by rememberUpdatedState(player != null && view != null && active && mine)
     DisposableEffect(player, view, active, mine) {
         val v = view
@@ -154,7 +247,6 @@ fun VideoSurface(
             MusicVideoController.attachSurface(player, v)
         }
         onDispose {
-            v?.keepScreenOn = false
             MusicVideoController.detachSurface(player, v, decrementSurface = attached)
         }
     }
@@ -170,11 +262,13 @@ fun VideoSurface(
                 view = tv
             }
         },
-        update = { it.keepScreenOn = keepAwake },
         modifier = modifier
             .then(
-                if (fitHeight) Modifier.aspectRatio(ratio, matchHeightConstraintsFirst = true)
-                else Modifier.fillMaxWidth().aspectRatio(ratio)
+                when {
+                    fitContainer -> Modifier.fillMaxSize()
+                    fitHeight -> Modifier.aspectRatio(ratio, matchHeightConstraintsFirst = true)
+                    else -> Modifier.fillMaxWidth().aspectRatio(ratio)
+                }
             )
             .then(
                 if (onTap != null) Modifier.clickable(
@@ -195,6 +289,7 @@ fun OrpheusMediaSwitchPill(
     onSelectAudio: () -> Unit,
     onSelectClip: () -> Unit,
     modifier: Modifier = Modifier,
+    clipFailed: Boolean = false,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -219,6 +314,7 @@ fun OrpheusMediaSwitchPill(
         MediaSwitchSegment(
             label = "Клип",
             active = isClip,
+            errorHint = clipFailed && !isClip,
             onClick = onSelectClip,
         )
     }
@@ -228,6 +324,7 @@ fun OrpheusMediaSwitchPill(
 private fun MediaSwitchSegment(
     label: String,
     active: Boolean,
+    errorHint: Boolean = false,
     onClick: () -> Unit,
 ) {
     Box(
@@ -245,7 +342,11 @@ private fun MediaSwitchSegment(
     ) {
         Text(
             text = label,
-            color = if (active) Color.White else Color(0xFFA4AEBF),
+            color = when {
+                active -> Color.White
+                errorHint -> Color(0xFFFF8A9B)
+                else -> Color(0xFFA4AEBF)
+            },
             fontSize = 11.sp,
             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
@@ -351,123 +452,225 @@ fun PortraitClipOverlay(
         animationSpec = tween(160),
         label = "portraitClipVideoAlpha",
     )
-    val rawAspect = mediaState.aspectRatio
-    val targetAspect = if (rawAspect.isFinite() && rawAspect > 0.2f) rawAspect.coerceIn(1.25f, 2.05f) else (16f / 9f)
+    val resolvedPoster = remember(coverUri) {
+        if (coverUri.isBlank()) "" else app.myspoti.host.android.Covers.large(coverUri)
+    }
+    var posterSize by remember(resolvedPoster) { mutableStateOf(ArtworkSizeCache.get(resolvedPoster)) }
+    val posterAspect = posterSize?.let { (w, h) -> if (w > 0 && h > 0) w.toFloat() / h.toFloat() else null } ?: 1f
+    val rawVideoAspect = mediaState.aspectRatio
+    val videoAspect = if (rawVideoAspect.isFinite() && rawVideoAspect > 0f) rawVideoAspect else (16f / 9f)
+    val targetAspect = if (videoVisible) videoAspect else posterAspect
     val animatedAspect by animateFloatAsState(
         targetValue = targetAspect,
         animationSpec = tween(180),
         label = "portraitClipAspect",
     )
-    Box(
+    BoxWithConstraints(
         contentAlignment = Alignment.Center,
-        modifier = modifier
-            .fillMaxWidth()
-            .aspectRatio(animatedAspect)
-            .clip(RoundedCornerShape(22.dp))
-            .background(Color.Black)
-            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = { onIntent(MediaIntent.TapClipSurface) },
-            ),
+        modifier = modifier.fillMaxSize(),
     ) {
-        if (coverUri.isNotBlank() && videoAlpha < 0.99f) {
-            GlideImage(
-                transition = CrossFade,
-                model = app.myspoti.host.android.Covers.large(coverUri),
-                contentScale = ContentScale.Crop,
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        if (showVideo) {
-            VideoSurface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .graphicsLayer { alpha = videoAlpha },
-                onTap = { onIntent(MediaIntent.TapClipSurface) },
-            )
-        }
-        AnimatedVisibility(
-            visible = mediaState.clipOverlayVisible || mediaState.qualityMenuVisible,
-            enter = fadeIn(),
-            exit = fadeOut(),
+        val fitted = ArtworkBoundsGeometry.fitAspect(
+            maxWidth = maxWidth.value,
+            maxHeight = maxHeight.value,
+            aspectRatio = animatedAspect,
+        )
+        val fittedW = fitted.width.dp
+        val fittedH = fitted.height.dp
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(12.dp),
+                .size(width = fittedW, height = fittedH)
+                .clip(RoundedCornerShape(22.dp))
+                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { onIntent(MediaIntent.TapClipSurface) },
+                ),
         ) {
-            Box {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+            if (resolvedPoster.isNotBlank() && videoAlpha < 0.99f) {
+                GlideImage(
+                    transition = CrossFade,
+                    model = resolvedPoster,
+                    requestBuilderTransform = { req ->
+                        req.addListener(object : RequestListener<Drawable> {
+                            override fun onLoadFailed(
+                                e: GlideException?,
+                                model: Any?,
+                                target: Target<Drawable>,
+                                isFirstResource: Boolean,
+                            ) = false
+
+                            override fun onResourceReady(
+                                resource: Drawable,
+                                model: Any,
+                                target: Target<Drawable>?,
+                                dataSource: DataSource,
+                                isFirstResource: Boolean,
+                            ): Boolean {
+                                val w = resource.intrinsicWidth
+                                val h = resource.intrinsicHeight
+                                if (w > 0 && h > 0) {
+                                    ArtworkSizeCache.put(resolvedPoster, w, h)
+                                    if (posterSize != (w to h)) posterSize = w to h
+                                }
+                                return false
+                            }
+                        })
+                    },
+                    contentScale = ContentScale.Fit,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            if (showVideo) {
+                VideoSurface(
+                    fitContainer = true,
                     modifier = Modifier
-                        .height(32.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0xDC0D1018))
-                        .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(16.dp))
-                        .padding(horizontal = 4.dp),
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = videoAlpha },
+                    onTap = { onIntent(MediaIntent.TapClipSurface) },
+                )
+            }
+            // Subtle loading indicator after 0.5s active wait (without resetting codec during buffering)
+            if (mediaState.clipLoadingIndicator && !videoVisible && !mediaState.clipTimeoutPrompt) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xB80D1018)),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onIntent(MediaIntent.ToggleQualityMenu) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = "Качество видео",
-                            tint = OrpheusColors.TextPrimary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = mediaState.qualityLabel,
-                            color = OrpheusColors.TextPrimary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .width(1.dp)
-                            .height(16.dp)
-                            .background(Color(0x24FFFFFF)),
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(20.dp),
                     )
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onIntent(MediaIntent.SetFullscreen(true)) },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Fullscreen,
-                            contentDescription = stringResource(R.string.video_fullscreen_enter),
-                            tint = OrpheusColors.TextPrimary,
-                            modifier = Modifier.size(16.dp),
-                        )
+                }
+            }
+            // After 10s waiting without progress, offer explicit Retry / Audio choices
+            if (mediaState.clipTimeoutPrompt) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xE00D1018))
+                        .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = "Клип не отвечает",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(OrpheusColors.AccentCoral)
+                                .clickable { onIntent(MediaIntent.RetryClip) }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text("Повторить", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0x33FFFFFF))
+                                .clickable { onIntent(MediaIntent.SetPreferredMode(PreferredMediaMode.AUDIO)) }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text("Аудио", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        }
                     }
                 }
-                if (shouldShowQualityPopup(isCurrentPage = isCurrentPage, qualityMenuVisible = mediaState.qualityMenuVisible, fullscreen = mediaState.fullscreen)) {
-                    Popup(
-                        alignment = Alignment.BottomEnd,
-                        onDismissRequest = { onIntent(MediaIntent.DismissQualityMenu) },
-                        properties = PopupProperties(
-                            focusable = false,
-                            dismissOnClickOutside = false,
-                            dismissOnBackPress = true,
-                        ),
+            }
+            AnimatedVisibility(
+                visible = mediaState.clipOverlayVisible || mediaState.qualityMenuVisible,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(12.dp),
+            ) {
+                Box {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xDC0D1018))
+                            .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(16.dp))
+                            .padding(horizontal = 4.dp),
                     ) {
-                        Box(Modifier.padding(bottom = 38.dp)) {
-                            ClipQualityPopover(
-                                selectedQuality = mediaState.selectedQuality,
-                                activeQualityLabel = mediaState.qualityLabel,
-                                availableHeights = mediaState.availableHeights,
-                                onSelectQuality = { onIntent(MediaIntent.SelectQuality(it)) },
-                                onDismiss = { onIntent(MediaIntent.DismissQualityMenu) },
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onIntent(MediaIntent.ToggleQualityMenu) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = "Качество видео",
+                                tint = OrpheusColors.TextPrimary,
+                                modifier = Modifier.size(16.dp),
                             )
+                            Text(
+                                text = mediaState.qualityLabel,
+                                color = OrpheusColors.TextPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(16.dp)
+                                .background(Color(0x24FFFFFF)),
+                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onIntent(MediaIntent.SetFullscreen(true)) },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Fullscreen,
+                                contentDescription = stringResource(R.string.video_fullscreen_enter),
+                                tint = OrpheusColors.TextPrimary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    if (shouldShowQualityPopup(isCurrentPage = isCurrentPage, qualityMenuVisible = mediaState.qualityMenuVisible, fullscreen = mediaState.fullscreen)) {
+                        Popup(
+                            alignment = Alignment.BottomEnd,
+                            onDismissRequest = { onIntent(MediaIntent.DismissQualityMenu) },
+                            properties = PopupProperties(
+                                focusable = false,
+                                dismissOnClickOutside = false,
+                                dismissOnBackPress = true,
+                            ),
+                        ) {
+                            Box(Modifier.padding(bottom = 38.dp)) {
+                                ClipQualityPopover(
+                                    selectedQuality = mediaState.selectedQuality,
+                                    activeQualityLabel = mediaState.qualityLabel,
+                                    availableHeights = mediaState.availableHeights,
+                                    onSelectQuality = { onIntent(MediaIntent.SelectQuality(it)) },
+                                    onDismiss = { onIntent(MediaIntent.DismissQualityMenu) },
+                                )
+                            }
                         }
                     }
                 }
@@ -753,7 +956,8 @@ fun VideoFullscreenOverlay(
     val controlsVisible = mediaState.clipOverlayVisible
     val frame = rememberFrameClock(playing && controlsVisible, fps = 60, allowHighFps = true)
     val qualityLabel = mediaState.qualityLabel
-    val videoRatio = mediaState.aspectRatio.coerceIn(0.8f, 2.5f)
+    val rawVideoRatio = mediaState.aspectRatio
+    val videoRatio = if (rawVideoRatio.isFinite() && rawVideoRatio > 0.05f) rawVideoRatio else (16f / 9f)
     val svcLabel = if (service == ServiceSource.YTM) "YouTube Music" else "Spotify"
     val scrubber = rememberClipScrubberState(
         durationProvider = MusicVideoController::duration,

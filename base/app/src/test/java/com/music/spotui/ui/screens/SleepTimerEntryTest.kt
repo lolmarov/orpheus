@@ -4,6 +4,9 @@ import android.app.Application
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -13,7 +16,10 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.navigation.compose.rememberNavController
 import app.myspoti.engine.R
+import com.music.spotui.data.repository.ServiceSource
+import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.theme.Typography
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -35,52 +41,58 @@ class SleepTimerEntryTest {
     private val sleepTimerLabel: String
         get() = RuntimeEnvironment.getApplication().getString(R.string.np_content_desc_sleep_timer)
 
+    private val moreOptionsLabel: String
+        get() = RuntimeEnvironment.getApplication().getString(R.string.content_description_context_menu)
+
     @Test
-    fun playerUtilityDockExposesSleepTimerTriggerAndInactiveLabel() {
-        var sleepClicks = 0
+    fun playerUtilityDockShowsLyricsAndQueueWithoutStandaloneTimerAndHidesQueueInDj() {
+        var showQueue by mutableStateOf(true)
+        var lyricsClicks = 0
+        var queueClicks = 0
         rule.setContent {
             MaterialTheme(typography = Typography) {
                 OrpheusUtilityDock(
                     enabled = true,
                     overCanvas = false,
-                    sleepTimerLabel = null,
-                    onLyricsClick = {},
-                    onQueueClick = {},
-                    onSleepTimerClick = { sleepClicks++ },
+                    showQueue = showQueue,
+                    onLyricsClick = { lyricsClicks++ },
+                    onQueueClick = { queueClicks++ },
                 )
             }
         }
 
-        val node = rule.onNodeWithContentDescription(sleepTimerLabel)
-        node.assertIsDisplayed()
-        node.assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
-        rule.onNodeWithText("Таймер").assertIsDisplayed()
-        node.performClick()
-        assertEquals(1, sleepClicks)
+        rule.onNodeWithText("Текст").assertIsDisplayed().performClick()
+        rule.onNodeWithText("Очередь").assertIsDisplayed().performClick()
+        rule.onNodeWithText("Таймер").assertDoesNotExist()
+        assertEquals(1, lyricsClicks)
+        assertEquals(1, queueClicks)
+
+        showQueue = false
+        rule.waitForIdle()
+        rule.onNodeWithText("Текст").assertIsDisplayed()
+        rule.onNodeWithText("Очередь").assertDoesNotExist()
+        rule.onNodeWithText("Таймер").assertDoesNotExist()
     }
 
     @Test
-    fun playerUtilityDockDisplaysActiveCountdownBadge() {
-        var sleepClicks = 0
+    fun playerHeaderShowsMoreOptionsMenuButtonOpeningOptionsSheet() {
+        var moreClicks = 0
         rule.setContent {
             MaterialTheme(typography = Typography) {
-                OrpheusUtilityDock(
-                    enabled = true,
+                OrpheusPlayerHeader(
+                    navController = rememberNavController(),
+                    np = SongPlayer.NowPlaying(title = "Track", artist = "Artist"),
+                    service = ServiceSource.SPOTIFY,
+                    fallbackName = "Album",
                     overCanvas = false,
-                    sleepTimerLabel = "14м",
-                    onLyricsClick = {},
-                    onQueueClick = {},
-                    onSleepTimerClick = { sleepClicks++ },
+                    sleepTimerActive = true,
+                    onMoreClick = { moreClicks++ },
                 )
             }
         }
 
-        val node = rule.onNodeWithContentDescription("$sleepTimerLabel: 14м")
-        node.assertIsDisplayed()
-        node.assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
-        rule.onNodeWithText("14м").assertIsDisplayed()
-        node.performClick()
-        assertEquals(1, sleepClicks)
+        rule.onNodeWithContentDescription(moreOptionsLabel).assertIsDisplayed().performClick()
+        assertEquals(1, moreClicks)
     }
 
     @Test

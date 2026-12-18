@@ -52,12 +52,19 @@ class NowPlayingWidget : AppWidgetProvider() {
         private const val ACTION_NEXT = "app.myspoti.widget.NEXT"
         private const val COVER_SIZE_PX = 160
 
-        private data class Shown(val title: String, val artist: String, val coverUrl: String?, val playing: Boolean)
+        private data class Shown(
+            val title: String,
+            val artist: String,
+            val coverUrl: String?,
+            val playing: Boolean,
+            val adStatusActive: Boolean = false,
+        )
 
-        @Volatile private var shown = Shown("", "", null, false)
+        @Volatile private var shown = Shown("", "", null, false, false)
         @Volatile private var cover: Bitmap? = null
         @Volatile private var coverUrl: String? = null
         @Volatile private var loadingCoverUrl: String? = null
+        @Volatile private var coverGeneration: Long = 0L
         private val coverLock = Any()
         private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val http by lazy { OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build() }
@@ -67,10 +74,11 @@ class NowPlayingWidget : AppWidgetProvider() {
         internal var coverDecoder: (Context, String) -> Bitmap? = { app, url -> decodeCover(app, url) }
 
         internal fun resetForTest() {
-            shown = Shown("", "", null, false)
+            shown = Shown("", "", null, false, false)
             cover = null
             coverUrl = null
             loadingCoverUrl = null
+            coverGeneration = 0L
             coverScope = io
             coverDecoder = { app, url -> decodeCover(app, url) }
         }
@@ -82,10 +90,23 @@ class NowPlayingWidget : AppWidgetProvider() {
         internal fun isLoadingCoverForTest(): Boolean = loadingCoverUrl != null
 
         /** The track on screen changed (or its play state): redraw the widgets, if any. */
-        fun show(context: Context, title: String, artist: String, coverUrl: String?, playing: Boolean) {
-            val next = Shown(title, artist, coverUrl, playing)
+        fun show(
+            context: Context,
+            title: String,
+            artist: String,
+            coverUrl: String?,
+            playing: Boolean,
+            adStatusActive: Boolean = false,
+        ) {
+            val next = Shown(title, artist, coverUrl, playing, adStatusActive)
             if (next == shown) return
+            val coverChanged = next.coverUrl != shown.coverUrl
             shown = next
+            if (coverChanged && next.coverUrl != this.coverUrl) {
+                // Never hold previous track's bitmap when switching to a track with a new or missing URL.
+                cover = null
+                this.coverUrl = null
+            }
             val app = context.applicationContext
             val manager = AppWidgetManager.getInstance(app)
             val ids = manager.getAppWidgetIds(ComponentName(app, NowPlayingWidget::class.java))
@@ -96,21 +117,23 @@ class NowPlayingWidget : AppWidgetProvider() {
         }
 
         private fun ensureCover(app: Context, manager: AppWidgetManager) {
-            val targetUrl = shown.coverUrl ?: return
+            val targetUrl = shown.coverUrl?.takeIf { it.isNotBlank() } ?: return
             if (targetUrl == coverUrl) return
-            synchronized(coverLock) {
+            val gen = synchronized(coverLock) {
                 if (targetUrl == loadingCoverUrl) return
                 loadingCoverUrl = targetUrl
+                ++coverGeneration
             }
             coverScope.launch {
                 val bmp = runCatching {
                     coverDecoder(app, targetUrl)?.let { roundCorners(it, 36f) }
                 }.getOrNull()
-                synchronized(coverLock) {
+                val accepted = synchronized(coverLock) {
                     if (loadingCoverUrl == targetUrl) loadingCoverUrl = null
+                    bmp != null && gen == coverGeneration && shown.coverUrl == targetUrl
                 }
                 if (bmp == null) return@launch
-                if (shown.coverUrl != targetUrl) {
+                if (!accepted) {
                     if (!bmp.isRecycled) bmp.recycle()
                     return@launch
                 }
@@ -211,9 +234,14 @@ class NowPlayingWidget : AppWidgetProvider() {
         private fun render(context: Context, manager: AppWidgetManager, ids: IntArray) {
             val s = shown
             val views = RemoteViews(context.packageName, R.layout.widget_now_playing).apply {
-                setTextViewText(R.id.widget_title, s.title.ifBlank { context.getString(R.string.app_name) })
+                val resolvedTitle = when {
+                    s.title.isNotBlank() -> s.title
+                    s.adStatusActive -> context.getString(R.string.ad_playing)
+                    else -> context.getString(R.string.app_name)
+                }
+                setTextViewText(R.id.widget_title, resolvedTitle)
                 setTextViewText(R.id.widget_artist, s.artist)
-                val bmp = cover.takeIf { coverUrl == s.coverUrl }
+                val bmp = cover.takeIf { coverUrl != null && coverUrl == s.coverUrl && it?.isRecycled == false }
                 if (bmp != null) setImageViewBitmap(R.id.widget_cover, bmp) else setImageViewResource(R.id.widget_cover, R.mipmap.ic_launcher)
                 setImageViewResource(R.id.widget_play, if (s.playing) app.myspoti.host.android.R.drawable.msp_ic_pause else app.myspoti.host.android.R.drawable.msp_ic_play)
                 setOnClickPendingIntent(R.id.widget_previous, action(context, ACTION_PREVIOUS, 1))

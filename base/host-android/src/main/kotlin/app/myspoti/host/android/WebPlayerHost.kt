@@ -287,12 +287,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         // it rode on the audio files themselves and on Spotify's telemetry, so a single rule on
         // Spotify's side would flag every Orpheus install. The androidx API was made to allow that
         // header for a few origins; an empty allowlist is what suppresses it everywhere.
-        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
-            androidx.webkit.WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
-            Logbook.log("x-requested-with: off for every origin")
-        } else {
-            Logbook.log("x-requested-with: cannot be turned off on this WebView")
-        }
+        disableRequestedWithHeader(settings)
         if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.USER_AGENT_METADATA)) {
             nativeMobileMetadata = runCatching { androidx.webkit.WebSettingsCompat.getUserAgentMetadata(settings) }.getOrNull()
         }
@@ -611,6 +606,18 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
 
     /** Whether the page was shown full screen at the last [attach] (login). */
     private var lastVisible = false
+
+    @SuppressLint("RestrictedApi")
+    private fun disableRequestedWithHeader(settings: WebSettings) {
+        // REQUESTED_WITH_HEADER_ALLOW_LIST is marked @RestrictTo(LIBRARY_GROUP) in androidx.webkit 1.13.0,
+        // yet is required by WebSettingsCompat.setRequestedWithHeaderOriginAllowList to suppress X-Requested-With.
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+            androidx.webkit.WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
+            Logbook.log("x-requested-with: off for every origin")
+        } else {
+            Logbook.log("x-requested-with: cannot be turned off on this WebView")
+        }
+    }
 
     /**
      * Replaces the page after its renderer died: the dead WebView is destroyed rather than reused,
@@ -1309,7 +1316,10 @@ private class AwakeWebView(context: Context) : WebView(context) {
      */
     private var detachHeld = false
 
+    @SuppressLint("MissingSuperCall")
     override fun onDetachedFromWindow() {
+        // Intentionally deferred to releaseFromWindow() so Chromium keeps the audio compositor
+        // alive across activity/window detachment during background playback.
         detachHeld = true
     }
 

@@ -715,4 +715,149 @@ class PlayerMediaSessionTest {
         )
         assertEquals(SyncActionKind.ADJUST_SPEED, hushedNoSeek.action)
     }
+
+    @Test
+    fun `track switch resets previous video aspectRatio back to default 16_9`() = withSession(
+        initialPreferredMode = PreferredMediaMode.CLIP
+    ) { session, resolver, _, _, _, _, _, _ ->
+        resolver.recent["t1"] = readyClip("t1")
+        resolver.recent["t2"] = readyClip("t2")
+
+        session.setTrack("t1")
+        session.dispatch(MediaIntent.Prepare("t1", "T1", "A1", 180_000L))
+        session.dispatch(MediaIntent.VideoMetricsChanged(aspectRatio = 9f / 16f))
+        assertEquals(9f / 16f, session.state.value.aspectRatio, 0.001f)
+
+        session.setTrack("t2")
+        assertEquals(
+            "Track change must reset aspectRatio instead of keeping previous clip's 9:16",
+            16f / 9f,
+            session.state.value.aspectRatio,
+            0.001f,
+        )
+    }
+
+    @Test
+    fun `double playback error does not allow syncDerivedPlayback to re-enable clip in a loop`() = withSession(
+        initialPreferredMode = PreferredMediaMode.CLIP
+    ) { session, resolver, _, _, _, _, _, _ ->
+        resolver.recent["t1"] = readyClip("t1", videoUrl = "https://youtube.com/watch?v=v1")
+        session.setTrack("t1")
+        session.dispatch(MediaIntent.Prepare("t1", "T1", "A1", 180_000L))
+        assertTrue(session.state.value.clipOn)
+
+        // First error -> 1 auto retry
+        session.dispatch(MediaIntent.VideoPlaybackError("t1", "https://youtube.com/watch?v=v1"))
+        assertTrue(session.state.value.clipOn)
+
+        // Second error -> final failure; subsequent syncDerivedPlayback calls must NOT re-enable clipOn
+        session.dispatch(MediaIntent.VideoPlaybackError("t1", "https://youtube.com/watch?v=v1"))
+        assertFalse(session.state.value.clipOn)
+
+        session.dispatch(MediaIntent.UpdateEnvironment(audioBuffering = true))
+        session.dispatch(MediaIntent.UpdateEnvironment(audioBuffering = false))
+        session.dispatch(MediaIntent.OnAudioBuffering(false, "t1"))
+        assertFalse(
+            "Final clip failure must NOT be re-enabled by syncDerivedPlayback",
+            session.state.value.clipOn,
+        )
+        assertFalse(
+            "effectiveIsClip must be false after final failure so Clip button doesn't show active",
+            session.state.value.effectiveIsClip,
+        )
+    }
+
+    @Test
+    fun `late first frame, metrics, and error callbacks from old attempt or quality are ignored`() = withSession(
+        initialPreferredMode = PreferredMediaMode.CLIP
+    ) { session, resolver, _, _, _, _, _, _ ->
+        resolver.recent["t1"] = readyClip("t1", videoUrl = "https://youtube.com/watch?v=v1")
+        resolver.recent["t2"] = readyClip("t2", videoUrl = "https://youtube.com/watch?v=v2")
+
+        session.setTrack("t1")
+        session.dispatch(MediaIntent.Prepare("t1", "T1", "A1", 180_000L))
+        session.dispatch(MediaIntent.SetSurfaces(1))
+        val genA = session.state.value.clipAttemptGen
+
+        // Switch to t2 -> late frame/size/error from t1 must be ignored
+        session.setTrack("t2")
+        session.dispatch(MediaIntent.Prepare("t2", "T2", "A2", 180_000L))
+        session.dispatch(MediaIntent.SetSurfaces(1))
+        val genB = session.state.value.clipAttemptGen
+
+        session.dispatch(MediaIntent.FirstFrameRendered(genA, "t1", "https://youtube.com/watch?v=v1", ClipQuality.AUTO))
+        assertFalse(session.state.value.firstFrameRendered)
+        session.dispatch(MediaIntent.VideoMetricsChanged(aspectRatio = 4f / 3f, attemptGen = genA, quality = ClipQuality.AUTO))
+        assertEquals(16f / 9f, session.state.value.aspectRatio, 0.001f)
+        session.dispatch(MediaIntent.VideoPlaybackError("t1", "https://youtube.com/watch?v=v1", attemptGen = genA, quality = ClipQuality.AUTO))
+        assertTrue(session.state.value.clipOn)
+
+        // Quality switch bumps attemptGen -> old quality frame ignored, new quality accepted
+        session.dispatch(MediaIntent.SelectQuality(ClipQuality.P480))
+        val genB480 = session.state.value.clipAttemptGen
+        assertTrue(genB480 != genB)
+        session.dispatch(MediaIntent.FirstFrameRendered(genB, "t2", "https://youtube.com/watch?v=v2", ClipQuality.AUTO))
+        assertFalse(session.state.value.firstFrameRendered)
+        session.dispatch(MediaIntent.FirstFrameRendered(genB480, "t2", "https://youtube.com/watch?v=v2", ClipQuality.P480))
+        assertTrue(session.state.value.firstFrameRendered)
+    }
+
+    @Test
+    fun `waiting timer shows spinner at 500ms and retry prompt at 10s without resetting codec or false stall on pause`() = withSession(
+        initialPreferredMode = PreferredMediaMode.CLIP
+    ) { session, resolver, playback, delays, _, _, _, _ ->
+        resolver.recent["t1"] = readyClip("t1", videoUrl = "https://youtube.com/watch?v=v1")
+        session.setTrack("t1")
+        session.dispatch(MediaIntent.Prepare("t1", "T1", "A1", 180_000L))
+        session.dispatch(MediaIntent.SetSurfaces(1))
+        val gen = session.state.value.clipAttemptGen
+        val stopsBeforeWait = playback.stops.size
+
+        // Infinite BUFFERING: 500ms shows spinner, 10s shows Retry/Audio without stopping codec
+        session.dispatch(
+            MediaIntent.ClipPlaybackStateChanged(gen, "t1", "https://youtube.com/watch?v=v1", ClipQuality.AUTO, buffering = true)
+        )
+        assertTrue(delays.hasWaiter(500L))
+        delays.trigger(500L)
+        assertTrue(session.state.value.clipLoadingIndicator)
+        assertFalse(session.state.value.clipTimeoutPrompt)
+        assertTrue(delays.hasWaiter(9_500L))
+        delays.trigger(9_500L)
+        assertTrue(session.state.value.clipTimeoutPrompt)
+        assertEquals("Normal buffering must not restart codec", stopsBeforeWait, playback.stops.size)
+
+        // First frame arrives -> clears both loading indicator and timeout prompt
+        session.dispatch(MediaIntent.FirstFrameRendered(gen, "t1", "https://youtube.com/watch?v=v1", ClipQuality.AUTO))
+        assertFalse(session.state.value.clipLoadingIndicator)
+        assertFalse(session.state.value.clipTimeoutPrompt)
+
+        // Stall after frame 1 -> starts wait timer; pausing cancels timer cleanly
+        session.dispatch(
+            MediaIntent.ClipPlaybackStateChanged(
+                gen, "t1", "https://youtube.com/watch?v=v1", ClipQuality.AUTO,
+                buffering = false, positionAdvancing = false,
+            )
+        )
+        assertTrue(session.state.value.clipStalled)
+        assertTrue(delays.hasWaiter(500L))
+        session.dispatch(MediaIntent.UpdateEnvironment(playing = false))
+        assertFalse("Pause must never trigger hang timer", delays.hasWaiter(500L))
+        assertFalse(session.state.value.clipLoadingIndicator)
+        assertFalse(session.state.value.clipTimeoutPrompt)
+
+        // Resume + background return after double failure must NOT auto-restart failed clip
+        session.dispatch(MediaIntent.UpdateEnvironment(playing = true))
+        session.dispatch(MediaIntent.VideoPlaybackError("t1", "https://youtube.com/watch?v=v1", attemptGen = session.state.value.clipAttemptGen, quality = ClipQuality.AUTO))
+        session.dispatch(MediaIntent.VideoPlaybackError("t1", "https://youtube.com/watch?v=v1", attemptGen = session.state.value.clipAttemptGen, quality = ClipQuality.AUTO))
+        assertTrue(session.state.value.clipFailed)
+        session.dispatch(MediaIntent.OnBackground)
+        session.dispatch(MediaIntent.OnForeground)
+        assertFalse("Background return must not auto-restart failed clip", session.state.value.clipOn)
+        assertTrue(session.state.value.clipFailed)
+
+        // Explicit RetryClip clears error and restarts cleanly
+        session.dispatch(MediaIntent.RetryClip)
+        assertFalse(session.state.value.clipFailed)
+        assertTrue(session.state.value.clipOn)
+    }
 }

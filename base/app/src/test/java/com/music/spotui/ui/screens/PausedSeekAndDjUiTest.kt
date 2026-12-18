@@ -274,30 +274,28 @@ class PausedSeekAndDjUiTest {
     }
 
     @Test
-    fun djUtilityDockHidesDuplicateQueueWhileNormalPlayerKeepsThreeSlots() {
+    fun djUtilityDockHidesDuplicateQueueWhileNormalPlayerShowsLyricsAndQueueWithoutTimer() {
         var showQueue by mutableStateOf(false)
         rule.setContent {
             MaterialTheme(typography = Typography) {
                 OrpheusUtilityDock(
                     enabled = true,
                     overCanvas = false,
-                    sleepTimerLabel = null,
                     showQueue = showQueue,
                     onLyricsClick = {},
                     onQueueClick = {},
-                    onSleepTimerClick = {},
                 )
             }
         }
 
         rule.onNodeWithText("Текст").assertIsDisplayed()
-        rule.onNodeWithText("Таймер").assertIsDisplayed()
+        rule.onNodeWithText("Таймер").assertDoesNotExist()
         rule.onNodeWithText("Очередь").assertDoesNotExist()
 
         showQueue = true
         rule.waitForIdle()
         rule.onNodeWithText("Текст").assertIsDisplayed()
         rule.onNodeWithText("Очередь").assertIsDisplayed()
-        rule.onNodeWithText("Таймер").assertIsDisplayed()
+        rule.onNodeWithText("Таймер").assertDoesNotExist()
     }
 }

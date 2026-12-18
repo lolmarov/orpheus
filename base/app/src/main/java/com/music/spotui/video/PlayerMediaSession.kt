@@ -114,6 +114,13 @@ data class MediaSessionState(
     val videoDurationMs: Long = 0L,
     val activeHeight: Int = 0,
     val availableHeights: List<Int> = emptyList(),
+    val clipAttemptGen: Long = 0L,
+    val clipFailed: Boolean = false,
+    val clipLoadingIndicator: Boolean = false,
+    val clipTimeoutPrompt: Boolean = false,
+    val firstFrameRendered: Boolean = false,
+    val clipBuffering: Boolean = false,
+    val clipStalled: Boolean = false,
 
     // Shared clip overlay chrome state (portrait pill & fullscreen controls)
     val clipOverlayVisible: Boolean = true,
@@ -136,7 +143,7 @@ data class MediaSessionState(
         get() = hasVideo
 
     val effectiveIsClip: Boolean
-        get() = preferredMode == PreferredMediaMode.CLIP && hasVideo
+        get() = preferredMode == PreferredMediaMode.CLIP && hasVideo && !clipFailed
 
     val canvasReadyOnScreen: Boolean
         get() = canvasUrl != null && canvasFirstFrameShown
@@ -259,13 +266,35 @@ sealed interface MediaIntent {
     data class SetHush(val on: Boolean) : MediaIntent
 
     // Playback engine feedback & timeline
+    data object RetryClip : MediaIntent
+    data class FirstFrameRendered(
+        val attemptGen: Long,
+        val trackId: String,
+        val videoUrl: String,
+        val quality: ClipQuality,
+    ) : MediaIntent
+    data class ClipPlaybackStateChanged(
+        val attemptGen: Long,
+        val trackId: String,
+        val videoUrl: String,
+        val quality: ClipQuality,
+        val buffering: Boolean,
+        val positionAdvancing: Boolean = true,
+    ) : MediaIntent
     data class VideoMetricsChanged(
         val aspectRatio: Float? = null,
         val videoDurationMs: Long? = null,
         val activeHeight: Int? = null,
         val availableHeights: List<Int>? = null,
+        val attemptGen: Long? = null,
+        val quality: ClipQuality? = null,
     ) : MediaIntent
-    data class VideoPlaybackError(val trackId: String, val videoUrl: String) : MediaIntent
+    data class VideoPlaybackError(
+        val trackId: String,
+        val videoUrl: String,
+        val attemptGen: Long? = null,
+        val quality: ClipQuality? = null,
+    ) : MediaIntent
     data class SeekClip(val videoMs: Long) : MediaIntent
     data object OnEnergyPolicyChanged : MediaIntent
 }
@@ -289,6 +318,8 @@ class PlayerMediaSession(
     private val canvasCleanGraceMs: Long = 8_000L,
     private val surfaceIdleGraceMs: Long = 500L,
     private val failureCooldownMs: Long = 30_000L,
+    private val loadingIndicatorDelayMs: Long = 500L,
+    private val stallTimeoutMs: Long = 10_000L,
     private val onPersistPreferredMode: (PreferredMediaMode) -> Unit = {},
     private val onPersistClipQuality: (ClipQuality) -> Unit = {},
     private val onPersistClipSound: (Boolean) -> Unit = {},
@@ -314,6 +345,7 @@ class PlayerMediaSession(
 
     private val hushState = ClipHushState()
     private val generation = AtomicLong()
+    private val attemptGenCounter = AtomicLong()
     private val prefetchSequence = AtomicLong()
     private val failedUntil = HashMap<String, Long>()
     private val prefetching = Collections.synchronizedSet(HashSet<String>())
@@ -325,6 +357,8 @@ class PlayerMediaSession(
     private var overlayTimerJob: Job? = null
     private var canvasCleanGraceJob: Job? = null
     private var canvasCleanGraceTrackId: String = ""
+    private var clipWaitJob: Job? = null
+    private var clipWaitKey: String = ""
 
     private var playerScreens = 0
     private var errorRetryUsedFor: String? = null
@@ -370,8 +404,11 @@ class PlayerMediaSession(
             MediaIntent.ClearSession -> handleClearSession()
             is MediaIntent.SetClipOn -> handleSetClipOn(intent.on, withHaptic = true)
             is MediaIntent.SetHush -> setHushed(intent.on)
+            MediaIntent.RetryClip -> handleRetryClip()
+            is MediaIntent.FirstFrameRendered -> handleFirstFrameRendered(intent)
+            is MediaIntent.ClipPlaybackStateChanged -> handleClipPlaybackStateChanged(intent)
             is MediaIntent.VideoMetricsChanged -> handleVideoMetricsChanged(intent)
-            is MediaIntent.VideoPlaybackError -> handleVideoPlaybackError(intent.trackId, intent.videoUrl)
+            is MediaIntent.VideoPlaybackError -> handleVideoPlaybackError(intent.trackId, intent.videoUrl, intent.attemptGen, intent.quality)
             is MediaIntent.SeekClip -> handleSeekClip(intent.videoMs)
             MediaIntent.OnEnergyPolicyChanged -> handleEnergyPolicyChanged()
         }
@@ -403,18 +440,26 @@ class PlayerMediaSession(
     private fun handleSetPreferredMode(mode: PreferredMediaMode) {
         val want = mode == PreferredMediaMode.CLIP
         val prev = _state.value
-        if (prev.preferredMode == mode && prev.wantVideo == want) {
+        if (prev.preferredMode == mode && prev.wantVideo == want && !(want && prev.clipFailed)) {
             if (!want && (prev.clipOn || prev.fullscreen)) {
                 setClipOnInternal(false, withHaptic = false)
             }
             return
         }
+        val retryingFailed = want && prev.clipFailed
+        if (retryingFailed) errorRetryUsedFor = null
         _state.update {
             it.copy(
                 preferredMode = mode,
                 wantVideo = want,
                 fullscreen = if (want) it.fullscreen else false,
                 qualityMenuVisible = if (want) it.qualityMenuVisible else false,
+                clipFailed = if (retryingFailed) false else it.clipFailed,
+                clipLoadingIndicator = if (!want || retryingFailed) false else it.clipLoadingIndicator,
+                clipTimeoutPrompt = if (!want || retryingFailed) false else it.clipTimeoutPrompt,
+                clipBuffering = if (!want || retryingFailed) false else it.clipBuffering,
+                clipStalled = if (!want || retryingFailed) false else it.clipStalled,
+                firstFrameRendered = if (!want || retryingFailed) false else it.firstFrameRendered,
             )
         }
         onPersistPreferredMode(mode)
@@ -422,6 +467,7 @@ class PlayerMediaSession(
             if (_state.value.clipOn) {
                 setClipOnInternal(false, withHaptic = true)
             }
+            syncClipWaitTimer()
             syncCanvasCleanGrace()
             scheduleOverlayTimer(reset = false)
             return
@@ -429,6 +475,7 @@ class PlayerMediaSession(
         syncCanvasCleanGrace()
         val ready = _state.value.clipState as? ClipState.Ready
         if (ready != null && _state.value.hasVideo && !_state.value.clipOn) {
+            if (retryingFailed) playback.invalidateStreams(ready.videoUrl)
             setClipOnInternal(true, withHaptic = true)
         } else {
             syncDerivedPlayback()
@@ -525,13 +572,23 @@ class PlayerMediaSession(
     private fun handleSelectQuality(quality: ClipQuality) {
         val prev = _state.value
         if (prev.selectedQuality == quality && !prev.qualityMenuVisible) return
+        val qualityChanged = prev.selectedQuality != quality
+        val nextGen = if (qualityChanged) attemptGenCounter.incrementAndGet() else prev.clipAttemptGen
+        if (qualityChanged) errorRetryUsedFor = null
         _state.update {
             it.copy(
                 selectedQuality = quality,
                 qualityMenuVisible = false,
+                clipAttemptGen = nextGen,
+                firstFrameRendered = if (qualityChanged) false else it.firstFrameRendered,
+                clipLoadingIndicator = if (qualityChanged) false else it.clipLoadingIndicator,
+                clipTimeoutPrompt = if (qualityChanged) false else it.clipTimeoutPrompt,
+                clipBuffering = if (qualityChanged) false else it.clipBuffering,
+                clipStalled = if (qualityChanged) false else it.clipStalled,
+                clipFailed = if (qualityChanged) false else it.clipFailed,
             )
         }
-        if (prev.selectedQuality != quality) {
+        if (qualityChanged) {
             onPersistClipQuality(quality)
             val ready = _state.value.clipState as? ClipState.Ready
             if (ready != null) {
@@ -539,11 +596,14 @@ class PlayerMediaSession(
                 playback.preload(ready.videoUrl, quality, fresh = false) {
                     val cur = _state.value
                     val curReady = cur.clipState as? ClipState.Ready
-                    if (cur.clipOn && curReady != null && curReady.trackId == cur.trackKey) {
+                    if (cur.clipOn && !cur.clipFailed && cur.clipAttemptGen == nextGen &&
+                        cur.selectedQuality == quality && curReady != null && curReady.trackId == cur.trackKey
+                    ) {
                         startIfEligible(curReady)
                     }
                 }
             }
+            syncClipWaitTimer()
         }
         scheduleOverlayTimer(reset = true)
     }
@@ -656,6 +716,7 @@ class PlayerMediaSession(
         } else {
             syncDerivedPlayback()
         }
+        syncClipWaitTimer()
     }
 
     private fun handleSetSurfaces(count: Int) {
@@ -686,6 +747,7 @@ class PlayerMediaSession(
                 if (_state.value.surfaces == 0) refineJob?.cancel()
             }
         }
+        syncClipWaitTimer()
     }
 
     private fun handleSurfaceAvailable() {
@@ -705,6 +767,7 @@ class PlayerMediaSession(
         val cur = _state.value
         if (value && cur.clipState !is ClipState.Ready) return
         if (withHaptic) onHapticClick()
+        val nextGen = if (value && !cur.clipOn) attemptGenCounter.incrementAndGet() else cur.clipAttemptGen
         _state.update {
             it.copy(
                 clipOn = value,
@@ -712,11 +775,19 @@ class PlayerMediaSession(
                 fullscreen = if (!value) false else it.fullscreen,
                 qualityMenuVisible = if (!value) false else it.qualityMenuVisible,
                 clipOverlayVisible = if (value) true else it.clipOverlayVisible,
+                clipAttemptGen = nextGen,
+                clipFailed = if (value) false else it.clipFailed,
+                clipLoadingIndicator = false,
+                clipTimeoutPrompt = false,
+                firstFrameRendered = false,
+                clipBuffering = false,
+                clipStalled = false,
             )
         }
         if (!value) {
             setHushed(false)
             refineJob?.cancel()
+            syncClipWaitTimer()
             playback.stop(clearMedia = false)
             playback.onVideoModeActiveChanged(false)
             scheduleOverlayTimer(reset = false)
@@ -725,6 +796,7 @@ class PlayerMediaSession(
         playback.onVideoModeActiveChanged(true)
         val ready = _state.value.clipState as? ClipState.Ready ?: return
         startIfEligible(ready)
+        syncClipWaitTimer()
         scheduleOverlayTimer(reset = true)
     }
 
@@ -1021,9 +1093,13 @@ class PlayerMediaSession(
     private fun resetForTrack(trackId: String, title: String, artist: String, durationMs: Long) {
         val cur = _state.value
         generation.incrementAndGet()
+        val nextAttemptGen = attemptGenCounter.incrementAndGet()
         errorRetryUsedFor = null
         nextPrepareAt = 0L
         prepareJob?.cancel()
+        clipWaitJob?.cancel()
+        clipWaitJob = null
+        clipWaitKey = ""
         prefetchJobs.entries.removeAll { (id, job) ->
             if (id != trackId) {
                 job.cancel()
@@ -1047,9 +1123,17 @@ class PlayerMediaSession(
                 fullscreen = false,
                 qualityMenuVisible = false,
                 clipOverlayVisible = true,
+                aspectRatio = 16f / 9f,
                 activeHeight = 0,
                 availableHeights = emptyList(),
                 videoDurationMs = 0L,
+                clipAttemptGen = nextAttemptGen,
+                clipFailed = false,
+                clipLoadingIndicator = false,
+                clipTimeoutPrompt = false,
+                firstFrameRendered = false,
+                clipBuffering = false,
+                clipStalled = false,
                 clipState = ClipState.Idle,
             )
         }
@@ -1065,7 +1149,10 @@ class PlayerMediaSession(
             videoOn = cur.clipOn,
             playerVisible = playerScreens > 0,
         )
-        if (cur.audioBuffering || !allowed) return
+        if (cur.audioBuffering || !allowed || cur.clipFailed) {
+            syncClipWaitTimer()
+            return
+        }
         val actual = cur.activeMediaTrackKey
         if (actual.isNotBlank() && actual != cur.trackKey) {
             prepare(actual, cur.title, cur.artist, songDurationProvider())
@@ -1077,10 +1164,18 @@ class PlayerMediaSession(
             resumeWantedIfReady()
             syncDerivedPlayback()
         }
+        syncClipWaitTimer()
     }
 
     private fun handleOnBackground() {
-        _state.update { it.copy(appVisible = false) }
+        _state.update {
+            it.copy(
+                appVisible = false,
+                clipLoadingIndicator = false,
+                clipTimeoutPrompt = false,
+                clipStalled = false,
+            )
+        }
         setHushed(false)
         prepareJob?.cancel()
         prefetchJobs.values.forEach { it.cancel() }
@@ -1089,6 +1184,9 @@ class PlayerMediaSession(
         surfaceIdleJob = null
         overlayTimerJob?.cancel()
         overlayTimerJob = null
+        clipWaitJob?.cancel()
+        clipWaitJob = null
+        clipWaitKey = ""
         resolver.discardRetained()
         playback.stop(clearMedia = true)
         if (_state.value.clipState is ClipState.Searching) {
@@ -1107,7 +1205,11 @@ class PlayerMediaSession(
         overlayTimerJob = null
         canvasCleanGraceJob?.cancel()
         canvasCleanGraceJob = null
+        clipWaitJob?.cancel()
+        clipWaitJob = null
+        clipWaitKey = ""
         settled = null
+        errorRetryUsedFor = null
         failedUntil.clear()
         resolver.clearMemory()
         if (_state.value.clipOn) playback.onVideoModeActiveChanged(false)
@@ -1121,9 +1223,17 @@ class PlayerMediaSession(
                 fullscreen = false,
                 qualityMenuVisible = false,
                 canvasCleanRequested = false,
+                aspectRatio = 16f / 9f,
                 activeHeight = 0,
                 availableHeights = emptyList(),
                 videoDurationMs = 0L,
+                clipAttemptGen = attemptGenCounter.incrementAndGet(),
+                clipFailed = false,
+                clipLoadingIndicator = false,
+                clipTimeoutPrompt = false,
+                firstFrameRendered = false,
+                clipBuffering = false,
+                clipStalled = false,
                 clipState = ClipState.Idle,
             )
         }
@@ -1142,7 +1252,134 @@ class PlayerMediaSession(
         }
     }
 
+    private fun handleRetryClip() {
+        val cur = _state.value
+        val ready = cur.clipState as? ClipState.Ready ?: return
+        if (!cur.hasVideo) return
+        errorRetryUsedFor = null
+        val nextGen = attemptGenCounter.incrementAndGet()
+        playback.invalidateStreams(ready.videoUrl)
+        _state.update {
+            it.copy(
+                preferredMode = PreferredMediaMode.CLIP,
+                wantVideo = true,
+                clipAttemptGen = nextGen,
+                clipFailed = false,
+                clipLoadingIndicator = false,
+                clipTimeoutPrompt = false,
+                firstFrameRendered = false,
+                clipBuffering = false,
+                clipStalled = false,
+            )
+        }
+        onPersistPreferredMode(PreferredMediaMode.CLIP)
+        if (cur.clipOn) {
+            startIfEligible(ready)
+            syncClipWaitTimer()
+            scheduleOverlayTimer(reset = true)
+        } else {
+            setClipOnInternal(true, withHaptic = true, updateWant = true)
+        }
+    }
+
+    private fun handleFirstFrameRendered(intent: MediaIntent.FirstFrameRendered) {
+        val cur = _state.value
+        val ready = cur.clipState as? ClipState.Ready ?: return
+        if (intent.attemptGen != cur.clipAttemptGen ||
+            intent.trackId != cur.trackKey ||
+            intent.videoUrl != ready.videoUrl ||
+            intent.quality != cur.selectedQuality ||
+            !cur.clipOn ||
+            cur.surfaces <= 0
+        ) {
+            return
+        }
+        _state.update {
+            it.copy(
+                firstFrameRendered = true,
+                clipLoadingIndicator = false,
+                clipTimeoutPrompt = false,
+                clipBuffering = false,
+                clipStalled = false,
+            )
+        }
+        syncClipWaitTimer()
+    }
+
+    private fun handleClipPlaybackStateChanged(intent: MediaIntent.ClipPlaybackStateChanged) {
+        val cur = _state.value
+        val ready = cur.clipState as? ClipState.Ready ?: return
+        if (intent.attemptGen != cur.clipAttemptGen ||
+            intent.trackId != cur.trackKey ||
+            intent.videoUrl != ready.videoUrl ||
+            intent.quality != cur.selectedQuality ||
+            !cur.clipOn
+        ) {
+            return
+        }
+        val stalled = !intent.buffering && !intent.positionAdvancing && cur.firstFrameRendered
+        val recovered = !intent.buffering && intent.positionAdvancing && cur.firstFrameRendered
+        _state.update {
+            it.copy(
+                clipBuffering = intent.buffering,
+                clipStalled = stalled,
+                clipLoadingIndicator = if (recovered) false else it.clipLoadingIndicator,
+                clipTimeoutPrompt = if (recovered) false else it.clipTimeoutPrompt,
+            )
+        }
+        syncClipWaitTimer()
+    }
+
+    private fun syncClipWaitTimer() {
+        val cur = _state.value
+        val waiting = cur.clipOn &&
+            cur.appVisible &&
+            cur.playing &&
+            !cur.audioBuffering &&
+            cur.surfaces > 0 &&
+            !cur.hasRemoteDevice &&
+            !cur.adPlaying &&
+            !cur.clipFailed &&
+            (!cur.firstFrameRendered || cur.clipBuffering || cur.clipStalled)
+        if (!waiting) {
+            clipWaitJob?.cancel()
+            clipWaitJob = null
+            clipWaitKey = ""
+            if (cur.clipLoadingIndicator || cur.clipTimeoutPrompt) {
+                _state.update { it.copy(clipLoadingIndicator = false, clipTimeoutPrompt = false) }
+            }
+            return
+        }
+        val key = "${cur.clipAttemptGen}:${cur.trackKey}:${cur.clipBuffering}:${cur.clipStalled}:${cur.firstFrameRendered}"
+        if (clipWaitJob?.isActive == true && clipWaitKey == key) return
+        clipWaitJob?.cancel()
+        clipWaitKey = key
+        val expectedGen = cur.clipAttemptGen
+        val expectedTrack = cur.trackKey
+        clipWaitJob = scope.launch {
+            delayFn(loadingIndicatorDelayMs)
+            val mid = _state.value
+            if (mid.clipAttemptGen != expectedGen || mid.trackKey != expectedTrack || !mid.clipOn || mid.clipFailed) return@launch
+            if (!mid.firstFrameRendered || mid.clipBuffering || mid.clipStalled) {
+                _state.update { it.copy(clipLoadingIndicator = true) }
+            }
+            val remaining = (stallTimeoutMs - loadingIndicatorDelayMs).coerceAtLeast(0L)
+            if (remaining > 0L) delayFn(remaining)
+            val end = _state.value
+            if (end.clipAttemptGen != expectedGen || end.trackKey != expectedTrack || !end.clipOn || end.clipFailed) return@launch
+            if (end.playing && end.appVisible && !end.audioBuffering && end.surfaces > 0 &&
+                !end.hasRemoteDevice && !end.adPlaying &&
+                (!end.firstFrameRendered || end.clipBuffering || end.clipStalled)
+            ) {
+                _state.update { it.copy(clipLoadingIndicator = true, clipTimeoutPrompt = true) }
+            }
+        }
+    }
+
     private fun handleVideoMetricsChanged(intent: MediaIntent.VideoMetricsChanged) {
+        val cur = _state.value
+        if (intent.attemptGen != null && intent.attemptGen != cur.clipAttemptGen) return
+        if (intent.quality != null && intent.quality != cur.selectedQuality) return
         _state.update {
             it.copy(
                 aspectRatio = intent.aspectRatio ?: it.aspectRatio,
@@ -1153,30 +1390,85 @@ class PlayerMediaSession(
         }
     }
 
-    private fun handleVideoPlaybackError(trackId: String, videoUrl: String) {
-        playback.invalidateStreams(videoUrl)
+    private fun handleVideoPlaybackError(
+        trackId: String,
+        videoUrl: String,
+        attemptGen: Long? = null,
+        quality: ClipQuality? = null,
+    ) {
         val cur = _state.value
-        val ready = (cur.clipState as? ClipState.Ready)?.takeIf { it.trackId == trackId } ?: return
+        val ready = (cur.clipState as? ClipState.Ready)?.takeIf {
+            it.trackId == trackId && it.videoUrl == videoUrl
+        } ?: return
+        if (trackId != cur.trackKey) return
+        if (attemptGen != null && attemptGen != cur.clipAttemptGen) return
+        if (quality != null && quality != cur.selectedQuality) return
+        playback.invalidateStreams(videoUrl)
         if (errorRetryUsedFor == trackId) {
+            clipWaitJob?.cancel()
+            clipWaitJob = null
+            clipWaitKey = ""
             if (cur.clipOn) {
-                setClipOnInternal(false, withHaptic = false)
+                setHushed(false)
+                refineJob?.cancel()
+                playback.stop(clearMedia = false)
+                playback.onVideoModeActiveChanged(false)
+                _state.update {
+                    it.copy(
+                        clipOn = false,
+                        fullscreen = false,
+                        qualityMenuVisible = false,
+                        clipFailed = true,
+                        clipLoadingIndicator = false,
+                        clipTimeoutPrompt = false,
+                        firstFrameRendered = false,
+                        clipBuffering = false,
+                        clipStalled = false,
+                    )
+                }
+                scheduleOverlayTimer(reset = false)
+                onLogWarning("Video clip failed for $trackId after retry; keeping audio on exact position", null)
             } else {
                 nextPrepareAt = elapsedMs() + failureCooldownMs
                 markFailed(trackId)
                 if (settled?.trackId == trackId) settled = SettledTrack(trackId, nextPrepareAt)
-                _state.update { it.copy(clipState = ClipState.Idle) }
+                _state.update {
+                    it.copy(
+                        clipState = ClipState.Idle,
+                        clipFailed = false,
+                        clipLoadingIndicator = false,
+                        clipTimeoutPrompt = false,
+                        firstFrameRendered = false,
+                        clipBuffering = false,
+                        clipStalled = false,
+                    )
+                }
                 onLogWarning("Video warm stream failed for $trackId after retry", null)
             }
             return
         }
         errorRetryUsedFor = trackId
-        playback.preload(videoUrl, cur.selectedQuality, fresh = true) {
+        val retryGen = attemptGenCounter.incrementAndGet()
+        val retryQuality = cur.selectedQuality
+        _state.update {
+            it.copy(
+                clipAttemptGen = retryGen,
+                firstFrameRendered = false,
+                clipBuffering = true,
+                clipStalled = false,
+                clipTimeoutPrompt = false,
+            )
+        }
+        playback.preload(videoUrl, retryQuality, fresh = true) {
             val now = _state.value
-            if (now.trackKey == trackId) {
+            if (now.trackKey == trackId && now.clipAttemptGen == retryGen &&
+                now.selectedQuality == retryQuality && !now.clipFailed
+            ) {
                 if (now.clipOn) startIfEligible(ready)
                 else warmIfEligible()
             }
         }
+        syncClipWaitTimer()
     }
 
     private fun handleSeekClip(videoMs: Long) {
@@ -1192,7 +1484,7 @@ class PlayerMediaSession(
     private fun resumeWantedIfReady() {
         val cur = _state.value
         val wanted = cur.wantVideo || cur.preferredMode == PreferredMediaMode.CLIP
-        if (wanted && !cur.clipOn && !cur.hasRemoteDevice && cur.musicVideoEnabled && !cur.dataSaverActive) {
+        if (wanted && !cur.clipOn && !cur.clipFailed && !cur.hasRemoteDevice && cur.musicVideoEnabled && !cur.dataSaverActive) {
             if (cur.clipState is ClipState.Ready) {
                 setClipOnInternal(true, withHaptic = false)
             }

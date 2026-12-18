@@ -66,6 +66,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -282,13 +283,16 @@ internal fun rememberLyricsState(vm: LyricsViewModel, title: String, artist: Str
     return vm.state.collectAsState().value
 }
 
+/**
+ * Keeps the screen awake while synced lyrics are active and [LyricsKeepAwakePref] is enabled.
+ * Uses Compose's reference-counted [Modifier.keepScreenOn] so disposing lyrics never clears
+ * another owner's keep-screen-on request (e.g. an active music video clip).
+ */
 @Composable
 internal fun KeepScreenOnForLyrics(active: Boolean) {
-    val view = LocalView.current
     val on = active && LyricsKeepAwakePref.on
-    DisposableEffect(view, on) {
-        if (on) view.keepScreenOn = true
-        onDispose { if (on) view.keepScreenOn = false }
+    if (on) {
+        Box(modifier = Modifier.size(0.dp).keepScreenOn())
     }
 }
 

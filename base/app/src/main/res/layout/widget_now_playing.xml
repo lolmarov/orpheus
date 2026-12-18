@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Home screen widget (4x1): Orpheus Hub dark surface (#15131C), rounded cover, coral Play accent. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -51,6 +52,7 @@
             android:textSize="12sp" />
     </LinearLayout>
 
+    <!-- RemoteViews inflates platform android.widget.ImageButton in the launcher process, where app:tint is unsupported. -->
     <ImageButton
         android:id="@+id/widget_previous"
         android:layout_width="38dp"
@@ -60,7 +62,8 @@
         android:padding="7dp"
         android:scaleType="fitCenter"
         android:src="@drawable/msp_ic_previous"
-        android:tint="#FFF7F8FC" />
+        android:tint="#FFF7F8FC"
+        tools:ignore="UseAppTint" />
 
     <ImageButton
         android:id="@+id/widget_play"
@@ -72,7 +75,8 @@
         android:padding="8dp"
         android:scaleType="fitCenter"
         android:src="@drawable/msp_ic_play"
-        android:tint="#FFFFFFFF" />
+        android:tint="#FFFFFFFF"
+        tools:ignore="UseAppTint" />
 
     <ImageButton
         android:id="@+id/widget_next"
@@ -83,5 +87,6 @@
         android:padding="7dp"
         android:scaleType="fitCenter"
         android:src="@drawable/msp_ic_next"
-        android:tint="#FFF7F8FC" />
+        android:tint="#FFF7F8FC"
+        tools:ignore="UseAppTint" />
 </LinearLayout>
