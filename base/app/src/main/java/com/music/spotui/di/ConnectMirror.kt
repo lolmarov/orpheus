@@ -174,8 +174,12 @@ object ConnectMirror {
         localWasPlaying = playing; localAtMs = positionMs; localAtTime = now
         localOrigin = origin
         val download = origin == MirrorRules.Origin.DOWNLOAD
-        // A download is mirrored by its own setting, only online and not in Offline mode (the page cannot/should not stream).
-        val online = !download || com.music.spotui.data.offline.OfflineStore.isOnline(com.music.spotui.di.Graph.app)
+        // A download is mirrored by its own setting, only online (Spotify reachable) and not in Offline mode.
+        val online = !download || if (com.music.spotui.data.offline.NetworkMonitor.isInitialized) {
+            com.music.spotui.data.offline.NetworkMonitor.isSpotifyEffectivelyOnline
+        } else {
+            com.music.spotui.data.offline.OfflineStore.isOnline(com.music.spotui.di.Graph.app)
+        }
         val preferOffline = download && com.music.spotui.data.preferences.OfflineModePref.isPreferOffline(LocalPlayer.contextUri)
         // An extension that mirrors the download itself (playback.mirror) keeps the page, as before that setting.
         val extensionHolds = download && (yieldedUri == uri || com.music.spotui.extensions.Extensions.mirror.active != null)
@@ -236,11 +240,19 @@ object ConnectMirror {
     fun onWeb(s: PlayerState) {
         val w = want ?: return
         val item = s.item ?: return
-        if (localOrigin == MirrorRules.Origin.DOWNLOAD &&
-            (!com.music.spotui.data.offline.OfflineStore.isOnline(com.music.spotui.di.Graph.app) ||
-                com.music.spotui.data.preferences.OfflineModePref.isPreferOffline(LocalPlayer.contextUri))) {
-            stop("offline: local download plays alone", pausePage = false)
-            return
+        if (localOrigin == MirrorRules.Origin.DOWNLOAD) {
+            val spotifyOnline = if (com.music.spotui.data.offline.NetworkMonitor.isInitialized) {
+                com.music.spotui.data.offline.NetworkMonitor.isSpotifyEffectivelyOnline
+            } else {
+                com.music.spotui.data.offline.OfflineStore.isOnline(com.music.spotui.di.Graph.app)
+            }
+            if (!spotifyOnline || com.music.spotui.data.DataSaver.active ||
+                com.music.spotui.data.preferences.OfflineModePref.isPreferOffline(LocalPlayer.contextUri)
+            ) {
+                // Always pause the local Web Player before unmuting so buffered audio cannot play alongside the download.
+                stop("offline: local download plays alone", pausePage = true)
+                return
+            }
         }
         val now = System.currentTimeMillis()
         // An ad, a song still loading, Spotify limiting plays: nothing to judge on. The page's clock
@@ -494,7 +506,17 @@ object ConnectMirror {
         if (!running) return false
         running = false
         generation++
-        val heard = pausePage && want?.paused == false && !page.playsElsewhere.value
+        val elsewhere = page.playsElsewhere.value
+        val wantPaused = want?.paused ?: true
+        val webPaused = page.state.value?.isPaused
+        val localPlayingNow = runCatching { LocalPlayer.isPlaying() }.getOrDefault(false)
+        val initialPlan = MirrorRules.planStop(
+            pauseRequested = pausePage,
+            wantPaused = wantPaused,
+            webPaused = webPaused,
+            playsElsewhere = elsewhere,
+            pauseSucceeded = null,
+        )
         want = null; previousUri = null; lastWeb = null; gapFrom = null; landed = false; stalled = false
         main.removeCallbacks(recheck)
         main.removeCallbacks(sendPlay); pendingContext = null; recentPlays.clear()
@@ -502,16 +524,31 @@ object ConnectMirror {
         driftJob?.cancel(); driftJob = null
         echo.clear()
         LocalPlayer.setMirrorFocus(false)
-        log("off: $reason")
-        // Behind the lock: a play still on its way lands first, then is paused here. Waited for by
-        // the next transport command (SongPlayer): a song Spotify plays next must find the page
-        // heard, at the user's quality, the mirrored one paused. Each step on its own: a pause that
-        // fails must not leave the page unheard or at its lowest quality.
+        log("off: $reason (localPlaying=$localPlayingNow webPaused=$webPaused wantPaused=$wantPaused elsewhere=$elsewhere pausePage=${initialPlan.shouldPausePage})")
+        // Behind the lock: a play still on its way lands first, then is paused before unmuting.
+        // Never unmute a locally playing buffered Web Player if pause fails!
         ending = MyspotiRuntime.scope.launch {
             lock.withLock {
-                if (heard) runCatching { api.player.pause() }.onFailure { log("ending: pause failed: ${it.message}") }
-                runCatching { api.player.setLocalMute(false) }.onFailure { log("ending: unmute failed: ${it.message}") }
-                runCatching { page.setMirroring(false) }.onFailure { log("ending: quality not restored: ${it.message}") }
+                val pauseOk = if (initialPlan.shouldPausePage) {
+                    runCatching { api.player.pause() }
+                        .onFailure { log("ending: pause failed: ${it.message}") }
+                        .isSuccess
+                } else null
+                val finalPlan = MirrorRules.planStop(
+                    pauseRequested = pausePage,
+                    wantPaused = wantPaused,
+                    webPaused = webPaused,
+                    playsElsewhere = elsewhere,
+                    pauseSucceeded = pauseOk,
+                )
+                if (finalPlan.shouldUnmutePage) {
+                    runCatching { api.player.setLocalMute(false) }.onFailure { log("ending: unmute failed: ${it.message}") }
+                } else {
+                    log("ending: keeping Web Player muted because pause failed while local playback may still be buffered")
+                }
+                if (finalPlan.shouldRestoreQuality) {
+                    runCatching { page.setMirroring(false) }.onFailure { log("ending: quality not restored: ${it.message}") }
+                }
             }
         }
         return true

@@ -580,7 +580,7 @@
     <string name="settings_headset_skip_detail">Désactivé : ils passent à l\'épisode suivant ou précédent</string>
     <string name="settings_connect_mirror_title">Compter les écoutes des extensions sur Spotify</string>
     <string name="settings_download_sync_title">Synchroniser les titres téléchargés avec Spotify</string>
-    <string name="settings_download_sync_detail">En ligne, un titre téléchargé joue aussi en muet sur Spotify : l\'écoute est comptée et vos appareils le voient et le contrôlent. Désactivé, les téléchargements ne jouent que depuis le téléphone.</string>
+    <string name="settings_download_sync_detail">En ligne (hors mode Hors connexion), un titre Spotify téléchargé joue aussi en muet dans le lecteur web en arrière-plan (consomme des données) afin que vos appareils le voient et le contrôlent. La prise en compte dans Wrapped ou Recap n\'est pas garantie. Désactivé en mode Hors connexion ; éteint, les téléchargements jouent uniquement depuis le téléphone.</string>
     <string name="settings_connect_mirror_detail">Joue le titre Spotify en sourdine en arrière-plan : l\'écoute compte et vos appareils peuvent la contrôler. Utilise un peu plus de données et de batterie : désactivez-le si vous n\'en avez pas besoin.</string>
     <string name="explicit_badge">E</string>
     <string name="spotify_plan">Spotify %1$s</string>

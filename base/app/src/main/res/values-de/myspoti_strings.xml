@@ -573,7 +573,7 @@
     <string name="settings_headset_skip_detail">Aus: sie wechseln zur nächsten oder vorherigen Folge</string>
     <string name="settings_connect_mirror_title">Erweiterungs-Wiedergaben bei Spotify zählen</string>
     <string name="settings_download_sync_title">Heruntergeladene Titel mit Spotify synchronisieren</string>
-    <string name="settings_download_sync_detail">Wenn du online bist, läuft ein heruntergeladener Titel auch stumm auf Spotify: Er wird gezählt und deine Geräte sehen und steuern ihn. Aus: Downloads laufen nur auf dem Handy.</string>
+    <string name="settings_download_sync_detail">Wenn du online bist (nicht im Offline-Modus), läuft ein heruntergeladener Spotify-Titel zusätzlich stumm im Hintergrund-Webplayer (verbraucht Daten), damit deine Geräte ihn sehen und steuern können. Eine Zählung für Wrapped oder Recap ist nicht garantiert. Im Offline-Modus deaktiviert; aus: Downloads laufen nur auf dem Handy.</string>
     <string name="settings_connect_mirror_detail">Spielt den Spotify-Titel stumm im Hintergrund ab, damit er gezählt wird und deine Geräte ihn steuern können. Braucht etwas mehr Daten und Akku: schalte es aus, wenn du es nicht brauchst.</string>
     <string name="explicit_badge">E</string>
     <string name="spotify_plan">Spotify %1$s</string>

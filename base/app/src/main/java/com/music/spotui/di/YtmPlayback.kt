@@ -45,7 +45,12 @@ object YtmPlayback {
                     durationMs = t.durationMs.toInt(),
                 )
             }
-            if (!OfflineStore.isOnline(Graph.app) || com.music.spotui.data.DataSaver.active) {
+            val spotifyOnline = if (com.music.spotui.data.offline.NetworkMonitor.isInitialized) {
+                com.music.spotui.data.offline.NetworkMonitor.isSpotifyEffectivelyOnline
+            } else {
+                OfflineStore.isOnline(Graph.app) && !com.music.spotui.data.DataSaver.active
+            }
+            if (!spotifyOnline) {
                 val pickedSong = songs.firstOrNull { it.spotifyTrackId == track.id } ?: SongsModel(
                     id = track.uri.hashCode() and 0x7fffffff,
                     title = track.title,
@@ -148,7 +153,11 @@ object YtmPlayback {
         if (tracks.isEmpty()) return
         val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
         val picked = tracks[safeIdx]
-        val online = OfflineStore.isOnline(Graph.app) && !DataSaver.active
+        val online = if (com.music.spotui.data.offline.NetworkMonitor.isInitialized) {
+            com.music.spotui.data.offline.NetworkMonitor.isYtmEffectivelyOnline
+        } else {
+            OfflineStore.isOnline(Graph.app) && !DataSaver.active
+        }
         val queue = resolveQueue(tracks, safeIdx, online, preferOffline)
         if (queue == null) {
             android.widget.Toast.makeText(
@@ -158,6 +167,29 @@ object YtmPlayback {
             return
         }
         val (localTracks, playIdx) = queue
+        val runSongs = tracks.map { item ->
+            val vid = item.id.removePrefix("ytmusic:track:").substringBefore('|')
+            SongsModel(
+                id = item.uri.hashCode() and 0x7fffffff,
+                title = item.title,
+                album = item.album,
+                singer = item.artist,
+                coverUri = item.coverUri,
+                url = item.playUrl.ifBlank { "ytmusic:track:$vid" },
+                durationMs = item.durationMs.toInt(),
+            )
+        }
+        OfflineSwitchController.bindActiveRun(
+            contextUri = contextUri,
+            contextName = contextName,
+            catalog = PlaybackCatalog.YTM,
+            orderedSongs = runSongs,
+            currentIndex = safeIdx,
+            positionMs = startMs,
+            playIntent = !paused,
+            shuffled = shuffle,
+            preferOffline = preferOffline,
+        )
 
         val pickedCover = app.myspoti.api.resolveYtmCoverUri(picked.coverUri, picked.playUrl.ifBlank { picked.uri })
         if (contextUri.isNotBlank()) HubRecentOpenedStore.recordOpened(contextUri)
@@ -207,7 +239,11 @@ object YtmPlayback {
 
     internal fun toLocalYtmTrack(
         song: SongsModel,
-        preferLocal: Boolean = !OfflineStore.isOnline(Graph.app) || DataSaver.active || OfflineModePref.isPreferOffline(LocalPlayer.contextUri),
+        preferLocal: Boolean = (if (com.music.spotui.data.offline.NetworkMonitor.isInitialized) {
+            !com.music.spotui.data.offline.NetworkMonitor.isYtmEffectivelyOnline
+        } else {
+            !OfflineStore.isOnline(Graph.app) || DataSaver.active
+        }) || OfflineModePref.isPreferOffline(LocalPlayer.contextUri),
     ): LocalTrack {
         val videoId = song.url.removePrefix("ytmusic:track:").substringBefore('|').trim()
         val cover = app.myspoti.api.resolveYtmCoverUri(song.coverUri, song.url.ifBlank { "ytmusic:track:$videoId" })

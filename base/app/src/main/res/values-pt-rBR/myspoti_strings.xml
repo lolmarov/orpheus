@@ -584,7 +584,7 @@
     <string name="settings_headset_skip_detail">Desativado: eles vão para o episódio seguinte ou anterior</string>
     <string name="settings_connect_mirror_title">Contar reproduções de extensões no Spotify</string>
     <string name="settings_download_sync_title">Sincronizar as músicas baixadas com o Spotify</string>
-    <string name="settings_download_sync_detail">Quando você está online, uma música baixada também toca sem som no Spotify: ela é contada e seus dispositivos a veem e controlam. Desativado, os downloads tocam só no celular.</string>
+    <string name="settings_download_sync_detail">Quando você está online (fora do modo Offline), uma música baixada do Spotify também toca sem som no player web em segundo plano (consome dados) para que seus dispositivos a vejam e controlem. A inclusão no Wrapped ou Recap não é garantida. Desativado no modo Offline; desligado, os downloads tocam só no celular.</string>
     <string name="settings_connect_mirror_detail">Toca a música do Spotify sem som em segundo plano, para que ela conte e seus dispositivos possam controlá-la. Usa um pouco mais de dados e bateria: desative se você não precisar.</string>
     <string name="explicit_badge">E</string>
     <string name="spotify_plan">Spotify %1$s</string>

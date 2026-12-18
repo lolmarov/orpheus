@@ -608,7 +608,10 @@
     <string name="settings_headset_skip_detail">When off, they go to the next or previous episode</string>
     <string name="settings_connect_mirror_title">Count extension plays on Spotify</string>
     <string name="settings_download_sync_title">Sync downloaded songs with Spotify</string>
-    <string name="settings_download_sync_detail">When you\'re online, a downloaded song also plays muted on Spotify, so it counts and your devices see and control it. Off, downloads play only from the phone.</string>
+    <string name="settings_download_sync_detail">When you\'re online and the playlist is not in Offline mode, a downloaded Spotify song also plays muted in the background Web Player (uses data) so your devices see and control it. Inclusion in Spotify Wrapped or Recap is not guaranteed. Disabled in Offline mode; when off, downloads play only from the phone.</string>
+    <string name="recovery_waiting_network">Waiting for network…</string>
+    <string name="recovery_paused_reason">No network · playback paused</string>
+    <string name="recovery_resume_action">Resume</string>
     <string name="settings_connect_mirror_detail">Plays the Spotify song muted in the background, so it counts and your devices can control it. Uses a little more data and battery: turn it off if you don\'t need it.</string>
     <string name="explicit_badge">E</string>
     <string name="spotify_plan">Spotify %1$s</string>

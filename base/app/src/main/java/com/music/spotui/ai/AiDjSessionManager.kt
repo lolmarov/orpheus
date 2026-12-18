@@ -224,6 +224,27 @@ fun buildActiveOrbitalCovers(
     return distinct.values.toList()
 }
 
+internal fun computeUpcomingYtmSlice(
+    entries: List<AiDjQueueEntry>,
+    currentIndex: Int,
+): List<DualTrackItem> {
+    if (currentIndex + 1 !in entries.indices) return emptyList()
+    return entries.drop(currentIndex + 1)
+        .takeWhile { it.track.service == ServiceSource.YTM }
+        .map { it.track }
+}
+
+data class StartupAudioTiming(
+    val epoch: Long,
+    val trackId: String,
+    val service: ServiceSource,
+    val startedMonoMs: Long,
+    val dispatchMs: Long,
+    val firstAudioMs: Long? = null,
+    val prompt: String = "",
+    val wave: AiDjWave? = null,
+)
+
 /**
  * Abstraction bridging [AiDjSessionController] with the platform audio players and UI.
  */
@@ -1060,8 +1081,23 @@ class AiDjSessionController(
                         startCancelled = false,
                     )
                     dispatchPlayAt(entries, 0, title)
-                    val firstAudioMs = (monotonicClockMs() - startedMonoMs).coerceAtLeast(0L)
-                    logFirstAudio(cleanPrompt, wave, firstAudioMs)
+                    val dispatchMs = (monotonicClockMs() - startedMonoMs).coerceAtLeast(0L)
+                    val firstTrack = entries.firstOrNull()?.track
+                    val pending = if (firstTrack != null) {
+                        StartupAudioTiming(
+                            epoch = epoch,
+                            trackId = firstTrack.id,
+                            service = firstTrack.service,
+                            startedMonoMs = startedMonoMs,
+                            dispatchMs = dispatchMs,
+                            firstAudioMs = null,
+                            prompt = cleanPrompt,
+                            wave = wave,
+                        )
+                    } else null
+                    pendingFirstAudio = pending
+                    lastTiming = pending
+                    logCommandDispatched(cleanPrompt, wave, dispatchMs)
                     playbackBridge.openPlayerUi()
                     val forceNextWavePrefetch = wave.usedFastLocalStart
                     maybePrefetchNextWaveLocked(currentEpochKey(phase, 1), force = forceNextWavePrefetch)
@@ -1530,6 +1566,7 @@ class AiDjSessionController(
 
     fun deactivate() {
         val cur = mutableState.value
+        pendingFirstAudio = null
         if (!cur.active && !cur.loading && !cur.starting && !isStartInFlight()) return
         val profileId = cur.profileId
         val mode = cur.characterMode
@@ -1595,7 +1632,47 @@ class AiDjSessionController(
         }
     }
 
-    private fun logFirstAudio(prompt: String, wave: AiDjWave, firstAudioMs: Long) {
+    @Volatile private var pendingFirstAudio: StartupAudioTiming? = null
+    @Volatile private var lastTiming: StartupAudioTiming? = null
+
+    fun lastStartupTiming(): StartupAudioTiming? = lastTiming
+
+    fun onPlaybackOutputConfirmed(trackId: String, service: ServiceSource): Boolean {
+        val p = pendingFirstAudio ?: return false
+        if (p.epoch != sessionEpoch.get()) {
+            pendingFirstAudio = null
+            return false
+        }
+        if (p.trackId != trackId || p.service != service) return false
+        val firstAudioMs = (monotonicClockMs() - p.startedMonoMs).coerceAtLeast(0L)
+        val confirmed = p.copy(firstAudioMs = firstAudioMs)
+        pendingFirstAudio = null
+        lastTiming = confirmed
+        p.wave?.let { logFirstAudio(p.prompt, it, confirmed.dispatchMs, firstAudioMs) }
+        return true
+    }
+
+    fun onPlaybackStartFailed(trackId: String, service: ServiceSource) {
+        val p = pendingFirstAudio ?: return
+        if (p.trackId == trackId && p.service == service) {
+            pendingFirstAudio = null
+        }
+    }
+
+    private fun logCommandDispatched(prompt: String, wave: AiDjWave, dispatchMs: Long) {
+        val t = wave.stageTimings
+        runCatching {
+            Log.i(
+                STARTUP_TAG,
+                "dispatch kind=${if (prompt.isBlank()) "open_flow" else "prompt"} " +
+                    "fastLocal=${wave.usedFastLocalStart} tracks=${wave.tracks.size} " +
+                    "librarySyncMs=${t.librarySyncMs} directiveMs=${t.directiveMs} " +
+                    "retrievalMs=${t.retrievalMs} verifyMs=${t.verifyMs} dispatchMs=$dispatchMs",
+            )
+        }
+    }
+
+    private fun logFirstAudio(prompt: String, wave: AiDjWave, dispatchMs: Long, firstAudioMs: Long) {
         val t = wave.stageTimings
         runCatching {
             Log.i(
@@ -1603,7 +1680,7 @@ class AiDjSessionController(
                 "firstAudio kind=${if (prompt.isBlank()) "open_flow" else "prompt"} " +
                     "fastLocal=${wave.usedFastLocalStart} tracks=${wave.tracks.size} " +
                     "librarySyncMs=${t.librarySyncMs} directiveMs=${t.directiveMs} " +
-                    "retrievalMs=${t.retrievalMs} verifyMs=${t.verifyMs} firstAudioMs=$firstAudioMs",
+                    "retrievalMs=${t.retrievalMs} verifyMs=${t.verifyMs} dispatchMs=$dispatchMs firstAudioMs=$firstAudioMs",
             )
         }
     }
@@ -2346,7 +2423,7 @@ internal object AndroidAiDjPlaybackBridge : AiDjPlaybackBridge {
         val track = entry.track
 
         if (track.service == ServiceSource.YTM) {
-            val ytmSlice = entries.drop(index).takeWhile { it.track.service == ServiceSource.YTM }.map { it.track }
+            val ytmSlice = listOf(track) + computeUpcomingYtmSlice(entries, index)
             val localTracks = ytmSlice.map(::toLocalYtmTrack)
             if (localTracks.isEmpty()) return
 
@@ -2381,6 +2458,18 @@ internal object AndroidAiDjPlaybackBridge : AiDjPlaybackBridge {
 
     override fun syncQueue(entries: List<AiDjQueueEntry>, currentIndex: Int, sessionTitle: String) {
         SongPlayer.updateAiDjQueue(entries, currentIndex)
+        val cur = entries.getOrNull(currentIndex)
+        if (cur?.track?.service == ServiceSource.YTM &&
+            LocalPlayer.active.value &&
+            LocalPlayer.contextUri == AiDjSessionManager.AI_DJ_CONTEXT_URI
+        ) {
+            val upcomingLocal = computeUpcomingYtmSlice(entries, currentIndex).map(::toLocalYtmTrack)
+            LocalPlayer.syncAiDjUpcoming(upcomingLocal, sessionTitle)
+        }
+        val djSongs = entries.map { it.track.toSongsModel() }
+        if (djSongs.isNotEmpty() && currentIndex in djSongs.indices) {
+            com.music.spotui.di.OfflineSwitchController.updateActiveRunQueue(djSongs, currentIndex)
+        }
     }
 
     override fun openPlayerUi() {
@@ -2580,6 +2669,14 @@ object AiDjSessionManager {
     fun onLocalSliceEnded(): Boolean = controller.onLocalSliceEnded()
 
     fun onSpotifyTrackEnded(trackId: String): Boolean = controller.onSpotifyTrackEnded(trackId)
+
+    fun onPlaybackOutputConfirmed(trackId: String, service: ServiceSource): Boolean =
+        controller.onPlaybackOutputConfirmed(trackId, service)
+
+    fun onPlaybackStartFailed(trackId: String, service: ServiceSource) =
+        controller.onPlaybackStartFailed(trackId, service)
+
+    fun lastStartupTiming(): StartupAudioTiming? = controller.lastStartupTiming()
 
     fun deactivate() = controller.deactivate()
 }

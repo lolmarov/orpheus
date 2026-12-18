@@ -136,4 +136,20 @@ class OfflineSwitchControllerTest {
             ),
         )
     }
+
+    @Test fun readableCopyVerificationRejectsMissingOrZeroByteFiles() {
+        val dir = java.nio.file.Files.createTempDirectory("recovery-copy-test").toFile()
+        try {
+            val missing = java.io.File(dir, "missing.flac")
+            assertFalse(OfflineSwitchLogic.isReadableAudioFile(missing))
+
+            val empty = java.io.File(dir, "empty.flac").apply { createNewFile() }
+            assertFalse(OfflineSwitchLogic.isReadableAudioFile(empty))
+
+            val valid = java.io.File(dir, "valid.flac").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+            assertTrue(OfflineSwitchLogic.isReadableAudioFile(valid))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

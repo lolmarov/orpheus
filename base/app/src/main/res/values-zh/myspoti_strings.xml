@@ -575,7 +575,7 @@
     <string name="settings_headset_skip_detail">关闭后，切换到下一集或上一集</string>
     <string name="settings_connect_mirror_title">在 Spotify 上统计扩展的播放</string>
     <string name="settings_download_sync_title">与 Spotify 同步已下载的歌曲</string>
-    <string name="settings_download_sync_detail">联网时，已下载的歌曲也会在 Spotify 上静音播放：播放会被计入，你的设备也能看到并控制它。关闭后，下载的歌曲只在手机上播放。</string>
+    <string name="settings_download_sync_detail">联网且播放列表未处于离线模式时，已下载的 Spotify 歌曲也会在后台网页播放器中静音播放（会消耗流量），以便你的设备看到并控制它。不保证计入 Wrapped 或 Recap。在离线模式下会自动停用；关闭后，已下载歌曲仅在手机本地播放。</string>
     <string name="settings_connect_mirror_detail">在后台静音播放该 Spotify 歌曲，使其计入播放次数并可由你的设备控制。会多耗一些流量和电量：不需要时可以关闭。</string>
     <string name="explicit_badge">E</string>
     <string name="spotify_plan">Spotify %1$s</string>

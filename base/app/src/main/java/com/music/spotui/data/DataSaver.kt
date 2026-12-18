@@ -51,8 +51,10 @@ object DataSaver {
         main.post {
             if (now) app.myspoti.host.android.MyspotiRuntime.suspendPlayer()
             else app.myspoti.host.android.MyspotiRuntime.resume()
-            com.music.spotui.di.OfflineSwitchController.onConnectivityChanged(
-                !now && com.music.spotui.data.offline.NetworkMonitor.online.value,
+            com.music.spotui.di.OfflineSwitchController.onServiceConnectivityChanged(
+                deviceOnline = !now && com.music.spotui.data.offline.NetworkMonitor.online.value,
+                spotifyOnline = !now && com.music.spotui.data.offline.NetworkMonitor.spotifyOnline.value,
+                ytmOnline = !now && com.music.spotui.data.offline.NetworkMonitor.ytmOnline.value,
             )
         }
         if (!now) {

@@ -31,6 +31,35 @@ object MirrorRules {
             Origin.LOCAL_FILE -> false
         }
 
+    /** Plan for safely stopping the Connect mirror without causing buffered double-audio playback. */
+    data class StopPlan(
+        val shouldPausePage: Boolean,
+        val shouldUnmutePage: Boolean,
+        val shouldRestoreQuality: Boolean,
+    )
+
+    /**
+     * Computes whether to pause, unmute, and restore quality when stopping the mirror.
+     * - Never pauses another Connect device ([playsElsewhere] == true).
+     * - Never unmutes a locally active/playing Web Player whose pause command failed ([pauseSucceeded] == false).
+     */
+    fun planStop(
+        pauseRequested: Boolean,
+        wantPaused: Boolean,
+        webPaused: Boolean?,
+        playsElsewhere: Boolean,
+        pauseSucceeded: Boolean? = null,
+    ): StopPlan {
+        val pageMayBePlayingLocally = !playsElsewhere && (!wantPaused || webPaused == false)
+        val shouldPause = pauseRequested && pageMayBePlayingLocally
+        val safeToUnmute = !shouldPause || playsElsewhere || webPaused == true || pauseSucceeded == true
+        return StopPlan(
+            shouldPausePage = shouldPause,
+            shouldUnmutePage = safeToUnmute,
+            shouldRestoreQuality = safeToUnmute,
+        )
+    }
+
     /** What the Web Player was last asked to be on (by the mirror, or a remote command it followed). */
     data class Want(val uri: String, val paused: Boolean)
 

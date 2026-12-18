@@ -51,11 +51,58 @@ internal class NetworkErrorBurst(
 }
 
 /**
+ * Pure reachability state separating OS internet connectivity, Spotify reachability,
+ * YouTube Music reachability, and Data Saver.
+ * Spotify VPN/probe issues never mark the device or YTM offline.
+ */
+internal class ServiceReachabilityState(
+    osHasInternet: Boolean = true,
+    spotifyReachable: Boolean = true,
+    ytmReachable: Boolean = true,
+    dataSaverActive: Boolean = false,
+) {
+    @Volatile var osHasInternet: Boolean = osHasInternet
+        private set
+    @Volatile var spotifyReachable: Boolean = spotifyReachable
+        private set
+    @Volatile var ytmReachable: Boolean = ytmReachable
+        private set
+    @Volatile var dataSaverActive: Boolean = dataSaverActive
+        private set
+
+    val deviceOnline: Boolean get() = osHasInternet && !dataSaverActive
+    val spotifyOnline: Boolean get() = osHasInternet && spotifyReachable && !dataSaverActive
+    val ytmOnline: Boolean get() = osHasInternet && ytmReachable && !dataSaverActive
+
+    fun isServiceOnline(isYtm: Boolean): Boolean = if (isYtm) ytmOnline else spotifyOnline
+
+    fun setOsHasInternet(value: Boolean) {
+        osHasInternet = value
+        if (value) {
+            ytmReachable = true
+        }
+    }
+
+    fun setSpotifyReachable(value: Boolean) {
+        spotifyReachable = value
+    }
+
+    fun setYtmReachable(value: Boolean) {
+        ytmReachable = value
+    }
+
+    fun setDataSaverActive(value: Boolean) {
+        dataSaverActive = value
+    }
+}
+
+/**
  * Unified connectivity monitor combining:
  * 1) OS default network + VPN transport changes
  * 2) Underlying physical Wi-Fi / Cellular network changes (catches Wi-Fi drop while VPN stays up)
  * 3) Real-time WebView Spotify/CDN network errors
  * 4) Fast HTTPS probe against apresolve.spotify.com (through ProxyGate if configured)
+ * 5) Independent YTM reachability signals so Spotify VPN issues do not break YTM playback
  */
 object NetworkMonitor {
     private const val PROBE_URL = "https://apresolve.spotify.com/"
@@ -73,20 +120,32 @@ object NetworkMonitor {
     private val pendingForceProbe = AtomicBoolean(false)
     private val burstLock = Any()
     private val errorBurst = NetworkErrorBurst()
+    private val reachability = ServiceReachabilityState()
     private val onlineState = mutableStateOf(true)
-    val online: State<Boolean> get() = onlineState
+    private val spotifyOnlineState = mutableStateOf(true)
+    private val ytmOnlineState = mutableStateOf(true)
 
-    /** Invoked off the main thread whenever connectivity transitions back to ONLINE. */
+    /** Device-level OS connectivity (not tripped by Spotify-only VPN/proxy failures). */
+    val online: State<Boolean> get() = onlineState
+    /** Spotify-specific reachability combined with device OS connectivity. */
+    val spotifyOnline: State<Boolean> get() = spotifyOnlineState
+    /** YouTube Music reachability combined with device OS connectivity. */
+    val ytmOnline: State<Boolean> get() = ytmOnlineState
+
+    /** Invoked off the main thread whenever device or Spotify connectivity transitions back to ONLINE. */
     @Volatile var onNetworkRestored: (() -> Unit)? = null
 
-    /** Effective online status combining connectivity, Spotify reachability, and Data Saver. */
+    /** Effective device online status combining OS connectivity and Data Saver. */
     val isEffectivelyOnline: Boolean get() = onlineState.value && !DataSaver.active
+    val isSpotifyEffectivelyOnline: Boolean get() = spotifyOnlineState.value && !DataSaver.active
+    val isYtmEffectivelyOnline: Boolean get() = ytmOnlineState.value && !DataSaver.active
+
+    fun isServiceEffectivelyOnline(isYtm: Boolean): Boolean =
+        if (isYtm) isYtmEffectivelyOnline else isSpotifyEffectivelyOnline
 
     @Volatile var isInitialized: Boolean = false
         private set
 
-    @Volatile private var osHasInternet = true
-    @Volatile private var spotifyReachable = true
     @Volatile private var lastVpnActive: Boolean? = null
     @Volatile private var lastProbeAt = 0L
     @Volatile private var consecutiveProbeFailures = 0
@@ -96,26 +155,32 @@ object NetworkMonitor {
 
     private val pendingLoss = Runnable {
         if (!hasInternetCapability()) {
-            osHasInternet = false
+            reachability.setOsHasInternet(false)
             updateEffectiveOnline("default network lost")
         }
     }
 
     private val delayedProbe = Runnable {
-        if (!onlineState.value) probeSpotifyNow(force = true)
+        if (!spotifyOnlineState.value && reachability.osHasInternet) probeSpotifyNow(force = true)
     }
 
     private val retryFailedProbe = Runnable {
-        if (onlineState.value && osHasInternet) probeSpotifyNow(force = true)
+        if (spotifyOnlineState.value && reachability.osHasInternet) probeSpotifyNow(force = true)
     }
 
     private val recoveryPoll = object : Runnable {
         override fun run() {
-            if (onlineState.value) return
+            if (onlineState.value && spotifyOnlineState.value) return
             if (hasInternetCapability()) {
-                probeSpotifyNow(force = true)
+                if (!reachability.osHasInternet) {
+                    reachability.setOsHasInternet(true)
+                    updateEffectiveOnline("device internet restored")
+                }
+                if (!spotifyOnlineState.value) {
+                    probeSpotifyNow(force = true)
+                }
             }
-            if (!onlineState.value) {
+            if (!onlineState.value || !spotifyOnlineState.value) {
                 main.postDelayed(this, RECOVERY_POLL_MS)
             }
         }
@@ -134,19 +199,27 @@ object NetworkMonitor {
         cm = appContext.getSystemService(ConnectivityManager::class.java)
         val manager = cm
         val caps = manager?.let { m -> m.activeNetwork?.let(m::getNetworkCapabilities) }
-        osHasInternet = if (manager == null) true else caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ?: false
+        val hasNetInit = if (manager == null) true else caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ?: false
+        reachability.setOsHasInternet(hasNetInit)
         lastVpnActive = caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-        onlineState.value = osHasInternet
+        onlineState.value = hasNetInit
+        spotifyOnlineState.value = hasNetInit && reachability.spotifyReachable
+        ytmOnlineState.value = hasNetInit && reachability.ytmReachable
         manager ?: return
         runCatching {
             manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     main.removeCallbacks(pendingLoss)
                     val netCaps = manager.getNetworkCapabilities(network)
-                    osHasInternet = netCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ?: false
+                    val hasNet = netCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ?: false
+                    reachability.setOsHasInternet(hasNet)
                     lastVpnActive = netCaps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-                    if (osHasInternet) scheduleProbeWithFollowup()
-                    else main.post { updateEffectiveOnline("default network available (no internet capability)") }
+                    if (hasNet) {
+                        main.post { updateEffectiveOnline("default network available") }
+                        scheduleProbeWithFollowup()
+                    } else {
+                        main.post { updateEffectiveOnline("default network available (no internet capability)") }
+                    }
                 }
 
                 override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
@@ -156,9 +229,9 @@ object NetworkMonitor {
                     lastVpnActive = vpnNow
                     if (hasNet) {
                         main.removeCallbacks(pendingLoss)
-                        osHasInternet = true
-                        if (onlineState.value) main.post { updateEffectiveOnline("capabilities changed") }
-                        if (!onlineState.value || vpnChanged || !spotifyReachable) scheduleProbeWithFollowup()
+                        reachability.setOsHasInternet(true)
+                        main.post { updateEffectiveOnline("capabilities changed") }
+                        if (!spotifyOnlineState.value || vpnChanged || !reachability.spotifyReachable) scheduleProbeWithFollowup()
                     } else {
                         scheduleLossCheck()
                     }
@@ -179,57 +252,73 @@ object NetworkMonitor {
                 .build()
             manager.registerNetworkCallback(req, object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
+                    if (hasInternetCapability()) {
+                        reachability.setOsHasInternet(true)
+                        main.post { updateEffectiveOnline("physical transport available") }
+                    }
                     scheduleProbeWithFollowup()
                 }
 
                 override fun onLost(network: Network) {
-                    probeSpotifyNow(force = true)
+                    if (!hasInternetCapability()) {
+                        scheduleLossCheck()
+                    } else {
+                        probeSpotifyNow(force = true)
+                    }
                 }
             })
         }
-        if (osHasInternet) probeSpotifyNow(force = true)
+        if (reachability.osHasInternet) probeSpotifyNow(force = true)
     }
 
     /** Re-evaluates OS connectivity and triggers a Spotify probe if online. */
     fun refresh() {
-        osHasInternet = hasInternetCapability()
+        val hasNet = hasInternetCapability()
+        reachability.setOsHasInternet(hasNet)
         lastVpnActive = hasVpnTransport()
         if (Looper.myLooper() == Looper.getMainLooper()) updateEffectiveOnline("refresh")
         else main.post { updateEffectiveOnline("refresh") }
-        if (osHasInternet) probeSpotifyNow()
+        if (hasNet) probeSpotifyNow()
     }
 
     /** Re-checks connectivity immediately when the app returns to the foreground. */
     fun onAppForegrounded() {
         if (!isInitialized) return
-        osHasInternet = hasInternetCapability()
+        val hasNet = hasInternetCapability()
+        reachability.setOsHasInternet(hasNet)
         lastVpnActive = hasVpnTransport()
-        if (!osHasInternet && onlineState.value) {
+        if (!hasNet && onlineState.value) {
             updateEffectiveOnline("foreground: no internet")
-        } else if (osHasInternet) {
-            probeSpotifyNow(force = !onlineState.value)
+        } else if (hasNet) {
+            if (!onlineState.value || !ytmOnlineState.value) {
+                reachability.setYtmReachable(true)
+                updateEffectiveOnline("foreground: internet available")
+            }
+            probeSpotifyNow(force = !spotifyOnlineState.value)
         }
     }
 
-    /** Called by WebView on network errors: hard errors trip offline at once; transient resets probe first. */
+    /** Called by WebView on network errors: hard errors trip Spotify offline at once without blaming YTM. */
     fun onWebViewNetworkError(host: String, errorDesc: String) {
-        if (!isInitialized || !onlineState.value) return
+        if (!isInitialized) return
         val hard = synchronized(burstLock) { errorBurst.isHardOfflineError(errorDesc) }
         val triggered = synchronized(burstLock) {
             errorBurst.record(host, errorDesc, SystemClock.elapsedRealtime())
         }
         if (!triggered) return
         if (hard) {
-            spotifyReachable = false
-            app.myspoti.host.android.Logbook.log("connectivity: WebView error ($host: $errorDesc) -> probing/offline")
+            val hasNet = hasInternetCapability()
+            reachability.setOsHasInternet(hasNet)
+            reachability.setSpotifyReachable(false)
+            app.myspoti.host.android.Logbook.log("connectivity: WebView error ($host: $errorDesc, osNet=$hasNet) -> probing/offline")
             main.post {
                 updateEffectiveOnline("webview error: $errorDesc")
-                if (osHasInternet) probeSpotifyNow(force = true)
+                if (hasNet) probeSpotifyNow(force = true)
             }
         } else {
             // Transient resets (e.g. ERR_CONNECTION_RESET / ERR_CONNECTION_CLOSED) verify via probe
             // first rather than immediately flapping OFFLINE <-> ONLINE on background WebView sockets.
-            if (osHasInternet) probeSpotifyNow(force = false)
+            if (reachability.osHasInternet) probeSpotifyNow(force = false)
         }
     }
 
@@ -246,7 +335,7 @@ object NetworkMonitor {
         probeExecutor.execute {
             try {
                 val hasNet = hasInternetCapability()
-                osHasInternet = hasNet
+                reachability.setOsHasInternet(hasNet)
                 if (!hasNet) {
                     main.post { updateEffectiveOnline("no internet capability") }
                     return@execute
@@ -256,18 +345,18 @@ object NetworkMonitor {
                     consecutiveProbeFailures = 0
                     main.removeCallbacks(retryFailedProbe)
                     synchronized(burstLock) { errorBurst.reset() }
-                    spotifyReachable = true
+                    reachability.setSpotifyReachable(true)
                     main.post { updateEffectiveOnline("probe ok") }
                 } else {
                     consecutiveProbeFailures++
-                    if (onlineState.value && osHasInternet && consecutiveProbeFailures < PROBE_FAIL_THRESHOLD) {
+                    if (spotifyOnlineState.value && reachability.osHasInternet && consecutiveProbeFailures < PROBE_FAIL_THRESHOLD) {
                         app.myspoti.host.android.Logbook.log(
                             "connectivity: probe failed ($consecutiveProbeFailures/$PROBE_FAIL_THRESHOLD), retrying",
                         )
                         main.removeCallbacks(retryFailedProbe)
                         main.postDelayed(retryFailedProbe, RETRY_FAILED_PROBE_MS)
                     } else {
-                        spotifyReachable = false
+                        reachability.setSpotifyReachable(false)
                         main.post { updateEffectiveOnline("probe failed") }
                     }
                 }
@@ -282,16 +371,36 @@ object NetworkMonitor {
 
     fun notifySpotifyReachable() {
         synchronized(burstLock) { errorBurst.reset() }
-        if (!spotifyReachable) {
-            spotifyReachable = true
+        if (!reachability.spotifyReachable) {
+            reachability.setSpotifyReachable(true)
             main.post { updateEffectiveOnline("spotify api ready") }
         }
     }
 
     fun notifySpotifyUnreachable() {
-        if (spotifyReachable) {
-            spotifyReachable = false
+        if (reachability.spotifyReachable) {
+            reachability.setSpotifyReachable(false)
             main.post { updateEffectiveOnline("spotify api unreachable") }
+        }
+    }
+
+    fun notifyYtmReachable() {
+        val osNet = hasInternetCapability()
+        if (osNet) reachability.setOsHasInternet(true)
+        if (!reachability.ytmReachable || !ytmOnlineState.value) {
+            reachability.setYtmReachable(true)
+            if (Looper.myLooper() == Looper.getMainLooper()) updateEffectiveOnline("ytm reachable")
+            else main.post { updateEffectiveOnline("ytm reachable") }
+        }
+    }
+
+    fun notifyYtmUnreachable() {
+        val osNet = hasInternetCapability()
+        reachability.setOsHasInternet(osNet)
+        if (reachability.ytmReachable || !osNet) {
+            reachability.setYtmReachable(false)
+            if (Looper.myLooper() == Looper.getMainLooper()) updateEffectiveOnline("ytm unreachable")
+            else main.post { updateEffectiveOnline("ytm unreachable") }
         }
     }
 
@@ -338,9 +447,14 @@ object NetworkMonitor {
     }
 
     private fun updateEffectiveOnline(reason: String) {
-        val nowOnline = osHasInternet && spotifyReachable
-        val prev = onlineState.value
-        if (!nowOnline) {
+        val nowDeviceOnline = reachability.osHasInternet
+        val nowSpotifyOnline = reachability.osHasInternet && reachability.spotifyReachable
+        val nowYtmOnline = reachability.osHasInternet && reachability.ytmReachable
+        val prevDevice = onlineState.value
+        val prevSpotify = spotifyOnlineState.value
+        val prevYtm = ytmOnlineState.value
+
+        if (!nowDeviceOnline || !nowSpotifyOnline) {
             main.removeCallbacks(recoveryPoll)
             main.postDelayed(recoveryPoll, RECOVERY_POLL_MS)
         } else {
@@ -349,19 +463,40 @@ object NetworkMonitor {
             main.removeCallbacks(recoveryPoll)
             main.removeCallbacks(delayedProbe)
         }
-        if (prev == nowOnline) return
-        onlineState.value = nowOnline
-        app.myspoti.host.android.Logbook.log("connectivity: ${if (nowOnline) "ONLINE" else "OFFLINE"} ($reason)")
-        if (nowOnline) {
+
+        val deviceChanged = prevDevice != nowDeviceOnline
+        val spotifyChanged = prevSpotify != nowSpotifyOnline
+        val ytmChanged = prevYtm != nowYtmOnline
+        if (!deviceChanged && !spotifyChanged && !ytmChanged) return
+
+        onlineState.value = nowDeviceOnline
+        spotifyOnlineState.value = nowSpotifyOnline
+        ytmOnlineState.value = nowYtmOnline
+
+        if (deviceChanged || spotifyChanged || ytmChanged) {
+            app.myspoti.host.android.Logbook.log(
+                "connectivity: device=${if (nowDeviceOnline) "ONLINE" else "OFFLINE"} " +
+                    "spotify=${if (nowSpotifyOnline) "ONLINE" else "OFFLINE"} " +
+                    "ytm=${if (nowYtmOnline) "ONLINE" else "OFFLINE"} ($reason)",
+            )
+        }
+        if ((deviceChanged && nowDeviceOnline) || (spotifyChanged && nowSpotifyOnline)) {
             probeExecutor.execute {
                 runCatching { onNetworkRestored?.invoke() }
-                runCatching { OfflineDownloader.resumeOnNetworkRestored() }
-                runCatching { PodcastDownloader.resumeOnNetworkRestored() }
+                if (nowDeviceOnline) {
+                    runCatching { OfflineDownloader.resumeOnNetworkRestored() }
+                    runCatching { PodcastDownloader.resumeOnNetworkRestored() }
+                }
             }
-        } else {
+        }
+        if (deviceChanged && !nowDeviceOnline) {
             OfflineDownloader.pauseOnNetworkLoss()
             PodcastDownloader.pauseOnNetworkLoss()
         }
-        OfflineSwitchController.onConnectivityChanged(nowOnline)
+        OfflineSwitchController.onServiceConnectivityChanged(
+            deviceOnline = nowDeviceOnline && !DataSaver.active,
+            spotifyOnline = nowSpotifyOnline && !DataSaver.active,
+            ytmOnline = nowYtmOnline && !DataSaver.active,
+        )
     }
 }

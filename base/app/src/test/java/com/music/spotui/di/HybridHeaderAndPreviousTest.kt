@@ -325,4 +325,131 @@ class HybridHeaderAndPreviousTest {
         assertNull(OfflineSwitchLogic.findDownloadedInDirection(4, -1, +1, true) { true })
         assertNull(OfflineSwitchLogic.findDownloadedInDirection(4, 4, -1, true) { true })
     }
+
+    @Test
+    fun `resolvePreviousCommand enforces 3000ms threshold, double-tap restart-then-prev, and cancels pending Next`() {
+        // 2,999 ms -> GO_PREVIOUS (uniformly for Spotify, YTM, local, MediaSession, headset)
+        assertEquals(OnlinePlaybackLogic.PreviousDispatchCommand.GO_PREVIOUS, OnlinePlaybackLogic.resolvePreviousCommand(2_999L, pendingSkips = 0))
+        // 3,000 ms & 3,001 ms -> SEEK_TO_ZERO (must NOT call api.player.previous())
+        assertEquals(OnlinePlaybackLogic.PreviousDispatchCommand.SEEK_TO_ZERO, OnlinePlaybackLogic.resolvePreviousCommand(3_000L, pendingSkips = 0))
+        assertEquals(OnlinePlaybackLogic.PreviousDispatchCommand.SEEK_TO_ZERO, OnlinePlaybackLogic.resolvePreviousCommand(3_001L, pendingSkips = 0))
+
+        // Double tap from >= 3_000 ms: 1st tap -> SEEK_TO_ZERO resets position to 0 -> 2nd tap at 0 ms -> GO_PREVIOUS
+        assertEquals(OnlinePlaybackLogic.PreviousDispatchCommand.SEEK_TO_ZERO, OnlinePlaybackLogic.resolvePreviousCommand(12_000L, pendingSkips = 0))
+        assertEquals(OnlinePlaybackLogic.PreviousDispatchCommand.GO_PREVIOUS, OnlinePlaybackLogic.resolvePreviousCommand(0L, pendingSkips = 0))
+
+        // Pending Next in burst -> CANCEL_PENDING_NEXT regardless of position
+        assertEquals(OnlinePlaybackLogic.PreviousDispatchCommand.CANCEL_PENDING_NEXT, OnlinePlaybackLogic.resolvePreviousCommand(15_000L, pendingSkips = 1))
+        assertEquals(OnlinePlaybackLogic.PreviousDispatchCommand.CANCEL_PENDING_NEXT, OnlinePlaybackLogic.resolvePreviousCommand(1_000L, pendingSkips = 2))
+    }
+
+    @Test
+    fun `resolveCardNotification propagates adStatusActive on empty history and A-to-B ad break without leaking cover`() {
+        // 1. Cold start with empty history + ad break -> adStatusActive=true, no fake music card, id=AD_ID
+        val emptyAd = OnlinePlaybackLogic.resolveCardNotification(
+            adPlaying = true,
+            adLabel = "Реклама",
+            incomingId = "",
+            incomingTitle = "",
+            incomingArtist = "",
+            incomingAlbum = "",
+            incomingCoverUrl = null,
+            incomingDurationMs = 0L,
+            incomingPositionMs = 0L,
+            incomingPlaying = false,
+            incomingBuffering = false,
+            incomingLiked = false,
+            incomingEpisode = false,
+            lastMusicalCard = OnlinePlaybackLogic.MusicalCardSnapshot(),
+            lastNonAdCoverTrackId = "",
+            lastNonAdCoverUrl = null,
+        )
+        assertTrue(emptyAd.adStatusActive)
+        assertFalse(emptyAd.hasMusicalCard)
+        assertEquals(app.myspoti.host.android.NowPlayingInfo.AD_ID, emptyAd.id)
+
+        // 2. Track A -> Ad break -> Track B (no cover yet): A's cover MUST NOT return under B's ID!
+        val trackA = OnlinePlaybackLogic.resolveCardNotification(
+            adPlaying = false,
+            adLabel = "Реклама",
+            incomingId = "spotify:track:A",
+            incomingTitle = "Song A",
+            incomingArtist = "Artist A",
+            incomingAlbum = "Album A",
+            incomingCoverUrl = "https://img/A.jpg",
+            incomingDurationMs = 180_000L,
+            incomingPositionMs = 90_000L,
+            incomingPlaying = true,
+            incomingBuffering = false,
+            incomingLiked = true,
+            incomingEpisode = false,
+            lastMusicalCard = emptyAd.updatedLastCard,
+            lastNonAdCoverTrackId = "",
+            lastNonAdCoverUrl = null,
+        )
+        assertFalse(trackA.adStatusActive)
+        assertEquals("https://img/A.jpg", trackA.coverUrl)
+
+        val adAfterA = OnlinePlaybackLogic.resolveCardNotification(
+            adPlaying = true,
+            adLabel = "Реклама",
+            incomingId = "spotify:ad:1",
+            incomingTitle = "Ad",
+            incomingArtist = "",
+            incomingAlbum = "",
+            incomingCoverUrl = null,
+            incomingDurationMs = 30_000L,
+            incomingPositionMs = 5_000L,
+            incomingPlaying = true,
+            incomingBuffering = false,
+            incomingLiked = false,
+            incomingEpisode = false,
+            lastMusicalCard = trackA.updatedLastCard,
+            lastNonAdCoverTrackId = "spotify:track:A",
+            lastNonAdCoverUrl = "https://img/A.jpg",
+        )
+        assertTrue(adAfterA.adStatusActive)
+        assertEquals("spotify:track:A", adAfterA.id)
+
+        val trackBWithoutCover = OnlinePlaybackLogic.resolveCardNotification(
+            adPlaying = false,
+            adLabel = "Реклама",
+            incomingId = "spotify:track:B",
+            incomingTitle = "Song B",
+            incomingArtist = "Artist B",
+            incomingAlbum = "Album B",
+            incomingCoverUrl = null,
+            incomingDurationMs = 200_000L,
+            incomingPositionMs = 1_000L,
+            incomingPlaying = true,
+            incomingBuffering = false,
+            incomingLiked = false,
+            incomingEpisode = false,
+            lastMusicalCard = adAfterA.updatedLastCard,
+            lastNonAdCoverTrackId = "spotify:track:A",
+            lastNonAdCoverUrl = "https://img/A.jpg",
+        )
+        assertFalse(trackBWithoutCover.adStatusActive)
+        assertEquals("spotify:track:B", trackBWithoutCover.id)
+        assertNull("Track B without cover must never inherit Track A's cover!", trackBWithoutCover.coverUrl)
+    }
+
+    @Test
+    fun `audit 4 savedFlags map preserves per-URI flags across reordered concurrent requests and duplicates`() = kotlinx.coroutines.runBlocking {
+        var backendCalls = 0
+        val coalescer = OnlinePlaybackLogic.SavedFlagsCoalescer()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        val fetcher: suspend (List<String>) -> List<Boolean> = { distinctUris ->
+            backendCalls++
+            distinctUris.map { it == "spotify:track:A" }
+        }
+
+        val flagsAB = coalescer.resolve(listOf("spotify:track:A", "spotify:track:B"), scope, fetcher)!!
+        val flagsBA = coalescer.resolve(listOf("spotify:track:B", "spotify:track:A"), scope, fetcher)!!
+        val flagsDup = coalescer.resolve(listOf("spotify:track:B", "spotify:track:A", "spotify:track:B"), scope, fetcher)!!
+
+        assertEquals(listOf(true, false), flagsAB)
+        assertEquals(listOf(false, true), flagsBA)
+        assertEquals(listOf(false, true, false), flagsDup)
+    }
 }

@@ -592,7 +592,10 @@
     <string name="settings_headset_skip_detail">Если выключено, переключают на следующий или предыдущий выпуск</string>
     <string name="settings_connect_mirror_title">Учитывать прослушивания расширений в Spotify</string>
     <string name="settings_download_sync_title">Синхронизировать скачанные треки со Spotify</string>
-    <string name="settings_download_sync_detail">В сети скачанный трек также беззвучно играет в Spotify: прослушивание засчитывается, а ваши устройства видят его и могут им управлять. Если выключено, скачанное играет только с телефона.</string>
+    <string name="settings_download_sync_detail">В сети (вне режима «Офлайн») скачанный трек параллельно и беззвучно запускается в веб-плеере Spotify: это расходует трафик и позволяет управлять воспроизведением с других устройств, но не гарантирует учёт в Wrapped и Recap. В режиме «Офлайн» отключено; если выключено, скачанное играет только с телефона.</string>
+    <string name="recovery_waiting_network">Ждём сеть…</string>
+    <string name="recovery_paused_reason">Нет сети · воспроизведение на паузе</string>
+    <string name="recovery_resume_action">Продолжить</string>
     <string name="settings_connect_mirror_detail">Воспроизводит трек Spotify без звука в фоне, чтобы прослушивание засчитывалось и ваши устройства могли им управлять. Расходует немного больше трафика и заряда: отключите, если это не нужно.</string>
     <string name="explicit_badge">E</string>
     <string name="spotify_plan">Spotify %1$s</string>
