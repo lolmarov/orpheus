@@ -1,18 +1,18 @@
 {
   "id": "dev.mark.lossless",
   "name": "Lossless sources",
-  "version": "4.3.1",
-  "versionCode": 43,
+  "version": "4.4.0",
+  "versionCode": 44,
   "apiVersion": 1,
   "author": "Mark",
-  "description": "FLAC from Qobuz (up to 24-bit/192 kHz), auto-updating Tidal HiFi mirrors, Monochrome and Rhythmax, with YouTube Music AAC fallback — free, no account required.",
+  "description": "FLAC from Qobuz (up to 24-bit/192 kHz) and optional Server Source Gateway, with YouTube Music audio fallback and Deezer ISRC metadata.",
   "main": "main.js",
   "category": "tools",
   "tags": [
     "qobuz",
-    "tidal",
-    "monochrome",
     "youtube",
+    "deezer",
+    "gateway",
     "flac",
     "lossless",
     "download",
@@ -21,7 +21,7 @@
   "actions": [
     {
       "name": "audio.source",
-      "why": "Streams FLAC from Qobuz/Tidal/Monochrome and AAC from YouTube Music"
+      "why": "Streams FLAC from Qobuz/Gateway and AAC/Opus from YouTube Music"
     },
     {
       "name": "download.source",
@@ -29,40 +29,25 @@
     },
     {
       "name": "network",
-      "why": "Search and fetch FLAC from Qobuz/Tidal/Monochrome and AAC from YouTube",
+      "why": "Search and fetch audio from Qobuz, Gateway, YouTube Music and Deezer",
       "hosts": [
         "qbz-api.fly.dev",
         "*.akamaized.net",
         "*.qobuz.com",
-        "tidal-uptime.props-76styles.workers.dev",
-        "*.samidy.com",
-        "*.squid.wtf",
-        "*.qqdl.site",
-        "*.spotisaver.net",
-        "*.geeked.wtf",
-        "*.dyamuh.dev",
-        "*.aluratech.org",
-        "*.studentsneed.help",
-        "*.binimum.org",
-        "*.monochrome.tf",
-        "*.p1nkhamster.xyz",
-        "tracks.monochrome.st",
-        "hifi.odskyler.com",
-        "auth.odskyler.workers.dev",
-        "*.tidal.com",
         "music.youtube.com",
         "youtubei.googleapis.com",
         "*.googlevideo.com",
-        "api.deezer.com"
+        "api.deezer.com",
+        "*.ts.net"
       ]
     },
     {
       "name": "storage",
-      "why": "Keeps a song's direct link, so a second try skips the search"
+      "why": "Keeps lightweight state so repeated retries skip failing sources"
     },
     {
       "name": "settings.page",
-      "why": "Lets you choose the sources and see which of them answer"
+      "why": "Lets you configure matching, gateway access and check source status"
     }
   ],
   "settings": [
@@ -74,11 +59,32 @@
       "default": true
     },
     {
+      "key": "skip_when_no_flac",
+      "type": "toggle",
+      "label": "Skip download when FLAC is unavailable",
+      "description": "Do not fall back to YouTube Music AAC if no verified FLAC is found.",
+      "default": false
+    },
+    {
+      "key": "gateway_url",
+      "type": "text",
+      "label": "Server source gateway URL",
+      "description": "Optional HTTPS address of your Orpheus server source gateway (default: unconnected).",
+      "default": ""
+    },
+    {
+      "key": "gateway_token",
+      "type": "secret",
+      "label": "Gateway device token",
+      "description": "Revocable device token paired with your server source gateway.",
+      "default": ""
+    },
+    {
       "key": "check",
       "type": "button",
       "label": "Check the sources now",
-      "description": "Asks Qobuz, Tidal, Monochrome and YouTube Music for a test song and says which of them answer."
+      "description": "Checks Qobuz, Server Source Gateway, YouTube Music and Deezer and reports their status."
     }
   ],
-  "changelog": "Added Qobuz FLAC (24-bit/16-bit via ISRC and title search) as Priority 1 lossless source and auto-updating Tidal HiFi mirror discovery via tidal-uptime, alongside Monochrome, Rhythmax and YouTube Music fallback."
+  "changelog": "Removed broken Monochrome, Tidal HiFi mirror and Rhythmax chains; added per-source outage backoff with bounded recovery probe, strict artist/version matching fixes (Audit #16), honest AAC/Opus reporting, and optional Server Source Gateway integration."
 }

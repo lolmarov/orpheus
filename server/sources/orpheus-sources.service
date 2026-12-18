@@ -1,0 +1,28 @@
+[Unit]
+Description=Orpheus Server Source Gateway
+After=network-online.target
+
+[Service]
+Type=simple
+User=orpheus-sources
+Group=orpheus-sources
+WorkingDirectory=/opt/orpheus-sources
+ExecStart=/usr/bin/python3 -Bs /opt/orpheus-sources/app.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/orpheus-sources
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+UMask=0077
+MemoryMax=128M
+TasksMax=24
+
+[Install]
+WantedBy=multi-user.target

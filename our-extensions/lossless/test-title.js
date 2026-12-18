@@ -85,6 +85,23 @@ const CASES = [
   ['星の在り処 - Hoshi No Arika', '在り処', false, 'двуязычная пара: половина не точная', 'Suara'],
   ['星の在り処 - Hoshi No Arika', 'Hoshi No Arika (Live)', false, 'двуязычная пара: концертная запись', 'Suara'],
   ['星の在り処 - Hoshi No Arika', 'Hoshi No Arika (Cover)', false, 'двуязычная пара: кавер', 'Suara'],
+  // Audit #16 & version preservation: negative and strict version cases.
+  ['Sexy Minus', 'Got My Number', false, 'не матчит чужое название'],
+  ['カメレオン', 'Senryo Yakusha', false, 'разные названия на разных письменностях без длительности', 'King Gnu'],
+  ['Test Drive', 'Test Drive (Video Tutorial)', false, 'видеоурок отброшен'],
+  ['Test Drive', 'Test Drive Guitar Tutorial', false, 'гитарный урок отброшен'],
+  ['POP IN 2 MV short', 'POP IN 2', false, 'короткая версия не матчит полную'],
+  ['POP IN 2 MV short', 'POP IN 2 (Full Ver.)', false, 'короткая версия не матчит Full Ver'],
+  ['POP IN 2 (Short Ver.)', 'POP IN 2 (Short Ver.)', true, 'короткая версия к короткой'],
+  ['Dracula', 'Dracula (feat. JENNIE)', false, 'сольная версия не принимает чужой feat', 'Tame Impala'],
+  ['Dracula', 'Dracula (with JENNIE)', false, 'сольная версия не принимает чужой with', 'Tame Impala'],
+  ['Dracula (with JENNIE)', 'Dracula (with JENNIE)', true, 'версия с JENNIE к версии с JENNIE', 'Tame Impala, JENNIE'],
+  ['ODDTAXI', 'ODDTAXI (SONGS Version)', false, 'оригинал не принимает SONGS Version', 'Skirt, PUNPEE'],
+  ['ODDTAXI (SONGS Version)', 'ODDTAXI', false, 'SONGS Version не принимает оригинал', 'Skirt, PUNPEE'],
+  ['ODDTAXI (SONGS Version)', 'ODDTAXI (SONGS Version)', true, 'SONGS Version к SONGS Version', 'Skirt, PUNPEE'],
+  ['HEAVENLY JUMPSTYLE (Slowed)', 'HEAVENLY JUMPSTYLE (Super Slowed)', false, 'Slowed не принимает Super Slowed'],
+  ['HEAVENLY JUMPSTYLE (Super Slowed)', 'HEAVENLY JUMPSTYLE (Slowed)', false, 'Super Slowed не принимает Slowed'],
+  ['HEAVENLY JUMPSTYLE (Super Slowed)', 'HEAVENLY JUMPSTYLE (Super Slowed)', true, 'Super Slowed к Super Slowed'],
 ];
 
 let ok = 0, bad = 0;

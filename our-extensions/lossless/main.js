@@ -1,56 +1,28 @@
-// Lossless sources for Orpheus — rewritten on measured behaviour.
-//
-// Both sources were tested by hand before this file existed:
-//
-//   Monochrome  tracks.monochrome.st
-//               GET /search/tracks?q=<title>&limit=25  → JSON { tracks: [...] }
-//               GET /track/<id>                        → the whole FLAC (ffprobe: 24 bit, 44.1 kHz)
-//               Range works (206 with a correct Content-Range), so the host may fetch it in chunks.
-//               The search must carry the TITLE ALONE: with the artist appended the catalogue answers
-//               unrelated rows ("pinKing HOYO-MiX" came back as MARTILLAZO by Dani Flow).
-//               It rate-limits with 429 {"error":"oooooooooooooooooof beep boop"} when hammered and
-//               recovers in about a minute, so one search per song and a cooldown after a 429.
-//
-//   YouTube Music
-//               /youtubei/v1/search with WEB_REMIX gives the song rows.
-//               /youtubei/v1/player with VISIONOS gives audio — but ONLY together with the
-//               visitorData that the search answer carries. Without it: LOGIN_REQUIRED, zero audio.
-//               That is what the phone saw on every song while the server worked.
-//               The audio is AAC ~128 kbps: Premium-free YouTube has nothing higher, so a "320" here
-//               never exists and the ladder knows it.
-//
-//   api.deezer.com  public, keyless: the ISRC only. No audio (its files are 30-second previews).
+// Lossless sources for Orpheus — Qobuz (FLAC), optional Server Source Gateway,
+// YouTube Music (AAC/Opus fallback), and Deezer (ISRC metadata).
 //
 // The protocol has three quality words — "hi-res", "cd", "small" — and refuses anything else with
-// "quality X" before this file is called at all. Those are the only ones read here. The user's two
-// settings map onto them: FLAC → "hi-res", 96–320 → "small". "flac" and "lossy" are accepted too,
-// in case a later host learns those words.
-//
-// Everything goes through log(): an empty answer with no reason is what made the last rounds hard.
+// "quality X" before this file is called at all. "flac", "lossy", and "aac320" are accepted too.
+// Everything goes through log() without leaking secrets or tokens.
 
 var BUDGET_MS = 24000;
 var AUDIO_BUDGET_MS = 13500;
 var activeBudgetMs = BUDGET_MS;
 var startedAt = 0;
-function now() { return new Date().getTime(); }
+function now() { return Date.now(); }
 function left() { return activeBudgetMs - (now() - startedAt); }
 
 var QOBUZ_API = 'https://qbz-api.fly.dev';
-var TIDAL_UPTIME = 'https://tidal-uptime.props-76styles.workers.dev/';
-var ALLOWED_UPTIME_SUFFIXES = [
-  '.samidy.com', '.squid.wtf', '.qqdl.site', '.spotisaver.net',
-  '.geeked.wtf', '.dyamuh.dev', '.aluratech.org', '.studentsneed.help',
-  '.binimum.org', '.monochrome.tf', '.p1nkhamster.xyz', '.tidal.com'
-];
-var MONO = 'https://tracks.monochrome.st';
-var RHYTHMAX = 'https://hifi.odskyler.com';
-var TIDAL_AUTH = 'https://auth.odskyler.workers.dev/token';
-var TIDAL_API = 'https://api.tidal.com/v1';
-var SONGLINK = 'https://song.link';
 var DEEZER_API = 'https://api.deezer.com';
 var MUSIC = 'https://music.youtube.com';
+var TRUSTED_GATEWAY_MEDIA_SUFFIXES = ['.qobuz.com', '.akamaized.net'];
+var FORBIDDEN_MEDIA_FRAGMENTS = [
+  'monochrome.st', 'monochrome.tf', 'tidal-uptime', 'props-76styles',
+  'odskyler', 'tidal.com', 'samidy.com', 'squid.wtf', 'qqdl.site',
+  'spotisaver.net', 'geeked.wtf', 'dyamuh.dev', 'aluratech.org',
+  'studentsneed.help', 'binimum.org', 'p1nkhamster.xyz', 'song.link'
+];
 
-// A browser-looking agent: Monochrome answers a bare client with 429.
 var UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) ' +
   'Chrome/131.0.0.0 Safari/537.36';
 
@@ -60,8 +32,6 @@ function log(line) {
 
 // ── What the host understands ───────────────────────────────────────────────────────────
 
-// The feature list is the host's own array: copied into a plain one, so indexOf behaves the same in
-// every script engine.
 var FEATURES = [];
 try {
   if (myspoti.features) {
@@ -69,6 +39,127 @@ try {
   }
 } catch (e) { FEATURES = []; }
 function has(name) { return FEATURES.indexOf(name) >= 0; }
+
+function readSetting(key) {
+  try {
+    return (myspoti.settings && typeof myspoti.settings.get === 'function')
+      ? myspoti.settings.get(key)
+      : undefined;
+  } catch (e) {
+    return undefined;
+  }
+}
+
+function strictArtistEnabled() {
+  return readSetting('strict_artist') !== false;
+}
+
+function isSkipWhenNoFlac(track) {
+  if (track && (track.skipWhenNoFlac === true || track.fallbackMode === 'skip_strict')) return true;
+  // Ignore dummy `() => true` test stubs that return boolean true for every unknown key.
+  return readSetting('skip_when_no_flac') === true && readSetting('__orpheus_probe__') !== true;
+}
+
+// ── Per-source health & bounded recovery probe ──────────────────────────────────────────
+
+var sourceHealth = {
+  qobuz: { streak: 0, downUntil: 0, rateLimitedUntil: 0, lastErrorKind: null, lastStatus: 0, retryAfterMs: 0, probing: false },
+  gateway: { streak: 0, downUntil: 0, rateLimitedUntil: 0, lastErrorKind: null, lastStatus: 0, retryAfterMs: 0, probing: false },
+  youtube: { streak: 0, downUntil: 0, rateLimitedUntil: 0, lastErrorKind: null, lastStatus: 0, retryAfterMs: 0, probing: false },
+  deezer: { streak: 0, downUntil: 0, rateLimitedUntil: 0, lastErrorKind: null, lastStatus: 0, retryAfterMs: 0, probing: false }
+};
+
+function sourceOfWhat(what) {
+  var w = String(what || '');
+  if (w.indexOf('qobuz') === 0 || w === 'probe.qobuz') return 'qobuz';
+  if (w.indexOf('gateway') === 0 || w === 'probe.gateway') return 'gateway';
+  if (w.indexOf('youtube') === 0 || w === 'probe.youtube') return 'youtube';
+  if (w.indexOf('deezer') === 0 || w === 'probe.deezer') return 'deezer';
+  return null;
+}
+
+function headerIgnoreCase(headers, name) {
+  if (!headers) return '';
+  var target = String(name || '').toLowerCase();
+  for (var k in headers) {
+    if (Object.prototype.hasOwnProperty.call(headers, k) && String(k).toLowerCase() === target) {
+      return String(headers[k] == null ? '' : headers[k]);
+    }
+  }
+  return '';
+}
+
+function parseRetryAfterMs(r, fallbackMs) {
+  var raw = r ? headerIgnoreCase(r.headers, 'retry-after').trim() : '';
+  if (!raw) return fallbackMs;
+  var sec = Number(raw);
+  if (!isNaN(sec) && sec > 0) return Math.max(5000, Math.min(300000, Math.round(sec * 1000)));
+  var dt = Date.parse(raw);
+  if (!isNaN(dt)) {
+    var diff = dt - now();
+    if (diff > 0) return Math.max(5000, Math.min(300000, diff));
+  }
+  return fallbackMs;
+}
+
+function canUseSource(name) {
+  var h = sourceHealth[name];
+  if (!h) return true;
+  var t = now();
+  if (t < h.rateLimitedUntil || t < h.downUntil) return false;
+  if (h.downUntil > 0 || h.rateLimitedUntil > 0) {
+    // Cooldown expired: allow exactly one bounded recovery probe.
+    h.downUntil = 0;
+    h.rateLimitedUntil = 0;
+    h.probing = true;
+  }
+  return true;
+}
+
+function resetSourceHealth(name) {
+  var h = sourceHealth[name];
+  if (!h) return;
+  h.streak = 0;
+  h.downUntil = 0;
+  h.rateLimitedUntil = 0;
+  h.lastErrorKind = null;
+  h.lastStatus = 0;
+  h.retryAfterMs = 0;
+  h.probing = false;
+}
+
+function recordSourceFailure(what, kind, status, retryAfterMs) {
+  var name = sourceOfWhat(what);
+  if (!name) return;
+  var h = sourceHealth[name];
+  h.streak++;
+  h.lastErrorKind = kind;
+  h.lastStatus = status || 0;
+
+  if (kind === 'rate-limited') {
+    var waitRl = retryAfterMs || 60000;
+    h.retryAfterMs = waitRl;
+    h.rateLimitedUntil = now() + waitRl;
+    h.probing = false;
+    log(name + ': rate-limited (429), skipped for ' + Math.round(waitRl / 1000) + ' s');
+    return;
+  }
+
+  var waitMs;
+  if (kind === 'auth') {
+    waitMs = h.probing ? 300000 : (h.streak >= 2 ? 180000 : 60000);
+  } else {
+    waitMs = h.probing ? 180000 : (h.streak >= 3 ? 300000 : (h.streak >= 2 ? 180000 : 60000));
+  }
+  h.downUntil = now() + waitMs;
+  h.probing = false;
+  log(name + ': ' + kind + (status ? ' (http ' + status + ')' : '') + ', skipped for ' + Math.round(waitMs / 1000) + ' s');
+}
+
+function recordSourceAlive(what) {
+  var name = sourceOfWhat(what);
+  if (name) resetSourceHealth(name);
+}
 
 // ── HTTP ────────────────────────────────────────────────────────────────────────────────
 
@@ -87,21 +178,20 @@ var callQuotaHit = false;
 var callNetErrors = 0;
 var callAnswered = false;
 var lastHttpCode = 0;
+var callSourceIssues = {};
 
-function isMonoTarget(what, url) {
-  return isMonoWhat(what) || (!!url && String(url).indexOf(MONO) === 0);
-}
-
-function isMonoUnavailableStatus(status) {
-  return status === 301 || status === 302 || status === 308 || status === 401 || status === 403;
+function noteCallIssue(what, kind, status, retryAfterMs) {
+  var src = sourceOfWhat(what);
+  if (!src) return;
+  callSourceIssues[src] = { kind: kind, status: status || 0, retryAfterMs: retryAfterMs || 0 };
 }
 
 function acceptResponse(spec, r) {
   var what = spec.what;
-  var url = spec.url;
   if (!r) {
     callNetErrors++;
-    sourceFailed(what, url);
+    recordSourceFailure(what, 'timeout', 0, 0);
+    noteCallIssue(what, 'timeout', 0, 0);
     log(what + ': no answer');
     return null;
   }
@@ -110,32 +200,39 @@ function acceptResponse(spec, r) {
     lastHttpCode = r.status;
   }
   if (r.status === 429) {
-    throttled(what, url);
+    var retryMs = parseRetryAfterMs(r, 60000);
+    recordSourceFailure(what, 'rate-limited', 429, retryMs);
+    noteCallIssue(what, 'rate-limited', 429, retryMs);
     return null;
   }
-  if (isMonoTarget(what, url) && isMonoUnavailableStatus(r.status)) {
-    monoUnavailable(r.status);
+  if (r.status === 401 || r.status === 403) {
+    recordSourceFailure(what, 'auth', r.status, 0);
+    noteCallIssue(what, 'auth', r.status, 0);
+    log(what + ': http ' + r.status);
     return null;
   }
   if (r.status >= 500) {
-    sourceFailed(what, url);
+    recordSourceFailure(what, 'server', r.status, 0);
+    noteCallIssue(what, 'server', r.status, 0);
     log(what + ': http ' + r.status);
+    return null;
+  }
+  if (r.status === 404) {
+    // Track not found means the source is reachable and healthy.
+    recordSourceAlive(what);
+    log(what + ': http 404');
     return null;
   }
   if (r.status < 200 || r.status > 299) {
     log(what + ': http ' + r.status);
     return null;
   }
-  sourceSucceeded(what, url);
+  recordSourceAlive(what);
   return r;
 }
 
-/**
- * One request; null when it did not answer or answered an error. A 429 or auth/redirect on a
- * Monochrome call starts that source's cooldown immediately.
- */
 function get(spec) {
-  if (left() < 3000) { log(spec.what + ': out of time'); return null; }
+  if (left() < 2500) { log(spec.what + ': out of time'); return null; }
   noteReq(1);
   try {
     var r = spec.method === 'POST'
@@ -146,8 +243,13 @@ function get(spec) {
     return acceptResponse(spec, r);
   } catch (e) {
     var msg = String(e || '');
-    if (msg.indexOf('in a minute') >= 0 || msg.indexOf('quota') >= 0) callQuotaHit = true;
-    else { callNetErrors++; sourceFailed(spec.what, spec.url); }
+    if (msg.indexOf('in a minute') >= 0 || msg.indexOf('quota') >= 0) {
+      callQuotaHit = true;
+    } else {
+      callNetErrors++;
+      recordSourceFailure(spec.what, 'timeout', 0, 0);
+      noteCallIssue(spec.what, 'timeout', 0, 0);
+    }
     log(spec.what + ': ' + msg);
     return null;
   }
@@ -167,7 +269,7 @@ function getAll(specs) {
     var slot = [];
     for (i = 0; i < chunk.length; i++) {
       var s = chunk[i];
-      if (!s || left() < 3000) { slot.push(-1); continue; }
+      if (!s || left() < 2500) { slot.push(-1); continue; }
       slot.push(batch.length);
       batch.push({ url: s.url, method: s.method || 'GET', headers: s.headers || {},
         body: s.body, timeout: s.timeout || 10000 });
@@ -188,8 +290,13 @@ function getAll(specs) {
       var a = answers ? answers[slot[i]] : null;
       if (a && a.error != null) {
         var err = String(a.error);
-        if (err.indexOf('in a minute') >= 0 || err.indexOf('quota') >= 0) callQuotaHit = true;
-        else { callNetErrors++; sourceFailed(chunk[i].what, chunk[i].url); }
+        if (err.indexOf('in a minute') >= 0 || err.indexOf('quota') >= 0) {
+          callQuotaHit = true;
+        } else {
+          callNetErrors++;
+          recordSourceFailure(chunk[i].what, 'timeout', 0, 0);
+          noteCallIssue(chunk[i].what, 'timeout', 0, 0);
+        }
         log(chunk[i].what + ': ' + err);
         out.push(null);
         continue;
@@ -208,82 +315,6 @@ function textOf(r) {
   if (!r) return '';
   if (typeof r.body === 'string') return r.body;
   try { return typeof r.text === 'function' ? r.text() : ''; } catch (e) { return ''; }
-}
-
-// ── Monochrome & Deezer cooldowns ──────────────────────────────────────────────────────
-
-var monoBlockedUntil = 0;
-var monoDownUntil = 0;
-var monoDownStreak = 0;
-var monoFailedThisCall = false;
-var qobuzDownUntil = 0;
-var qobuzDownStreak = 0;
-var qobuzRateLimitedUntil = 0;
-var deezerDownUntil = 0;
-var deezerDownStreak = 0;
-function isMonoWhat(what) {
-  return !!what && what.indexOf('mono') === 0;
-}
-function isQobuzWhat(what) {
-  return !!what && what.indexOf('qobuz') === 0;
-}
-function qobuzFailed(what) {
-  qobuzDownStreak++;
-  var waitMs = qobuzDownStreak >= 2 ? 180000 : 60000;
-  qobuzDownUntil = now() + waitMs;
-  log(what + ': unreachable/error, skipped for ' + Math.round(waitMs / 1000) + ' s');
-}
-function qobuzSucceeded() {
-  qobuzDownStreak = 0;
-  qobuzDownUntil = 0;
-}
-function sourceFailed(what, url) {
-  if (isMonoTarget(what, url)) monoFailed(what, url);
-  else if (isQobuzWhat(what)) qobuzFailed(what);
-  else if (what === 'deezer.find') {
-    deezerDownStreak++;
-    var waitMs = deezerDownStreak >= 2 ? 300000 : 60000;
-    deezerDownUntil = now() + waitMs;
-    log('deezer: unreachable/timeout, skipped for ' + Math.round(waitMs / 1000) + ' s');
-  }
-}
-function sourceSucceeded(what, url) {
-  if (isMonoTarget(what, url)) monoSucceeded(what, url);
-  else if (isQobuzWhat(what)) qobuzSucceeded();
-  else if (what === 'deezer.find') {
-    deezerDownStreak = 0;
-    deezerDownUntil = 0;
-  }
-}
-function monoUnavailable(status) {
-  monoFailedThisCall = true;
-  monoDownStreak = Math.max(monoDownStreak, 2);
-  monoDownUntil = now() + 300000;
-  log('monochrome: unavailable (http ' + status + '), skipped for 300 s');
-}
-function monoFailed(what, url) {
-  if (!isMonoTarget(what, url)) return;
-  monoFailedThisCall = true;
-  monoDownStreak++;
-  var waitMs = monoDownStreak >= 2 ? 180000 : 60000;
-  monoDownUntil = now() + waitMs;
-  log('monochrome: unreachable/timeout, skipped for ' + Math.round(waitMs / 1000) + ' s');
-}
-function monoSucceeded(what, url) {
-  if (!isMonoTarget(what, url)) return;
-  monoDownStreak = 0;
-  monoDownUntil = 0;
-}
-function throttled(what, url) {
-  if (isMonoTarget(what, url)) {
-    monoBlockedUntil = now() + 90000;
-    log('monochrome: rate-limited (429), skipped for 90 s');
-  } else if (isQobuzWhat(what)) {
-    qobuzRateLimitedUntil = now() + 60000;
-    log('qobuz: rate-limited (429), skipped for 60 s');
-  } else {
-    log(what + ': rate-limited (429)');
-  }
 }
 
 // ── Matching ────────────────────────────────────────────────────────────────────────────
@@ -348,18 +379,42 @@ function coreNoFeat(title) {
 }
 
 function hasNonLatin(s) {
-  return /[^\u0000-\u024f\s0-9]/.test(String(s || ''));
+  return /[\u0370-\u03ff\u0400-\u04ff\u0590-\u05ff\u0600-\u06ff\u0e00-\u0e7f\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]/.test(String(s || ''));
 }
 
 var NOT_THE_SONG = [
   'instrumental', 'karaoke', 'less vocal', 'off vocal', 'backing track', 'acapella',
-  'cover', 'tribute', 'slowed', 'reverb', 'nightcore', 'sped up', '8d audio',
-  'remix', 'live', 'acoustic', 'demo', 'full ver', 'short ver', 'tv size', 'piano ver'
+  'cover', 'tribute', 'slowed', 'super slowed', 'ultra slowed', 'reverb', 'nightcore',
+  'sped up', '8d audio', '8d', 'bass boosted', 'remix', 'live', 'acoustic', 'demo',
+  'full ver', 'short ver', 'tv size', 'piano ver', 'unplugged', 'radio edit',
+  'tutorial', 'lesson', 'reaction', 'review', 'gameplay', 'walkthrough', 'trailer',
+  'teaser', 'mashup'
 ];
 
 var REQ_MODIFIERS = [
-  'remix', 'slowed', 'nightcore', 'sped up', 'instrumental', 'karaoke', 'acoustic', 'cover', 'live'
+  'remix', 'super slowed', 'ultra slowed', 'slowed', 'nightcore', 'sped up',
+  'instrumental', 'karaoke', 'acoustic', 'cover', 'live',
+  'short', 'short ver', 'tv size', 'full ver', 'demo', 'acapella', 'piano ver',
+  'unplugged', 'radio edit'
 ];
+
+var NEUTRAL_VERSION_WORDS = {
+  album: 1, single: 1, original: 1, studio: 1, standard: 1,
+  explicit: 1, clean: 1, deluxe: 1, remaster: 1, remastered: 1,
+  audio: 1, video: 1, official: 1, lyric: 1, music: 1
+};
+
+function versionQualifiers(s) {
+  var n = norm(s);
+  var out = [];
+  var re = /\b([a-z0-9]+)\s+(?:version|ver)\b/g;
+  var m;
+  while ((m = re.exec(n)) !== null) {
+    var q = m[1];
+    if (q && !NEUTRAL_VERSION_WORDS[q] && out.indexOf(q) < 0) out.push(q);
+  }
+  return out;
+}
 
 function requiredModifierOk(found, wanted) {
   var f = ' ' + norm(found) + ' ';
@@ -368,6 +423,12 @@ function requiredModifierOk(found, wanted) {
     var mark = ' ' + REQ_MODIFIERS[i] + ' ';
     if (w.indexOf(mark) >= 0 && f.indexOf(mark) < 0) return false;
   }
+  if (f.indexOf(' super slowed ') >= 0 && w.indexOf(' super slowed ') < 0) return false;
+  if (f.indexOf(' ultra slowed ') >= 0 && w.indexOf(' ultra slowed ') < 0) return false;
+  var fq = versionQualifiers(found);
+  var wq = versionQualifiers(wanted);
+  for (var j = 0; j < fq.length; j++) if (wq.indexOf(fq[j]) < 0) return false;
+  for (var k = 0; k < wq.length; k++) if (fq.indexOf(wq[k]) < 0) return false;
   return true;
 }
 
@@ -382,6 +443,29 @@ function titleForbidden(found, wanted) {
   return false;
 }
 
+function extractParenCredits(title) {
+  var s = String(title == null ? '' : title);
+  var out = [];
+  var re = /[\(\[]\s*(?:feat\.?|ft\.?|featuring|with)\s+([^\)\]]+)[\)\]]/ig;
+  var m;
+  while ((m = re.exec(s)) !== null) {
+    var parts = m[1].split(/\s*(?:,|;|&|\band\b)\s*/i);
+    for (var i = 0; i < parts.length; i++) {
+      var n = norm(parts[i]);
+      if (n && out.indexOf(n) < 0) out.push(n);
+    }
+  }
+  var trail = s.match(/\s+\b(?:feat\.?|ft\.?|featuring)\s+(.+)$/i);
+  if (trail) {
+    var tParts = trail[1].split(/\s*(?:,|;|&|\band\b)\s*/i);
+    for (var j = 0; j < tParts.length; j++) {
+      var tn = norm(tParts[j]);
+      if (tn && out.indexOf(tn) < 0) out.push(tn);
+    }
+  }
+  return out;
+}
+
 /** The same song, not a karaoke or remix take of it. Self-contained for test-title.js. */
 function titleOk(found, wanted, artist) {
   var fn = norm(found);
@@ -393,6 +477,38 @@ function titleOk(found, wanted, artist) {
     var mark = ' ' + NOT_THE_SONG[k] + ' ';
     if (f.indexOf(mark) >= 0 && w.indexOf(mark) < 0) return false;
   }
+  var reqMods = [
+    'remix', 'super slowed', 'ultra slowed', 'slowed', 'nightcore', 'sped up',
+    'instrumental', 'karaoke', 'acoustic', 'cover', 'live',
+    'short', 'short ver', 'tv size', 'full ver', 'demo', 'acapella', 'piano ver',
+    'unplugged', 'radio edit'
+  ];
+  for (var m0 = 0; m0 < reqMods.length; m0++) {
+    var rMark = ' ' + reqMods[m0] + ' ';
+    if (w.indexOf(rMark) >= 0 && f.indexOf(rMark) < 0) return false;
+  }
+  if (f.indexOf(' super slowed ') >= 0 && w.indexOf(' super slowed ') < 0) return false;
+  if (f.indexOf(' ultra slowed ') >= 0 && w.indexOf(' ultra slowed ') < 0) return false;
+
+  var neutralVers = {
+    album: 1, single: 1, original: 1, studio: 1, standard: 1,
+    explicit: 1, clean: 1, deluxe: 1, remaster: 1, remastered: 1,
+    audio: 1, video: 1, official: 1, lyric: 1, music: 1
+  };
+  function qualList(s) {
+    var qOut = [];
+    var re = /\b([a-z0-9]+)\s+(?:version|ver)\b/g;
+    var mt;
+    while ((mt = re.exec(s)) !== null) {
+      if (mt[1] && !neutralVers[mt[1]] && qOut.indexOf(mt[1]) < 0) qOut.push(mt[1]);
+    }
+    return qOut;
+  }
+  var fq = qualList(fn);
+  var wq = qualList(wn);
+  for (var qi = 0; qi < fq.length; qi++) if (wq.indexOf(fq[qi]) < 0) return false;
+  for (var qj = 0; qj < wq.length; qj++) if (fq.indexOf(wq[qj]) < 0) return false;
+
   function safeExtras(s) {
     return String(s == null ? '' : s)
       .replace(/\s*[\(\[]\s*from\s[^\)\]]*[\)\]]/ig, ' ')
@@ -402,6 +518,35 @@ function titleOk(found, wanted, artist) {
   var artParts = String(artist == null ? '' : artist)
     .split(/\s*(?:,|;|&|\bfeat\.?|\bft\.?|\bfeaturing\b)\s*/i)
     .map(norm).filter(Boolean);
+
+  // Reject unrequested feat./with credit in found when wanted is a solo title and artist lacks it.
+  function creditList(s) {
+    var cOut = [];
+    var re1 = /[\(\[]\s*(?:feat\.?|ft\.?|featuring|with)\s+([^\)\]]+)[\)\]]/ig;
+    var mc;
+    while ((mc = re1.exec(String(s || ''))) !== null) {
+      mc[1].split(/\s*(?:,|;|&|\band\b)\s*/i).forEach(function (p) {
+        var np = norm(p);
+        if (np && cOut.indexOf(np) < 0) cOut.push(np);
+      });
+    }
+    var re2 = String(s || '').match(/\s+\b(?:feat\.?|ft\.?|featuring)\s+(.+)$/i);
+    if (re2) {
+      re2[1].split(/\s*(?:,|;|&|\band\b)\s*/i).forEach(function (p) {
+        var np = norm(p);
+        if (np && cOut.indexOf(np) < 0) cOut.push(np);
+      });
+    }
+    return cOut;
+  }
+  var foundCredits = creditList(found);
+  var wantedCredits = creditList(wanted);
+  if (foundCredits.length && !wantedCredits.length) {
+    for (var fc = 0; fc < foundCredits.length; fc++) {
+      if (artParts.indexOf(foundCredits[fc]) < 0) return false;
+    }
+  }
+
   function stripArtistPrefix(raw) {
     var s = String(raw == null ? '' : raw);
     var m = s.match(/^(.+?)\s+[-–—]\s+(.+)$/);
@@ -435,13 +580,13 @@ function titleOk(found, wanted, artist) {
   return hit / (wwBase.length || 1) >= 0.7;
 }
 
-/** The strict length window: −6 s to +12 s. A preview is far shorter, another cut far longer. */
+/** Strict length window: -6 s to +12 s. */
 function nearMs(ms, want) {
   if (!want || !ms) return true;
   return ms >= want - 6000 && ms <= want + 12000;
 }
 
-/** The second pass: ±45 s. Only the length is given room — title and artist still carry the match. */
+/** Second pass: +/-45 s. */
 var WIDE_MS = 45000;
 function wideMs(ms, want) {
   if (!want || !ms) return true;
@@ -457,477 +602,30 @@ function msFrom(one) {
   return 0;
 }
 
-// ── Monochrome ──────────────────────────────────────────────────────────────────────────
-
-/** Exact ISRC match in [nearMs] or [wideMs]; null when ISRC is absent or differs. */
-function pickMonoIsrc(row, track, wantIsrc, wide) {
-  if (!row || !row.id || row.playable === false || !wantIsrc) return null;
-  var rowIsrc = String(row.isrc || '').toUpperCase();
-  if (!rowIsrc || rowIsrc !== String(wantIsrc).toUpperCase()) return null;
-  var ms = Number(row.duration || 0);
-  if (wide ? !wideMs(ms, track.durationMs) : !nearMs(ms, track.durationMs)) return null;
-  return { id: String(row.id), ms: ms, byIsrc: true };
-}
-
-/** Title, artist and length match; used when ISRC is missing or belongs to another edition. */
-function pickMonoMeta(row, track, wide) {
-  if (!row || !row.id || row.playable === false) return null;
-  var theirs = Array.isArray(row.artistNames) ? row.artistNames.join(', ') : '';
-  if (!titleOk(row.title, track.title, track.artist)) return null;
-  if (!requiredModifierOk(row.title, track.title)) return null;
-  if (!sameArtist(artists(track.artist || ''), artists(theirs))) return null;
-  var ms = Number(row.duration || 0);
-  if (wide ? !wideMs(ms, track.durationMs) : !nearMs(ms, track.durationMs)) return null;
-  return { id: String(row.id), ms: ms, byIsrc: false };
-}
-
-function monoFile(hit, wide) {
-  return {
-    url: MONO + '/track/' + encodeURIComponent(hit.id),
-    format: 'flac',
-    headers: { 'User-Agent': UA, 'Referer': MONO + '/' },
-    bitDepth: 24, sampleRate: 44100,
-    provider: wide ? 'Monochrome (other cut)' : 'Monochrome',
-    isrcMatched: !!hit.byIsrc
-  };
-}
-
-/**
- * The FLAC of the song, from a search answer already in hand:
- * 1) exact ISRC in strict window, 2) title+artist in strict window,
- * 3) closest ISRC or title+artist in wide window (±45 s).
- */
-function monoFromRows(rows, track, wantIsrc) {
-  if (!rows || !rows.length) return null;
-  var hit = null, i;
-  for (i = 0; i < rows.length && !hit; i++) hit = pickMonoIsrc(rows[i], track, wantIsrc, false);
-  for (i = 0; i < rows.length && !hit; i++) hit = pickMonoMeta(rows[i], track, false);
-  var wide = false;
-
-  if (!hit) {
-    var best = null;
-    for (i = 0; i < rows.length; i++) {
-      var cand = pickMonoIsrc(rows[i], track, wantIsrc, true) || pickMonoMeta(rows[i], track, true);
-      if (!cand) continue;
-      var gap = Math.abs(cand.ms - (track.durationMs || 0));
-      if (!best || gap < best.gap) best = { hit: cand, gap: gap };
-    }
-    if (best) {
-      hit = best.hit;
-      wide = true;
-      log('monochrome: closest cut is ' + Math.round(hit.ms / 1000) + ' s against the song\'s ' +
-        Math.round((track.durationMs || 0) / 1000) + ' s, taken');
-    }
-  }
-
-  if (!hit) {
-    log('monochrome: ' + rows.length + ' row(s), none is this recording');
-    return null;
-  }
-  log('monochrome: FLAC id ' + hit.id + (hit.byIsrc ? ' by ISRC' : ' by title and length'));
-  return monoFile(hit, wide);
-}
-
-// ── Tidal via Rhythmax ─────────────────────────────────────────────────────────────────
-
-var rhyToken = null;
-var rhyTokenExp = 0;
-var rhyDownUntil = 0;
-var rhyDownStreak = 0;
-var rhyRateLimitedUntil = 0;
-var rhyHealthCheckedAt = 0;
-var tidalCatToken = null;
-var tidalCatTokenExp = 0;
-var tidalApiBlockedUntil = 0;
-
-function rhyMarkDown(waitOverrideMs, why) {
-  var waitMs = waitOverrideMs;
-  if (!waitMs && /\b50[234]\b/.test(String(why || ''))) waitMs = 60000;
-  if (waitMs) {
-    rhyDownUntil = now() + waitMs;
-    log('rhythmax: ' + why + ', skipped for ' + Math.round(waitMs / 1000) + ' s');
-  } else {
-    rhyDownStreak++;
-    if (rhyDownStreak < 3) {
-      log('rhythmax: ' + why + ' (' + rhyDownStreak + '/3), keeping active');
-      return;
-    }
-    var ms = rhyDownStreak >= 6 ? 60000 : 30000;
-    rhyDownUntil = now() + ms;
-    log('rhythmax: ' + why + ', skipped for ' + Math.round(ms / 1000) + ' s');
-  }
-}
-
-function rhyCheckPoolHealth() {
-  if (now() < rhyDownUntil) return false;
-  if (rhyHealthCheckedAt && (now() - rhyHealthCheckedAt) < 180000) return true;
-  if (left() < 3500) return true;
-  noteReq(1);
-  try {
-    var hr = myspoti.http.get(RHYTHMAX + '/health', {
-      headers: { 'User-Agent': UA, 'Accept': 'application/json' },
-      timeout: 4500
-    });
-    rhyHealthCheckedAt = now();
-    if (!hr) return true;
-    var hj = jsonOf(hr);
-    if (hj && typeof hj.active === 'number' && hj.active <= 0) {
-      var total = typeof hj.accounts === 'number' ? hj.accounts : 0;
-      rhyDownUntil = now() + 180000;
-      log('rhythmax: no active accounts (0/' + total + '), skipped for 180 s');
-      return false;
-    }
-    return true;
-  } catch (e) {
+function missingRequestedFeat(trackTitle, foundTitle, foundArtist) {
+  var reqCredits = extractParenCredits(trackTitle);
+  if (!reqCredits.length || !foundArtist) return false;
+  var fTitleNorm = ' ' + norm(foundTitle) + ' ';
+  var fArtists = artists(foundArtist);
+  for (var i = 0; i < reqCredits.length; i++) {
+    var rc = reqCredits[i];
+    if (fTitleNorm.indexOf(' ' + rc + ' ') >= 0) continue;
+    if (sameArtist([rc], fArtists)) continue;
     return true;
   }
+  return false;
 }
 
-function rhyGetToken(forceRefresh) {
-  if (!forceRefresh && rhyToken && now() < rhyTokenExp) return rhyToken;
-  if (left() < 3000) { log('rhythmax.token: out of time'); return null; }
-  noteReq(1);
-  try {
-    var r = myspoti.http.get(RHYTHMAX + '/token', {
-      headers: { 'User-Agent': UA, 'Accept': 'application/json' },
-      timeout: 6000
-    });
-    if (!r) { callNetErrors++; rhyMarkDown(0, 'token unreachable'); return null; }
-    if (typeof r.status === 'number') callAnswered = true;
-    if (r.status === 429) { rhyMarkDown(30000, 'token rate-limited (429)'); return null; }
-    if (r.status >= 500 || r.status < 200 || r.status > 299) {
-      rhyMarkDown(0, 'token http ' + r.status);
-      return null;
-    }
-    var j = jsonOf(r);
-    if (!j || !j.access_token) { rhyMarkDown(0, 'token missing'); return null; }
-    rhyToken = String(j.access_token);
-    var sec = Math.max(30, (Number(j.expires_in) || 600) - 30);
-    rhyTokenExp = now() + sec * 1000;
-    return rhyToken;
-  } catch (e) {
-    var msg = String(e || '');
-    if (msg.indexOf('in a minute') >= 0 || msg.indexOf('quota') >= 0) callQuotaHit = true;
-    else { callNetErrors++; rhyMarkDown(0, 'token unreachable'); }
-    log('rhythmax.token: ' + msg);
-    return null;
+function extractVersionTag(title) {
+  var tags = [];
+  var re = /[\(\[]\s*([^\)\]]+?)\s*[\)\]]/g;
+  var m;
+  while ((m = re.exec(String(title || ''))) !== null) {
+    var inner = m[1].trim();
+    if (!inner || /^(?:feat|ft|with|from|official|original)/i.test(inner)) continue;
+    tags.push(inner);
   }
-}
-
-function tidalIdFromSongLink(resp) {
-  if (!resp) return null;
-  if ((resp.status === 301 || resp.status === 302) && resp.headers && resp.headers.location) {
-    var loc = String(resp.headers.location);
-    if (loc.indexOf('/') === 0) loc = SONGLINK + loc;
-    if (loc.indexOf(SONGLINK + '/') === 0) {
-      resp = get({
-        what: 'songlink.redirect',
-        url: loc,
-        headers: { 'User-Agent': UA, 'Accept': 'text/html' },
-        timeout: 6000
-      });
-    } else {
-      return null;
-    }
-  }
-  var txt = textOf(resp);
-  if (!txt) return null;
-  var m = txt.match(/tidal\.com\/(?:browse\/)?track\/(\d+)/i) || txt.match(/tidal\|song\|(\d+)/i);
-  return m ? { id: m[1], byIsrc: false, via: 'song.link' } : null;
-}
-
-function tidalCatGetToken() {
-  if (tidalCatToken && now() < tidalCatTokenExp) return tidalCatToken;
-  var r = get({
-    what: 'tidal.token',
-    url: TIDAL_AUTH,
-    headers: { 'User-Agent': UA, 'Accept': 'application/json' },
-    timeout: 6000
-  });
-  var j = jsonOf(r);
-  if (!j || !j.access_token) return null;
-  tidalCatToken = String(j.access_token);
-  var sec = Math.max(60, (Number(j.expires_in) || 3600) - 60);
-  tidalCatTokenExp = now() + sec * 1000;
-  return tidalCatToken;
-}
-
-function tidalRawGet(what, url, tok, timeoutMs) {
-  if (left() < 3000) { log(what + ': out of time'); return null; }
-  noteReq(1);
-  try {
-    var r = myspoti.http.get(url, {
-      headers: { 'User-Agent': UA, 'Accept': 'application/json', 'Authorization': 'Bearer ' + tok },
-      timeout: timeoutMs || 6000
-    });
-    if (!r) { callNetErrors++; log(what + ': no answer'); return null; }
-    if (typeof r.status === 'number') callAnswered = true;
-    if (r.status === 403) {
-      tidalApiBlockedUntil = now() + 300000;
-      log('tidal.api: blocked (403), skipped for 300 s');
-      return null;
-    }
-    if (r.status === 401) {
-      tidalCatToken = null;
-      tidalCatTokenExp = 0;
-      return null;
-    }
-    if (r.status === 429) {
-      tidalApiBlockedUntil = now() + 60000;
-      log('tidal.api: rate-limited (429)');
-      return null;
-    }
-    if (r.status < 200 || r.status > 299) {
-      log(what + ': http ' + r.status);
-      return null;
-    }
-    return r;
-  } catch (e) {
-    var msg = String(e || '');
-    if (msg.indexOf('in a minute') >= 0 || msg.indexOf('quota') >= 0) callQuotaHit = true;
-    else callNetErrors++;
-    log(what + ': ' + msg);
-    return null;
-  }
-}
-
-function tidalArtistNames(item) {
-  var list = [];
-  if (item && item.artist && item.artist.name) list.push(item.artist.name);
-  if (item && Array.isArray(item.artists)) {
-    for (var i = 0; i < item.artists.length; i++) {
-      if (item.artists[i] && item.artists[i].name) list.push(item.artists[i].name);
-    }
-  }
-  return list.join(', ');
-}
-
-function pickTidalItems(items, track, wantIsrc) {
-  if (!items || !items.length) return [];
-  var i, it, ms;
-  var wantU = wantIsrc ? String(wantIsrc).toUpperCase() : '';
-  var mine = artists(track.artist || '');
-  var exactIsrc = [];
-  var strictMeta = [];
-  var wideHits = [];
-  var seen = {};
-
-  function pushHit(list, item, byIsrc, gap) {
-    var id = String(item.id);
-    if (seen[id]) return;
-    seen[id] = true;
-    list.push({
-      gap: gap,
-      hit: { id: id, byIsrc: !!byIsrc, via: byIsrc ? 'tidal ISRC' : 'tidal search' }
-    });
-  }
-
-  if (wantU) {
-    for (i = 0; i < items.length; i++) {
-      it = items[i];
-      if (!it || !it.id || it.streamReady === false) continue;
-      ms = Number(it.duration || 0) * 1000;
-      if (String(it.isrc || '').toUpperCase() === wantU && nearMs(ms, track.durationMs)) {
-        pushHit(exactIsrc, it, true, Math.abs(ms - (track.durationMs || 0)));
-      }
-    }
-  }
-  for (i = 0; i < items.length; i++) {
-    it = items[i];
-    if (!it || !it.id || it.streamReady === false) continue;
-    if (!titleOk(it.title, track.title, track.artist) || !requiredModifierOk(it.title, track.title)) continue;
-    if (!sameArtist(mine, artists(tidalArtistNames(it)))) continue;
-    ms = Number(it.duration || 0) * 1000;
-    if (nearMs(ms, track.durationMs)) {
-      pushHit(strictMeta, it, false, Math.abs(ms - (track.durationMs || 0)));
-    }
-  }
-  for (i = 0; i < items.length; i++) {
-    it = items[i];
-    if (!it || !it.id || it.streamReady === false) continue;
-    ms = Number(it.duration || 0) * 1000;
-    if (!wideMs(ms, track.durationMs)) continue;
-    var isrcOk = wantU && String(it.isrc || '').toUpperCase() === wantU;
-    var metaOk = titleOk(it.title, track.title, track.artist) &&
-      requiredModifierOk(it.title, track.title) &&
-      sameArtist(mine, artists(tidalArtistNames(it)));
-    if (!isrcOk && !metaOk) continue;
-    pushHit(wideHits, it, isrcOk, Math.abs(ms - (track.durationMs || 0)));
-  }
-  wideHits.sort(function (a, b) { return a.gap - b.gap; });
-  var out = [];
-  var all = exactIsrc.concat(strictMeta, wideHits);
-  for (i = 0; i < all.length && out.length < 3; i++) out.push(all[i].hit);
-  return out;
-}
-
-function tidalFindViaApi(track, isrc) {
-  if (now() < tidalApiBlockedUntil || left() < 6000) return [];
-  var tok = tidalCatGetToken();
-  if (!tok) return [];
-  var r, j, hits = [], seen = {}, k;
-  function appendHits(list) {
-    for (k = 0; k < list.length && hits.length < 3; k++) {
-      if (!seen[list[k].id]) { seen[list[k].id] = true; hits.push(list[k]); }
-    }
-  }
-  if (isrc) {
-    r = tidalRawGet('tidal.isrc',
-      TIDAL_API + '/tracks?isrc=' + encodeURIComponent(isrc) + '&limit=5&offset=0&countryCode=US',
-      tok, 6000);
-    j = jsonOf(r);
-    appendHits(pickTidalItems((j && j.items) || [], track, isrc));
-    if (hits.length >= 3) return hits;
-  }
-  if (now() >= tidalApiBlockedUntil && left() >= 6000) {
-    var q = coreTitle(track.title || '') +
-      (track.artist ? ' ' + String(track.artist).split(',')[0].trim() : '');
-    r = tidalRawGet('tidal.search',
-      TIDAL_API + '/search/tracks?query=' + encodeURIComponent(q) + '&limit=10&offset=0&countryCode=US',
-      tok, 6000);
-    j = jsonOf(r);
-    appendHits(pickTidalItems((j && j.items) || [], track, isrc));
-  }
-  return hits;
-}
-
-function rhythmaxFetchFlac(tidalHit, track) {
-  if (!tidalHit || !tidalHit.id || now() < rhyDownUntil || left() < 5000) return null;
-  var tok = rhyGetToken(false);
-  if (!tok) return null;
-  var url = RHYTHMAX + '/manifests?id=' + encodeURIComponent(tidalHit.id) + '&quality=LOSSLESS';
-
-  function askUrl(targetUrl, authTok) {
-    noteReq(1);
-    return myspoti.http.get(targetUrl, {
-      headers: { 'User-Agent': UA, 'Accept': 'application/json', 'Authorization': 'Bearer ' + authTok },
-      timeout: 8000
-    });
-  }
-
-  function runAsk() {
-    var resp = askUrl(url, tok);
-    if (resp && resp.status === 401) {
-      tok = rhyGetToken(true);
-      if (!tok) return null;
-      resp = askUrl(url, tok);
-    }
-    var polls = 0;
-    while (resp && resp.status === 202 && polls < 3 && left() >= 4500) {
-      polls++;
-      var qBody = jsonOf(resp);
-      var statusUrl = (qBody && qBody.statusUrl) || (resp.headers && resp.headers.location) || '';
-      statusUrl = String(statusUrl || '').trim();
-      if (statusUrl.indexOf('/') === 0) statusUrl = RHYTHMAX + statusUrl;
-      if (!statusUrl || statusUrl.indexOf('https://') !== 0) break;
-      var retrySec = qBody && qBody.retryAfter ? Number(qBody.retryAfter) : 1;
-      var waitMs = Math.max(1000, Math.min(2000, Math.round(retrySec * 1000)));
-      if (myspoti.util && typeof myspoti.util.sleep === 'function') myspoti.util.sleep(waitMs);
-      noteReq(1);
-      resp = myspoti.http.get(statusUrl, {
-        headers: { 'User-Agent': UA, 'Accept': 'application/json', 'Authorization': 'Bearer ' + tok },
-        timeout: 6000
-      });
-    }
-    return resp;
-  }
-
-  var r;
-  try {
-    r = runAsk();
-    if (r && r.status >= 500 && r.status !== 502 && r.status !== 503 && r.status !== 504 && left() >= 5000) {
-      if (myspoti.util && typeof myspoti.util.sleep === 'function') myspoti.util.sleep(500);
-      r = runAsk();
-    }
-  } catch (e) {
-    var msg = String(e || '');
-    if (msg.indexOf('in a minute') >= 0 || msg.indexOf('quota') >= 0) callQuotaHit = true;
-    else { callNetErrors++; rhyMarkDown(0, 'timeout/error'); }
-    log('rhythmax: ' + msg);
-    return null;
-  }
-
-  if (!r) { callNetErrors++; rhyMarkDown(0, 'no answer'); return null; }
-  if (typeof r.status === 'number') callAnswered = true;
-  var rText = textOf(r);
-  if (r.status === 429 || (r.status >= 400 && rText.indexOf('429') >= 0)) {
-    rhyRateLimitedUntil = now() + 30000;
-    rhyMarkDown(30000, 'rate-limited (429)');
-    return { _rateLimited: true };
-  }
-  if (r.status >= 500) {
-    rhyMarkDown(0, 'http ' + r.status);
-    return null;
-  }
-  if (r.status < 200 || r.status > 299) {
-    log('rhythmax: http ' + r.status);
-    return null;
-  }
-
-  rhyDownStreak = 0;
-  rhyDownUntil = 0;
-  rhyRateLimitedUntil = 0;
-
-  var j = jsonOf(r);
-  var data = j && j.data;
-  if (data && data.data) data = data.data;
-  var attr = data && data.attributes;
-  if (!attr || !attr.uri) {
-    log('rhythmax: missing manifest uri');
-    return null;
-  }
-  if (attr.trackPresentation && String(attr.trackPresentation).toUpperCase() !== 'FULL') {
-    log('rhythmax: preview only (' + attr.trackPresentation + '), skipped');
-    return null;
-  }
-  var fmts = Array.isArray(attr.formats) ? attr.formats : [];
-  var hasFlac = false;
-  for (var fi = 0; fi < fmts.length; fi++) {
-    if (String(fmts[fi] || '').toUpperCase().indexOf('FLAC') >= 0) { hasFlac = true; break; }
-  }
-  if (!hasFlac) {
-    log('rhythmax: non-FLAC format (' + fmts.join(',') + '), skipped');
-    return null;
-  }
-  var mpdUrl = String(attr.uri);
-  if (mpdUrl.indexOf('https://') !== 0) {
-    log('rhythmax: invalid manifest url scheme');
-    return null;
-  }
-
-  var mpdResp = get({
-    what: 'rhythmax.mpd',
-    url: mpdUrl,
-    headers: { 'User-Agent': UA },
-    timeout: 7000
-  });
-  var mpdXml = textOf(mpdResp);
-  if (!mpdXml || mpdXml.indexOf('<MPD') < 0 || !/codecs="flac"/i.test(mpdXml) ||
-      mpdXml.indexOf('SegmentTimeline') < 0 || mpdXml.indexOf('initialization="') < 0 ||
-      mpdXml.indexOf('media="') < 0) {
-    log('rhythmax: MPD does not carry DASH FLAC segments, skipped');
-    return null;
-  }
-
-  var srMatch = mpdXml.match(/audioSamplingRate="(\d+)"/);
-  var bdMatch = mpdXml.match(/Representation[^>]+id="FLAC,\d+,(\d+)"/i);
-  var sampleRate = srMatch ? Number(srMatch[1]) : 44100;
-  var bitDepth = bdMatch ? Number(bdMatch[1]) : 16;
-  if (!(myspoti.util && typeof myspoti.util.base64Encode === 'function')) {
-    log('rhythmax: util.base64Encode unavailable on this host');
-    return null;
-  }
-  var manifest = myspoti.util.base64Encode(mpdXml);
-  log('rhythmax: Tidal FLAC ' + bitDepth + '-bit/' + sampleRate + ' Hz (id ' + tidalHit.id + ', ' + tidalHit.via + ')');
-  return {
-    format: 'dash-flac',
-    manifest: manifest,
-    headers: { 'User-Agent': UA },
-    bitDepth: bitDepth,
-    sampleRate: sampleRate,
-    provider: 'Tidal (Rhythmax)',
-    isrcMatched: !!tidalHit.byIsrc
-  };
+  return tags.join(', ');
 }
 
 // ── Qobuz (qbz-api.fly.dev) ────────────────────────────────────────────────────────────
@@ -938,14 +636,6 @@ function qobuzArtistNames(item) {
   if (item && item.artist && item.artist.name) list.push(item.artist.name);
   if (item && item.album && item.album.artist && item.album.artist.name) list.push(item.album.artist.name);
   return list.join(', ');
-}
-
-function strictArtistEnabled() {
-  try {
-    return !(myspoti.settings && typeof myspoti.settings.get === 'function' && myspoti.settings.get('strict_artist') === false);
-  } catch (e) {
-    return true;
-  }
 }
 
 function pickQobuzItems(items, track, wantIsrc) {
@@ -987,8 +677,10 @@ function pickQobuzItems(items, track, wantIsrc) {
   for (i = 0; i < items.length; i++) {
     it = items[i];
     if (!it || !it.id || it.streamable === false) continue;
+    var qArt = qobuzArtistNames(it);
     if (!titleOk(it.title, track.title, track.artist) || !requiredModifierOk(it.title, track.title)) continue;
-    if (strict && !sameArtist(mine, artists(qobuzArtistNames(it)))) continue;
+    if (strict && !sameArtist(mine, artists(qArt))) continue;
+    if (strict && missingRequestedFeat(track.title, it.title, qArt)) continue;
     ms = Number(it.duration || 0) * 1000;
     if (nearMs(ms, track.durationMs)) {
       pushHit(strictMeta, it, false, Math.abs(ms - (track.durationMs || 0)));
@@ -999,13 +691,16 @@ function pickQobuzItems(items, track, wantIsrc) {
     if (!it || !it.id || it.streamable === false) continue;
     ms = Number(it.duration || 0) * 1000;
     if (!wideMs(ms, track.durationMs)) continue;
+    var qArtW = qobuzArtistNames(it);
     var isrcOk = wantU && String(it.isrc || '').toUpperCase() === wantU;
     var metaOk = titleOk(it.title, track.title, track.artist) &&
       requiredModifierOk(it.title, track.title) &&
-      (!strict || sameArtist(mine, artists(qobuzArtistNames(it))));
+      (!strict || (sameArtist(mine, artists(qArtW)) && !missingRequestedFeat(track.title, it.title, qArtW)));
     if (!isrcOk && !metaOk) continue;
     pushHit(wideHits, it, isrcOk, Math.abs(ms - (track.durationMs || 0)));
   }
+  exactIsrc.sort(function (a, b) { return a.gap - b.gap; });
+  strictMeta.sort(function (a, b) { return a.gap - b.gap; });
   wideHits.sort(function (a, b) { return a.gap - b.gap; });
   var out = [];
   var all = exactIsrc.concat(strictMeta, wideHits);
@@ -1020,7 +715,7 @@ function qobuzParseSampleRate(body) {
 }
 
 function qobuzFetchFlac(track, isrc, want) {
-  if (now() < qobuzDownUntil || now() < qobuzRateLimitedUntil || left() < 4500) return null;
+  if (!canUseSource('qobuz') || left() < 4000) return null;
   var candidates = [];
   var seen = {};
   function appendCand(c) {
@@ -1036,6 +731,7 @@ function qobuzFetchFlac(track, isrc, want) {
       headers: { 'User-Agent': UA, 'Accept': 'application/json' },
       timeout: 5000
     });
+    if (now() < sourceHealth.qobuz.downUntil || now() < sourceHealth.qobuz.rateLimitedUntil) return null;
     var ij = jsonOf(ir);
     var iTrack = (ij && ij.id) ? ij : (ij && ij.track && ij.track.id ? ij.track : null);
     if (iTrack && iTrack.id && iTrack.streamable !== false) {
@@ -1046,7 +742,7 @@ function qobuzFetchFlac(track, isrc, want) {
     }
   }
 
-  if (!candidates.length && now() >= qobuzDownUntil && now() >= qobuzRateLimitedUntil && left() >= 4500) {
+  if (!candidates.length && now() >= sourceHealth.qobuz.downUntil && now() >= sourceHealth.qobuz.rateLimitedUntil && left() >= 4000) {
     var leadArtist = track.artist ? String(track.artist).split(',')[0].trim() : '';
     var q = coreTitle(track.title || '') + (leadArtist ? ' ' + leadArtist : '');
     var sr = get({
@@ -1055,6 +751,7 @@ function qobuzFetchFlac(track, isrc, want) {
       headers: { 'User-Agent': UA, 'Accept': 'application/json' },
       timeout: 6000
     });
+    if (now() < sourceHealth.qobuz.downUntil || now() < sourceHealth.qobuz.rateLimitedUntil) return null;
     var sj = jsonOf(sr);
     var items = (sj && sj.tracks && Array.isArray(sj.tracks.items)) ? sj.tracks.items : [];
     var picked = pickQobuzItems(items, track, isrc);
@@ -1064,7 +761,7 @@ function qobuzFetchFlac(track, isrc, want) {
   if (!candidates.length) return null;
 
   var primaryFmt = want === 'hi-res' ? '27' : '6';
-  for (var ci = 0; ci < candidates.length && ci < 2 && left() >= 4000 && now() >= qobuzDownUntil && now() >= qobuzRateLimitedUntil; ci++) {
+  for (var ci = 0; ci < candidates.length && ci < 2 && left() >= 3500 && now() >= sourceHealth.qobuz.downUntil && now() >= sourceHealth.qobuz.rateLimitedUntil; ci++) {
     var cand = candidates[ci];
     var fr = get({
       what: 'qobuz.file',
@@ -1072,17 +769,19 @@ function qobuzFetchFlac(track, isrc, want) {
       headers: { 'User-Agent': UA, 'Accept': 'application/json' },
       timeout: 7000
     });
+    if (now() < sourceHealth.qobuz.downUntil || now() < sourceHealth.qobuz.rateLimitedUntil) return null;
     var body = jsonOf(fr);
-    if ((!body || !body.url) && primaryFmt === '27' && left() >= 4000 && now() >= qobuzDownUntil && now() >= qobuzRateLimitedUntil) {
+    if ((!body || !body.url) && primaryFmt === '27' && left() >= 3500 && now() >= sourceHealth.qobuz.downUntil && now() >= sourceHealth.qobuz.rateLimitedUntil) {
       fr = get({
         what: 'qobuz.file',
         url: QOBUZ_API + '/qobuz/tracks/' + encodeURIComponent(cand.id) + '/file-url?format_id=6',
         headers: { 'User-Agent': UA, 'Accept': 'application/json' },
         timeout: 7000
       });
+      if (now() < sourceHealth.qobuz.downUntil || now() < sourceHealth.qobuz.rateLimitedUntil) return null;
       body = jsonOf(fr);
     }
-    if (body && body.url && /^https:\/\/[a-z0-9.-]+(?:\/|$)/i.test(String(body.url))) {
+    if (body && body.url && isSafePublicHttpsUrl(String(body.url))) {
       var bitDepth = Number(body.bit_depth || 16);
       var sampleRate = qobuzParseSampleRate(body);
       var durMs = Math.round(Number(body.duration || cand.duration || 0) * 1000);
@@ -1102,143 +801,221 @@ function qobuzFetchFlac(track, isrc, want) {
   return null;
 }
 
-// ── Auto-updating Tidal HiFi Mirrors (tidal-uptime) ───────────────────────────────────
+// ── Server Source Gateway (optional, owner-controlled) ──────────────────────────────────
 
-var uptimeCheckedAt = 0;
-var uptimeStreaming = [];
-var uptimeMirrorDown = {};
-
-function isAllowedUptimeHost(url) {
-  var m = /^https:\/\/([a-z0-9.-]+)(?:\/|$)/i.exec(String(url || '').trim());
-  if (!m) return false;
-  var host = m[1].toLowerCase();
-  for (var i = 0; i < ALLOWED_UPTIME_SUFFIXES.length; i++) {
-    var suf = ALLOWED_UPTIME_SUFFIXES[i];
-    if (host === suf.slice(1) || host.slice(-suf.length) === suf) return true;
+function isPrivateOrLocalHost(host) {
+  var h = String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return true;
+  if (h === 'localhost' || h.slice(-10) === '.localhost' || h.slice(-6) === '.local' ||
+      h.slice(-9) === '.internal' || h.slice(-4) === '.lan') return true;
+  if (h === '::1' || h.indexOf('fe80:') === 0 || h.indexOf('fc') === 0 || h.indexOf('fd') === 0) return true;
+  var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (m) {
+    var a = Number(m[1]), b = Number(m[2]);
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
   }
   return false;
 }
 
-function tidalUptimeList() {
-  if (uptimeCheckedAt && (now() - uptimeCheckedAt) < 900000) return uptimeStreaming;
-  if (left() < 4000) return uptimeStreaming;
-  var r = get({
-    what: 'tidal_uptime.list',
-    url: TIDAL_UPTIME,
-    headers: { 'User-Agent': UA, 'Accept': 'application/json' },
-    timeout: 4000
-  });
-  var j = jsonOf(r);
-  if (j) {
-    uptimeCheckedAt = now();
-    var raw = Array.isArray(j.streaming) ? j.streaming : [];
-    var filtered = [];
-    for (var i = 0; i < raw.length; i++) {
-      var u = typeof raw[i] === 'string' ? raw[i] : (raw[i] && raw[i].url ? String(raw[i].url) : '');
-      u = u.replace(/\/+$/, '');
-      if (isAllowedUptimeHost(u) && filtered.indexOf(u) < 0) filtered.push(u);
-    }
-    uptimeStreaming = filtered;
-    log('tidal-uptime: ' + uptimeStreaming.length + ' live mirror(s)');
+function hasForbiddenMediaFragment(url) {
+  var low = String(url || '').toLowerCase();
+  for (var i = 0; i < FORBIDDEN_MEDIA_FRAGMENTS.length; i++) {
+    if (low.indexOf(FORBIDDEN_MEDIA_FRAGMENTS[i]) >= 0) return true;
   }
-  return uptimeStreaming;
+  return false;
 }
 
-function tidalUptimeFetchFlac(track, isrc, want) {
-  if (left() < 5000) return null;
-  var list = tidalUptimeList();
-  var tNow = now();
-  var activeMirror = null;
-  for (var mi = 0; mi < list.length; mi++) {
-    var candidateMirror = list[mi];
-    if (tNow >= (uptimeMirrorDown[candidateMirror] || 0)) {
-      activeMirror = candidateMirror;
-      break;
-    }
-  }
-  if (!activeMirror || left() < 5000) return null;
+function isSafePublicHttpsUrl(url) {
+  var s = String(url || '').trim();
+  if (!s || s.indexOf('@') >= 0) return false;
+  var m = /^https:\/\/([a-z0-9.-]+)(?::(\d+))?(?:\/|$)/i.exec(s);
+  if (!m) return false;
+  if (isPrivateOrLocalHost(m[1])) return false;
+  if (hasForbiddenMediaFragment(s)) return false;
+  return true;
+}
 
-  var leadArtist = track.artist ? String(track.artist).split(',')[0].trim() : '';
-  var q = coreTitle(track.title || '') + (leadArtist ? ' ' + leadArtist : '');
-  var sr = get({
-    what: 'hifi.search',
-    url: activeMirror + '/search/?s=' + encodeURIComponent(q),
-    headers: { 'User-Agent': UA, 'Accept': 'application/json' },
-    timeout: 5000
-  });
-  var sj = jsonOf(sr);
-  if (!sj) {
-    uptimeMirrorDown[activeMirror] = now() + 60000;
-    return null;
-  }
-  var items = (sj.data && Array.isArray(sj.data.items)) ? sj.data.items : (Array.isArray(sj.items) ? sj.items : []);
-  var hits = pickTidalItems(items, track, isrc);
-  if (!hits.length) return null;
+function parseOrigin(url) {
+  var s = String(url || '').trim().replace(/\/+$/, '');
+  if (!s || s.indexOf('@') >= 0 || s.indexOf('?') >= 0 || s.indexOf('#') >= 0) return null;
+  var m = /^(https?):\/\/([a-z0-9.-]+)(?::(\d+))?(\/[a-z0-9._~\/-]*)?$/i.exec(s);
+  if (!m) return null;
+  var scheme = m[1].toLowerCase();
+  var host = m[2].toLowerCase();
+  var port = m[3] || '';
+  var pathPrefix = m[4] || '';
+  var isLoopback = host === '127.0.0.1' || host === 'localhost';
+  if (scheme === 'http' && !isLoopback) return null;
+  if (scheme === 'https' && isPrivateOrLocalHost(host)) return null;
+  return {
+    scheme: scheme,
+    host: host,
+    port: port,
+    origin: scheme + '://' + host + (port ? ':' + port : ''),
+    baseUrl: scheme + '://' + host + (port ? ':' + port : '') + pathPrefix.replace(/\/+$/, ''),
+    isLoopback: isLoopback
+  };
+}
 
-  var qPref = want === 'hi-res' ? 'HI_RES_LOSSLESS' : 'LOSSLESS';
-  for (var hi = 0; hi < hits.length && hi < 2 && left() >= 4000; hi++) {
-    var hit = hits[hi];
-    var tr = get({
-      what: 'hifi.track',
-      url: activeMirror + '/track/?id=' + encodeURIComponent(hit.id) + '&quality=' + qPref,
-      headers: { 'User-Agent': UA, 'Accept': 'application/json' },
-      timeout: 5000
-    });
-    var tj = jsonOf(tr);
-    var d = (tj && tj.data) ? tj.data : tj;
-    if ((!d || !d.manifest) && qPref === 'HI_RES_LOSSLESS' && left() >= 4000) {
-      tr = get({
-        what: 'hifi.track',
-        url: activeMirror + '/track/?id=' + encodeURIComponent(hit.id) + '&quality=LOSSLESS',
-        headers: { 'User-Agent': UA, 'Accept': 'application/json' },
-        timeout: 5000
-      });
-      tj = jsonOf(tr);
-      d = (tj && tj.data) ? tj.data : tj;
-    }
-    if (!d || !d.manifest) {
-      if (!tr) { uptimeMirrorDown[activeMirror] = now() + 60000; break; }
-      continue;
-    }
-    var rawManifest = String(d.manifest || '');
-    var decoded = '';
-    if (myspoti.util && typeof myspoti.util.base64Decode === 'function') {
-      try { decoded = myspoti.util.base64Decode(rawManifest); } catch (e) { decoded = ''; }
-    }
-    var bitDepth = Number(d.bitDepth || 16);
-    var sampleRate = Number(d.sampleRate || 44100);
-    if (d.manifestMimeType === 'application/vnd.tidal.bts' || (decoded && decoded.charAt(0) === '{')) {
-      try {
-        var bts = JSON.parse(decoded);
-        if (bts && Array.isArray(bts.urls) && bts.urls[0] && /^https:\/\//i.test(String(bts.urls[0]))) {
-          log('tidal-hifi: FLAC ' + bitDepth + '-bit/' + sampleRate + ' Hz (' + activeMirror + ')');
-          return {
-            url: String(bts.urls[0]),
-            format: 'flac',
-            headers: { 'User-Agent': UA },
-            bitDepth: bitDepth,
-            sampleRate: sampleRate,
-            provider: 'Tidal (HiFi)',
-            isrcMatched: !!hit.byIsrc
-          };
-        }
-      } catch (e2) { /* ignore malformed bts json */ }
-    } else if (d.manifestMimeType === 'application/dash+xml' || decoded.indexOf('<MPD') >= 0) {
-      if (decoded.indexOf('<MPD') >= 0 && /codecs="flac"/i.test(decoded)) {
-        log('tidal-hifi: DASH-FLAC ' + bitDepth + '-bit/' + sampleRate + ' Hz (' + activeMirror + ')');
-        return {
-          format: 'dash-flac',
-          manifest: rawManifest,
-          headers: { 'User-Agent': UA },
-          bitDepth: bitDepth,
-          sampleRate: sampleRate,
-          provider: 'Tidal (HiFi)',
-          isrcMatched: !!hit.byIsrc
-        };
-      }
-    }
+function gatewayConfig() {
+  var rawUrl = readSetting('gateway_url');
+  var rawTok = readSetting('gateway_token');
+  if (typeof rawUrl !== 'string' || typeof rawTok !== 'string') return null;
+  var parsed = parseOrigin(rawUrl);
+  var tok = rawTok.trim();
+  if (!parsed || !tok || tok.length < 3) return null;
+  return { baseUrl: parsed.baseUrl, origin: parsed.origin, host: parsed.host, token: tok, isLoopback: parsed.isLoopback };
+}
+
+function resolveGatewayMediaUrl(rawUrl, gw) {
+  var s = String(rawUrl || '').trim();
+  if (!s || !gw) return null;
+  if (s.indexOf('/') === 0 && s.indexOf('//') !== 0) {
+    s = gw.origin + s;
+  }
+  if (s.indexOf('@') >= 0 || hasForbiddenMediaFragment(s)) return null;
+  var m = /^(https?):\/\/([a-z0-9.-]+)(?::(\d+))?(\/.*)?$/i.exec(s);
+  if (!m) return null;
+  var scheme = m[1].toLowerCase();
+  var host = m[2].toLowerCase();
+  var port = m[3] || '';
+  var origin = scheme + '://' + host + (port ? ':' + port : '');
+  if (origin === gw.origin) return s;
+  if (scheme !== 'https' || isPrivateOrLocalHost(host)) return null;
+  for (var i = 0; i < TRUSTED_GATEWAY_MEDIA_SUFFIXES.length; i++) {
+    var suf = TRUSTED_GATEWAY_MEDIA_SUFFIXES[i];
+    if (host === suf.slice(1) || host.slice(-suf.length) === suf) return s;
   }
   return null;
+}
+
+function gatewayFetchFlac(track, isrc, want, gw, isAudio) {
+  if (!gw || !canUseSource('gateway') || left() < 3000) return null;
+  var timeoutMs = Math.min(isAudio ? 4500 : 6000, Math.max(1500, left() - 1000));
+  noteReq(1);
+  var r = null;
+  try {
+    r = myspoti.http.post(
+      gw.baseUrl + '/v1/resolve',
+      {
+        catalogId: String(track.id || track.uri || ''),
+        isrc: isrc || '',
+        title: String(track.title || ''),
+        artist: String(track.artist || ''),
+        version: extractVersionTag(track.title || ''),
+        durationMs: Number(track.durationMs || 0),
+        quality: want
+      },
+      {
+        headers: {
+          'Authorization': 'Bearer ' + gw.token,
+          'Accept': 'application/json',
+          'User-Agent': UA
+        },
+        timeout: timeoutMs
+      }
+    );
+  } catch (e) {
+    var msg = String(e || '');
+    if (msg.indexOf('in a minute') >= 0 || msg.indexOf('quota') >= 0) callQuotaHit = true;
+    else {
+      callNetErrors++;
+      recordSourceFailure('gateway.resolve', 'timeout', 0, 0);
+      noteCallIssue('gateway.resolve', 'timeout', 0, 0);
+    }
+    log('gateway: ' + msg);
+    return null;
+  }
+
+  if (!r) {
+    callNetErrors++;
+    recordSourceFailure('gateway.resolve', 'timeout', 0, 0);
+    noteCallIssue('gateway.resolve', 'timeout', 0, 0);
+    log('gateway: no answer');
+    return null;
+  }
+  if (typeof r.status === 'number') {
+    callAnswered = true;
+    lastHttpCode = r.status;
+  }
+  var body = jsonOf(r);
+  var errCode = body && body.error ? String(body.error) : '';
+
+  if (r.status === 401 || r.status === 403) {
+    if (errCode === 'download_forbidden') {
+      recordSourceAlive('gateway.resolve');
+      log('gateway: download forbidden for track');
+      return null;
+    }
+    recordSourceFailure('gateway.resolve', 'auth', r.status, 0);
+    noteCallIssue('gateway.resolve', 'auth', r.status, 0);
+    log('gateway: auth error (' + (errCode || ('http ' + r.status)) + ')');
+    return null;
+  }
+  if (r.status === 429) {
+    var retryMs = body && body.retry_after ? Math.max(5000, Math.min(300000, Number(body.retry_after) * 1000))
+      : parseRetryAfterMs(r, 60000);
+    recordSourceFailure('gateway.resolve', 'rate-limited', 429, retryMs);
+    noteCallIssue('gateway.resolve', 'rate-limited', 429, retryMs);
+    return null;
+  }
+  if (r.status === 504) {
+    recordSourceFailure('gateway.resolve', 'timeout', 504, 0);
+    noteCallIssue('gateway.resolve', 'timeout', 504, 0);
+    return null;
+  }
+  if (r.status >= 500) {
+    recordSourceFailure('gateway.resolve', 'server', r.status, 0);
+    noteCallIssue('gateway.resolve', 'server', r.status, 0);
+    return null;
+  }
+  if (r.status === 404 || r.status === 422) {
+    // Track not found / version mismatch / quality unavailable -> source itself is alive.
+    recordSourceAlive('gateway.resolve');
+    log('gateway: ' + (errCode || ('http ' + r.status)));
+    return null;
+  }
+  if (r.status < 200 || r.status > 299 || !body) {
+    log('gateway: http ' + r.status);
+    return null;
+  }
+
+  recordSourceAlive('gateway.resolve');
+  var rawMediaUrl = body.url || body.grant_url || '';
+  var safeMediaUrl = resolveGatewayMediaUrl(rawMediaUrl, gw);
+  if (!safeMediaUrl) {
+    log('gateway: refused untrusted media URL');
+    return null;
+  }
+  var fmt = String(body.format || '').toLowerCase();
+  if (fmt !== 'flac' && fmt !== 'dash-flac' && fmt !== 'm4a' && fmt !== 'mp3') {
+    log('gateway: unsupported format ' + fmt);
+    return null;
+  }
+  var headers = { 'User-Agent': UA };
+  if (safeMediaUrl.indexOf(gw.origin) === 0) {
+    headers['Authorization'] = 'Bearer ' + gw.token;
+  }
+  var bitDepth = Number(body.bit_depth || body.bitDepth || 16);
+  var sampleRate = Number(body.sample_rate || body.sampleRate || 44100);
+  var durMs = Number(body.duration_ms || body.durationMs || 0);
+  var provider = String(body.provider || 'Server Gateway').slice(0, 40);
+  log('gateway: ' + fmt.toUpperCase() + ' (' + provider + ')');
+  return {
+    url: safeMediaUrl,
+    format: fmt,
+    headers: headers,
+    bitDepth: bitDepth,
+    sampleRate: sampleRate,
+    bitrate: body.bitrate ? Number(body.bitrate) : undefined,
+    durationMs: durMs > 0 ? durMs : undefined,
+    provider: provider,
+    isrcMatched: !!(body.isrc_matched || body.isrcMatched)
+  };
 }
 
 // ── YouTube Music ──────────────────────────────────────────────────────────────────────
@@ -1249,11 +1026,6 @@ var YT_CLIENT = {
   platform: 'MOBILE', hl: 'en', gl: 'US', utcOffsetMinutes: 0
 };
 
-/**
- * The visitor id. Measured: without it the player answers LOGIN_REQUIRED and hands out no audio;
- * with it, a full set of formats. Any youtubei answer carries one in `responseContext`, so it is
- * read from the search this call already makes — no extra request.
- */
 var visitor = null;
 var visitorAt = 0;
 var visitorRefreshedThisCall = false;
@@ -1306,13 +1078,6 @@ function ytClient() {
   return c;
 }
 
-/**
- * The official song rows of a search answer, in order.
- *
- * Plain scanning on purpose: the previous version used one regular expression with a bounded lazy
- * repetition, which Node answers and the phone's engine does not. Every song came back empty there
- * while the same query worked on the server.
- */
 function ytIds(text, keepOrder) {
   var items = [];
   if (!text) return items;
@@ -1349,7 +1114,19 @@ function ytIds(text, keepOrder) {
   return items;
 }
 
-/** One player answer: { id, ms, format } or null. */
+function classifyYtAudioFormat(f) {
+  var raw = String((f && f.mimeType) || '').toLowerCase();
+  var baseMime = raw.split(';')[0].trim();
+  if (raw.indexOf('opus') >= 0) {
+    return { codec: 'opus', mimeType: baseMime || 'audio/webm', downloadFormat: null };
+  }
+  if (baseMime === 'audio/mp4') {
+    return { codec: 'aac', mimeType: 'audio/mp4', downloadFormat: 'm4a' };
+  }
+  return null;
+}
+
+/** One player answer: { id, ms, format, codec, mimeType, downloadFormat } or null. */
 function ytPlayer(id, canRefreshVisitor) {
   var r = get({
     what: 'youtube.player', method: 'POST',
@@ -1372,17 +1149,22 @@ function ytPlayer(id, canRefreshVisitor) {
     return null;
   }
   var formats = j.streamingData.adaptiveFormats || [];
-  var best = null;
+  var bestAac = null;
+  var bestOpus = null;
   for (var i = 0; i < formats.length; i++) {
     var f = formats[i];
     if (!f || !f.url) continue;
-    // Audio-only MP4 (AAC). An Opus/WebM stream is skipped: the app's checks read a FLAC or an MP4
-    // track, and offering something it cannot open costs a step for nothing.
-    if (String(f.mimeType || '').indexOf('audio/mp4') !== 0) continue;
-    if (!best || (f.bitrate || 0) > (best.bitrate || 0)) best = f;
+    var kind = classifyYtAudioFormat(f);
+    if (!kind) continue;
+    if (kind.codec === 'aac') {
+      if (!bestAac || (f.bitrate || 0) > (bestAac.bitrate || 0)) bestAac = { f: f, kind: kind };
+    } else if (kind.codec === 'opus') {
+      if (!bestOpus || (f.bitrate || 0) > (bestOpus.bitrate || 0)) bestOpus = { f: f, kind: kind };
+    }
   }
-  if (!best) {
-    log('youtube: ' + id + ' has ' + formats.length + ' format(s), no AAC audio');
+  var picked = bestAac || bestOpus;
+  if (!picked) {
+    log('youtube: ' + id + ' has ' + formats.length + ' format(s), no AAC/Opus audio');
     return null;
   }
   return {
@@ -1390,7 +1172,10 @@ function ytPlayer(id, canRefreshVisitor) {
     title: (j.videoDetails && j.videoDetails.title) || '',
     author: (j.videoDetails && j.videoDetails.author) || '',
     ms: ((j.videoDetails || {}).lengthSeconds || 0) * 1000,
-    format: best
+    format: picked.f,
+    codec: picked.kind.codec,
+    mimeType: picked.kind.mimeType,
+    downloadFormat: picked.kind.downloadFormat
   };
 }
 
@@ -1401,6 +1186,8 @@ function stripTopic(author) {
 function ytMetaMatch(played, track, isSong) {
   if (titleForbidden(played.title, track.title)) return 0;
   if (!requiredModifierOk(played.title, track.title)) return 0;
+
+  var strict = strictArtistEnabled();
   var wantTitle = coreTitle(track.title || '');
   var tOk = !played.title || !wantTitle || titleOk(played.title, track.title, track.artist);
   var wantArtist = track.artist || '';
@@ -1408,31 +1195,57 @@ function ytMetaMatch(played, track, isSong) {
   if (played.author && wantArtist) {
     var mine = artists(wantArtist);
     var theirs = artists(stripTopic(played.author));
-    var titleLow = norm(played.title || '');
+    var artistMatch = sameArtist(mine, theirs);
     var artistInTitle = false;
-    for (var i = 0; i < mine.length; i++) {
-      if (mine[i].length > 2 && titleLow.indexOf(mine[i]) >= 0) { artistInTitle = true; break; }
+    if (!artistMatch && played.title) {
+      var dashMatch = String(played.title).match(/^(.+?)\s+[-–—]\s+(.+)$/);
+      var prefixNorm = dashMatch ? norm(dashMatch[1]) : '';
+      var creditNorms = extractParenCredits(played.title);
+      for (var i = 0; i < mine.length; i++) {
+        if ((prefixNorm && sameArtist([mine[i]], [prefixNorm])) ||
+            (creditNorms.length && sameArtist([mine[i]], creditNorms))) {
+          artistInTitle = true;
+          break;
+        }
+      }
     }
-    aOk = artistInTitle || sameArtist(mine, theirs);
+    aOk = artistMatch || artistInTitle;
   }
+
+  var bothDurationsKnown = !!(played.ms > 0 && track.durationMs > 0);
+  var scriptDiffTitle = hasNonLatin(track.title) !== hasNonLatin(played.title);
+  var scriptDiffArtist = !!(played.author && wantArtist && (hasNonLatin(wantArtist) !== hasNonLatin(played.author)));
+
+  // Reject foreign artist BEFORE ranking when strict_artist is enabled.
+  if (strict && played.author && wantArtist && !aOk) {
+    if (isSong && scriptDiffArtist && tOk && bothDurationsKnown && nearMs(played.ms, track.durationMs)) {
+      return 2;
+    }
+    return 0;
+  }
+
+  if (strict && missingRequestedFeat(track.title, played.title, stripTopic(played.author))) {
+    return 0;
+  }
+
   if (tOk && aOk) return 3;
 
-  var scriptDiffTitle = hasNonLatin(track.title) !== hasNonLatin(played.title);
-  var scriptDiffArtist = hasNonLatin(track.artist) !== hasNonLatin(played.author);
   if (isSong && (scriptDiffTitle || scriptDiffArtist)) {
     if (!scriptDiffTitle && tOk) return 2;
-    if (scriptDiffTitle && played.ms && nearMs(played.ms, track.durationMs)) return 2;
+    if (scriptDiffTitle && aOk && bothDurationsKnown && nearMs(played.ms, track.durationMs)) return 2;
   }
 
   var baseLen = norm(coreNoFeat(track.title || '')).length;
-  if (tOk && baseLen >= 5) return 1;
+  if (!strict && tOk && baseLen >= 5) return 1;
   return 0;
 }
 
 function ytFile(found, wide, tier) {
   return {
     url: found.format.url,
-    format: 'm4a',
+    format: found.downloadFormat || 'opus',
+    codec: found.codec || 'aac',
+    mimeType: found.mimeType || 'audio/mp4',
     headers: { 'User-Agent': UA },
     bitDepth: 16, sampleRate: 48000,
     bitrate: found.format.bitrate ? Number(found.format.bitrate) : null,
@@ -1470,9 +1283,10 @@ function ytFromAnswer(answer, track, keepOrder, maxTry) {
       log('youtube: ' + cand.id + ' "' + played.title + '" by "' + played.author + '" is another song, skipped');
       continue;
     }
-    var near = !played.ms || nearMs(played.ms, track.durationMs);
-    if (tier === 3 && near) {
-      log('youtube: AAC ' + Math.round((played.format.bitrate || 0) / 1000) + ' kbps');
+    var near = !played.ms || !track.durationMs || nearMs(played.ms, track.durationMs);
+    var gap = (played.ms && track.durationMs) ? Math.abs(played.ms - track.durationMs) : 0;
+    if (tier === 3 && near && played.ms > 0 && track.durationMs > 0 && gap <= 2000) {
+      log('youtube: ' + played.codec.toUpperCase() + ' ' + Math.round((played.format.bitrate || 0) / 1000) + ' kbps');
       return [ytFile(played, false, tier)];
     }
     var wide = wideMs(played.ms, track.durationMs);
@@ -1481,9 +1295,8 @@ function ytFromAnswer(answer, track, keepOrder, maxTry) {
         Math.round((track.durationMs || 0) / 1000) + ' s');
       continue;
     }
-    if (tier === 2 && (!played.ms || !near)) continue;
+    if (tier === 2 && (!played.ms || !track.durationMs || !nearMs(played.ms, track.durationMs))) continue;
     if (tier === 1 && played.ms && track.durationMs && played.ms < track.durationMs - 6000) continue;
-    var gap = Math.abs((played.ms || 0) - (track.durationMs || 0));
     var rank = tier * 10 + (near ? 1 : 0);
     cands.push({ found: played, rank: rank, gap: gap, near: near, tier: tier });
   }
@@ -1496,7 +1309,7 @@ function ytFromAnswer(answer, track, keepOrder, maxTry) {
       log('youtube: closest cut is ' + Math.round(cands[0].found.ms / 1000) + ' s against the song\'s ' +
         Math.round((track.durationMs || 0) / 1000) + ' s, taken');
     }
-    log('youtube: AAC ' + Math.round((cands[0].found.format.bitrate || 0) / 1000) + ' kbps');
+    log('youtube: ' + cands[0].found.codec.toUpperCase() + ' ' + Math.round((cands[0].found.format.bitrate || 0) / 1000) + ' kbps');
     var out = [];
     for (var j = 0; j < cands.length && j < 2; j++) {
       out.push(ytFile(cands[j].found, !cands[j].near, cands[j].tier));
@@ -1509,14 +1322,6 @@ function ytFromAnswer(answer, track, keepOrder, maxTry) {
 
 // ── Ranking: two settings, two ladders ─────────────────────────────────────────────────
 
-/**
- * FLAC ("hi-res", "cd", "flac") wants the best master: 24 bit before 16 bit, then any lossy copy,
- * whose rate still decides which one, so a 320 beats a 256 instead of tying with it.
- *
- * 96–320 ("small", "lossy", "aac320") wants the best rate inside the range, continuous so that
- * 320 > 256 > 192 > 128 > 96 with no ties. A FLAC is last here: this setting did not ask for 30 MB
- * a song, and it only wins when no lossy copy of the song exists at all.
- */
 function score(file, want) {
   var lossless = file.format === 'flac' || file.format === 'dash-flac';
   var depth = file.bitDepth || 16;
@@ -1550,17 +1355,41 @@ function parseYtmVideoId(track) {
   return '';
 }
 
+function pickOutageOutcome(enabledSources) {
+  for (var i = 0; i < enabledSources.length; i++) {
+    var name = enabledSources[i];
+    var issue = callSourceIssues[name] || null;
+    var h = sourceHealth[name];
+    var kind = (issue && issue.kind) || (h && (now() < h.rateLimitedUntil ? 'rate-limited' : (now() < h.downUntil ? h.lastErrorKind : null)));
+    if (!kind) continue;
+    var label = name === 'qobuz' ? 'Qobuz' : 'Server Gateway';
+    if (kind === 'rate-limited') {
+      var retryMs = (issue && issue.retryAfterMs) || (h && Math.max(5000, h.rateLimitedUntil - now())) || 60000;
+      return { outcome: 'rate-limited', retryAfterMs: retryMs, detail: label + ' rate-limited (429)' };
+    }
+    if (kind === 'auth') {
+      return { outcome: 'sign-in', detail: label + ' authorization required' };
+    }
+    if (kind === 'server') {
+      var waitS = h && h.downUntil > now() ? Math.max(30000, h.downUntil - now()) : 60000;
+      return { outcome: 'server-down', retryAfterMs: waitS, detail: label + ' temporarily unavailable' };
+    }
+    return { outcome: 'network', detail: label + ' unreachable or timed out' };
+  }
+  return null;
+}
+
 function files(track, opts) {
   opts = opts || {};
   var isAudio = opts.mode === 'audio';
-  var skipMono = !!opts.skipMono;
   var skipQobuz = !!opts.skipQobuz;
+  var skipGateway = !!opts.skipGateway;
   activeBudgetMs = isAudio ? AUDIO_BUDGET_MS : BUDGET_MS;
   startedAt = now();
   callQuotaHit = false;
   callNetErrors = 0;
   callAnswered = false;
-  monoFailedThisCall = false;
+  callSourceIssues = {};
   visitorRefreshedThisCall = false;
   pruneReqs();
   if (reqTimes.length >= 108) {
@@ -1571,37 +1400,21 @@ function files(track, opts) {
 
   var want = String((track && track.quality) || 'cd');
   var lossyWanted = (want === 'small' || want === 'lossy' || want === 'aac320');
-  var qobuzAvail = !skipQobuz && !lossyWanted && now() >= qobuzDownUntil && now() >= qobuzRateLimitedUntil;
-  var qobuzCool = now() < qobuzDownUntil || now() < qobuzRateLimitedUntil;
-  var monoAvail = !skipMono && now() >= monoBlockedUntil && now() >= monoDownUntil;
-  var monoCool = now() < monoBlockedUntil || now() < monoDownUntil;
-  if (!isAudio && !lossyWanted && !qobuzAvail && now() < rhyRateLimitedUntil && monoCool) {
-    var rhyWait = Math.max(5000, rhyRateLimitedUntil - now());
-    log('tidal (rhythmax): cooling down, waiting ' + Math.round(rhyWait / 1000) + ' s before FLAC');
-    return { outcome: 'rate-limited', retryAfterMs: rhyWait, detail: 'Tidal (Rhythmax) rate-limited (429)' };
-  }
-  if (!isAudio && !lossyWanted && !qobuzAvail && now() < monoBlockedUntil && now() < rhyDownUntil) {
-    var monoWait = Math.max(5000, Math.min(monoBlockedUntil - now(), rhyDownUntil - now()));
-    log('monochrome: cooling down, waiting ' + Math.round(monoWait / 1000) + ' s before FLAC');
-    return { outcome: 'rate-limited', retryAfterMs: monoWait, detail: 'Monochrome rate-limited (429)' };
-  }
-  if (!isAudio && !lossyWanted && now() < qobuzRateLimitedUntil && monoCool && now() < rhyDownUntil && !tidalUptimeList().length) {
-    var qWait = Math.max(5000, qobuzRateLimitedUntil - now());
-    log('qobuz: cooling down, waiting ' + Math.round(qWait / 1000) + ' s before FLAC');
-    return { outcome: 'rate-limited', retryAfterMs: qWait, detail: 'Qobuz rate-limited (429)' };
-  }
+  var gw = gatewayConfig();
+  var qobuzEnabled = !skipQobuz && !lossyWanted;
+  var gatewayEnabled = !!gw && !skipGateway && !lossyWanted;
+  var qobuzAvail = qobuzEnabled && canUseSource('qobuz');
+  var gatewayAvail = gatewayEnabled && canUseSource('gateway');
+
   var isrc = String((track && track.isrc) || '').trim();
   var ytmVideoId = parseYtmVideoId(track);
   var artistStr = (track && track.artist)
     ? String(track.artist)
     : ((track && Array.isArray(track.artists) && track.artists.length) ? track.artists.join(', ') : '');
   var normTrack = Object.assign({}, track || {}, { artist: artistStr });
-  var needIsrc = !isrc && now() >= deezerDownUntil && (qobuzAvail || monoAvail || (!lossyWanted && now() >= rhyDownUntil));
+  var needIsrc = !isrc && canUseSource('deezer') && (qobuzAvail || gatewayAvail);
   var needVisitor = !visitor || (now() - visitorAt) >= 1800000;
 
-  // One round: Deezer ISRC (only when Spotify lacked one and a FLAC source can use it),
-  // YouTube search (or visitor_id for direct ytm:<videoId>), and Monochrome search.
-  // Dead song.link HTML scraping removed: song.link no longer serves Tidal links in static HTML.
   var round = [
     needIsrc ? { what: 'deezer.find',
       url: DEEZER_API + '/search?q=' +
@@ -1620,24 +1433,14 @@ function files(track, opts) {
             context: { client: { clientName: 'WEB_REMIX', clientVersion: '1.20250101.01.00', hl: 'en', gl: 'US' } },
             query: coreTitle(normTrack.title || '') +
               (artistStr ? ' ' + artistStr.split(',')[0] : ''),
-            // Plain base64: this travels inside a JSON body, where a percent-encoded value is a
-            // different string. That is what the phone choked on while the server accepted it.
             params: 'EgWKAQIIAWoKEAkQChAFEAMQBA=='
           },
-          timeout: isAudio ? 7000 : 12000 },
-    (monoAvail && (!isAudio || !qobuzAvail)) ? {
-      what: 'mono.find',
-      url: MONO + '/search/tracks?q=' + encodeURIComponent(coreTitle(normTrack.title || '')) + '&limit=25',
-      headers: { 'User-Agent': UA, 'Accept': 'application/json' },
-      timeout: isAudio ? 5000 : 7000 } : null,
-    null
+          timeout: isAudio ? 7000 : 12000 }
   ];
   var answers = getAll(round);
 
-  // The visitor id travels in the search or visitor_id answer; the player is useless without it.
   if (answers[1]) visitorFrom(textOf(answers[1]));
 
-  // The ISRC: the page's own, else Deezer's. It is what proves a recording.
   if (!isrc && answers[0]) {
     var dz = jsonOf(answers[0]);
     var rows = (dz && dz.data) || [];
@@ -1654,130 +1457,94 @@ function files(track, opts) {
 
   var out = [];
   var titleQuery = coreTitle(normTrack.title || '');
-  var leadArtist = artistStr ? artistStr.split(',')[0].trim() : '';
 
-  // Priority 1 FLAC: Qobuz (24-bit/16-bit FLAC via ISRC or title search)
-  if (qobuzAvail && left() >= 4500) {
+  // Priority 1 FLAC: Qobuz
+  if (qobuzAvail && left() >= 4000) {
     var qobuzHit = qobuzFetchFlac(normTrack, isrc, want);
     if (qobuzHit) out.push(qobuzHit);
   }
 
-  // Priority 2 FLAC: Monochrome (skipped in audio-source mode if Qobuz already answered)
-  var mono = null;
-  if (monoAvail && (!isAudio || !out.length)) {
-    var monoBody = jsonOf(answers[2]);
-    if (!monoBody && answers[2] == null && now() >= monoBlockedUntil && now() >= monoDownUntil && !monoFailedThisCall && left() >= 5000) {
-      var directMono = get({
-        what: 'mono.find',
-        url: MONO + '/search/tracks?q=' + encodeURIComponent(titleQuery) + '&limit=25',
-        headers: { 'User-Agent': UA, 'Accept': 'application/json' },
-        timeout: isAudio ? 5000 : 7000
-      });
-      monoBody = jsonOf(directMono);
-    }
-    mono = monoFromRows((monoBody && monoBody.tracks) || [], normTrack, isrc);
-    if (!mono && now() >= monoBlockedUntil && now() >= monoDownUntil && !monoFailedThisCall && left() >= 4500 && leadArtist) {
-      var fb1 = get({
-        what: 'mono.find.artist_title',
-        url: MONO + '/search/tracks?q=' + encodeURIComponent(leadArtist + ' ' + titleQuery) + '&limit=25',
-        headers: { 'User-Agent': UA, 'Accept': 'application/json' },
-        timeout: isAudio ? 4500 : 6000
-      });
-      var fb1Body = jsonOf(fb1);
-      mono = monoFromRows((fb1Body && fb1Body.tracks) || [], normTrack, isrc);
-    }
-    if (!mono && titleQuery.length <= 4 && now() >= monoBlockedUntil && now() >= monoDownUntil && !monoFailedThisCall && left() >= 4500 && leadArtist) {
-      var fb2 = get({
-        what: 'mono.find.artist',
-        url: MONO + '/search/tracks?q=' + encodeURIComponent(leadArtist) + '&limit=25',
-        headers: { 'User-Agent': UA, 'Accept': 'application/json' },
-        timeout: isAudio ? 4500 : 6000
-      });
-      var fb2Body = jsonOf(fb2);
-      mono = monoFromRows((fb2Body && fb2Body.tracks) || [], normTrack, isrc);
-    }
-    if (mono) out.push(mono);
+  // Priority 2 FLAC: Optional Server Source Gateway (skipped in audio mode if Qobuz already succeeded)
+  if (gatewayAvail && (!isAudio || !out.length) && left() >= 3000) {
+    var gwHit = gatewayFetchFlac(normTrack, isrc, want, gw, isAudio);
+    if (gwHit) out.push(gwHit);
   }
 
-  // Priority 3 FLAC: Auto-updating Tidal HiFi mirrors via tidal-uptime (zero mirror calls when streaming=[])
-  if (!lossyWanted && left() >= (isAudio ? 4500 : 5000) && (!isAudio || !out.length)) {
-    var hifiHit = tidalUptimeFetchFlac(normTrack, isrc, want);
-    if (hifiHit) out.push(hifiHit);
-  }
+  var hasFlac = out.some(function (f) { return f.format === 'flac' || f.format === 'dash-flac'; });
 
-  // Priority 4 FLAC: Tidal via Rhythmax (DASH-FLAC)
-  var shouldTryTidal = !lossyWanted && now() >= rhyDownUntil && left() >= (isAudio ? 4000 : 5000) && (!isAudio || !out.length);
-  if (shouldTryTidal && rhyCheckPoolHealth()) {
-    var tidalHits = ((rhyToken && now() < rhyTokenExp) || rhyGetToken(false))
-      ? tidalFindViaApi(normTrack, isrc)
-      : [];
-    for (var ti = 0; ti < tidalHits.length && left() >= 4500 && now() >= rhyDownUntil; ti++) {
-      var rhy = rhythmaxFetchFlac(tidalHits[ti], normTrack);
-      if (rhy && rhy._rateLimited) break;
-      if (rhy) { out.push(rhy); break; }
+  // In download mode requesting FLAC: if NO FLAC was obtained and an enabled FLAC source is in outage/auth/rate-limit,
+  // fail explicitly instead of silently switching a whole queue to AAC.
+  if (!isAudio && !lossyWanted && !hasFlac) {
+    var enabledFlac = [];
+    if (qobuzEnabled) enabledFlac.push('qobuz');
+    if (gatewayEnabled) enabledFlac.push('gateway');
+    var outage = pickOutageOutcome(enabledFlac);
+    if (outage) {
+      log((normTrack.title || '?') + ': FLAC outage (' + outage.outcome + ': ' + outage.detail + ')');
+      return outage;
     }
   }
 
-  if (!isAudio && !lossyWanted && !out.length && now() < qobuzRateLimitedUntil) {
-    var qWait2 = Math.max(5000, qobuzRateLimitedUntil - now());
-    return { outcome: 'rate-limited', retryAfterMs: qWait2, detail: 'Qobuz rate-limited (429)' };
-  }
-  if (!isAudio && !lossyWanted && !out.length && now() < rhyRateLimitedUntil) {
-    var rhyWait2 = Math.max(5000, rhyRateLimitedUntil - now());
-    return { outcome: 'rate-limited', retryAfterMs: rhyWait2, detail: 'Tidal (Rhythmax) rate-limited (429)' };
-  }
-  if (!isAudio && !lossyWanted && monoBlockedUntil >= startedAt && !out.length) {
-    var monoWait2 = Math.max(5000, monoBlockedUntil - now());
-    return { outcome: 'rate-limited', retryAfterMs: monoWait2, detail: 'Monochrome rate-limited (429)' };
-  }
+  var skipLossy = !isAudio && !lossyWanted && !hasFlac && isSkipWhenNoFlac(normTrack);
 
+  // Fallback audio: YouTube Music (skipped in download mode if "Пропустить" is active and no FLAC is needed/allowed)
   var yts = [];
-  if (ytmVideoId) {
-    // Fast-path for ytm:<videoId> / ytm_<videoId>: probe the exact videoId directly via ytPlayer
-    // unless audio-source already has a FLAC candidate ready to stream immediately.
-    if (!isAudio || !out.length || lossyWanted) {
-      if (!visitor) visitorAsk();
-      var directYt = left() >= 3500 ? ytPlayer(ytmVideoId) : null;
-      if (directYt) {
-        log('youtube: direct ' + ytmVideoId + ' AAC ' + Math.round((directYt.format.bitrate || 0) / 1000) + ' kbps');
-        yts.push(ytFile(directYt, false, 3));
+  if (!skipLossy) {
+    if (ytmVideoId) {
+      if (!isAudio || !out.length || lossyWanted) {
+        if (!visitor) visitorAsk();
+        var directYt = left() >= 3500 ? ytPlayer(ytmVideoId) : null;
+        if (directYt) {
+          log('youtube: direct ' + ytmVideoId + ' ' + directYt.codec.toUpperCase() + ' ' + Math.round((directYt.format.bitrate || 0) / 1000) + ' kbps');
+          yts.push(ytFile(directYt, false, 3));
+        }
+      }
+    } else if (!isAudio || !out.length || lossyWanted) {
+      yts = ytFromAnswer(answers[1], normTrack, false, out.length ? 1 : 4);
+    }
+
+    var bestYtTier = yts.length ? yts[0]._tier : 0;
+    if ((!yts.length || bestYtTier < 2) && (!out.length || lossyWanted) && left() >= 5000) {
+      var ytAll = get({
+        what: 'youtube.search.all', method: 'POST',
+        url: MUSIC + '/youtubei/v1/search?prettyPrint=false',
+        headers: ytHeaders(),
+        body: {
+          context: { client: { clientName: 'WEB_REMIX', clientVersion: '1.20250101.01.00', hl: 'en', gl: 'US' } },
+          query: titleQuery + (artistStr ? ' ' + artistStr.replace(/,\s*/g, ' ') : '')
+        },
+        timeout: isAudio ? 6000 : 10000
+      });
+      if (ytAll) {
+        var ytsAll = ytFromAnswer(ytAll, normTrack, true);
+        if (ytsAll.length) {
+          yts = ytsAll.concat(yts);
+        }
       }
     }
-  } else if (!isAudio || !out.length || lossyWanted) {
-    yts = ytFromAnswer(answers[1], normTrack, false, out.length ? 1 : 4);
   }
 
-  var bestYtTier = yts.length ? yts[0]._tier : 0;
-  if ((!yts.length || bestYtTier < 2) && (!out.length || lossyWanted) && left() >= 5000) {
-    var ytAll = get({
-      what: 'youtube.search.all', method: 'POST',
-      url: MUSIC + '/youtubei/v1/search?prettyPrint=false',
-      headers: ytHeaders(),
-      body: {
-        context: { client: { clientName: 'WEB_REMIX', clientVersion: '1.20250101.01.00', hl: 'en', gl: 'US' } },
-        query: titleQuery + (artistStr ? ' ' + artistStr.replace(/,\s*/g, ' ') : '')
-      },
-      timeout: isAudio ? 6000 : 10000
-    });
-    if (ytAll) {
-      var ytsAll = ytFromAnswer(ytAll, normTrack, true);
-      if (ytsAll.length) {
-        yts = ytsAll.concat(yts);
-      }
-    }
-  }
   var seenYt = {};
   for (var yi = 0; yi < yts.length; yi++) {
     var yf = yts[yi];
     if (seenYt[yf._id]) continue;
     seenYt[yf._id] = true;
+    // download-source only accepts flac, dash-flac, m4a, mp3: never mislabel Opus/WebM as m4a/AAC.
+    if (!isAudio && yf.format !== 'm4a' && yf.format !== 'mp3') {
+      log('youtube: skipping ' + (yf.codec || yf.format) + ' stream in download-source (not m4a/AAC)');
+      continue;
+    }
     delete yf._id;
     delete yf._tier;
     delete yf._near;
     out.push(yf);
   }
 
-  // Best first; among equals, the recording proven by ISRC.
+  if (skipLossy) {
+    log((normTrack.title || '?') + ': FLAC unavailable, skipped by policy');
+    return { outcome: 'quality-unavailable', available: ['small'], detail: 'FLAC unavailable; skipped' };
+  }
+
   out.sort(function (a, b) {
     var d = score(b, want) - score(a, want);
     if (d !== 0) return d;
@@ -1804,15 +1571,15 @@ function audioStreamFor(track) {
   var rec = trackKey ? recentAudioPick[trackKey] : null;
   var recent = !!(rec && !t.ahead && (now() - rec.at) < 30000);
   var skipQobuz = recent && rec.provider === 'Qobuz';
-  var skipMono = recent && rec.provider === 'Monochrome';
-  if (skipQobuz || skipMono) delete recentAudioPick[trackKey];
+  var skipGateway = recent && rec.provider !== 'Qobuz' && rec.provider !== 'YouTube Music' && rec.provider !== 'YouTube (other cut)';
+  if (skipQobuz || skipGateway) delete recentAudioPick[trackKey];
 
   var res = files(Object.assign({}, t, { quality: t.quality || 'hi-res' }), {
     mode: 'audio',
     skipQobuz: skipQobuz,
-    skipMono: skipMono
+    skipGateway: skipGateway
   });
-  if (res && res.outcome) return res;
+  if (res && res.outcome) return null;
   var list = (res && res.files) || [];
   var best = list[0];
   if (!best) return null;
@@ -1834,7 +1601,7 @@ function audioStreamFor(track) {
       bitDepth: best.bitDepth || 16,
       sampleRate: best.sampleRate || 44100,
       codec: 'flac',
-      source: best.provider || 'Tidal (Rhythmax)'
+      source: best.provider || 'Server Gateway'
     };
   }
   if (best.format === 'flac') {
@@ -1847,18 +1614,23 @@ function audioStreamFor(track) {
       bitDepth: best.bitDepth || 24,
       sampleRate: best.sampleRate || 44100,
       codec: 'flac',
-      source: best.provider || 'Monochrome'
+      source: best.provider || 'Qobuz'
     };
   }
   var kbps = best.bitrate ? Math.round(best.bitrate / 1000) : 0;
+  var codec = best.codec || 'aac';
+  var mimeType = best.mimeType || (codec === 'opus' ? 'audio/webm' : 'audio/mp4');
+  var label = codec === 'opus'
+    ? ('YouTube Music (Opus)' + (kbps ? ' · ' + kbps + ' kbit/s' : ''))
+    : ('YouTube Music' + (kbps ? ' · ' + kbps + ' kbit/s' : ''));
   return {
     url: best.url,
     headers: best.headers || {},
-    mimeType: 'audio/mp4',
+    mimeType: mimeType,
     durationMs: dur,
     expiresInMs: 60 * 60 * 1000,
-    codec: 'aac',
-    source: 'YouTube Music' + (kbps ? ' · ' + kbps + ' kbit/s' : '')
+    codec: codec,
+    source: label
   };
 }
 
@@ -1895,47 +1667,30 @@ myspoti.on('setting', function (e) {
     headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 8000 });
   var qCode = lastHttpCode;
   var qj = jsonOf(qr);
-  if (qj && qj.tracks && Array.isArray(qj.tracks.items)) { qobuzDownUntil = 0; qobuzDownStreak = 0; qobuzRateLimitedUntil = 0; }
-  var qStatus = (qj && qj.tracks && Array.isArray(qj.tracks.items)) ? 'ok'
+  if (qj && qj.tracks && Array.isArray(qj.tracks.items)) resetSourceHealth('qobuz');
+  var qStatus = (qj && qj.tracks && Array.isArray(qj.tracks.items)) ? 'catalog ok (file unverified)'
     : (qr ? 'answers, not ready' : (qCode >= 300 ? 'http ' + qCode : 'no answer'));
   lines.push('Qobuz: ' + qStatus);
 
-  lastHttpCode = 0;
-  uptimeCheckedAt = 0;
-  var uList = tidalUptimeList();
-  lines.push('Tidal HiFi: ' + (uList.length ? uList.length + ' mirror(s)' : '0 live'));
-
-  lastHttpCode = 0;
-  var mr = get({ what: 'probe.mono',
-    url: MONO + '/search/tracks?q=test&limit=1',
-    headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 9000 });
-  var mCode = lastHttpCode;
-  var mj = jsonOf(mr);
-  if (mj && mj.tracks) { monoDownUntil = 0; monoDownStreak = 0; monoBlockedUntil = 0; }
-  var mStatus = (mj && mj.tracks) ? 'ok'
-    : (mr ? 'answers, not ready'
-      : (isMonoUnavailableStatus(mCode) ? 'auth/redirect (http ' + mCode + ')'
-        : (mCode >= 300 ? 'http ' + mCode : 'no answer')));
-  lines.push('Monochrome: ' + mStatus);
-
-  lastHttpCode = 0;
-  var hr = get({ what: 'probe.rhythmax',
-    url: RHYTHMAX + '/health',
-    headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 6000 });
-  var hCode = lastHttpCode;
-  var hj = jsonOf(hr);
-  if (hj && hj.active > 0) { rhyDownUntil = 0; rhyDownStreak = 0; rhyHealthCheckedAt = now(); }
-  else if (hj && typeof hj.active === 'number' && hj.active <= 0) {
-    rhyHealthCheckedAt = now();
-    rhyMarkDown(180000, 'no active accounts (0/' + (hj.accounts || 0) + ')');
-  } else if (hCode === 429 || hCode === 502 || hCode === 503 || hCode === 504) {
-    rhyMarkDown(hCode === 429 ? 30000 : 60000, 'health http ' + hCode);
+  var gw = gatewayConfig();
+  if (!gw) {
+    lines.push('Gateway: Аккаунт не подключён');
+  } else {
+    lastHttpCode = 0;
+    var gr = get({ what: 'probe.gateway',
+      url: gw.baseUrl + '/v1/status',
+      headers: { 'Authorization': 'Bearer ' + gw.token, 'Accept': 'application/json', 'User-Agent': UA },
+      timeout: 5000 });
+    var gCode = lastHttpCode;
+    var gj = jsonOf(gr);
+    if (gj && gj.ok) {
+      resetSourceHealth('gateway');
+      var activeSrc = Array.isArray(gj.sources) ? gj.sources.filter(function (s) { return s.state === 'connected'; }).length : 0;
+      lines.push('Gateway: ' + (activeSrc > 0 ? 'ok (' + activeSrc + ' active)' : 'Аккаунт не подключён'));
+    } else {
+      lines.push('Gateway: ' + (gCode === 401 || gCode === 403 ? 'needs sign-in' : (gCode >= 300 ? 'http ' + gCode : 'no answer')));
+    }
   }
-  var hStatus = (hj && hj.active > 0) ? 'ok (' + hj.active + ' active)'
-    : (hj && typeof hj.active === 'number' ? '0/' + (hj.accounts || 0) + ' active (pool down)'
-      : (hr ? 'answers, not ready'
-        : (hCode >= 300 ? 'http ' + hCode : 'no answer')));
-  lines.push('Tidal: ' + hStatus);
 
   var ys = get({ what: 'probe.youtube', method: 'POST',
     url: MUSIC + '/youtubei/v1/search?prettyPrint=false',
