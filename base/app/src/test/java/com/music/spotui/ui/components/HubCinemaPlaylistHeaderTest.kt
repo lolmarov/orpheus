@@ -223,21 +223,38 @@ class HubCinemaPlaylistHeaderTest {
             HubDownloadVisualState.BUSY,
             hubDownloadVisualState(busy = true, downloadedCount = 10, totalDownloadable = 10, listKeptOffline = true),
         )
+        // 0/0 -> IDLE even when listKeptOffline = true
         assertEquals(
-            HubDownloadVisualState.DOWNLOADED,
-            hubDownloadVisualState(busy = false, downloadedCount = 10, totalDownloadable = 10, listKeptOffline = false),
+            HubDownloadVisualState.IDLE,
+            hubDownloadVisualState(busy = false, downloadedCount = 0, totalDownloadable = 0, listKeptOffline = true),
         )
+        // 0/10 -> IDLE
         assertEquals(
-            HubDownloadVisualState.DOWNLOADED,
+            HubDownloadVisualState.IDLE,
+            hubDownloadVisualState(busy = false, downloadedCount = 0, totalDownloadable = 10, listKeptOffline = true),
+        )
+        // 4/10 -> IDLE even when listKeptOffline = true
+        assertEquals(
+            HubDownloadVisualState.IDLE,
             hubDownloadVisualState(busy = false, downloadedCount = 4, totalDownloadable = 10, listKeptOffline = true),
         )
         assertEquals(
             HubDownloadVisualState.IDLE,
             hubDownloadVisualState(busy = false, downloadedCount = 4, totalDownloadable = 10, listKeptOffline = false),
         )
+        // 10/10 fully known -> DOWNLOADED
+        assertEquals(
+            HubDownloadVisualState.DOWNLOADED,
+            hubDownloadVisualState(busy = false, downloadedCount = 10, totalDownloadable = 10, listKeptOffline = false, completeSnapshot = true),
+        )
+        assertEquals(
+            HubDownloadVisualState.DOWNLOADED,
+            hubDownloadVisualState(busy = false, downloadedCount = 10, totalDownloadable = 10, listKeptOffline = true, completeSnapshot = true),
+        )
+        // 10/10 + hasMore (completeSnapshot = false) -> IDLE
         assertEquals(
             HubDownloadVisualState.IDLE,
-            hubDownloadVisualState(busy = false, downloadedCount = 0, totalDownloadable = 0, listKeptOffline = true),
+            hubDownloadVisualState(busy = false, downloadedCount = 10, totalDownloadable = 10, listKeptOffline = true, completeSnapshot = false),
         )
     }
 

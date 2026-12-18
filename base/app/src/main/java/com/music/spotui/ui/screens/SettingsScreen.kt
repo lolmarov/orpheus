@@ -185,6 +185,7 @@ import com.music.spotui.ui.components.bottomBarsSpace
 import com.music.spotui.ui.components.drawCleanRailScrubber
 import com.music.spotui.ui.components.drawWave64Scrubber
 import com.music.spotui.ui.navigation.Routes
+import com.music.spotui.ui.navigation.navigateLibraryDownloaded
 import com.music.spotui.ui.theme.AppMuted
 import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.OrpheusColors
@@ -2914,6 +2915,7 @@ private fun StorageRows() {
 @Composable
 private fun RemoveDownloadsRow(shape: Shape = RoundedCornerShape(TONAL_OUTER_RADIUS)) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     var ask by remember { mutableStateOf(false) }
     val size = Formatter.formatShortFileSize(ctx, OfflineStore.totalBytes())
     TonalListRow(
@@ -2932,7 +2934,15 @@ private fun RemoveDownloadsRow(shape: Shape = RoundedCornerShape(TONAL_OUTER_RAD
                 TextButton(
                     onClick = {
                         ask = false
-                        OfflineDownloader.removeAll()
+                        scope.launch {
+                            val outcome = OfflineDownloader.removeAllVerified()
+                            val msg = if (outcome.success) {
+                                ctx.getString(R.string.toast_undownload)
+                            } else {
+                                "Удалено: ${outcome.storeResult.deletedFiles}, осталось: ${outcome.storeResult.remainingTracks}, ошибок: ${outcome.storeResult.failedFiles}"
+                            }
+                            Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+                        }
                     },
                 ) { Text(stringResource(R.string.playlist_entity_remove_download_dialog_positive_button), color = OrpheusColors.AccentCoral) }
             },
@@ -3273,7 +3283,7 @@ internal fun DownloadsSettingsContent(
                 title = stringResource(R.string.download_channel_name),
                 subtitle = downloadsSubtitle,
                 shape = segmentedShape(1, 2),
-                onClick = { navController.navigate(Routes.Downloads.route) },
+                onClick = { navController.navigateLibraryDownloaded() },
             )
         }
 

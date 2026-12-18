@@ -1010,6 +1010,7 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
         onDeleted = { navController.navigateUp() },
         onProfile = { navController.navigate(com.music.spotui.ui.navigation.profileRoute(it, p.ownerName)) },
     )
+    val removeDownloadsScope = androidx.compose.runtime.rememberCoroutineScope()
     if (askRemoveDownloads) androidx.compose.material3.AlertDialog(
         onDismissRequest = { askRemoveDownloads = false },
         containerColor = tone(0xFF282828),
@@ -1018,13 +1019,26 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
         confirmButton = {
             androidx.compose.material3.TextButton(onClick = {
                 askRemoveDownloads = false
-                // The page's own songs are passed in: the list may have no record at all, and
-                // then the old call returned without touching a file while the toast said it went.
-                val removed = com.music.spotui.data.offline.OfflineCollections.removePage(
-                    p.uri, p.tracks.map { com.music.spotui.data.offline.downloadKeyOf(it) }.filter { it.isNotBlank() })
-                android.widget.Toast.makeText(context,
-                    context.getString(if (removed > 0) R.string.toast_undownload else R.string.toast_undownload_none),
-                    android.widget.Toast.LENGTH_SHORT).show()
+                removeDownloadsScope.launch {
+                    val outcome = com.music.spotui.data.offline.OfflineCollections.removePageVerified(
+                        p.uri,
+                        p.tracks.map { com.music.spotui.data.offline.downloadKeyOf(it) }.filter { it.isNotBlank() },
+                    )
+                    val msg = if (outcome.deletedCount == 0 && outcome.keptCount == 0 && outcome.failedCount == 0) {
+                        context.getString(R.string.toast_undownload_none)
+                    } else {
+                        buildString {
+                            append("Удалено: ${outcome.deletedCount}")
+                            if (outcome.keptCount > 0) {
+                                append(" · Оставлено: ${outcome.keptCount}")
+                                val why = outcome.keptReasons.take(2).joinToString(", ")
+                                if (why.isNotBlank()) append(" ($why)")
+                            }
+                            if (outcome.failedCount > 0) append(" · Ошибок удаления: ${outcome.failedCount}")
+                        }
+                    }
+                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                }
             }) { Text(stringResource(R.string.playlist_entity_remove_download_dialog_positive_button), color = SpotifyGreen) }
         },
         dismissButton = {
@@ -1155,7 +1169,7 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
     LaunchedEffect(p.uri, uniqueDownloadable, tracksVersion, statusVersion, listKept) {
         val targetUri = p.uri
         val snapshotSongs = uniqueDownloadable
-        val (computed, resolvedKeys) = withContext(Dispatchers.Default) {
+        val (computed, resolvedKeys) = withContext(Dispatchers.IO) {
             val keys = ArrayList<String>(snapshotSongs.size)
             val downloadedSet = HashSet<String>(snapshotSongs.size)
             var downloaded = 0
@@ -1163,11 +1177,14 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
             var busy = false
             for (song in snapshotSongs) {
                 val key = com.music.spotui.data.offline.downloadKeyOf(song)
+                val canonicalKey = com.music.spotui.data.offline.OfflineStore.canonicalTrackKey(key)
                 keys += key
-                val isDl = com.music.spotui.data.offline.OfflineStore.isDownloaded(song)
-                val status = com.music.spotui.data.offline.OfflineStore.status[key]
-                if (isDl) {
+                val exact = com.music.spotui.data.offline.OfflineStore.findExactDownloaded(song, verifyReadable = true)
+                val status = com.music.spotui.data.offline.OfflineStore.status[canonicalKey]
+                    ?: com.music.spotui.data.offline.OfflineStore.status[key]
+                if (exact != null) {
                     downloaded++
+                    downloadedSet += canonicalKey
                     downloadedSet += key
                 } else if (status == com.music.spotui.data.offline.OfflineStatus.Unavailable) {
                     unavailable++
@@ -1325,9 +1342,8 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
         val onlineAvailable = com.music.spotui.data.offline.NetworkMonitor.online.value && !com.music.spotui.data.DataSaver.active
         itemsIndexed(listed, key = { i, _ -> keys[i] }) { _, song ->
             val dlKey = com.music.spotui.data.offline.downloadKeyOf(song)
-            val isRowDownloaded = dlKey.isNotBlank() && (
-                dlKey in downloadedTrackKeys || com.music.spotui.data.offline.OfflineStore.isDownloaded(dlKey)
-                )
+            val canonDlKey = com.music.spotui.data.offline.OfflineStore.canonicalTrackKey(dlKey)
+            val isRowDownloaded = canonDlKey.isNotBlank() && canonDlKey in downloadedTrackKeys
             val dimOffline = !onlineAvailable && dlKey.isNotBlank() && !isRowDownloaded
             val isYtmRow = song.url.startsWith("ytmusic:track:")
             val rowService = if (isYtmRow) com.music.spotui.data.repository.ServiceSource.YTM else com.music.spotui.data.repository.ServiceSource.SPOTIFY

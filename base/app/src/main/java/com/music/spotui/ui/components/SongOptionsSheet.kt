@@ -9,7 +9,10 @@ import app.myspoti.engine.R
 import androidx.compose.ui.res.stringResource
 
 import android.content.Context
+import android.os.SystemClock
+import android.text.format.Formatter
 import android.widget.Toast
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -56,8 +59,10 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -121,15 +126,34 @@ internal fun resolveTrackMenuCapabilities(
     spotifyConnected: Boolean,
     isRadio: Boolean,
 ): TrackMenuCapabilities {
-    val isYtm = song.url.startsWith("ytmusic:track:")
-    val ytmVideoId = if (isYtm) song.url.removePrefix("ytmusic:track:").substringBefore('|').trim() else ""
-    val spotifyId = if (isYtm) "" else song.spotifyTrackId.trim()
+    val url = song.url.trim()
+    val rawSpId = song.spotifyTrackId.trim()
+    val isEpisode = url.startsWith("episode:") || url.startsWith("spotify:episode:")
+    val isYtm = !isEpisode && (
+        url.startsWith("ytmusic:track:") ||
+            url.startsWith("ytmusic:video:") ||
+            rawSpId.startsWith("ytm:")
+        )
+    val ytmVideoId = when {
+        !isYtm -> ""
+        url.startsWith("ytmusic:track:") -> url.removePrefix("ytmusic:track:").substringBefore('|').trim()
+        url.startsWith("ytmusic:video:") -> url.removePrefix("ytmusic:video:").substringBefore('|').trim()
+        rawSpId.startsWith("ytm:") -> rawSpId.removePrefix("ytm:").substringBefore('|').trim()
+        else -> ""
+    }
+    val spotifyId = when {
+        isEpisode || isYtm -> ""
+        rawSpId.isNotBlank() -> rawSpId
+        url.startsWith("spotify:track:") -> url.removePrefix("spotify:track:").substringBefore('?').trim()
+        else -> ""
+    }
     val canonicalUri = when {
+        isEpisode -> ""
         isYtm && ytmVideoId.isNotBlank() -> "ytmusic:track:$ytmVideoId"
         spotifyId.isNotBlank() -> "spotify:track:$spotifyId"
         else -> ""
     }
-    val isSpotifyTrack = !isYtm && spotifyId.isNotBlank()
+    val isSpotifyTrack = !isEpisode && !isYtm && spotifyId.isNotBlank()
     return TrackMenuCapabilities(
         isYtm = isYtm,
         ytmVideoId = ytmVideoId,
@@ -140,6 +164,85 @@ internal fun resolveTrackMenuCapabilities(
         useSpotifyRadio = !isRadio && isSpotifyTrack && spotifyConnected,
         showSpotifyCredits = !isRadio && isSpotifyTrack && spotifyConnected,
         showSpotifyTasteActions = !isRadio && isSpotifyTrack && spotifyConnected,
+    )
+}
+
+internal data class OfflineProvenanceExplanation(
+    val headline: String,
+    val detailLines: List<String>,
+    val isUnknownLegacy: Boolean,
+)
+
+internal fun describeOfflineProvenance(
+    track: com.music.spotui.data.offline.OfflineTrack,
+    collections: Collection<com.music.spotui.data.offline.OfflineCollection>,
+    hasSingle: Boolean,
+    formattedSize: String = "",
+    formattedDate: String = "",
+): OfflineProvenanceExplanation {
+    val normId = com.music.spotui.data.offline.OfflineStore.canonicalTrackKey(track.trackId)
+    val matchingLists = collections.filter { c ->
+        normId in c.trackIds || normId in (c.pendingSnapshot?.trackIds ?: emptySet())
+    }
+    val origin = track.originReason
+    val isUnknownLegacy = origin == com.music.spotui.data.offline.OfflineOriginReason.UNKNOWN &&
+        matchingLists.isEmpty() &&
+        !hasSingle
+
+    if (isUnknownLegacy) {
+        val details = buildList {
+            add("Файл присутствует на устройстве без сохранённой привязки к списку или отдельной загрузке.")
+            val meta = listOfNotNull(
+                track.actualCodecLabel.takeIf { it.isNotBlank() },
+                formattedSize.takeIf { it.isNotBlank() },
+            ).joinToString(" · ")
+            if (meta.isNotBlank()) add("Формат: $meta")
+            if (formattedDate.isNotBlank()) add("Сохранено: $formattedDate")
+        }
+        return OfflineProvenanceExplanation(
+            headline = "Источник не установлен",
+            detailLines = details,
+            isUnknownLegacy = true,
+        )
+    }
+
+    val headline = when (origin) {
+        com.music.spotui.data.offline.OfflineOriginReason.SINGLE -> "Отдельная загрузка"
+        com.music.spotui.data.offline.OfflineOriginReason.PLAYLIST -> "Загрузка списка"
+        com.music.spotui.data.offline.OfflineOriginReason.REFRESH -> "Обновление закреплённого списка"
+        com.music.spotui.data.offline.OfflineOriginReason.RETRY -> "Повторная загрузка"
+        com.music.spotui.data.offline.OfflineOriginReason.RESTORE -> "Восстановление очереди после запуска"
+        com.music.spotui.data.offline.OfflineOriginReason.QUALITY_UPGRADE -> "Обновление качества до FLAC"
+        com.music.spotui.data.offline.OfflineOriginReason.UNKNOWN ->
+            if (matchingLists.isNotEmpty()) "Связано со списком" else "Отдельная загрузка"
+    }
+
+    val details = buildList {
+        if (matchingLists.isNotEmpty()) {
+            val listSummary = matchingLists.joinToString(", ") { c ->
+                val base = c.name.ifBlank { c.uri }
+                if (c.stopped) "$base (остановлен)" else base
+            }
+            add("Списки: $listSummary")
+        } else if (track.originOwnerKey.isNotBlank() && track.originOwnerKey != "single" && track.originOwnerKey != "upgrade") {
+            add("Инициатор: ${track.originOwnerKey}")
+        }
+        if (hasSingle) {
+            add("Закреплён как отдельный трек")
+        }
+        val meta = listOfNotNull(
+            track.actualCodecLabel.takeIf { it.isNotBlank() },
+            formattedSize.takeIf { it.isNotBlank() },
+            track.source.takeIf { it.isNotBlank() },
+        ).joinToString(" · ")
+        if (meta.isNotBlank()) add("Файл: $meta")
+        if (track.originResult.isNotBlank()) add("Результат: ${track.originResult}")
+        if (formattedDate.isNotBlank()) add("Время сохранения: $formattedDate")
+    }
+    return OfflineProvenanceExplanation(
+        headline = headline,
+        detailLines = details,
+        isUnknownLegacy = false,
     )
 }
 
@@ -231,12 +334,16 @@ fun SongOptionsSheet(
     val playerViewModel: com.music.spotui.ui.viewmodel.PlayerViewModel =
         androidx.lifecycle.viewmodel.compose.viewModel()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val isYtm = song.url.startsWith("ytmusic:track:")
-    val ytmVideoId = remember(song) {
-        if (isYtm) song.url.removePrefix("ytmusic:track:").substringBefore('|') else ""
+    val accountStatus by AccountRepository.status.collectAsState()
+    val isRadio = nowPlaying && com.music.spotui.radio.RadioPlayer.current() != null
+    val caps = remember(song, accountStatus.spotifyConnected, isRadio) {
+        resolveTrackMenuCapabilities(song, accountStatus.spotifyConnected, isRadio)
     }
-    val liked = if (isYtm) com.music.spotui.di.rememberSaved("ytmusic:track:$ytmVideoId")
-    else com.music.spotui.di.rememberTrackSaved(song.spotifyTrackId)
+    val isYtm = caps.isYtm
+    val ytmVideoId = caps.ytmVideoId
+    val hasId = caps.canonicalUri.isNotBlank()
+    val liked = if (isYtm && ytmVideoId.isNotBlank()) com.music.spotui.di.rememberSaved("ytmusic:track:$ytmVideoId")
+    else com.music.spotui.di.rememberTrackSaved(if (!isYtm && caps.canonicalUri.startsWith("spotify:track:")) caps.canonicalUri.removePrefix("spotify:track:") else "")
     var showSavedIn by remember { mutableStateOf(false) }
     var showAddTo by remember { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
@@ -244,6 +351,7 @@ fun SongOptionsSheet(
     var showSpeed by remember { mutableStateOf(false) }
     var showNerd by remember { mutableStateOf(false) }
     var showQuality by remember { mutableStateOf(false) }
+    var showWhyHere by remember { mutableStateOf<com.music.spotui.data.offline.OfflineTrack?>(null) }
     if (showNerd) {
         StatsForNerdsSheet(onDismiss = { showNerd = false; onDismiss() })
         return
@@ -269,15 +377,13 @@ fun SongOptionsSheet(
         return
     }
     if (showSleep) {
-        SleepTimerSheet(onDismiss = { showSleep = false; onDismiss() })
+        SongOptionsSleepTimerSheet(onDismiss = { showSleep = false; onDismiss() })
         return
     }
-    val accountStatus by AccountRepository.status.collectAsState()
-    val isRadio = nowPlaying && com.music.spotui.radio.RadioPlayer.current() != null
-    val caps = remember(song, accountStatus.spotifyConnected, isRadio) {
-        resolveTrackMenuCapabilities(song, accountStatus.spotifyConnected, isRadio)
+    showWhyHere?.let { dlTrack ->
+        WhyHereSheet(track = dlTrack, context = context, onDismiss = { showWhyHere = null })
+        return
     }
-    val hasId = caps.canonicalUri.isNotBlank()
     // An episode is keyed by its url ("episode:<id>") and has no track id: the Download row
     // (and only it) follows that key, everything else in this menu stays on the track id.
     val episodeKey = com.music.spotui.data.offline.episodeKeyOf(song)
@@ -333,8 +439,13 @@ fun SongOptionsSheet(
             if (!isYtm) {
                 MenuRow(Icons.AutoMirrored.Filled.PlaylistAdd, stringResource(R.string.context_menu_add_to_playlist), enabled = hasId) { showSavedIn = true }
             }
-            // Copy into another playlist: one tap, one target, said out loud by the toast.
-            MenuRow(Icons.AutoMirrored.Filled.PlaylistAdd, stringResource(R.string.context_menu_add_to_another_playlist), enabled = hasId) { showAddTo = true }
+            // Service-scoped playlist picker (works for Spotify, YTM, downloaded track, clip, and AI DJ).
+            val addPlaylistLabel = if (isYtm && currentPlaylistId == null) {
+                stringResource(R.string.context_menu_add_to_playlist)
+            } else {
+                stringResource(R.string.context_menu_add_to_another_playlist)
+            }
+            MenuRow(Icons.AutoMirrored.Filled.PlaylistAdd, addPlaylistLabel, enabled = hasId) { showAddTo = true }
             // Only where a playlist is on screen (A11): the row disappears at once, the
             // screen tells the user and offers Undo.
             if (onRemoveFromPlaylist != null) {
@@ -364,21 +475,29 @@ fun SongOptionsSheet(
                     onOpenQueue()
                 }
             }
-            val matchedDownload = com.music.spotui.data.offline.OfflineStore.findDownloaded(song)
-            val offline = com.music.spotui.data.offline.OfflineStore.statusOf(song)
-            val effectiveKey = matchedDownload?.trackId ?: downloadKey
+            // Only delete exact owned copies (NEVER delete files via fuzzy cross-catalog metadata match).
+            val exactDownload = com.music.spotui.data.offline.OfflineStore.findExactDownloaded(song)
+            val offline = when {
+                exactDownload != null -> com.music.spotui.data.offline.OfflineStatus.Done
+                downloadKey.isNotBlank() -> com.music.spotui.data.offline.OfflineStore.status[downloadKey]
+                else -> null
+            }
             when {
-                offline == com.music.spotui.data.offline.OfflineStatus.Done -> MenuRow(
-                    null, stringResource(R.string.context_menu_undownload),
-                    leading = { DownloadBadge(offline, size = 22.dp) },
-                ) {
-                    // An episode is kept by its own key (no list holds it): it goes straight.
-                    val gone = if (episodeKey != null) {
-                        com.music.spotui.data.offline.PodcastDownloader.remove(downloadKey)
-                        true
-                    } else com.music.spotui.data.offline.OfflineCollections.removeSong(effectiveKey)
-                    toast(if (gone) context.getString(R.string.toast_undownload) else com.music.spotui.data.offline.OfflineCollections.keptMessage(context, effectiveKey))
-                    onDismiss()
+                offline == com.music.spotui.data.offline.OfflineStatus.Done && exactDownload != null -> {
+                    MenuRow(
+                        null, stringResource(R.string.context_menu_undownload),
+                        leading = { DownloadBadge(offline, size = 22.dp) },
+                    ) {
+                        val gone = if (episodeKey != null) {
+                            com.music.spotui.data.offline.PodcastDownloader.remove(downloadKey)
+                            true
+                        } else com.music.spotui.data.offline.OfflineCollections.removeSong(exactDownload.trackId)
+                        toast(if (gone) context.getString(R.string.toast_undownload) else com.music.spotui.data.offline.OfflineCollections.keptMessage(context, exactDownload.trackId))
+                        onDismiss()
+                    }
+                    MenuRow(Icons.Outlined.Info, "Почему здесь") {
+                        showWhyHere = exactDownload
+                    }
                 }
                 offline == com.music.spotui.data.offline.OfflineStatus.Queued ||
                     offline is com.music.spotui.data.offline.OfflineStatus.Downloading -> MenuRow(
@@ -391,23 +510,35 @@ fun SongOptionsSheet(
                 }
                 // Enabled for episodes too: refused ones keep the error badge, and a tap tries
                 // again (the audio URL is resolved at that moment, so a retry can succeed).
-                else -> MenuRow(
-                    Icons.Outlined.ArrowCircleDown,
-                    stringResource(if (offline == com.music.spotui.data.offline.OfflineStatus.Failed ||
+                else -> {
+                    val isProblem = offline == com.music.spotui.data.offline.OfflineStatus.Failed ||
                         offline == com.music.spotui.data.offline.OfflineStatus.Unavailable
-                    ) R.string.download_retry else R.string.context_menu_download),
-                    enabled = downloadKey.isNotBlank(),
-                    leading = if (offline != null) ({ DownloadBadge(offline, size = 22.dp) }) else null,
-                ) {
-                    if (episodeKey != null) {
-                        // No quality dialog: it is the publisher's own file, encoded once.
-                        com.music.spotui.data.offline.PodcastDownloader.enqueue(song)
-                    } else com.music.spotui.ui.components.DownloadAsk.start(context) { q ->
-                        com.music.spotui.data.offline.OfflineCollections.downloadSong(song, q)
-                        com.music.spotui.di.Haptics.confirm()
-                        toast(context.getString(R.string.download_notification_downloading))
+                    MenuRow(
+                        Icons.Outlined.ArrowCircleDown,
+                        stringResource(if (isProblem) R.string.download_retry else R.string.context_menu_download),
+                        enabled = downloadKey.isNotBlank(),
+                        leading = if (offline != null) ({ DownloadBadge(offline, size = 22.dp) }) else null,
+                    ) {
+                        if (episodeKey != null) {
+                            // No quality dialog: it is the publisher's own file, encoded once.
+                            com.music.spotui.data.offline.PodcastDownloader.enqueue(song)
+                        } else if (isProblem) {
+                            com.music.spotui.data.offline.OfflineDownloader.retry(downloadKey)
+                            toast(context.getString(R.string.download_notification_downloading))
+                        } else com.music.spotui.ui.components.DownloadAsk.start(context) { q ->
+                            com.music.spotui.data.offline.OfflineCollections.downloadSong(song, q)
+                            com.music.spotui.di.Haptics.confirm()
+                            toast(context.getString(R.string.download_notification_downloading))
+                        }
+                        onDismiss()
                     }
-                    onDismiss()
+                    if (isProblem && downloadKey.isNotBlank()) {
+                        MenuRow(Icons.Outlined.Delete, "Убрать из списка ошибок") {
+                            if (episodeKey != null) com.music.spotui.data.offline.PodcastDownloader.cancel(downloadKey)
+                            else com.music.spotui.data.offline.OfflineDownloader.cancel(downloadKey)
+                            onDismiss()
+                        }
+                    }
                 }
             }
             if (caps.useYtmRadio || caps.useSpotifyRadio) {
@@ -440,7 +571,7 @@ fun SongOptionsSheet(
                     }
                 }
             }
-            val canBrowseAlbum = !isRadio && (song.album.isNotBlank() || song.albumId.isNotBlank() || caps.isYtm)
+            val canBrowseAlbum = !isRadio && (song.album.isNotBlank() || song.albumId.isNotBlank() || (caps.isYtm && caps.canonicalUri.isNotBlank()))
             MenuRow(Icons.Default.Album, stringResource(R.string.context_menu_browse_album), enabled = canBrowseAlbum) {
                 onDismiss()
                 if (caps.isYtm) {
@@ -566,16 +697,35 @@ fun SongOptionsSheet(
                 // A station has no Spotify uri: shared as plain text, never through a Spotify Code.
                 if (isRadio) com.music.spotui.radio.RadioPlayer.share(context)
                 else {
-                    val shareUri = if (isYtm) "ytmusic:track:$ytmVideoId" else "spotify:track:${song.spotifyTrackId}"
+                    val shareUri = caps.canonicalUri.ifBlank {
+                        if (isYtm) "ytmusic:track:$ytmVideoId" else "spotify:track:${song.spotifyTrackId}"
+                    }
                     SpotifyCode.shareOrShowCode(context, ShareTarget(shareUri, song.title, song.singer, song.coverUri))
                 }
                 onDismiss()
             }
             if (nowPlaying) {
-                val active = SongPlayer.sleepEndsAt.value != null
+                val sleepEndsAt by SongPlayer.sleepEndsAt
+                val active = sleepEndsAt != null
+                var nowElapsedMs by remember(sleepEndsAt) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+                LaunchedEffect(sleepEndsAt) {
+                    val target = sleepEndsAt ?: return@LaunchedEffect
+                    if (target < 0L) return@LaunchedEffect
+                    while (true) {
+                        nowElapsedMs = SystemClock.elapsedRealtime()
+                        if (nowElapsedMs >= target) break
+                        delay(1_000L)
+                    }
+                }
+                val sleepChip = com.music.spotui.di.SleepTimerFormat.formatChipLabel(sleepEndsAt, nowElapsedMs)
+                val sleepRowLabel = if (sleepChip != null) {
+                    "${stringResource(R.string.context_menu_sleep_timer)} · $sleepChip"
+                } else {
+                    stringResource(R.string.context_menu_sleep_timer)
+                }
                 MenuRow(
                     Icons.Default.Bedtime,
-                    stringResource(R.string.context_menu_sleep_timer),
+                    sleepRowLabel,
                     tint = if (active) MenuGreen else MenuIconColor,
                 ) { showSleep = true }
                 // The source line of the player is turned off: its sheet is here instead.
@@ -681,6 +831,117 @@ internal fun SpeedSheet(onDismiss: () -> Unit) {
                 Text("${speed}×", color = AppText, fontSize = 16.sp,
                     modifier = Modifier.fillMaxWidth().clickable { SongPlayer.setSpeed(speed); onDismiss() }.padding(20.dp, 12.dp))
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SongOptionsSleepTimerSheet(onDismiss: () -> Unit) {
+    val endsAt by SongPlayer.sleepEndsAt
+    val active = endsAt != null
+    val endOfTrackSelected = endsAt == -1L
+    var nowElapsedMs by remember(endsAt) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(endsAt) {
+        val target = endsAt ?: return@LaunchedEffect
+        if (target < 0L) return@LaunchedEffect
+        while (true) {
+            nowElapsedMs = SystemClock.elapsedRealtime()
+            if (nowElapsedMs >= target) break
+            delay(1_000L)
+        }
+    }
+    val countdownLabel = com.music.spotui.di.SleepTimerFormat.formatChipLabel(endsAt, nowElapsedMs)
+    LookSheet(onDismissRequest = onDismiss, containerColor = hubSheetColor()) {
+        Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 16.dp)) {
+            Text(
+                stringResource(R.string.context_menu_sleep_timer),
+                color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+            )
+            if (countdownLabel != null) {
+                val statusText = if (endOfTrackSelected) {
+                    "Активен: до конца текущего трека"
+                } else {
+                    "Осталось: $countdownLabel · выберите новый срок или отмените"
+                }
+                Text(
+                    text = statusText,
+                    color = MenuGreen,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                )
+            }
+            val endOfTrack = stringResource(R.string.context_menu_sleep_timer_end_of_track)
+            val options = buildList {
+                for (m in listOf(15, 30, 45)) add(stringResource(R.string.sleep_minutes, m) to m)
+                add(stringResource(R.string.mute_chat_duration_one_hour) to 60)
+                add(endOfTrack to 0)
+            }
+            options.forEach { (label, minutes) ->
+                val isSelected = minutes == 0 && endOfTrackSelected
+                Text(
+                    label,
+                    color = if (isSelected) MenuGreen else AppText,
+                    fontSize = 16.sp,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { SongPlayer.setSleepTimer(minutes); onDismiss() }
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                )
+            }
+            if (active) {
+                Text(
+                    stringResource(R.string.context_menu_sleep_timer_turn_off),
+                    color = MenuGreen, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { SongPlayer.setSleepTimer(null); onDismiss() }
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WhyHereSheet(
+    track: com.music.spotui.data.offline.OfflineTrack,
+    context: Context,
+    onDismiss: () -> Unit,
+) {
+    val sizeText = remember(track.bytes) {
+        if (track.bytes > 0L) Formatter.formatShortFileSize(context, track.bytes) else ""
+    }
+    val dateText = remember(track.addedAt) {
+        if (track.addedAt > 0L) {
+            java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.getDefault()).format(java.util.Date(track.addedAt))
+        } else ""
+    }
+    val explanation = remember(track, sizeText, dateText) {
+        describeOfflineProvenance(
+            track = track,
+            collections = com.music.spotui.data.offline.OfflineCollections.collections.values.toList(),
+            hasSingle = com.music.spotui.data.offline.OfflineCollections.isSingle(track.trackId),
+            formattedSize = sizeText,
+            formattedDate = dateText,
+        )
+    }
+    LookSheet(onDismissRequest = onDismiss, containerColor = hubSheetColor()) {
+        Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp)) {
+            Text("Почему здесь", color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text(track.title, color = MenuIconColor, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(12.dp))
+            Text(explanation.headline, color = AppText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            explanation.detailLines.forEach { line ->
+                Text(line, color = MenuIconColor, fontSize = 13.5.sp, modifier = Modifier.padding(vertical = 2.dp))
+            }
+            Spacer(Modifier.height(12.dp))
         }
     }
 }

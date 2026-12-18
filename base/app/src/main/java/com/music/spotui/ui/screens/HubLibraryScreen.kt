@@ -30,8 +30,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -60,6 +63,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -71,27 +75,42 @@ import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import com.bumptech.glide.load.engine.DiskCacheStrategy
 import com.music.spotui.data.api.ProfileCache
+import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.local.CollectionCompositionInput
+import com.music.spotui.data.local.HubDownloadedFilterEngine
 import com.music.spotui.data.local.HubLibraryFacets
 import com.music.spotui.data.local.HubLibraryItem
 import com.music.spotui.data.local.HubLibraryKind
+import com.music.spotui.data.local.HubLibraryNavigation
 import com.music.spotui.data.local.HubLibrarySort
 import com.music.spotui.data.local.HubLibrarySortEngine
 import com.music.spotui.data.local.HubRecentOpenedStore
 import com.music.spotui.data.local.canonicalLibraryCollectionUri
+import com.music.spotui.data.offline.DownloadErrorReason
+import com.music.spotui.data.offline.FlacMissReason
 import com.music.spotui.data.offline.OfflineCollection
 import com.music.spotui.data.offline.OfflineCollections
+import com.music.spotui.data.offline.OfflineDownloader
+import com.music.spotui.data.offline.OfflineStatus
 import com.music.spotui.data.offline.OfflineStore
+import com.music.spotui.data.offline.OfflineTrack
 import com.music.spotui.data.offline.SnapshotUpdateStatus
+import com.music.spotui.data.offline.YTM_PREFIX
+import com.music.spotui.data.offline.isYtmKey
 import com.music.spotui.data.repository.AccountRepository
 import com.music.spotui.data.repository.CrossServiceFeatures
 import com.music.spotui.data.repository.DualHomeRepository
 import com.music.spotui.data.repository.HubLibraryStore
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.data.repository.buildLibraryIdentityKey
+import com.music.spotui.di.LocalPlayer
+import com.music.spotui.di.OfflineSwitchController
+import com.music.spotui.di.SongPlayer
+import com.music.spotui.ui.components.DownloadBadge
 import com.music.spotui.ui.components.LookSheet
 import com.music.spotui.ui.components.OrpheusProfileAvatar
 import com.music.spotui.ui.components.SearchClearButton
+import com.music.spotui.ui.components.SongOptionsSheet
 import com.music.spotui.ui.components.bottomBarsSpace
 import com.music.spotui.ui.components.pressable
 import com.music.spotui.ui.components.spotifyImageUrl
@@ -123,6 +142,18 @@ fun HubLibraryScreen(navController: NavController) {
     val account by AccountRepository.status.collectAsState()
 
     var downloadedOnly by rememberSaveable { mutableStateOf(false) }
+    val navDownloadRequestVersion = HubLibraryNavigation.requestVersion
+    LaunchedEffect(navDownloadRequestVersion) {
+        if (HubLibraryNavigation.consumeDownloadedFilterRequest()) {
+            downloadedOnly = true
+        }
+    }
+    LaunchedEffect(downloadedOnly) {
+        HubLibraryNavigation.setDownloadedFilterActive(downloadedOnly)
+    }
+    DisposableEffect(Unit) {
+        onDispose { HubLibraryNavigation.setDownloadedFilterActive(false) }
+    }
     var serviceFilter by rememberSaveable { mutableStateOf<ServiceSource?>(null) }
     var kindFilter by rememberSaveable { mutableStateOf<HubLibraryKind?>(null) }
     val facets = HubLibraryFacets(
@@ -221,6 +252,31 @@ fun HubLibraryScreen(navController: NavController) {
         derivedStateOf {
             HubLibrarySortEngine.arrange(preparedItems, facets, sort, query)
         }
+    }
+    val downloadedState by remember(accountKey, preparedItems, facets, sort, query) {
+        derivedStateOf {
+            val _tracksVer = OfflineStore.tracksVersion
+            val _statusVer = OfflineStore.statusVersion
+            HubDownloadedFilterEngine.compute(
+                accountKey = accountKey,
+                collections = preparedItems,
+                tracks = OfflineStore.tracks.values.toList(),
+                requests = OfflineDownloader.requests.values.toList(),
+                statuses = OfflineStore.status.toMap(),
+                facets = facets,
+                sort = sort,
+                query = query,
+            )
+        }
+    }
+    var menuSong by remember { mutableStateOf<SongsModel?>(null) }
+    menuSong?.let { selectedSong ->
+        SongOptionsSheet(
+            song = selectedSong,
+            navController = navController,
+            context = context,
+            onDismiss = { menuSong = null },
+        )
     }
 
     if (sortSheetOpen) {
@@ -487,9 +543,14 @@ fun HubLibraryScreen(navController: NavController) {
                 )
                 Spacer(Modifier.width(8.dp))
             }
-            if (!loading || activeState.hasCatalogData) {
+            if (!loading || activeState.hasCatalogData || downloadedOnly) {
+                val resultCount = if (downloadedOnly) {
+                    downloadedState.collections.size + downloadedState.tracks.size
+                } else {
+                    shown.size
+                }
                 Text(
-                    text = "Найдено ${shown.size}",
+                    text = "Найдено $resultCount",
                     color = OrpheusColors.TextSecondary,
                     fontSize = 12.5.sp,
                 )
@@ -528,6 +589,14 @@ fun HubLibraryScreen(navController: NavController) {
         }
 
         val homeState by DualHomeRepository.homeState.collectAsState()
+        val paused by OfflineDownloader.pausedState
+        val flacSummary by OfflineDownloader.flacSummary
+        val nowPlaying by SongPlayer.nowPlaying
+        val pendingUpdates by remember {
+            derivedStateOf { OfflineCollections.collections.values.filter { it.pendingSnapshot != null } }
+        }
+        val effectiveLoading = if (downloadedOnly) (loading && downloadedState.showEmptyState) else (loading && shown.isEmpty())
+        val effectiveEmpty = if (downloadedOnly) downloadedState.showEmptyState else shown.isEmpty()
         PullToRefreshBox(
             isRefreshing = refreshing,
             onRefresh = {
@@ -578,7 +647,118 @@ fun HubLibraryScreen(navController: NavController) {
                         )
                     }
                 }
-                if (loading && shown.isEmpty()) {
+                if (downloadedOnly) {
+                    if (paused) {
+                        item(key = "dl-pause-resume") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 6.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(OrpheusColors.SurfaceRaised)
+                                    .border(1.dp, OrpheusColors.HairlineBorder, RoundedCornerShape(12.dp))
+                                    .pressable(0.98f) { OfflineDownloader.resumeManually() }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Загрузки приостановлены", color = OrpheusColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                    Text("Нажмите, чтобы продолжить", color = OrpheusColors.TextSecondary, fontSize = 12.sp)
+                                }
+                                Icon(Icons.Default.PlayArrow, contentDescription = "Продолжить", tint = OrpheusColors.TextPrimary, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+                    if (downloadedState.stoppableCount > 0) {
+                        item(key = "dl-stop-all") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 6.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(OrpheusColors.SurfaceRaised)
+                                    .border(1.dp, OrpheusColors.HairlineBorder, RoundedCornerShape(12.dp))
+                                    .pressable(0.98f) { OfflineDownloader.stopAll() }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(stringResource(app.myspoti.engine.R.string.downloads_stop_all_title), color = OrpheusColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                    Text("Активных загрузок: ${downloadedState.stoppableCount}", color = OrpheusColors.TextSecondary, fontSize = 12.sp)
+                                }
+                                Icon(Icons.Default.Close, contentDescription = stringResource(app.myspoti.engine.R.string.downloads_stop_all_title), tint = OrpheusColors.TextPrimary, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+                    if (downloadedState.failedCount > 0) {
+                        item(key = "dl-failed-banner") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 6.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(OrpheusColors.AccentCoral.copy(alpha = 0.14f))
+                                    .border(1.dp, OrpheusColors.AccentCoral.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                                    .pressable(0.98f) {
+                                        downloadedState.failedRequests.forEach { OfflineDownloader.retry(it.trackId) }
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Ошибок загрузки: ${downloadedState.failedCount}", color = OrpheusColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("Нажмите, чтобы повторить все", color = OrpheusColors.TextSecondary, fontSize = 12.sp)
+                                }
+                                Text("Повторить", color = OrpheusColors.AccentCoral, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    val flacAlert = flacSummary.visibleAlert
+                    if (flacAlert != null) {
+                        item(key = "dl-flac-alert") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 6.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(OrpheusColors.SurfaceRaised)
+                                    .border(1.dp, OrpheusColors.HairlineBorder, RoundedCornerShape(12.dp))
+                                    .pressable(0.98f) { OfflineDownloader.checkFlacSources() }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(flacAlert.headline, color = OrpheusColors.TextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(flacAlert.detail, color = OrpheusColors.TextSecondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Icon(Icons.Default.Close, contentDescription = "Скрыть", tint = OrpheusColors.TextSecondary, modifier = Modifier.size(18.dp).pressable(0.95f) { OfflineDownloader.dismissFlacAlert() })
+                            }
+                        }
+                    }
+                    if (pendingUpdates.isNotEmpty()) {
+                        items(pendingUpdates, key = { "dl-upd:${it.uri}" }) { col ->
+                            val p = col.pendingSnapshot ?: return@items
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 4.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(OrpheusColors.Surface)
+                                    .pressable(0.98f) { OfflineCollections.retryPendingUpdate(context, col.uri) }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(col.name.ifBlank { p.name }, color = OrpheusColors.TextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                                    Text("Обновление: ${p.status}", color = OrpheusColors.TextSecondary, fontSize = 12.sp)
+                                }
+                                Text("Повторить", color = OrpheusColors.AccentCoral, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+                if (effectiveLoading) {
                     item(key = "loading") {
                         Box(
                             contentAlignment = Alignment.Center,
@@ -593,7 +773,7 @@ fun HubLibraryScreen(navController: NavController) {
                             )
                         }
                     }
-                } else if (shown.isEmpty()) {
+                } else if (effectiveEmpty) {
                     item(key = "empty") {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -603,7 +783,13 @@ fun HubLibraryScreen(navController: NavController) {
                         ) {
                             val hasFiltersOrQuery = !facets.isDefault || query.isNotBlank()
                             Text(
-                                text = if (hasFiltersOrQuery) "Совпадений нет" else "Медиатека пуста",
+                                text = if (downloadedOnly && OfflineStore.tracks.isEmpty() && OfflineDownloader.requests.isEmpty()) {
+                                    stringResource(app.myspoti.engine.R.string.downloads_empty_title)
+                                } else if (hasFiltersOrQuery) {
+                                    "Совпадений нет"
+                                } else {
+                                    "Медиатека пуста"
+                                },
                                 color = OrpheusColors.TextPrimary,
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -644,7 +830,145 @@ fun HubLibraryScreen(navController: NavController) {
                         }
                     }
                 } else {
-                    items(shown, key = { "${it.service}:${it.kind}:${it.uri}" }) { item ->
+                    if (downloadedOnly) {
+                        val waiting = downloadedState.activeRequests + downloadedState.failedRequests
+                        items(waiting, key = { "dl-req:${it.trackId}" }) { req ->
+                            val st = OfflineStore.status[req.trackId]
+                            val problem = st == OfflineStatus.Failed || st == OfflineStatus.Unavailable
+                            val reasonText = hubDownloadProblemText(req.trackId, st, paused)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { if (problem) OfflineDownloader.retry(req.trackId) }
+                                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                            ) {
+                                GlideImage(
+                                    model = app.myspoti.api.resolveYtmCoverUri(req.coverUrl, if (isYtmKey(req.trackId)) "ytmusic:track:${req.trackId.removePrefix(YTM_PREFIX)}" else "spotify:track:${req.trackId}")
+                                        .ifBlank { spotifyImageUrl(req.coverUrl).orEmpty() },
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(OrpheusColors.Surface),
+                                ) { it.diskCacheStrategy(DiskCacheStrategy.ALL) }
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(horizontal = 12.dp),
+                                ) {
+                                    Text(
+                                        text = req.title,
+                                        color = OrpheusColors.TextPrimary.copy(alpha = 0.72f),
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = reasonText,
+                                        color = if (problem) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
+                                        fontSize = 12.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                DownloadBadge(st, size = 18.dp)
+                                Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = stringResource(app.myspoti.engine.R.string.download_cancel),
+                                    tint = OrpheusColors.TextSecondary,
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .pressable(0.95f) { OfflineDownloader.cancel(req.trackId) }
+                                        .padding(4.dp),
+                                )
+                                Icon(
+                                    Icons.Default.MoreVert,
+                                    contentDescription = stringResource(app.myspoti.engine.R.string.content_description_context_menu),
+                                    tint = OrpheusColors.TextSecondary,
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .pressable(0.95f) { menuSong = hubRequestToSong(req) }
+                                        .padding(4.dp),
+                                )
+                            }
+                        }
+                        items(downloadedState.tracks, key = { "dl-trk:${it.trackId}" }) { track ->
+                            val trackUri = if (isYtmKey(track.trackId)) {
+                                "ytmusic:track:${track.trackId.removePrefix(YTM_PREFIX)}"
+                            } else {
+                                "spotify:track:${track.trackId}"
+                            }
+                            val isCurrent = LocalPlayer.active.value && nowPlaying.uri == trackUri
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val idx = downloadedState.tracks.indexOf(track).coerceAtLeast(0)
+                                        OfflineSwitchController.clearHybridState()
+                                        LocalPlayer.play(
+                                            downloadedState.tracks.map(OfflineStore::toLocalTrack),
+                                            idx,
+                                            context = "Скачанное",
+                                        )
+                                    }
+                                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                            ) {
+                                GlideImage(
+                                    model = OfflineStore.coverFile(track) ?: spotifyImageUrl(track.coverUrl),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(OrpheusColors.Surface),
+                                ) { it.diskCacheStrategy(DiskCacheStrategy.ALL) }
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(horizontal = 12.dp),
+                                ) {
+                                    Text(
+                                        text = track.title,
+                                        color = if (isCurrent) OrpheusColors.AccentCoral else OrpheusColors.TextPrimary,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        DownloadBadge(OfflineStatus.Done, size = 13.dp)
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            text = listOfNotNull(
+                                                track.artist.takeIf { it.isNotBlank() },
+                                                track.actualCodecLabel.takeIf { it.isNotBlank() },
+                                            ).joinToString(" · "),
+                                            color = OrpheusColors.TextSecondary,
+                                            fontSize = 12.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    Icons.Default.MoreVert,
+                                    contentDescription = stringResource(app.myspoti.engine.R.string.content_description_context_menu),
+                                    tint = OrpheusColors.TextSecondary,
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .pressable(0.95f) { menuSong = OfflineStore.toSong(track) }
+                                        .padding(4.dp),
+                                )
+                            }
+                        }
+                    }
+                    val collectionsToRender = if (downloadedOnly) downloadedState.collections else shown
+                    items(collectionsToRender, key = { "${it.service}:${it.kind}:${it.uri}" }) { item ->
                         val pinnedLikedCount = if (item.isPinnedLiked) {
                             if (item.service == ServiceSource.SPOTIFY) homeState.spotifyLikedCount else homeState.ytmLikedCount
                         } else null
@@ -669,6 +993,50 @@ fun HubLibraryScreen(navController: NavController) {
                 }
             }
         }
+    }
+}
+
+private fun hubRequestToSong(req: OfflineDownloader.Request): SongsModel {
+    val isYtm = isYtmKey(req.trackId)
+    val cleanYtm = if (isYtm) req.trackId.removePrefix(YTM_PREFIX) else ""
+    val trackUrl = if (isYtm) "ytmusic:track:$cleanYtm" else "spotify:track:${req.trackId}"
+    val resolvedCover = app.myspoti.api.resolveYtmCoverUri(req.coverUrl, trackUrl)
+    return SongsModel(
+        id = if (isYtm) req.trackId.hashCode() and 0x7fffffff else "track:${req.trackId}".hashCode() and 0x7fffffff,
+        title = req.title,
+        album = req.album,
+        singer = req.artist,
+        coverUri = resolvedCover,
+        url = trackUrl,
+        spotifyTrackId = if (isYtm) "" else req.trackId,
+        durationMs = req.durationMs.toInt(),
+        albumId = req.albumId,
+    )
+}
+
+private fun hubDownloadProblemText(trackId: String, status: OfflineStatus?, paused: Boolean): String {
+    val reasonLabel = when (OfflineStore.errorReasons[trackId]) {
+        DownloadErrorReason.TIMEOUT -> "Таймаут загрузки"
+        DownloadErrorReason.UNAVAILABLE -> "Трек недоступен"
+        DownloadErrorReason.MISMATCH -> "Несовпадение трека"
+        DownloadErrorReason.WRITE_FAILED -> "Ошибка записи на диск"
+        null -> when (OfflineStore.missReasons[trackId]) {
+            FlacMissReason.NO_OFFER -> "FLAC не найден"
+            FlacMissReason.FILE_REJECTED -> "Файл отклонён"
+            FlacMissReason.TIMEOUT -> "Таймаут сети"
+            FlacMissReason.RATE_LIMITED -> "Лимит запросов"
+            FlacMissReason.AUTH_REQUIRED -> "Нужен вход в источник"
+            FlacMissReason.OFFLINE -> "Нет сети"
+            FlacMissReason.NONE, FlacMissReason.UNKNOWN, null -> null
+        }
+    }
+    return when (status) {
+        OfflineStatus.Unavailable -> listOfNotNull("Повторить", reasonLabel ?: "Недоступно").joinToString(" · ")
+        OfflineStatus.Failed -> {
+            val na = OfflineStore.notAnswering[trackId]?.let { "Не отвечает: $it" }
+            listOfNotNull(na ?: reasonLabel ?: "Ошибка загрузки", "Повторить").joinToString(" · ")
+        }
+        else -> if (paused) "Приостановлено" else "Загрузка…"
     }
 }
 

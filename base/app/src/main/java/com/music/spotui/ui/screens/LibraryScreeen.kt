@@ -99,9 +99,10 @@ import com.music.spotui.ui.components.Snackbar
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.albumRoute
 import com.music.spotui.ui.navigation.artistRoute
-import com.music.spotui.ui.navigation.playlistRoute
 import com.music.spotui.ui.navigation.folderRoute
 import com.music.spotui.ui.navigation.localPlaylistRoute
+import com.music.spotui.ui.navigation.navigateLibraryDownloaded
+import com.music.spotui.ui.navigation.playlistRoute
 import com.music.spotui.ui.navigation.showRoute
 import com.music.spotui.ui.theme.AppBackground
 import com.music.spotui.ui.theme.AppPalette
@@ -149,6 +150,19 @@ fun LibraryScreen(navController: NavController) {
     var searchQuery by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     // The filter chips under the title; the chosen one is kept while the screen is open.
     var chip by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(com.music.spotui.data.local.LibraryChip.ALL) }
+    var downloadedOnly by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val navDownloadRequestVersion = com.music.spotui.data.local.HubLibraryNavigation.requestVersion
+    androidx.compose.runtime.LaunchedEffect(navDownloadRequestVersion) {
+        if (com.music.spotui.data.local.HubLibraryNavigation.consumeDownloadedFilterRequest()) {
+            downloadedOnly = true
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(downloadedOnly) {
+        com.music.spotui.data.local.HubLibraryNavigation.setDownloadedFilterActive(downloadedOnly)
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { com.music.spotui.data.local.HubLibraryNavigation.setDownloadedFilterActive(false) }
+    }
 
     if (showAccount) {
         AccountSheet(
@@ -223,7 +237,12 @@ fun LibraryScreen(navController: NavController) {
             }
         }
 
-        LibraryChipRow(chip) { chip = com.music.spotui.data.local.LibraryChips.toggle(chip, it) }
+        LibraryChipRow(
+            chosen = chip,
+            downloadedOnly = downloadedOnly,
+            onToggleDownloaded = { downloadedOnly = !downloadedOnly },
+            onTap = { chip = com.music.spotui.data.local.LibraryChips.toggle(chip, it) },
+        )
 
         // Grid/list switch, like the icon at the top-right of Spotify's library.
         Row(
@@ -288,6 +307,10 @@ fun LibraryScreen(navController: NavController) {
             }
         }
 
+        if (downloadedOnly) {
+            ClassicDownloadedSection(navController = navController, query = searchQuery)
+            return@Column
+        }
         val followedArtists by libraryViewModel.followedArtists.collectAsState()
         val showsLoad by libraryViewModel.followedShows.collectAsState()
         val followedShows = (showsLoad as? Response.Success)?.data.orEmpty()
@@ -305,18 +328,13 @@ fun LibraryScreen(navController: NavController) {
                 modifier = Modifier.fillMaxSize(),
             ) {
                 val localName = stringResource(R.string.local_files_title)
-                val downloadsName = stringResource(R.string.collection_downloaded)
                 val localSubtitle = stringResource(R.string.assisted_curation_search_playlist) + " • " + stringResource(R.string.local_playlist_subtitle)
-                val hasDownloads = com.music.spotui.data.offline.OfflineStore.tracks.isNotEmpty() ||
-                    com.music.spotui.data.offline.OfflineDownloader.requests.isNotEmpty()
                 val likedName = stringResource(R.string.collection_liked_songs_title)
-                // Liked Songs, Local Files and Downloaded stay on top; the rest follows the
-                // chosen sort. "Récents" is not here: it lives on the profile panel, as in the
-                // official app (it is the account's history, not a library folder).
+                // Liked Songs and Local Files stay on top; the rest follows the chosen sort.
                 val radioOn = com.music.spotui.radio.RadioFeaturePref.on
                 val radioName = stringResource(R.string.live_radio_title)
                 val rootPinned = ((entries as? Response.Success)?.data ?: emptyList())
-                    .indexOfFirst { it.spotifyId == Api.HomeCache.LIKED_SONGS_ID } + 2 + (if (hasDownloads) 1 else 0) + (if (radioOn) 1 else 0)
+                    .indexOfFirst { it.spotifyId == Api.HomeCache.LIKED_SONGS_ID } + 2 + (if (radioOn) 1 else 0)
                 val allEntries = ((entries as? Response.Success)?.data ?: emptyList()).map {
                     if (it.spotifyId == Api.HomeCache.LIKED_SONGS_ID) it.copy(name = likedName, subtitle = "") else it
                 }.let { list ->
@@ -330,10 +348,6 @@ fun LibraryScreen(navController: NavController) {
                         spotifyId = com.music.spotui.radio.RadioFeaturePref.LIBRARY_ENTRY_ID, name = radioName, subtitle = "",
                         coverUri = "android.resource://${LocalContext.current.packageName}/drawable/live_radio_cover", isPlaylist = true,
                     )
-                    // "Downloaded" right after it, once something was downloaded.
-                    val downloads = com.music.spotui.data.entity.LibraryEntry(
-                        spotifyId = Api.HomeCache.DOWNLOADS_ID, name = downloadsName, subtitle = "", coverUri = "", isPlaylist = true,
-                    )
                     val at = list.indexOfFirst { it.spotifyId == Api.HomeCache.LIKED_SONGS_ID } + 1
                     // Then the phone's own playlists (files of this phone, not on Spotify).
                     val localLists = com.music.spotui.data.local.LocalPlaylists.list().map { p ->
@@ -342,8 +356,7 @@ fun LibraryScreen(navController: NavController) {
                             subtitle = localSubtitle, coverUri = "", isPlaylist = true,
                         )
                     }
-                    list.take(at) + local + (if (radioOn) listOf(radio) else emptyList()) +
-                        (if (hasDownloads) listOf(downloads) else emptyList()) + localLists + list.drop(at)
+                    list.take(at) + local + (if (radioOn) listOf(radio) else emptyList()) + localLists + list.drop(at)
                 }.let { list ->
                     LibraryOrder.version
                     LibraryOrder.arrange(list, LibraryOrder.sort, LibraryOrder.custom(LibraryOrder.ROOT), rootPinned)
@@ -396,9 +409,13 @@ fun LibraryScreen(navController: NavController) {
     }
 }
 
-/** Playlists / By me / Artists / Albums / Podcasts / Songs: one chip chosen at a time; the chosen one again clears it. */
 @Composable
-private fun LibraryChipRow(chosen: com.music.spotui.data.local.LibraryChip, onTap: (com.music.spotui.data.local.LibraryChip) -> Unit) {
+private fun LibraryChipRow(
+    chosen: com.music.spotui.data.local.LibraryChip,
+    downloadedOnly: Boolean,
+    onToggleDownloaded: () -> Unit,
+    onTap: (com.music.spotui.data.local.LibraryChip) -> Unit,
+) {
     val chips = listOf(
         com.music.spotui.data.local.LibraryChip.PLAYLISTS to R.string.library_chip_playlists,
         com.music.spotui.data.local.LibraryChip.BY_ME to R.string.library_chip_by_me,
@@ -414,6 +431,17 @@ private fun LibraryChipRow(chosen: com.music.spotui.data.local.LibraryChip, onTa
             .horizontalScroll(androidx.compose.foundation.rememberScrollState())
             .padding(16.dp, 0.dp, 16.dp, 6.dp),
     ) {
+        Text(
+            stringResource(R.string.collection_downloaded),
+            color = if (downloadedOnly) Color.Black else AppText,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(if (downloadedOnly) com.music.spotui.ui.theme.AppAccent else tone(0xFF2A2A2A))
+                .clickable { onToggleDownloaded() }
+                .padding(horizontal = 14.dp, vertical = 7.dp),
+        )
         for ((chip, label) in chips) {
             val on = chip == chosen
             Text(
@@ -427,6 +455,86 @@ private fun LibraryChipRow(chosen: com.music.spotui.data.local.LibraryChip, onTa
                     .clickable { onTap(chip) }
                     .padding(horizontal = 14.dp, vertical = 7.dp),
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+private fun ClassicDownloadedSection(navController: NavController, query: String) {
+    val context = LocalContext.current
+    val tracks = com.music.spotui.data.offline.OfflineStore.tracks.values.toList()
+        .sortedByDescending { it.addedAt }
+        .filter { query.isBlank() || it.title.contains(query, ignoreCase = true) || it.artist.contains(query, ignoreCase = true) }
+    val waiting = com.music.spotui.data.offline.OfflineDownloader.requests.values.toList()
+        .filter { !com.music.spotui.data.offline.OfflineStore.isExactDownloaded(it.trackId) }
+    val stoppable = waiting.count {
+        val s = com.music.spotui.data.offline.OfflineStore.status[it.trackId]
+        s == com.music.spotui.data.offline.OfflineStatus.Queued || s is com.music.spotui.data.offline.OfflineStatus.Downloading
+    }
+    var menuSong by remember { mutableStateOf<com.music.spotui.data.entity.SongsModel?>(null) }
+    menuSong?.let { sel ->
+        com.music.spotui.ui.components.SongOptionsSheet(song = sel, navController = navController, context = context, onDismiss = { menuSong = null })
+    }
+    if (tracks.isEmpty() && waiting.isEmpty()) {
+        Box(modifier = Modifier.padding(20.dp, 40.dp)) { Snackbar(showMessage = stringResource(R.string.downloads_empty_title)) }
+        return
+    }
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, com.music.spotui.ui.components.bottomBarsSpace()),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        if (stoppable > 0) {
+            item(key = "classic:stop-all") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(8.dp))
+                        .background(tone(0xFF2A2A2A)).clickable { com.music.spotui.data.offline.OfflineDownloader.stopAll() }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Text(stringResource(R.string.downloads_stop_all_title), color = AppText, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    Text("$stoppable", color = AppMuted, fontSize = 12.sp)
+                }
+            }
+        }
+        items(waiting, key = { "classic:w:${it.trackId}" }) { r ->
+            val st = com.music.spotui.data.offline.OfflineStore.status[r.trackId]
+            val problem = st == com.music.spotui.data.offline.OfflineStatus.Failed || st == com.music.spotui.data.offline.OfflineStatus.Unavailable
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().clickable { if (problem) com.music.spotui.data.offline.OfflineDownloader.retry(r.trackId) }
+                    .padding(vertical = 8.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(r.title, color = AppText.copy(alpha = 0.7f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (problem) stringResource(R.string.download_retry) else stringResource(R.string.download_notification_downloading), color = AppMuted, fontSize = 12.sp)
+                }
+                com.music.spotui.ui.components.DownloadBadge(st, size = 18.dp)
+            }
+        }
+        itemsIndexed(tracks, key = { _, t -> "classic:t:${t.trackId}" }) { index, t ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().clickable {
+                    com.music.spotui.di.OfflineSwitchController.clearHybridState()
+                    com.music.spotui.di.LocalPlayer.play(tracks.map(com.music.spotui.data.offline.OfflineStore::toLocalTrack), index, context = "Скачанное")
+                }.padding(vertical = 8.dp),
+            ) {
+                GlideImage(
+                    transition = CrossFade,
+                    model = com.music.spotui.data.offline.OfflineStore.coverFile(t) ?: t.coverUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(48.dp).clip(RoundedCornerShape(4.dp)),
+                )
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text(t.title, color = AppText, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${t.artist} · ${t.actualCodecLabel}", color = AppMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                com.music.spotui.ui.components.DownloadBadge(com.music.spotui.data.offline.OfflineStatus.Done, size = 16.dp)
+                Icon(Icons.Default.MoreVert, stringResource(R.string.content_description_context_menu), tint = AppMuted,
+                    modifier = Modifier.size(32.dp).clickable { menuSong = com.music.spotui.data.offline.OfflineStore.toSong(t) }.padding(6.dp))
+            }
         }
     }
 }
@@ -698,7 +806,7 @@ private fun openLibraryEntry(entry: LibraryEntry, navController: NavController) 
     if (entry.isFolder) navController.navigate(folderRoute(entry.folderUri, entry.name))
     else if (entry.spotifyId.startsWith(LOCAL_PLAYLIST_PREFIX)) navController.navigate(localPlaylistRoute(entry.spotifyId.removePrefix(LOCAL_PLAYLIST_PREFIX)))
     else if (entry.spotifyId.startsWith(Api.HomeCache.SHOW_PREFIX)) navController.navigate(showRoute(entry.spotifyId.removePrefix(Api.HomeCache.SHOW_PREFIX), entry.name))
-    else if (entry.spotifyId == Api.HomeCache.DOWNLOADS_ID) navController.navigate(Routes.Downloads.route)
+    else if (entry.spotifyId == Api.HomeCache.DOWNLOADS_ID) navController.navigateLibraryDownloaded()
     else if (entry.spotifyId == Api.HomeCache.LOCAL_FILES_ID) navController.navigate(Routes.LocalFiles.route)
     else if (entry.spotifyId == com.music.spotui.radio.RadioFeaturePref.LIBRARY_ENTRY_ID) navController.navigate(Routes.LiveRadio.route)
     else if (entry.spotifyId == Api.HomeCache.LIKED_SONGS_ID) navController.navigate(Routes.Liked.route)

@@ -50,6 +50,7 @@ import com.music.spotui.ui.navigation.MainBottomNavigation
 import com.music.spotui.ui.navigation.ModeSwitcherOverlay
 import com.music.spotui.ui.navigation.MyNavHost
 import com.music.spotui.ui.navigation.Routes
+import com.music.spotui.ui.navigation.navigateLibraryDownloaded
 import com.music.spotui.ui.navigation.navigateSingleTop
 import com.music.spotui.ui.navigation.shouldFallbackToHomeOnModeChange
 
@@ -201,7 +202,7 @@ fun App() {
             !isOnline &&
             !fullScreen &&
             !com.music.spotui.ui.navigation.PlayerSheet.open.value &&
-            shownRoute != Routes.Downloads.route &&
+            !(shownRoute == Routes.Library.route && com.music.spotui.data.local.HubLibraryNavigation.downloadedFilterActive) &&
             !offlineBannerDismissed
         AnimatedVisibility(
             visible = showOfflineBanner,
@@ -224,7 +225,7 @@ fun App() {
                         com.music.spotui.ui.theme.OrpheusColors.AccentCoral.copy(alpha = 0.40f),
                         RoundedCornerShape(14.dp),
                     )
-                    .clickable { navController.navigateSingleTop(Routes.Downloads.route) }
+                    .clickable { navController.navigateLibraryDownloaded() }
                     .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
             ) {
                 Icon(

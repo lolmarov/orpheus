@@ -882,4 +882,103 @@ class OfflineCollectionsTwoSnapshotTest {
         assertEquals(SnapshotUpdateStatus.IN_PROGRESS, afterReplace.pendingSnapshot?.status)
         assertTrue(removedOnReplaceRace.isEmpty())
     }
+
+    @Test
+    fun stoppingFourOfFivePlaylistKeepsFinishedFilesLinkedWithNoAutoResumeOnRelaunch() {
+        val uri = "spotify:playlist:stop_4_of_5"
+        val songs = (1..5).map { song("s$it") }
+        (1..4).forEach { seedDownloaded("s$it") }
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(
+                uri = uri,
+                type = "playlist",
+                name = "Five Tracks",
+                trackIds = (1..5).map { "s$it" }.toSet(),
+                syncedAt = 1L,
+                completeSnapshot = true,
+            ),
+        )
+
+        // User stops the 5th track while 1..4 are already finished
+        OfflineCollections.onDownloadsCancelled(listOf("s5"))
+
+        val stoppedCol = OfflineCollections.collections[uri]
+        assertNotNull("Stopped incomplete download must keep source playlist link", stoppedCol)
+        assertTrue("Collection must be marked stopped", stoppedCol!!.stopped)
+        assertEquals(setOf("s1", "s2", "s3", "s4"), stoppedCol.trackIds)
+        assertFalse("Stopped collection is not actively synced", OfflineCollections.isDownloaded(uri))
+        (1..4).forEach { idx ->
+            assertTrue("Finished file s$idx must stay kept by playlist", OfflineCollections.isKept("s$idx"))
+        }
+        val summary = OfflineCollections.summary(uri)
+        assertTrue(summary.hasAnyFiles)
+        assertFalse(summary.isFullyDownloaded)
+        assertTrue(summary.stopped)
+
+        // Simulate relaunch / network reconnect / sync: MUST NOT auto-resume s5
+        var enqueueCalls = 0
+        OfflineCollections.syncWithHooks(
+            page = page(uri, songs, complete = true),
+            allowNetwork = true,
+            hasStorageSpace = true,
+            enqueueBatch = { _, _ -> enqueueCalls++; true },
+            removeFile = {},
+            force = false,
+        )
+        assertEquals("Stopped collection must NOT auto-resume on sync/reconnect", 0, enqueueCalls)
+
+        // Explicit removal deletes all 4 finished files and reports post-disk outcome
+        val outcome = kotlinx.coroutines.runBlocking {
+            OfflineCollections.removePageVerified(uri, stoppedCol.trackIds) { id ->
+                OfflineStore.removeVerified(id)
+            }
+        }
+        assertEquals(4, outcome.deletedCount)
+        assertEquals(0, outcome.keptCount)
+        assertEquals(0, outcome.failedCount)
+        assertNull(OfflineCollections.collections[uri])
+        (1..4).forEach { assertNull(OfflineStore.tracks["s$it"]) }
+    }
+
+    @Test
+    fun playlistRemovalReportsDeletedKeptWithReasonAndFailedCountsAfterDiskCheck() {
+        listOf("only_a", "shared_ab", "single_1", "fail_del").forEach(::seedDownloaded)
+        OfflineCollections.seedSingleForTests("single_1")
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(
+                uri = "spotify:playlist:pl_a",
+                type = "playlist",
+                name = "Playlist A",
+                trackIds = setOf("only_a", "shared_ab", "single_1", "fail_del"),
+                syncedAt = 1L,
+            ),
+        )
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(
+                uri = "spotify:playlist:pl_b",
+                type = "playlist",
+                name = "Playlist B",
+                trackIds = setOf("shared_ab"),
+                syncedAt = 1L,
+            ),
+        )
+
+        val outcome = kotlinx.coroutines.runBlocking {
+            OfflineCollections.removePageVerified(
+                uri = "spotify:playlist:pl_a",
+                trackIds = listOf("only_a", "shared_ab", "single_1", "fail_del"),
+            ) { id ->
+                if (id == "fail_del") false else OfflineStore.removeVerified(id)
+            }
+        }
+        assertEquals(1, outcome.deletedCount)
+        assertEquals(2, outcome.keptCount)
+        assertEquals(1, outcome.failedCount)
+        assertTrue(outcome.keptReasons.any { it.contains("Playlist B") })
+        assertTrue(outcome.keptReasons.isNotEmpty())
+        assertNull(OfflineStore.tracks["only_a"])
+        assertNotNull(OfflineStore.tracks["fail_del"])
+        assertNotNull(OfflineStore.tracks["shared_ab"])
+        assertNotNull(OfflineStore.tracks["single_1"])
+    }
 }

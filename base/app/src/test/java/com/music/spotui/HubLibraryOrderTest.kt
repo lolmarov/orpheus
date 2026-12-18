@@ -385,4 +385,187 @@ class HubLibraryOrderTest {
         assertTrue(rejectedSummary.hasAnyFiles)
         assertTrue(rejectedSummary.isFullyDownloaded)
     }
+
+    @Test
+    fun downloadedFilterShowsFourFlacWithoutCollectionsAndHandlesEmptyErrorsSharedAndProfileSwitch() {
+        fun flac(id: String, title: String, bytes: Long = 32_000_000L, addedAt: Long = 1000L) =
+            com.music.spotui.data.offline.OfflineTrack(
+                trackId = id,
+                title = title,
+                artist = "Artist $id",
+                album = "Album",
+                albumId = "alb",
+                durationMs = 180_000L,
+                coverUrl = "",
+                file = "${id.replace(':', '_')}.flac",
+                cover = "",
+                source = "Qobuz",
+                verified = true,
+                bytes = bytes,
+                addedAt = addedAt,
+                formatLabel = "FLAC",
+            )
+
+        // 1. 4 FLAC without collections fixture -> 4 tracks shown, 0 extra playlist entries
+        val fourFlac = listOf(
+            flac("ytm:artemas", "i like the way you kiss me", bytes = 30_000_000L, addedAt = 4L),
+            flac("ytm:limp", "Making Love to Morgan Wallen", bytes = 34_000_000L, addedAt = 3L),
+            flac("ytm:abyss", "Abyss", bytes = 31_000_000L, addedAt = 2L),
+            flac("ytm:baddest", "THE BADDEST", bytes = 34_000_000L, addedAt = 1L),
+        )
+        val unownedResult = com.music.spotui.data.local.HubDownloadedFilterEngine.compute(
+            accountKey = "acc_a",
+            collections = emptyList(),
+            tracks = fourFlac,
+            requests = emptyList(),
+            statuses = emptyMap(),
+            facets = HubLibraryFacets(downloadedOnly = true),
+            sort = HubLibrarySort.RECENT,
+            query = "",
+        )
+        assertEquals(4, unownedResult.tracks.size)
+        assertTrue(unownedResult.collections.isEmpty())
+        assertEquals(129_000_000L, unownedResult.totalBytes)
+        assertFalse(unownedResult.showEmptyState)
+
+        // 2. Empty index -> empty state
+        val emptyResult = com.music.spotui.data.local.HubDownloadedFilterEngine.compute(
+            accountKey = "acc_a",
+            collections = emptyList(),
+            tracks = emptyList(),
+            requests = emptyList(),
+            statuses = emptyMap(),
+            facets = HubLibraryFacets(downloadedOnly = true),
+            sort = HubLibrarySort.RECENT,
+            query = "",
+        )
+        assertTrue(emptyResult.tracks.isEmpty())
+        assertEquals(0, emptyResult.failedCount)
+        assertTrue(emptyResult.showEmptyState)
+
+        // 3. Errors-only -> 0 files, failed count > 0, NOT empty state
+        val errReq = com.music.spotui.data.offline.OfflineDownloader.Request(
+            trackId = "ytm:take_a_slice",
+            title = "Take A Slice",
+            artist = "Glass Animals",
+            album = "",
+            albumId = "",
+            durationMs = 200_000L,
+            coverUrl = "",
+        )
+        val errorsOnlyResult = com.music.spotui.data.local.HubDownloadedFilterEngine.compute(
+            accountKey = "acc_a",
+            collections = emptyList(),
+            tracks = emptyList(),
+            requests = listOf(errReq),
+            statuses = mapOf("ytm:take_a_slice" to com.music.spotui.data.offline.OfflineStatus.Failed),
+            facets = HubLibraryFacets(downloadedOnly = true),
+            sort = HubLibrarySort.RECENT,
+            query = "",
+        )
+        assertTrue(errorsOnlyResult.tracks.isEmpty())
+        assertEquals(1, errorsOnlyResult.failedCount)
+        assertEquals(1, errorsOnlyResult.failedRequests.size)
+        assertFalse(errorsOnlyResult.showEmptyState)
+
+        // 4. Shared file of 2 playlists -> 1 unique track + 2 matching collections
+        val sharedSnap = CollectionOfflineSnapshot(
+            tracked = true,
+            uniquePlayableCount = 1,
+            downloadedUniqueCount = 1,
+            isCompleteSnapshot = true,
+        )
+        val colA = HubLibraryItem("a", "spotify:playlist:A", "List A", "Spotify", "", ServiceSource.SPOTIFY, true).withOfflineSnapshot(sharedSnap)
+        val colB = HubLibraryItem("b", "spotify:playlist:B", "List B", "Spotify", "", ServiceSource.SPOTIFY, true).withOfflineSnapshot(sharedSnap)
+        val sharedResult = com.music.spotui.data.local.HubDownloadedFilterEngine.compute(
+            accountKey = "acc_a",
+            collections = listOf(colA, colB),
+            tracks = listOf(flac("shared_1", "Shared Track")),
+            requests = emptyList(),
+            statuses = emptyMap(),
+            facets = HubLibraryFacets(downloadedOnly = true),
+            sort = HubLibrarySort.RECENT,
+            query = "",
+        )
+        assertEquals(1, sharedResult.tracks.size)
+        assertEquals(2, sharedResult.collections.size)
+
+        // 5. Profile switch -> new account with no tracks shows empty immediately
+        val switchedResult = com.music.spotui.data.local.HubDownloadedFilterEngine.compute(
+            accountKey = "acc_b",
+            collections = emptyList(),
+            tracks = emptyList(),
+            requests = emptyList(),
+            statuses = emptyMap(),
+            facets = HubLibraryFacets(downloadedOnly = true),
+            sort = HubLibrarySort.RECENT,
+            query = "",
+        )
+        assertTrue(switchedResult.tracks.isEmpty())
+        assertTrue(switchedResult.collections.isEmpty())
+        assertTrue(switchedResult.showEmptyState)
+    }
+
+    @Test
+    fun songOptionsMenuCapabilitiesAndProvenanceWorkAcrossModesAndLegacyFiles() {
+        // Spotify, YTM track, YTM clip/video, downloaded ytm: key, AI DJ
+        val spSong = com.music.spotui.data.entity.SongsModel(1, "Sp", "Alb", "Art", "", "spotify:track:sp123", "sp123")
+        val ytmSong = com.music.spotui.data.entity.SongsModel(2, "Yt", "Alb", "Art", "", "ytmusic:track:vid123", "")
+        val ytmClip = com.music.spotui.data.entity.SongsModel(3, "Clip", "", "Art", "", "ytmusic:video:clip99", "")
+        val dlYtmSong = com.music.spotui.data.entity.SongsModel(4, "DlYt", "", "Art", "", "file:///tmp/ytm_abc.flac", "ytm:abc")
+
+        val spCaps = com.music.spotui.ui.components.resolveTrackMenuCapabilities(spSong, spotifyConnected = true, isRadio = false)
+        assertFalse(spCaps.isYtm)
+        assertEquals("spotify:track:sp123", spCaps.canonicalUri)
+
+        val ytmCaps = com.music.spotui.ui.components.resolveTrackMenuCapabilities(ytmSong, spotifyConnected = true, isRadio = false)
+        assertTrue(ytmCaps.isYtm)
+        assertEquals("ytmusic:track:vid123", ytmCaps.canonicalUri)
+
+        val clipCaps = com.music.spotui.ui.components.resolveTrackMenuCapabilities(ytmClip, spotifyConnected = true, isRadio = false)
+        assertTrue(clipCaps.isYtm)
+        assertEquals("ytmusic:track:clip99", clipCaps.canonicalUri)
+
+        val dlCaps = com.music.spotui.ui.components.resolveTrackMenuCapabilities(dlYtmSong, spotifyConnected = true, isRadio = false)
+        assertTrue(dlCaps.isYtm)
+        assertEquals("ytmusic:track:abc", dlCaps.canonicalUri)
+
+        // Legacy unowned file -> "Источник не установлен"
+        val legacyTrack = com.music.spotui.data.offline.OfflineTrack(
+            trackId = "ytm:legacy1",
+            title = "Legacy",
+            artist = "Artist",
+            album = "",
+            albumId = "",
+            durationMs = 180_000L,
+            coverUrl = "",
+            file = "ytm_legacy1.flac",
+            cover = "",
+            source = "Qobuz",
+            verified = true,
+            bytes = 100L,
+            addedAt = 1000L,
+        )
+        val unknownExp = com.music.spotui.ui.components.describeOfflineProvenance(
+            track = legacyTrack,
+            collections = emptyList(),
+            hasSingle = false,
+        )
+        assertTrue(unknownExp.isUnknownLegacy)
+        assertEquals("Источник не установлен", unknownExp.headline)
+
+        // Recorded playlist provenance
+        val playlistTrack = legacyTrack.copy(
+            originReason = com.music.spotui.data.offline.OfflineOriginReason.PLAYLIST,
+            originOwnerKey = "spotify:playlist:p1",
+            originResult = "saved:FLAC",
+        )
+        val plExp = com.music.spotui.ui.components.describeOfflineProvenance(
+            track = playlistTrack,
+            collections = listOf(OfflineCollection("spotify:playlist:p1", "playlist", "Road Trip", setOf("ytm:legacy1"), 1L)),
+            hasSingle = false,
+        )
+        assertFalse(plExp.isUnknownLegacy)
+        assertTrue(plExp.detailLines.any { it.contains("Road Trip") })
+    }
 }

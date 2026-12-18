@@ -356,4 +356,158 @@ class OfflineDownloaderAuditRegressionTest {
         val accepted = OfflineDownloader.retry("missing_retry_request_id")
         assertFalse("retry without metadata must report that nothing was scheduled", accepted)
     }
+
+    @Test
+    fun musicRetryJsonPersistsAndRestoresNotAnsweringAndExplicitErrorReasons() {
+        val cases = listOf(
+            Triple("r_timeout", FlacMissReason.TIMEOUT, DownloadErrorReason.TIMEOUT),
+            Triple("r_unavail", FlacMissReason.NO_OFFER, DownloadErrorReason.UNAVAILABLE),
+            Triple("r_mismatch", FlacMissReason.FILE_REJECTED, DownloadErrorReason.MISMATCH),
+            Triple("r_write", FlacMissReason.UNKNOWN, DownloadErrorReason.WRITE_FAILED),
+        )
+        cases.forEach { (id, missReason, errorReason) ->
+            OfflineDownloader.persistRetryForTests(
+                request = request(id),
+                status = if (errorReason == DownloadErrorReason.UNAVAILABLE) OfflineStatus.Unavailable else OfflineStatus.Failed,
+                reason = missReason,
+                notAnswering = if (id == "r_timeout") listOf("Qobuz", "Lossless") else emptyList(),
+                errorReason = errorReason,
+            )
+        }
+
+        // Simulate app restart: clear in-memory maps, then resumePending()
+        OfflineDownloader.requests.clear()
+        OfflineStore.status.clear()
+        OfflineStore.notAnswering.clear()
+        OfflineStore.missReasons.clear()
+        OfflineStore.errorReasons.clear()
+
+        OfflineDownloader.resumePending()
+
+        awaitUntil { OfflineDownloader.requests.size == 4 }
+        assertEquals("Qobuz, Lossless", OfflineStore.notAnswering["r_timeout"])
+        assertEquals(DownloadErrorReason.TIMEOUT, OfflineStore.errorReasons["r_timeout"])
+        assertEquals(DownloadErrorReason.UNAVAILABLE, OfflineStore.errorReasons["r_unavail"])
+        assertEquals(DownloadErrorReason.MISMATCH, OfflineStore.errorReasons["r_mismatch"])
+        assertEquals(DownloadErrorReason.WRITE_FAILED, OfflineStore.errorReasons["r_write"])
+        assertEquals(OfflineStatus.Failed, OfflineStore.status["r_timeout"])
+        assertEquals(OfflineStatus.Unavailable, OfflineStore.status["r_unavail"])
+    }
+
+    @Test
+    fun removeAllVerifiedClearsMusicAndPodcastsRejectsLateCommitAndPreservesOtherProfiles() {
+        // Seed existing music track, podcast track, active music commit in-flight, active podcast pending, and another profile
+        val existingMusic = sampleTrack("done_m1", "done_m1.flac", "FLAC")
+        File(OfflineStore.audioDir, "done_m1.flac").writeText("music-bytes")
+        OfflineStore.add(existingMusic)
+
+        val existingPodcast = OfflineTrack(
+            trackId = "episode:ep_done",
+            title = "Pod Done",
+            artist = "Show",
+            album = "Show",
+            albumId = "",
+            durationMs = 600_000L,
+            coverUrl = "",
+            file = "episode_ep_done.mp3",
+            cover = "",
+            source = "podcast",
+            verified = false,
+            bytes = 4096L,
+            addedAt = 2_000L,
+            kind = OfflineTrack.KIND_PODCAST,
+        )
+        File(OfflineStore.audioDir, "episode_ep_done.mp3").writeText("pod-bytes")
+        OfflineStore.add(existingPodcast)
+
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(
+                uri = "spotify:playlist:pl_clear",
+                type = "playlist",
+                name = "Clear Me",
+                trackIds = setOf("done_m1"),
+                syncedAt = 1L,
+            ),
+        )
+
+        // Seed a sibling parked profile directory that MUST NOT be touched
+        val otherProfileDir = File(app.filesDir, "offline-accounts/other_profile_hash/audio")
+        otherProfileDir.mkdirs()
+        val otherProfileFile = File(otherProfileDir, "keep_other.flac").apply { writeText("other-account") }
+
+        // Seed an active podcast download in PodcastDownloader
+        val podEntered = CountDownLatch(1)
+        val podProceed = CountDownLatch(1)
+        PodcastDownloader.downloadForTests = { req ->
+            podEntered.countDown()
+            podProceed.await(5, TimeUnit.SECONDS)
+            existingPodcast.copy(trackId = req.trackId, file = "late_pod.mp3")
+        }
+        PodcastDownloader.enqueue(
+            com.music.spotui.data.entity.SongsModel(
+                id = 999,
+                title = "Pod In Flight",
+                album = "Show",
+                singer = "Host",
+                coverUri = "",
+                url = "episode:ep_flight",
+                spotifyTrackId = "",
+                playable = true,
+            ),
+        )
+        awaitUntil(timeoutMs = 5_000L) { podEntered.count == 0L }
+
+        // Seed an in-flight music download paused right before commit
+        val musicEntered = CountDownLatch(1)
+        val musicProceed = CountDownLatch(1)
+        val lateFile = File(OfflineStore.audioDir, "late_m2.flac")
+        OfflineDownloader.downloadForTests = { req -> trackFor(req, "late_m2.flac") }
+        OfflineDownloader.beforeCommitForTests = {
+            musicEntered.countDown()
+            musicProceed.await(5, TimeUnit.SECONDS)
+        }
+        OfflineDownloader.seedPendingForTests(request("late_m2"))
+        OfflineDownloader.resumeOnNetworkRestored()
+        awaitUntil(timeoutMs = 5_000L) { musicEntered.count == 0L }
+
+        // Run removeAllVerified on a background coroutine and let in-flight jobs finish
+        var outcome: OfflineDownloader.RemoveAllOutcome? = null
+        val removeJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            outcome = OfflineDownloader.removeAllVerified()
+        }
+        podProceed.countDown()
+        musicProceed.countDown()
+        awaitUntil(timeoutMs = 5_000L) { removeJob.isCompleted }
+
+        val res = outcome!!
+        assertTrue("removeAllVerified should succeed cleanly", res.success)
+        assertTrue(res.collectionsCleared)
+        assertTrue(res.musicQueueEmpty)
+        assertTrue(res.podcastQueueEmpty)
+        assertTrue(OfflineStore.tracks.isEmpty())
+        assertTrue(OfflineCollections.collections.isEmpty())
+        assertTrue(PodcastDownloader.requests.isEmpty())
+        assertTrue(OfflineDownloader.requests.isEmpty())
+        assertTrue(retryHistory().isEmpty())
+        assertFalse("Late music commit must not survive removeAllVerified", lateFile.exists())
+        assertTrue("Other profile's downloads must NEVER be deleted", otherProfileFile.isFile)
+        assertEquals("other-account", otherProfileFile.readText())
+        PodcastDownloader.downloadForTests = null
+    }
+
+    @Test
+    fun removeAllVerifiedReportsFailureWhenDiskDeleteFails() {
+        val stuck = sampleTrack("stuck_1", "stuck_1.flac", "FLAC")
+        File(OfflineStore.audioDir, "stuck_1.flac").writeText("locked")
+        OfflineStore.add(stuck)
+
+        val res = kotlinx.coroutines.runBlocking {
+            OfflineDownloader.removeAllVerified(deleteFileHook = { f ->
+                if (f.name == "stuck_1.flac") false else f.delete()
+            })
+        }
+        assertFalse("removeAllVerified must report failure when file delete fails", res.success)
+        assertTrue(res.storeResult.failedFiles > 0)
+        assertTrue(File(OfflineStore.audioDir, "stuck_1.flac").exists())
+    }
 }

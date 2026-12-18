@@ -324,11 +324,15 @@ object OfflineDownloader {
         /** The quality chosen for this download ([DownloadQuality.name]); empty = the setting. */
         val quality: String = "",
         val flacUpgrade: Boolean = false,
+        val originReason: String = "",
+        val ownerKey: String = "",
     ) {
         fun toJson(): JSONObject = JSONObject().put("id", trackId).put("title", title).put("artist", artist)
             .put("album", album).put("albumId", albumId).put("duration", durationMs).put("cover", coverUrl)
             .put("quality", quality)
             .apply { if (flacUpgrade) put("flacUpgrade", true) }
+            .apply { if (originReason.isNotBlank()) put("originReason", originReason) }
+            .apply { if (ownerKey.isNotBlank()) put("ownerKey", ownerKey) }
 
         companion object {
             fun of(s: SongsModel) = Request(
@@ -339,9 +343,21 @@ object OfflineDownloader {
                 o.getString("id"), o.optString("title"), o.optString("artist"), o.optString("album"),
                 o.optString("albumId"), o.optLong("duration"), o.optString("cover"), o.optString("quality"),
                 o.optBoolean("flacUpgrade", false),
+                o.optString("originReason"),
+                o.optString("ownerKey"),
             )
         }
     }
+
+    data class RemoveAllOutcome(
+        val storeResult: OfflineStore.RemoveAllResult,
+        val collectionsCleared: Boolean,
+        val musicQueueEmpty: Boolean,
+        val podcastQueueEmpty: Boolean,
+        val success: Boolean,
+    )
+
+    private class WriteFailedException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
     private class Unavailable(
         message: String,
@@ -491,31 +507,64 @@ object OfflineDownloader {
         else -> null
     }
 
-    private fun loadPersistedRetries(): List<Triple<Request, OfflineStatus?, FlacMissReason>> =
+    private data class PersistedRetryEntry(
+        val request: Request,
+        val status: OfflineStatus?,
+        val missReason: FlacMissReason,
+        val notAnswering: String,
+        val errorReason: DownloadErrorReason?,
+    )
+
+    private fun loadPersistedRetries(): List<PersistedRetryEntry> =
         synchronized(retryStoreLock) {
             OfflineRetryStore.read(OfflineRetryStore.musicFile()).mapNotNull { o ->
                 runCatching {
                     val req = Request.fromJson(o)
                     val status = storedOutcome(o.optString("_status").takeIf { it.isNotBlank() })
                     val reason = FlacMissReason.of(o.optString("_reason").takeIf { it.isNotBlank() })
-                    Triple(req, status, reason)
+                    val notAnswering = o.optString("_notAnswering").trim()
+                    val errorReason = DownloadErrorReason.of(o.optString("_error").takeIf { it.isNotBlank() })
+                        ?: inferErrorReason(null, reason, status)
+                    PersistedRetryEntry(req, status, reason, notAnswering, errorReason)
                 }.getOrNull()
             }
         }
 
     private fun persistedRetryRequest(trackId: String): Request? =
-        loadPersistedRetries().firstOrNull { it.first.trackId == trackId }?.first
+        loadPersistedRetries().firstOrNull { it.request.trackId == trackId }?.request
 
-    private fun persistRetryRequest(r: Request, status: OfflineStatus, reason: FlacMissReason) {
+    private fun persistRetryRequest(
+        r: Request,
+        status: OfflineStatus,
+        reason: FlacMissReason,
+        notAnsweringSources: List<String> = emptyList(),
+        errorReason: DownloadErrorReason? = null,
+    ) {
         val statusKey = outcomeStorageKey(status) ?: return
+        val resolvedError = errorReason ?: inferErrorReason(null, reason, status)
         synchronized(retryStoreLock) {
             val file = OfflineRetryStore.musicFile() ?: return
             val entries = OfflineRetryStore.read(file).associateBy { it.optString("id") }.toMutableMap()
-            entries[r.trackId] = r.toJson()
+            val obj = r.toJson()
                 .put("_status", statusKey)
                 .put("_reason", reason.name)
+                .put("_error", resolvedError.wireName)
+            if (notAnsweringSources.isNotEmpty()) {
+                obj.put("_notAnswering", notAnsweringSources.joinToString(", "))
+            }
+            entries[r.trackId] = obj
             OfflineRetryStore.write(file, entries.values.toList())
         }
+    }
+
+    internal fun persistRetryForTests(
+        request: Request,
+        status: OfflineStatus,
+        reason: FlacMissReason,
+        notAnswering: List<String> = emptyList(),
+        errorReason: DownloadErrorReason,
+    ) {
+        persistRetryRequest(request, status, reason, notAnswering, errorReason)
     }
 
     private fun forgetPersistedRetry(trackId: String) {
@@ -542,14 +591,17 @@ object OfflineDownloader {
             val failed = loadPersistedRetries()
             if (failed.isNotEmpty()) {
                 scope.launch(Dispatchers.Main) {
-                    failed.forEach { (r, status, reason) ->
+                    failed.forEach { entry ->
+                        val r = entry.request
                         if (!OfflineStore.isDownloaded(r.trackId) &&
                             synchronized(pending) { generation == restoreGeneration && !pending.containsKey(r.trackId) } &&
                             requests[r.trackId] == null
                         ) {
                             requests[r.trackId] = r
-                            if (status != null) OfflineStore.status[r.trackId] = status
-                            if (reason != FlacMissReason.NONE) OfflineStore.missReasons[r.trackId] = reason
+                            if (entry.status != null) OfflineStore.status[r.trackId] = entry.status
+                            if (entry.missReason != FlacMissReason.NONE) OfflineStore.missReasons[r.trackId] = entry.missReason
+                            if (entry.notAnswering.isNotBlank()) OfflineStore.notAnswering[r.trackId] = entry.notAnswering
+                            if (entry.errorReason != null) OfflineStore.errorReasons[r.trackId] = entry.errorReason
                         }
                     }
                 }
@@ -563,7 +615,10 @@ object OfflineDownloader {
                         flacUpgradeTargets[r.trackId] = true
                     }
                 }
-                val kept = saved.filter { r ->
+                val kept = saved.map { r ->
+                    val reason = if (r.flacUpgrade) OfflineOriginReason.QUALITY_UPGRADE.name else OfflineOriginReason.RESTORE.name
+                    if (r.originReason == reason) r else r.copy(originReason = reason)
+                }.filter { r ->
                     !isEpisodeKey(r.trackId) && needsDownload(r.trackId) &&
                         pending.putIfAbsent(r.trackId, r) == null
                 }
@@ -617,13 +672,20 @@ object OfflineDownloader {
         quality: com.music.spotui.data.preferences.DownloadQuality? = null,
         /** Started by the app (a downloaded list keeping in step), not by a tap. */
         auto: Boolean = false,
+        originReason: OfflineOriginReason = if (auto) OfflineOriginReason.REFRESH else OfflineOriginReason.SINGLE,
+        ownerKey: String = if (originReason == OfflineOriginReason.SINGLE) "single" else "",
     ): Boolean {
         val q = quality?.let { com.music.spotui.data.preferences.DownloadQuality.saved(it.name) }?.name.orEmpty()
         // Episodes go to PodcastDownloader: their id is no track id, so the download-source lookup
         // would 404 (or worse, match an unrelated recording by title).
         val reqs = songs.mapNotNull { s ->
             val key = downloadKeyOf(s)
-            if (key.isBlank() || isEpisodeKey(key)) null else Request.of(s).copy(trackId = key, quality = q)
+            if (key.isBlank() || isEpisodeKey(key)) null else Request.of(s).copy(
+                trackId = key,
+                quality = q,
+                originReason = originReason.name,
+                ownerKey = ownerKey,
+            )
         }
         if (reqs.isEmpty()) return false
         val needsExt = reqs.any { !isYtmKey(it.trackId) }
@@ -720,6 +782,7 @@ object OfflineDownloader {
         clearPersistedRetries()
         val cleared = healthMonitor.clear()
         withContext(Dispatchers.Main) {
+            OfflineStore.errorReasons.clear()
             requests.clear()
             flacSummary.value = cleared
         }
@@ -739,6 +802,7 @@ object OfflineDownloader {
         scope.launch(Dispatchers.Main) {
             OfflineStore.status.remove(trackId)
             OfflineStore.notAnswering.remove(trackId)
+            OfflineStore.errorReasons.remove(trackId)
             requests.remove(trackId)
         }
         syncService()
@@ -780,6 +844,7 @@ object OfflineDownloader {
             ids.forEach {
                 OfflineStore.status.remove(it)
                 OfflineStore.notAnswering.remove(it)
+                OfflineStore.errorReasons.remove(it)
                 requests.remove(it)
             }
         }
@@ -963,11 +1028,14 @@ object OfflineDownloader {
 
     /** Tries a failed song again. Rebuilds the request from persisted metadata after a restart. */
     fun retry(trackId: String): Boolean {
-        val r = requests[trackId] ?: retryHistory[trackId] ?: requestFromPersistedMetadata(trackId)
-        if (r == null) {
+        val raw = requests[trackId] ?: retryHistory[trackId] ?: requestFromPersistedMetadata(trackId)
+        if (raw == null) {
             showNoRetryRequest()
             return false
         }
+        val r = raw.copy(
+            originReason = if (raw.flacUpgrade) OfflineOriginReason.QUALITY_UPGRADE.name else OfflineOriginReason.RETRY.name,
+        )
         val accepted = enqueueAll(listOf(r), allowUpgradeExisting = r.flacUpgrade)
         if (!accepted) showNoRetryRequest()
         return accepted
@@ -1039,17 +1107,26 @@ object OfflineDownloader {
     private fun requeueTracksForFlac(ids: Set<String>): Int {
         if (ids.isEmpty()) return 0
         val reqs = ids.mapNotNull { id ->
-            retryHistory[id] ?: requests[id] ?: OfflineStore.tracks[id]?.takeIf { !it.isFlac }?.let { t ->
-                Request(
-                    trackId = t.trackId,
-                    title = t.title,
-                    artist = t.artist,
-                    album = t.album,
-                    albumId = t.albumId,
-                    durationMs = t.durationMs,
-                    coverUrl = t.coverUrl,
-                    quality = com.music.spotui.data.preferences.DownloadQuality.FLAC.name,
+            val existing = retryHistory[id] ?: requests[id]
+            when {
+                existing != null -> existing.copy(
+                    originReason = OfflineOriginReason.QUALITY_UPGRADE.name,
+                    ownerKey = existing.ownerKey.ifBlank { "upgrade" },
                 )
+                else -> OfflineStore.tracks[id]?.takeIf { !it.isFlac }?.let { t ->
+                    Request(
+                        trackId = t.trackId,
+                        title = t.title,
+                        artist = t.artist,
+                        album = t.album,
+                        albumId = t.albumId,
+                        durationMs = t.durationMs,
+                        coverUrl = t.coverUrl,
+                        quality = com.music.spotui.data.preferences.DownloadQuality.FLAC.name,
+                        originReason = OfflineOriginReason.QUALITY_UPGRADE.name,
+                        ownerKey = t.originOwnerKey.ifBlank { "upgrade" },
+                    )
+                }
             }
         }
         if (reqs.isEmpty()) return 0
@@ -1128,11 +1205,12 @@ object OfflineDownloader {
             running.remove(it)?.cancel()
         }
         OfflineCollections.onDownloadsCancelled(trackIds)
-        // Snapshot state, so the badges and the list redraw on the UI thread.
+        // Snapshot state, so the badges and the list are read from the UI, so write them there.
         scope.launch(Dispatchers.Main) {
             trackIds.forEach {
                 OfflineStore.status.remove(it)
                 OfflineStore.notAnswering.remove(it)
+                OfflineStore.errorReasons.remove(it)
                 requests.remove(it)
             }
         }
@@ -1147,6 +1225,7 @@ object OfflineDownloader {
     }
 
     fun removeAll() {
+        synchronized(saveLock) { saveJob?.cancel(); saveJob = null }
         pausedState.value = false
         networkPaused = false
         drainQueue()
@@ -1154,21 +1233,90 @@ object OfflineDownloader {
             restoreGeneration++
             pending.clear()
             recentNetworkFailures.clear()
+            flacUpgradeTargets.clear()
             flushPending()
         }
         val jobs = running.values.toList()
         running.clear()
         jobs.forEach { it.cancel() }
+        retryHistory.clear()
         clearPersistedRetries()
+        PodcastDownloader.stopAll()
+        val cleared = healthMonitor.clear()
         scope.launch(Dispatchers.Main) {
             OfflineStore.status.clear()
             OfflineStore.notAnswering.clear()
+            OfflineStore.missReasons.clear()
+            OfflineStore.errorReasons.clear()
             requests.clear()
+            flacSummary.value = cleared
         }
         syncService()
-        // Deleting a large library can take a while: IO scope, not the caller.
-        scope.launch { OfflineCollections.removeAll(); OfflineStore.removeAll() }
+        scope.launch { removeAllVerified() }
     }
+
+    /**
+     * Scopes removal strictly to the active profile (`OfflineStore.root`), stops and awaits BOTH
+     * music & podcast download queues + collection refreshes, rejects late commits via generation,
+     * clears retry history/jobs/owners/files, and verifies disk & index before reporting success.
+     */
+    suspend fun removeAllVerified(deleteFileHook: ((File) -> Boolean)? = null): RemoveAllOutcome =
+        withContext(Dispatchers.IO) {
+            synchronized(saveLock) { saveJob?.cancel(); saveJob = null }
+            pausedState.value = false
+            networkPaused = false
+            drainQueue()
+            synchronized(pending) {
+                restoreGeneration++
+                pending.clear()
+                recentNetworkFailures.clear()
+                flacUpgradeTargets.clear()
+                flushPending()
+            }
+            val jobs = running.values.toList()
+            running.clear()
+            jobs.forEach { it.cancel() }
+            kotlinx.coroutines.withTimeoutOrNull(5_000) { jobs.forEach { it.join() } }
+            retryHistory.clear()
+            clearPersistedRetries()
+
+            // Stop and await podcast downloads + clear podcast pending/retry files for active profile.
+            PodcastDownloader.stopAll()
+            PodcastDownloader.forgetSession()
+            runCatching {
+                com.music.spotui.data.writeTextSafely(OfflineStore.podcastPendingFile, "[]")
+            }
+            OfflineRetryStore.clear(OfflineRetryStore.podcastFile())
+
+            // Stop and await any in-flight collection refreshes and clear collections.
+            val collectionsCleared = OfflineCollections.removeAllVerified()
+            val clearedSummary = healthMonitor.clear()
+
+            withContext(Dispatchers.Main) {
+                OfflineStore.status.clear()
+                OfflineStore.notAnswering.clear()
+                OfflineStore.missReasons.clear()
+                OfflineStore.errorReasons.clear()
+                requests.clear()
+                flacSummary.value = clearedSummary
+            }
+
+            val storeResult = OfflineStore.removeAllVerified(deleteFileHook)
+            val musicQueueEmpty = synchronized(pending) { pending.isEmpty() } &&
+                running.isEmpty() &&
+                runCatching { !OfflineStore.pendingFile.isFile || JSONArray(OfflineStore.pendingFile.readText()).length() == 0 }.getOrDefault(false)
+            val podcastQueueEmpty = PodcastDownloader.requests.isEmpty() &&
+                runCatching { !OfflineStore.podcastPendingFile.isFile || JSONArray(OfflineStore.podcastPendingFile.readText()).length() == 0 }.getOrDefault(false)
+
+            syncService()
+            RemoveAllOutcome(
+                storeResult = storeResult,
+                collectionsCleared = collectionsCleared,
+                musicQueueEmpty = musicQueueEmpty,
+                podcastQueueEmpty = podcastQueueEmpty,
+                success = storeResult.success && collectionsCleared && musicQueueEmpty && podcastQueueEmpty,
+            )
+        }
 
     private val saveLock = Any()
     private val pendingWriteLock = Any()
@@ -1248,10 +1396,12 @@ object OfflineDownloader {
         by: List<String> = emptyList(),
         missReason: FlacMissReason = FlacMissReason.UNKNOWN,
         isUpgradeAttempt: Boolean = false,
+        errorReason: DownloadErrorReason? = null,
     ): Boolean {
         OfflineStore.missReasons[trackId] = missReason
         if (isUpgradeAttempt || OfflineStore.tracks[trackId] != null) {
             OfflineStore.notAnswering.remove(trackId)
+            OfflineStore.errorReasons.remove(trackId)
             val current = OfflineStore.status[trackId]
             if (current != null && current != OfflineStatus.Done) {
                 OfflineStore.status.remove(trackId)
@@ -1260,13 +1410,17 @@ object OfflineDownloader {
             return true
         }
         if (by.isEmpty()) OfflineStore.notAnswering.remove(trackId) else OfflineStore.notAnswering[trackId] = by.joinToString(", ")
+        if (errorReason != null) OfflineStore.errorReasons[trackId] = errorReason else OfflineStore.errorReasons.remove(trackId)
         OfflineStore.status[trackId] = outcome
         return false
     }
 
     private suspend fun work(r: Request) {
         // Cancelled while it waited in the queue.
-        if (synchronized(pending) { pending[r.trackId] !== r }) return
+        val myGen = synchronized(pending) {
+            if (pending[r.trackId] !== r) return
+            restoreGeneration
+        }
         // Taken from the queue just as the user paused: it stays pending for "Продолжить".
         if (pausedState.value) return
         if (!hasNetworkNow()) {
@@ -1276,7 +1430,7 @@ object OfflineDownloader {
         // Data saver on mobile data: downloads wait for Wi-Fi.
         while (com.music.spotui.data.DataSaver.active) {
             kotlinx.coroutines.delay(5_000)
-            if (synchronized(pending) { pending[r.trackId] !== r }) return
+            if (synchronized(pending) { restoreGeneration != myGen || pending[r.trackId] !== r }) return
             if (!hasNetworkNow()) {
                 pauseOnNetworkLoss()
                 return
@@ -1290,6 +1444,7 @@ object OfflineDownloader {
             var completed = false
             var outcome: OfflineStatus? = null
             var lastMissReason = FlacMissReason.UNKNOWN
+            var lastErrorReason: DownloadErrorReason? = null
             var lastAllAuth = false
             val strictMode = fallbackModeOf() == com.music.spotui.data.preferences.FlacFallbackMode.SKIP_STRICT
             val isUpgradeAttempt = flacUpgradeTargets.containsKey(r.trackId)
@@ -1306,18 +1461,35 @@ object OfflineDownloader {
                         beforeCommitForTests?.invoke()
                         val abortedBeforeCommit = !currentCoroutineContext().isActive
                         var cancelledBeforeCommit = false
-                        // Commit completion non-cancellably so a concurrent pause/cancel never leaves a downloaded song stuck in pending.
+                        // Commit completion non-cancellably so a concurrent pause/cancel/removeAll never leaves a downloaded song stuck in pending.
                         withContext(NonCancellable) {
-                            val stillValid = !abortedBeforeCommit && synchronized(pending) { pending[r.trackId] === r }
+                            val stillValid = !abortedBeforeCommit && synchronized(pending) {
+                                restoreGeneration == myGen && pending[r.trackId] === r
+                            }
                             if (!stillValid) {
                                 discardUncommittedTrack(r.trackId, t)
                                 cancelledBeforeCommit = true
                                 return@withContext
                             }
-                            OfflineStore.add(t)
+                            val originReason = OfflineOriginReason.of(r.originReason).let {
+                                when {
+                                    it != OfflineOriginReason.UNKNOWN -> it
+                                    isUpgradeAttempt || r.flacUpgrade -> OfflineOriginReason.QUALITY_UPGRADE
+                                    else -> OfflineOriginReason.SINGLE
+                                }
+                            }
+                            val ownerKey = r.ownerKey.ifBlank {
+                                if (originReason == OfflineOriginReason.SINGLE) "single" else ""
+                            }
+                            val stamped = t.copy(
+                                originReason = originReason,
+                                originOwnerKey = ownerKey,
+                                originResult = t.originResult.ifBlank { "saved:${t.actualCodecLabel}" },
+                            )
+                            OfflineStore.add(stamped)
                             flacUpgradeTargets.remove(r.trackId)
                             synchronized(pending) {
-                                if (pending[r.trackId] === r) {
+                                if (restoreGeneration == myGen && pending[r.trackId] === r) {
                                     recentNetworkFailures.remove(r.trackId)
                                     pending.remove(r.trackId)
                                     scheduleSavePending()
@@ -1326,15 +1498,16 @@ object OfflineDownloader {
                             forgetPersistedRetry(r.trackId)
                             withContext(Dispatchers.Main) {
                                 OfflineStore.notAnswering.remove(r.trackId)
+                                OfflineStore.errorReasons.remove(r.trackId)
                                 requests.remove(r.trackId)
                             }
                             if (qualityOf(r) == com.music.spotui.data.preferences.DownloadQuality.FLAC) {
                                 val update = healthMonitor.record(
                                     trackId = r.trackId,
                                     savedFile = true,
-                                    isFlac = t.isFlac,
-                                    codecLabel = t.actualCodecLabel,
-                                    missReason = t.flacMissReason,
+                                    isFlac = stamped.isFlac,
+                                    codecLabel = stamped.actualCodecLabel,
+                                    missReason = stamped.flacMissReason,
                                     networkWorking = isOnlineNow(),
                                     strictMode = strictMode,
                                 )
@@ -1370,6 +1543,7 @@ object OfflineDownloader {
                 } catch (e: Unavailable) {
                     Log.i(TAG, "${r.title}: ${e.message}")
                     lastMissReason = e.missReason
+                    lastErrorReason = inferErrorReason(e, e.missReason, OfflineStatus.Unavailable)
                     lastAllAuth = e.allAuthRequired
                     OfflineStatus.Unavailable
                 } catch (e: com.music.spotui.extensions.Extensions.NotAnswering) {
@@ -1379,6 +1553,7 @@ object OfflineDownloader {
                         null
                     } else {
                         lastMissReason = e.missReason
+                        lastErrorReason = inferErrorReason(e, e.missReason, OfflineStatus.Failed)
                         lastAllAuth = e.allAuthRequired
                         val waitMs = e.retryAfterMs
                         if (waitMs != null && waitMs > 0 && waits < MAX_COOLDOWN_WAITS) {
@@ -1386,7 +1561,7 @@ object OfflineDownloader {
                             Log.i(TAG, "${r.title}: waiting ${waitMs / 1000}s (${e.message})")
                             setStatus(r.trackId, OfflineStatus.Queued)
                             delay(waitMs)
-                            if (synchronized(pending) { pending[r.trackId] !== r }) {
+                            if (synchronized(pending) { restoreGeneration != myGen || pending[r.trackId] !== r }) {
                                 cancelledWhileWaiting = true
                                 break
                             }
@@ -1397,12 +1572,12 @@ object OfflineDownloader {
                             }
                             continue
                         }
-                        val cancelledNow = synchronized(pending) { pending[r.trackId] !== r }
+                        val cancelledNow = synchronized(pending) { restoreGeneration != myGen || pending[r.trackId] !== r }
                         if (shouldRetryTransient(e.missReason, transientRetries, networkWorking = isOnlineNow(), cancelled = cancelledNow)) {
                             transientRetries++
                             setStatus(r.trackId, OfflineStatus.Queued)
                             delay(1_500L)
-                            if (synchronized(pending) { pending[r.trackId] !== r }) {
+                            if (synchronized(pending) { restoreGeneration != myGen || pending[r.trackId] !== r }) {
                                 cancelledWhileWaiting = true
                                 break
                             }
@@ -1410,7 +1585,7 @@ object OfflineDownloader {
                         }
                         if (waitMs == null) {
                             synchronized(pending) {
-                                if (pending[r.trackId] === r) {
+                                if (restoreGeneration == myGen && pending[r.trackId] === r) {
                                     recentNetworkFailures[r.trackId] = (System.nanoTime() / 1_000_000L) to r
                                 }
                             }
@@ -1429,20 +1604,21 @@ object OfflineDownloader {
                         null
                     } else {
                         lastMissReason = classifyThrowableMissReason(t, online = true)
-                        val cancelledNow = synchronized(pending) { pending[r.trackId] !== r }
+                        lastErrorReason = inferErrorReason(t, lastMissReason, OfflineStatus.Failed)
+                        val cancelledNow = synchronized(pending) { restoreGeneration != myGen || pending[r.trackId] !== r }
                         if (shouldRetryTransient(lastMissReason, transientRetries, networkWorking = isOnlineNow(), cancelled = cancelledNow)) {
                             transientRetries++
                             setStatus(r.trackId, OfflineStatus.Queued)
                             delay(1_500L)
-                            if (synchronized(pending) { pending[r.trackId] !== r }) {
+                            if (synchronized(pending) { restoreGeneration != myGen || pending[r.trackId] !== r }) {
                                 cancelledWhileWaiting = true
                                 break
                             }
                             continue
                         }
-                        if (t is IOException) {
+                        if (t is IOException && t !is WriteFailedException) {
                             synchronized(pending) {
-                                if (pending[r.trackId] === r) {
+                                if (restoreGeneration == myGen && pending[r.trackId] === r) {
                                     recentNetworkFailures[r.trackId] = (System.nanoTime() / 1_000_000L) to r
                                 }
                             }
@@ -1456,7 +1632,7 @@ object OfflineDownloader {
             }
             if (cancelledWhileWaiting || completed) return@launch
             val stillPending = synchronized(pending) {
-                if (pending[r.trackId] !== r) {
+                if (restoreGeneration != myGen || pending[r.trackId] !== r) {
                     false
                 } else {
                     pending.remove(r.trackId)
@@ -1467,6 +1643,7 @@ object OfflineDownloader {
             if (!stillPending) return@launch
             flacUpgradeTargets.remove(r.trackId)
             if (outcome != null) {
+                val resolvedError = lastErrorReason ?: inferErrorReason(null, lastMissReason, outcome)
                 val preservedExisting = withContext(Dispatchers.Main) {
                     applyFailedOutcomeOnMain(
                         trackId = r.trackId,
@@ -1474,6 +1651,7 @@ object OfflineDownloader {
                         by = by,
                         missReason = lastMissReason,
                         isUpgradeAttempt = isUpgradeAttempt,
+                        errorReason = resolvedError,
                     )
                 }
                 if (qualityOf(r) == com.music.spotui.data.preferences.DownloadQuality.FLAC) {
@@ -1496,7 +1674,14 @@ object OfflineDownloader {
                 if (preservedExisting) {
                     forgetPersistedRetry(r.trackId)
                 } else {
-                    persistRetryRequest(r, outcome, lastMissReason)
+                    persistRetryRequest(r, outcome, lastMissReason, by, resolvedError)
+                    OfflineStore.recordEvent(
+                        action = "fail",
+                        trackId = r.trackId,
+                        originReason = OfflineOriginReason.of(r.originReason),
+                        ownerKey = r.ownerKey,
+                        result = "failed:${resolvedError.wireName}",
+                    )
                     OfflineCollections.onTrackDownloadSettled(
                         trackId = r.trackId,
                         succeeded = false,
@@ -1555,7 +1740,12 @@ object OfflineDownloader {
             // Encrypt in tmpDir first so a failure never leaks an unencrypted file in audioDir.
             return withContext(NonCancellable) {
                 // Kept encrypted: the file only plays in Orpheus, on this phone.
-                runInterruptible(Dispatchers.IO) { OfflineCrypto.encryptInPlace(Graph.app, audioTmp) }
+                try {
+                    runInterruptible(Dispatchers.IO) { OfflineCrypto.encryptInPlace(Graph.app, audioTmp) }
+                } catch (e: Throwable) {
+                    if (e is CancellationException) throw e
+                    throw WriteFailedException("could not encrypt downloaded file: ${e.message}", e)
+                }
                 val out = if (file.lossy != null) {
                     // A lossy file as the source served it (M4A, MP3, OPUS...): kept as it is, never fake FLAC.
                     unusedAudioFile("${r.trackId}.${file.lossy}")
@@ -1566,7 +1756,7 @@ object OfflineDownloader {
                 if (flacUpgradeTargets.containsKey(r.trackId) && file.lossy != null) {
                     throw Unavailable("FLAC upgrade unavailable", file.flacMissReason.takeIf { it != FlacMissReason.NONE } ?: FlacMissReason.NO_OFFER)
                 }
-                if (!installDownloadedFile(audioTmp, out, previousFile, accepted = true)) throw IOException("could not move the file")
+                if (!installDownloadedFile(audioTmp, out, previousFile, accepted = true)) throw WriteFailedException("could not move the file")
                 val cover = runCatching {
                     val c = File(OfflineStore.coverDir, "${r.trackId}.jpg")
                     httpGet(app.myspoti.host.android.Covers.large(meta.coverUrl), c); c.name
@@ -1766,13 +1956,18 @@ object OfflineDownloader {
         formatLabel: String? = null,
         flacMissReason: FlacMissReason = FlacMissReason.NONE,
     ): OfflineTrack = withContext(NonCancellable) {
-        runInterruptible(Dispatchers.IO) { OfflineCrypto.encryptInPlace(Graph.app, audioTmp) }
+        try {
+            runInterruptible(Dispatchers.IO) { OfflineCrypto.encryptInPlace(Graph.app, audioTmp) }
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            throw WriteFailedException("could not encrypt downloaded file: ${e.message}", e)
+        }
         val out = unusedAudioFile(outName)
         val previousFile = OfflineStore.tracks[trackId]?.file?.let { File(OfflineStore.audioDir, it) }
         if (flacUpgradeTargets.containsKey(trackId) && !outName.endsWith(".flac", ignoreCase = true)) {
             throw Unavailable("FLAC upgrade unavailable", flacMissReason.takeIf { it != FlacMissReason.NONE } ?: FlacMissReason.NO_OFFER)
         }
-        if (!installDownloadedFile(audioTmp, out, previousFile, accepted = true)) throw IOException("could not move the file")
+        if (!installDownloadedFile(audioTmp, out, previousFile, accepted = true)) throw WriteFailedException("could not move the file")
         val cover = runCatching {
             val c = File(OfflineStore.coverDir, "$fileBase.jpg")
             if (coverUrl.startsWith("http")) httpGet(app.myspoti.host.android.Covers.large(coverUrl), c)
@@ -1822,12 +2017,33 @@ object OfflineDownloader {
         runCatching { com.music.spotui.data.preferences.getFlacFallbackMode(Graph.app) }
             .getOrDefault(com.music.spotui.data.preferences.FlacFallbackMode.COMPRESS_FALLBACK)
 
+    private fun inferErrorReason(t: Throwable?, missReason: FlacMissReason, outcome: OfflineStatus?): DownloadErrorReason {
+        val msg = t?.message.orEmpty().lowercase()
+        return when {
+            t is WriteFailedException ||
+                msg.contains("could not move") ||
+                msg.contains("could not encrypt") ||
+                msg.contains("enospc") ||
+                msg.contains("no space") ||
+                msg.contains("read-only") ||
+                msg.contains("permission denied") -> DownloadErrorReason.WRITE_FAILED
+            missReason == FlacMissReason.FILE_REJECTED -> DownloadErrorReason.MISMATCH
+            missReason == FlacMissReason.TIMEOUT ||
+                t is java.net.SocketTimeoutException ||
+                msg.contains("timeout") ||
+                msg.contains("timed out") -> DownloadErrorReason.TIMEOUT
+            outcome == OfflineStatus.Unavailable -> DownloadErrorReason.UNAVAILABLE
+            else -> DownloadErrorReason.UNAVAILABLE
+        }
+    }
+
     private fun classifyThrowableMissReason(t: Throwable, online: Boolean): FlacMissReason {
         if (!online) return FlacMissReason.OFFLINE
         val msg = t.message.orEmpty().lowercase()
         return when {
             t is com.music.spotui.extensions.Extensions.NotAnswering -> t.missReason
             t is Unavailable -> t.missReason
+            t is WriteFailedException -> FlacMissReason.UNKNOWN
             msg.contains("401") || msg.contains("403") || msg.contains("auth") || msg.contains("sign") -> FlacMissReason.AUTH_REQUIRED
             msg.contains("429") || msg.contains("rate") -> FlacMissReason.RATE_LIMITED
             t is java.net.SocketTimeoutException || msg.contains("timeout") || msg.contains("timed out") || t is IOException -> FlacMissReason.TIMEOUT

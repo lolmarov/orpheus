@@ -35,6 +35,78 @@ enum class FlacMissReason {
     }
 }
 
+/** Provenance: why a downloaded file exists on the device. */
+enum class OfflineOriginReason {
+    UNKNOWN,
+    SINGLE,
+    PLAYLIST,
+    REFRESH,
+    RETRY,
+    RESTORE,
+    QUALITY_UPGRADE;
+
+    companion object {
+        fun of(name: String?): OfflineOriginReason =
+            entries.firstOrNull { it.name == name } ?: UNKNOWN
+    }
+}
+
+/** Explicit failure classification persisted in music-retry.json (PLAN.MD §1.2). */
+enum class DownloadErrorReason(val wireName: String) {
+    TIMEOUT("timeout"),
+    UNAVAILABLE("unavailable"),
+    MISMATCH("mismatch"),
+    WRITE_FAILED("write_failed");
+
+    companion object {
+        fun of(raw: String?): DownloadErrorReason? {
+            val trimmed = raw?.trim()?.lowercase().orEmpty()
+            if (trimmed.isEmpty()) return null
+            return entries.firstOrNull { it.wireName == trimmed || it.name.lowercase() == trimmed }
+        }
+    }
+}
+
+enum class OfflineMatchKind {
+    EXACT_OWNED,
+    CROSS_CATALOG_METADATA,
+}
+
+data class OfflineLookupResult(
+    val track: OfflineTrack,
+    val kind: OfflineMatchKind,
+    val readable: Boolean,
+)
+
+/** Anonymized local download/deletion event (never stores URLs, cookies, or tokens). */
+data class OfflineEvent(
+    val timestampMs: Long,
+    val action: String,
+    val trackAlias: String,
+    val originReason: String,
+    val ownerAlias: String,
+    val result: String,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("ts", timestampMs)
+        .put("action", action)
+        .put("track", trackAlias)
+        .put("origin", originReason)
+        .put("owner", ownerAlias)
+        .put("result", result)
+
+    companion object {
+        fun fromJson(o: JSONObject): OfflineEvent = OfflineEvent(
+            timestampMs = o.optLong("ts"),
+            action = o.optString("action"),
+            trackAlias = o.optString("track"),
+            originReason = o.optString("origin"),
+            ownerAlias = o.optString("owner"),
+            result = o.optString("result"),
+        )
+    }
+}
+
 /** A song kept for offline listening, in the app's private storage. */
 data class OfflineTrack(
     val trackId: String,
@@ -76,6 +148,12 @@ data class OfflineTrack(
     val formatLabel: String? = null,
     /** Persisted reason why FLAC was not obtained for this track (NONE if saved as verified FLAC or lossy requested). */
     val flacMissReason: FlacMissReason = FlacMissReason.NONE,
+    /** Provenance reason recorded when this file was committed. */
+    val originReason: OfflineOriginReason = OfflineOriginReason.UNKNOWN,
+    /** Source owner key recorded at commit time (e.g. collection URI or "single"). */
+    val originOwnerKey: String = "",
+    /** Commit outcome summary (e.g. "saved:FLAC"). */
+    val originResult: String = "",
     /** Playback copy only. Never persisted or used to address the physical download. */
     val catalogKey: String? = null,
 ) {
@@ -102,6 +180,9 @@ data class OfflineTrack(
         .apply { bitrateKbps?.let { put("bitrateKbps", it) } }
         .apply { formatLabel?.takeIf { it.isNotBlank() }?.let { put("formatLabel", it) } }
         .apply { if (flacMissReason != FlacMissReason.NONE) put("flacMissReason", flacMissReason.name) }
+        .apply { if (originReason != OfflineOriginReason.UNKNOWN) put("originReason", originReason.name) }
+        .apply { originOwnerKey.takeIf { it.isNotBlank() }?.let { put("originOwnerKey", it) } }
+        .apply { originResult.takeIf { it.isNotBlank() }?.let { put("originResult", it) } }
 
     companion object {
         const val KIND_MUSIC = "MUSIC"
@@ -123,6 +204,9 @@ data class OfflineTrack(
             bitrateKbps = o.optInt("bitrateKbps", 0).takeIf { it > 0 },
             formatLabel = o.optString("formatLabel").ifBlank { null },
             flacMissReason = FlacMissReason.of(o.optString("flacMissReason").ifBlank { null }),
+            originReason = OfflineOriginReason.of(o.optString("originReason").ifBlank { null }),
+            originOwnerKey = o.optString("originOwnerKey"),
+            originResult = o.optString("originResult"),
         )
     }
 }
@@ -190,6 +274,19 @@ object OfflineStore {
     val notAnswering: SnapshotStateMap<String, String> = mutableStateMapOf()
     /** Per-track FLAC miss reason for tracks skipped, failed, or saved as compressed fallback. */
     val missReasons: SnapshotStateMap<String, FlacMissReason> = mutableStateMapOf()
+    /** Per-track explicit download failure reason (`timeout`, `unavailable`, `mismatch`, `write_failed`). */
+    val errorReasons: SnapshotStateMap<String, DownloadErrorReason> = mutableStateMapOf()
+
+    private const val MAX_EVENTS = 200
+    private val eventLock = Any()
+    private val eventLog = ArrayDeque<OfflineEvent>(MAX_EVENTS)
+
+    data class RemoveAllResult(
+        val success: Boolean,
+        val deletedFiles: Int,
+        val failedFiles: Int,
+        val remainingTracks: Int,
+    )
 
     /** Real codec label derived from measured MIME type or container extension (never fakes FLAC or hardcodes AAC). */
     fun codecLabelFor(extension: String?, mimeType: String?): String {
@@ -255,6 +352,7 @@ object OfflineStore {
             status.clear()
             notAnswering.clear()
             missReasons.clear()
+            errorReasons.clear()
             bumpStatusVersion()
         }
         load(File(context.filesDir, "offline"))
@@ -268,6 +366,8 @@ object OfflineStore {
         indexedById.clear()
         titleIndex.clear()
         crossCatalogAliases.clear()
+        errorReasons.clear()
+        loadEventsLocked()
         audioDir.mkdirs(); coverDir.mkdirs()
         // The index lists only finished files; anything else in the folders is a leftover.
         // An index that cannot be read fully is never trusted to delete anything: the last
@@ -340,6 +440,7 @@ object OfflineStore {
     private val indexFile: File get() = File(root, "index.json")
     /** The index before the last write, the fallback when [indexFile] is damaged. */
     private val backupFile: File get() = File(root, "index.json.bak")
+    private val eventsFile: File get() = File(root, "events.json")
     /** Files an index read only in part (or its older copy) did not list: kept, never swept. */
     internal val recoveredDir: File get() = File(root, "recovered")
     internal val pendingFile: File get() = File(root, "pending.json")
@@ -400,7 +501,71 @@ object OfflineStore {
         return crossCatalogAliasFor(norm) != null
     }
 
-    fun isDownloaded(trackId: String) = trackId.isNotBlank() && tracks.containsKey(trackId)
+    fun isDownloaded(trackId: String): Boolean {
+        val norm = canonicalTrackKey(trackId)
+        return norm.isNotBlank() && tracks.containsKey(norm)
+    }
+
+    /** Verifies physical file existence and readability; call off the UI thread. */
+    fun isFileReadable(track: OfflineTrack): Boolean {
+        if (!::root.isInitialized) return track.file.isNotBlank()
+        val file = audioFile(track)
+        if (!file.isFile || !file.canRead() || file.length() <= 0L) return false
+        return runCatching { file.inputStream().use { it.read() >= 0 } }.getOrDefault(false)
+    }
+
+    /** Exact key lookup ONLY (no fuzzy cross-catalog metadata match). */
+    fun findExactDownloaded(trackId: String, verifyReadable: Boolean = false): OfflineTrack? {
+        val norm = canonicalTrackKey(trackId)
+        if (norm.isBlank()) return null
+        val t = tracks[norm] ?: return null
+        return if (!verifyReadable || isFileReadable(t)) t else null
+    }
+
+    /** Exact key lookup ONLY for [song] (no fuzzy cross-catalog metadata match). */
+    fun findExactDownloaded(song: SongsModel, verifyReadable: Boolean = false): OfflineTrack? {
+        val exactKey = episodeKeyOf(song) ?: downloadKeyOf(song)
+        return findExactDownloaded(exactKey, verifyReadable)
+    }
+
+    fun isExactDownloaded(trackId: String, verifyReadable: Boolean = false): Boolean =
+        findExactDownloaded(trackId, verifyReadable) != null
+
+    fun isExactDownloaded(song: SongsModel, verifyReadable: Boolean = false): Boolean =
+        findExactDownloaded(song, verifyReadable) != null
+
+    /** Separates verified exact owned copy vs cross-catalog metadata match. */
+    fun lookupDownloaded(
+        song: SongsModel,
+        verifyReadable: Boolean = false,
+        allowCrossCatalog: Boolean = true,
+    ): OfflineLookupResult? {
+        val exactKey = episodeKeyOf(song) ?: downloadKeyOf(song)
+        val normExact = canonicalTrackKey(exactKey)
+        if (normExact.isNotBlank()) {
+            val exact = tracks[normExact]
+            if (exact != null) {
+                return if (!verifyReadable || isFileReadable(exact)) {
+                    OfflineLookupResult(exact, OfflineMatchKind.EXACT_OWNED, readable = true)
+                } else {
+                    null
+                }
+            }
+        }
+        if (!allowCrossCatalog) return null
+        val cross = findCrossCatalogMatch(
+            title = song.title,
+            artist = song.singer,
+            durationMs = song.durationMs.toLong(),
+            exactKey = exactKey,
+            album = song.album,
+        ) ?: return null
+        return if (!verifyReadable || isFileReadable(cross)) {
+            OfflineLookupResult(cross, OfflineMatchKind.CROSS_CATALOG_METADATA, readable = true)
+        } else {
+            null
+        }
+    }
 
     /** What the UI shows for a track: downloaded, in the queue, failed… or nothing. */
     fun statusOf(trackId: String): OfflineStatus? =
@@ -517,6 +682,34 @@ object OfflineStore {
         if (exactKey.isNotBlank()) {
             tracks[exactKey]?.let { return it }
         }
+        return findCrossCatalogMatch(
+            title = title,
+            artist = artist,
+            durationMs = durationMs,
+            exactKey = exactKey,
+            album = album,
+        )
+    }
+
+    fun findCrossCatalogMatch(song: SongsModel): OfflineTrack? {
+        val exactKey = episodeKeyOf(song) ?: downloadKeyOf(song)
+        return findCrossCatalogMatch(
+            title = song.title,
+            artist = song.singer,
+            durationMs = song.durationMs.toLong(),
+            exactKey = exactKey,
+            album = song.album,
+        )
+    }
+
+    private fun findCrossCatalogMatch(
+        title: String,
+        artist: String,
+        durationMs: Long,
+        exactKey: String = "",
+        album: String = "",
+    ): OfflineTrack? {
+        if (tracks.isEmpty()) return null
         val normTitle = TrackMatcher.normalizeTitle(title)
         if (normTitle.isBlank()) return null
         ensureIndexSynced()
@@ -607,6 +800,7 @@ object OfflineStore {
                     val stale = tracks.remove(t.trackId)
                     val statusRemoved = status.remove(t.trackId) != null
                     missReasons.remove(t.trackId)
+                    errorReasons.remove(t.trackId)
                     if (stale != null) {
                         indexRemoveLocked(t.trackId)
                         writeIndex()
@@ -618,6 +812,8 @@ object OfflineStore {
                 val previous = tracks[t.trackId]
                 tracks[t.trackId] = t
                 val statusRemoved = status.remove(t.trackId) != null
+                errorReasons.remove(t.trackId)
+                notAnswering.remove(t.trackId)
                 if (t.flacMissReason == FlacMissReason.NONE) missReasons.remove(t.trackId)
                 else missReasons[t.trackId] = t.flacMissReason
                 indexPutLocked(t)
@@ -631,6 +827,13 @@ object OfflineStore {
                 }
                 bumpTracksVersion()
                 if (statusRemoved) bumpStatusVersion()
+                recordEvent(
+                    action = "commit",
+                    trackId = t.trackId,
+                    originReason = t.originReason,
+                    ownerKey = t.originOwnerKey,
+                    result = t.originResult.ifBlank { "saved:${t.actualCodecLabel}" },
+                )
             }
         }
         replacedOldFile?.let { replaced(it, t) }
@@ -646,6 +849,7 @@ object OfflineStore {
                 missing.forEach {
                     tracks.remove(it.trackId)
                     missReasons.remove(it.trackId)
+                    errorReasons.remove(it.trackId)
                     indexRemoveLocked(it.trackId)
                 }
                 writeIndex()
@@ -665,7 +869,7 @@ object OfflineStore {
                 for (raw in trackIds) {
                     val key = canonicalTrackKey(raw)
                     val t = tracks[key] ?: continue
-                    if (!File(audioDir, t.file).isFile) {
+                    if (!isFileReadable(t)) {
                         missing += t
                     }
                 }
@@ -673,6 +877,7 @@ object OfflineStore {
                 missing.forEach {
                     tracks.remove(it.trackId)
                     missReasons.remove(it.trackId)
+                    errorReasons.remove(it.trackId)
                     indexRemoveLocked(it.trackId)
                 }
                 writeIndex()
@@ -692,6 +897,7 @@ object OfflineStore {
                 if (File(audioDir, t.file).isFile) return@synchronized false
                 tracks.remove(trackId)
                 missReasons.remove(trackId)
+                errorReasons.remove(trackId)
                 indexRemoveLocked(trackId)
                 writeIndex()
                 bumpTracksVersion()
@@ -702,42 +908,214 @@ object OfflineStore {
     }
 
     fun remove(trackId: String) {
-        synchronized(folderLock) {
+        removeVerified(trackId)
+    }
+
+    fun removeVerified(trackId: String, deleteFileHook: ((File) -> Boolean)? = null): Boolean {
+        return synchronized(folderLock) {
             synchronized(lock) {
-                val t = tracks.remove(trackId) ?: return
+                val t = tracks[trackId] ?: return@synchronized false
+                val audio = File(audioDir, t.file)
+                val audioGone = if (!audio.exists()) true else (deleteFileHook?.invoke(audio) ?: audio.delete()) && !audio.exists()
+                if (!audioGone) {
+                    recordEvent(
+                        action = "delete_track",
+                        trackId = trackId,
+                        originReason = t.originReason,
+                        ownerKey = t.originOwnerKey,
+                        result = "write_failed",
+                    )
+                    return@synchronized false
+                }
+                tracks.remove(trackId)
                 missReasons.remove(trackId)
+                errorReasons.remove(trackId)
+                notAnswering.remove(trackId)
                 indexRemoveLocked(trackId)
-                File(audioDir, t.file).delete()
-                if (t.cover.isNotBlank()) File(coverDir, t.cover).delete()
-                lyricsFile(trackId)?.delete()
+                if (t.cover.isNotBlank()) {
+                    val c = File(coverDir, t.cover)
+                    if (c.exists()) deleteFileHook?.invoke(c) ?: c.delete()
+                }
+                lyricsFile(trackId)?.let { lf ->
+                    if (lf.exists()) deleteFileHook?.invoke(lf) ?: lf.delete()
+                }
                 writeIndex()
                 bumpTracksVersion()
                 deleted(listOf(t))
+                recordEvent(
+                    action = "delete_track",
+                    trackId = trackId,
+                    originReason = t.originReason,
+                    ownerKey = t.originOwnerKey,
+                    result = "deleted",
+                )
+                true
             }
         }
     }
 
     fun removeAll() {
-        synchronized(folderLock) {
+        removeAllVerified()
+    }
+
+    fun removeAllVerified(deleteFileHook: ((File) -> Boolean)? = null): RemoveAllResult {
+        return synchronized(folderLock) {
             synchronized(lock) {
-                val all = tracks.values.toList()
                 val hadStatus = status.isNotEmpty()
-                tracks.clear()
                 status.clear()
                 notAnswering.clear()
                 missReasons.clear()
-                indexedById.clear()
-                titleIndex.clear()
-                crossCatalogAliases.clear()
-                audioDir.listFiles()?.forEach { it.delete() }
-                coverDir.listFiles()?.forEach { it.delete() }
-                lyricsDir.listFiles()?.forEach { it.delete() }
-                writeIndex()
+                errorReasons.clear()
+
+                var deletedFiles = 0
+                var failedFiles = 0
+                fun deleteDirContents(dir: File) {
+                    dir.listFiles()?.forEach { f ->
+                        if (f.isFile) {
+                            val ok = (deleteFileHook?.invoke(f) ?: f.delete()) && !f.exists()
+                            if (ok) deletedFiles++ else failedFiles++
+                        }
+                    }
+                }
+                if (::root.isInitialized) {
+                    deleteDirContents(audioDir)
+                    deleteDirContents(coverDir)
+                    deleteDirContents(lyricsDir)
+                    deleteDirContents(tmpDir)
+                }
+
+                val removedTracks = ArrayList<OfflineTrack>()
+                val surviving = ArrayList<OfflineTrack>()
+                for (t in tracks.values) {
+                    val stillOnDisk = ::root.isInitialized && File(audioDir, t.file).exists()
+                    if (stillOnDisk) surviving += t else removedTracks += t
+                }
+                tracks.clear()
+                surviving.forEach { tracks[it.trackId] = it }
+                if (surviving.isEmpty()) {
+                    indexedById.clear()
+                    titleIndex.clear()
+                    crossCatalogAliases.clear()
+                } else {
+                    rebuildIndexLocked()
+                }
+
+                val indexSaved = writeIndex()
+                clearEventsLocked()
                 bumpTracksVersion()
                 if (hadStatus) bumpStatusVersion()
-                deleted(all)
+                deleted(removedTracks)
+
+                val diskAudioCount = if (::root.isInitialized) (audioDir.listFiles()?.count { it.isFile } ?: 0) else 0
+                val indexOk = if (!::root.isInitialized) indexSaved else {
+                    val check = readIndex(indexFile)
+                    indexSaved && check != null && check.complete && check.tracks.size == tracks.size
+                }
+                val clean = failedFiles == 0 && diskAudioCount == 0 && tracks.isEmpty() && indexOk
+                RemoveAllResult(
+                    success = clean,
+                    deletedFiles = deletedFiles,
+                    failedFiles = failedFiles,
+                    remainingTracks = tracks.size,
+                )
             }
         }
+    }
+
+    fun recordEvent(
+        action: String,
+        trackId: String,
+        originReason: OfflineOriginReason,
+        ownerKey: String,
+        result: String,
+    ) {
+        val ev = OfflineEvent(
+            timestampMs = System.currentTimeMillis(),
+            action = sanitizeToken(action),
+            trackAlias = anonymizeForEventLog(trackId, "trk"),
+            originReason = originReason.name,
+            ownerAlias = anonymizeOwnerForEventLog(ownerKey),
+            result = sanitizeToken(result),
+        )
+        synchronized(eventLock) {
+            if (eventLog.size >= MAX_EVENTS) eventLog.removeFirst()
+            eventLog.addLast(ev)
+            saveEventsLocked()
+        }
+    }
+
+    fun recentEvents(): List<OfflineEvent> = synchronized(eventLock) { eventLog.toList() }
+
+    internal fun clearEventsLocked() {
+        synchronized(eventLock) {
+            eventLog.clear()
+            if (::root.isInitialized) runCatching { eventsFile.delete() }
+        }
+    }
+
+    private fun loadEventsLocked() {
+        synchronized(eventLock) {
+            eventLog.clear()
+            if (!::root.isInitialized || !eventsFile.isFile) return
+            runCatching {
+                val arr = JSONArray(eventsFile.readText())
+                val start = (arr.length() - MAX_EVENTS).coerceAtLeast(0)
+                for (i in start until arr.length()) {
+                    eventLog.addLast(OfflineEvent.fromJson(arr.getJSONObject(i)))
+                }
+            }
+        }
+    }
+
+    private fun saveEventsLocked() {
+        if (!::root.isInitialized) return
+        runCatching {
+            val arr = JSONArray()
+            eventLog.forEach { arr.put(it.toJson()) }
+            com.music.spotui.data.writeTextSafely(eventsFile, arr.toString())
+        }
+    }
+
+    private fun sanitizeToken(raw: String): String {
+        val cleaned = raw.trim()
+            .replace(Regex("""https?://\S+""", RegexOption.IGNORE_CASE), "[url]")
+            .replace(Regex("""bearer\s+\S+""", RegexOption.IGNORE_CASE), "[token]")
+        return cleaned.take(48)
+    }
+
+    private fun anonymizeForEventLog(raw: String, fallbackPrefix: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return ""
+        val kind = when {
+            trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true) -> "url"
+            trimmed.startsWith(YTM_PREFIX) || trimmed.startsWith("ytmusic:") -> "ytm"
+            trimmed.startsWith("episode:") -> "ep"
+            else -> fallbackPrefix
+        }
+        return "$kind#${shortHash(trimmed)}"
+    }
+
+    private fun anonymizeOwnerForEventLog(ownerKey: String): String {
+        val trimmed = ownerKey.trim()
+        if (trimmed.isBlank()) return "unknown"
+        if (trimmed == "single" || trimmed == "upgrade") return trimmed
+        val kind = when {
+            trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true) -> "url"
+            trimmed == "spotify:collection:tracks" -> "sp_liked"
+            trimmed == "ytmusic:collection:liked" -> "ytm_liked"
+            trimmed.startsWith("spotify:playlist:") -> "sp_pl"
+            trimmed.startsWith("spotify:album:") -> "sp_alb"
+            trimmed.startsWith("ytmusic:playlist:") -> "ytm_pl"
+            trimmed.startsWith("ytmusic:album:") -> "ytm_alb"
+            else -> "owner"
+        }
+        return "$kind#${shortHash(trimmed)}"
+    }
+
+    private fun shortHash(value: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray(Charsets.UTF_8))
+        return digest.take(4).joinToString("") { "%02x".format(it) }
     }
 
     internal var onReplacedForTests: ((oldFile: File, replacement: OfflineTrack) -> Unit)? = null

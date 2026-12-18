@@ -138,3 +138,8 @@ fun aiDjRoute(prompt: String = ""): String =
  */
 fun androidx.navigation.NavController.navigateSingleTop(route: String) =
     navigate(route) { launchSingleTop = true }
+
+fun androidx.navigation.NavController.navigateLibraryDownloaded() {
+    com.music.spotui.data.local.HubLibraryNavigation.requestDownloadedFilter()
+    navigate(Routes.Library.route) { launchSingleTop = true }
+}

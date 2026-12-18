@@ -247,4 +247,107 @@ class OfflineStorePerfAndOwnershipTest {
         )
         assertEquals(0, enqueueCalls)
     }
+
+    @Test
+    fun exactOwnedCopyVsCrossCatalogMatchAreSeparatedAndNeverDeletedByFuzzyMetadata() {
+        // Seed a YTM downloaded track ("Artemas - i like the way you kiss me")
+        seedTrack(
+            trackId = "ytm:vid_artemas",
+            title = "i like the way you kiss me",
+            artist = "Artemas",
+            durationMs = 142_000L,
+        )
+        val ytmSong = SongsModel(
+            id = 1,
+            title = "i like the way you kiss me",
+            album = "Album ytm:vid_artemas",
+            singer = "Artemas",
+            coverUri = "",
+            url = "ytmusic:track:vid_artemas",
+            spotifyTrackId = "",
+            durationMs = 142_000,
+        )
+        val spSong = SongsModel(
+            id = 2,
+            title = "i like the way you kiss me",
+            album = "Different Album",
+            singer = "Artemas",
+            coverUri = "",
+            url = "spotify:track:sp_artemas",
+            spotifyTrackId = "sp_artemas",
+            durationMs = 143_000,
+        )
+
+        // Exact owned copy matches ONLY YTM song, NOT Spotify song
+        assertNotNull(OfflineStore.findExactDownloaded(ytmSong, verifyReadable = true))
+        assertNull(OfflineStore.findExactDownloaded(spSong, verifyReadable = true))
+
+        val ytmLookup = OfflineStore.lookupDownloaded(ytmSong, verifyReadable = true)
+        assertEquals(OfflineMatchKind.EXACT_OWNED, ytmLookup?.kind)
+        val spLookup = OfflineStore.lookupDownloaded(spSong, verifyReadable = true)
+        assertEquals(OfflineMatchKind.CROSS_CATALOG_METADATA, spLookup?.kind)
+
+        // Deleting Spotify Liked Songs MUST delete 0 files and keep YTM file intact
+        val deleted = mutableListOf<String>()
+        val removedCount = OfflineCollections.removePageWithHook(
+            uri = "spotify:collection:tracks",
+            trackIds = listOf("sp_artemas"),
+            removeFile = { id ->
+                deleted += id
+                OfflineStore.remove(id)
+            },
+        )
+        assertEquals(0, removedCount)
+        assertTrue(deleted.isEmpty())
+        assertNotNull(OfflineStore.tracks["ytm:vid_artemas"])
+        assertTrue(File(OfflineStore.audioDir, "ytm_vid_artemas.flac").isFile)
+
+        // Unreadable / 0-byte file fails readability check off UI thread
+        File(OfflineStore.audioDir, "ytm_vid_artemas.flac").writeBytes(ByteArray(0))
+        assertFalse(OfflineStore.isFileReadable(OfflineStore.tracks["ytm:vid_artemas"]!!))
+        assertNull(OfflineStore.findExactDownloaded(ytmSong, verifyReadable = true))
+    }
+
+    @Test
+    fun provenanceAndAnonymizedEventLogExcludeUrlsAndTokens() {
+        val track = OfflineTrack(
+            trackId = "sp_prov",
+            title = "Provenance Track",
+            artist = "Artist",
+            album = "Album",
+            albumId = "alb",
+            durationMs = 180_000L,
+            coverUrl = "",
+            file = "sp_prov.flac",
+            cover = "",
+            source = "Qobuz",
+            verified = true,
+            bytes = 2048L,
+            addedAt = 5_000L,
+            originReason = OfflineOriginReason.PLAYLIST,
+            originOwnerKey = "spotify:playlist:pl_123",
+            originResult = "saved:FLAC",
+        )
+        File(OfflineStore.audioDir, "sp_prov.flac").writeText("flac-bytes")
+        OfflineStore.add(track)
+        val parsed = OfflineTrack.fromJson(track.toJson())
+        assertEquals(OfflineOriginReason.PLAYLIST, parsed.originReason)
+        assertEquals("spotify:playlist:pl_123", parsed.originOwnerKey)
+        assertEquals("saved:FLAC", parsed.originResult)
+
+        // Even if someone accidentally passes a URL/token into ownerKey or result, event log strips secrets
+        OfflineStore.recordEvent(
+            action = "commit",
+            trackId = "sp_prov",
+            originReason = OfflineOriginReason.SINGLE,
+            ownerKey = "https://secret.example.com/path?token=Bearer12345",
+            result = "saved:FLAC",
+        )
+        val events = OfflineStore.recentEvents()
+        assertTrue(events.isNotEmpty())
+        val last = events.last()
+        assertFalse(last.ownerAlias.contains("http"))
+        assertFalse(last.ownerAlias.contains("Bearer12345"))
+        assertFalse(last.trackAlias.contains("http"))
+    }
 }

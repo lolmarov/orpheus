@@ -576,6 +576,7 @@ private fun HubCompactActionBar(
                 downloadedCount = state.downloadedCount,
                 totalDownloadable = state.totalDownloadable,
                 listKeptOffline = state.listKeptOffline,
+                completeSnapshot = state.page.complete,
                 size = toolSize,
                 touchExpand = toolTouchExpand,
                 iconSize = iconSize,
@@ -664,12 +665,13 @@ private fun HubDownloadCircleButton(
     downloadedCount: Int,
     totalDownloadable: Int,
     listKeptOffline: Boolean,
+    completeSnapshot: Boolean,
     size: Dp,
     touchExpand: Dp,
     iconSize: Dp,
     onClick: () -> Unit,
 ) {
-    val visual = hubDownloadVisualState(busy, downloadedCount, totalDownloadable, listKeptOffline)
+    val visual = hubDownloadVisualState(busy, downloadedCount, totalDownloadable, listKeptOffline, completeSnapshot)
     val bgColor = when (visual) {
         HubDownloadVisualState.DOWNLOADED -> HUB_DOWNLOADED_BG
         HubDownloadVisualState.BUSY, HubDownloadVisualState.IDLE -> OrpheusColors.SurfaceElevated
@@ -826,10 +828,11 @@ internal fun hubDownloadVisualState(
     busy: Boolean,
     downloadedCount: Int,
     totalDownloadable: Int,
-    listKeptOffline: Boolean,
+    @Suppress("UNUSED_PARAMETER") listKeptOffline: Boolean,
+    completeSnapshot: Boolean = true,
 ): HubDownloadVisualState = when {
     busy -> HubDownloadVisualState.BUSY
-    (totalDownloadable > 0 && downloadedCount >= totalDownloadable) || (listKeptOffline && downloadedCount > 0) ->
+    completeSnapshot && totalDownloadable > 0 && downloadedCount >= totalDownloadable ->
         HubDownloadVisualState.DOWNLOADED
     else -> HubDownloadVisualState.IDLE
 }

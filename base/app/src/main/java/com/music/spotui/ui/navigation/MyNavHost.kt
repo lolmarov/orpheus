@@ -110,7 +110,14 @@ fun MyNavHost(
         }
 
         page(Routes.Downloads.route){
-            com.music.spotui.ui.screens.DownloadsScreen(navHostController)
+            androidx.compose.runtime.LaunchedEffect(Unit) {
+                com.music.spotui.data.local.HubLibraryNavigation.requestDownloadedFilter()
+                navHostController.navigate(Routes.Library.route) {
+                    popUpTo(Routes.Downloads.route) { inclusive = true }
+                    launchSingleTop = true
+                }
+            }
+            Box(Modifier.fillMaxSize().background(com.music.spotui.ui.theme.AppBackground))
         }
 
         page(Routes.HiddenSongs.route) {

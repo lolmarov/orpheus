@@ -3,10 +3,16 @@ package com.music.spotui.data.local
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.music.spotui.data.offline.OfflineDownloader
+import com.music.spotui.data.offline.OfflineStatus
+import com.music.spotui.data.offline.OfflineTrack
+import com.music.spotui.data.offline.isYtmKey
 import com.music.spotui.data.repository.ServiceSource
 import java.text.Collator
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class HubLibraryFilter { ALL, DOWNLOADED, SPOTIFY, YTM, PLAYLISTS, ALBUMS, ARTISTS }
 
@@ -422,5 +428,134 @@ object HubRecentOpenedStore {
     fun lastOpenedAt(uri: String): Long {
         if (uri.isBlank()) return 0L
         return prefs?.getLong(PREFIX_OPENED + uri, 0L) ?: 0L
+    }
+}
+
+/** Coordinates legacy Downloads navigation -> Library with `Скачанное` filter enabled. */
+object HubLibraryNavigation {
+    private val pendingDownloaded = AtomicBoolean(false)
+
+    var requestVersion by mutableIntStateOf(0)
+        private set
+
+    var downloadedFilterActive by mutableStateOf(false)
+        private set
+
+    fun requestDownloadedFilter() {
+        pendingDownloaded.set(true)
+        requestVersion++
+    }
+
+    fun consumeDownloadedFilterRequest(): Boolean = pendingDownloaded.getAndSet(false)
+
+    fun setDownloadedFilterActive(active: Boolean) {
+        downloadedFilterActive = active
+    }
+}
+
+data class HubDownloadedFilterResult(
+    val accountKey: String,
+    val collections: List<HubLibraryItem>,
+    val tracks: List<OfflineTrack>,
+    val activeRequests: List<OfflineDownloader.Request>,
+    val failedRequests: List<OfflineDownloader.Request>,
+    val stoppableCount: Int,
+    val failedCount: Int,
+    val totalBytes: Long,
+    val showEmptyState: Boolean,
+)
+
+/**
+ * Pure computation for Library when `Скачанное` filter is enabled:
+ * lists saved tracks directly (including standalone/unowned files) alongside matching downloaded
+ * collections without mutating playlists/queues or inventing an intermediate "На устройстве" card.
+ */
+object HubDownloadedFilterEngine {
+    fun compute(
+        accountKey: String,
+        collections: List<HubLibraryItem>,
+        tracks: Collection<OfflineTrack>,
+        requests: Collection<OfflineDownloader.Request>,
+        statuses: Map<String, OfflineStatus>,
+        facets: HubLibraryFacets,
+        sort: HubLibrarySort,
+        query: String,
+    ): HubDownloadedFilterResult {
+        val effectiveFacets = if (facets.downloadedOnly) facets else facets.copy(downloadedOnly = true)
+        val arrangedCollections = HubLibrarySortEngine.arrange(
+            items = collections,
+            facets = effectiveFacets,
+            sort = sort,
+            query = query,
+        )
+        if (effectiveFacets.kind != null) {
+            return HubDownloadedFilterResult(
+                accountKey = accountKey,
+                collections = arrangedCollections,
+                tracks = emptyList(),
+                activeRequests = emptyList(),
+                failedRequests = emptyList(),
+                stoppableCount = 0,
+                failedCount = 0,
+                totalBytes = 0L,
+                showEmptyState = arrangedCollections.isEmpty(),
+            )
+        }
+        val q = query.trim()
+        val collator = Collator.getInstance().apply { strength = Collator.PRIMARY }
+        fun matchesService(trackId: String): Boolean = when (effectiveFacets.service) {
+            ServiceSource.YTM -> isYtmKey(trackId)
+            ServiceSource.SPOTIFY -> !isYtmKey(trackId)
+            null -> true
+        }
+        fun matchesQuery(title: String, artist: String, album: String): Boolean =
+            q.isEmpty() ||
+                title.contains(q, ignoreCase = true) ||
+                artist.contains(q, ignoreCase = true) ||
+                album.contains(q, ignoreCase = true)
+
+        val uniqueTracks = tracks.distinctBy { it.trackId }.filter { t ->
+            matchesService(t.trackId) && matchesQuery(t.title, t.artist, t.album)
+        }
+        val sortedTracks = when (sort) {
+            HubLibrarySort.ALPHABETICAL -> uniqueTracks.sortedWith { a, b -> collator.compare(a.title, b.title) }
+            HubLibrarySort.BY_SERVICE -> uniqueTracks.sortedWith(
+                compareBy<OfflineTrack> { if (isYtmKey(it.trackId)) 1 else 0 }
+                    .thenByDescending { it.addedAt },
+            )
+            HubLibrarySort.RECENT, HubLibrarySort.DOWNLOADED_FIRST -> uniqueTracks.sortedByDescending { it.addedAt }
+        }
+        val downloadedIds = tracks.mapTo(HashSet(tracks.size)) { it.trackId }
+        val waiting = requests.distinctBy { it.trackId }.filter { r ->
+            r.trackId !in downloadedIds &&
+                matchesService(r.trackId) &&
+                matchesQuery(r.title, r.artist, r.album)
+        }
+        val active = ArrayList<OfflineDownloader.Request>()
+        val failed = ArrayList<OfflineDownloader.Request>()
+        for (r in waiting) {
+            val st = statuses[r.trackId]
+            if (st == OfflineStatus.Failed || st == OfflineStatus.Unavailable) {
+                failed += r
+            } else {
+                active += r
+            }
+        }
+        val showEmpty = arrangedCollections.isEmpty() &&
+            sortedTracks.isEmpty() &&
+            active.isEmpty() &&
+            failed.isEmpty()
+
+        return HubDownloadedFilterResult(
+            accountKey = accountKey,
+            collections = arrangedCollections,
+            tracks = sortedTracks,
+            activeRequests = active,
+            failedRequests = failed,
+            stoppableCount = active.size,
+            failedCount = failed.size,
+            totalBytes = sortedTracks.sumOf { it.bytes },
+            showEmptyState = showEmpty,
+        )
     }
 }
