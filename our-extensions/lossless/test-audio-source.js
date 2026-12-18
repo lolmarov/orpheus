@@ -445,6 +445,20 @@ function assertNoRemovedCalls(calls, context) {
   ]);
   assert.strictEqual(jennRes.files[0].url, 'https://rr1.googlevideo.com/vidDracJenn', 'Dracula (with JENNIE) must pick JENNIE version, not solo');
 
+  // Dracula solo vs JENNIE when JENNIE is ONLY in author metadata (not in title)
+  const dracMetaOnly = [
+    { id: 'vidDracMtaJ', title: 'Dracula', author: 'Tame Impala, JENNIE', sec: 205 },
+    { id: 'vidDracMtaS', title: 'Dracula', author: 'Tame Impala', sec: 205 },
+  ];
+  const soloMetaRes = runYtPick({ id: 'spDrac3', title: 'Dracula', artist: 'Tame Impala', durationMs: 205000 }, dracMetaOnly);
+  assert.strictEqual(soloMetaRes.files[0].url, 'https://rr1.googlevideo.com/vidDracMtaS', 'Solo Dracula must rank exact solo artist above Tame Impala, JENNIE');
+
+  const jennMetaRes = runYtPick({ id: 'spDrac4', title: 'Dracula', artist: 'Tame Impala, JENNIE', durationMs: 205000 }, [
+    { id: 'vidDracMtaS', title: 'Dracula', author: 'Tame Impala', sec: 205 },
+    { id: 'vidDracMtaJ', title: 'Dracula', author: 'Tame Impala, JENNIE', sec: 205 },
+  ]);
+  assert.strictEqual(jennMetaRes.files[0].url, 'https://rr1.googlevideo.com/vidDracMtaJ', 'Collab Dracula must rank exact Tame Impala, JENNIE above solo');
+
   // ODDTAXI vs SONGS Version
   const oddRes = runYtPick({ id: 'spOdd1', title: 'ODDTAXI', artist: 'Skirt, PUNPEE', durationMs: 210000 }, [
     { id: 'vidOddSongs', title: 'ODDTAXI (SONGS Version)', author: 'Skirt, PUNPEE', sec: 210 },
@@ -459,6 +473,16 @@ function assertNoRemovedCalls(calls, context) {
     { id: 'vidHj128000', title: 'HEAVENLY JUMPSTYLE', author: 'Artist HJ', sec: 128 },
   ]);
   assert.strictEqual(hjRes.files[0].url, 'https://rr1.googlevideo.com/vidHj144000', 'HEAVENLY JUMPSTYLE 144s Slowed must pick 144s over 151s/128s');
+
+  // Same-title HEAVENLY JUMPSTYLE cuts distinguished purely by duration (128 / 144 / 151s)
+  const hjPlain = [
+    { id: 'vidHjP15100', title: 'HEAVENLY JUMPSTYLE', author: 'Artist HJ', sec: 151 },
+    { id: 'vidHjP14400', title: 'HEAVENLY JUMPSTYLE', author: 'Artist HJ', sec: 144 },
+    { id: 'vidHjP12800', title: 'HEAVENLY JUMPSTYLE', author: 'Artist HJ', sec: 128 },
+  ];
+  assert.strictEqual(runYtPick({ id: 'spHjP128', title: 'HEAVENLY JUMPSTYLE', artist: 'Artist HJ', durationMs: 128000 }, hjPlain).files[0].url, 'https://rr1.googlevideo.com/vidHjP12800');
+  assert.strictEqual(runYtPick({ id: 'spHjP144', title: 'HEAVENLY JUMPSTYLE', artist: 'Artist HJ', durationMs: 144000 }, hjPlain).files[0].url, 'https://rr1.googlevideo.com/vidHjP14400');
+  assert.strictEqual(runYtPick({ id: 'spHjP151', title: 'HEAVENLY JUMPSTYLE', artist: 'Artist HJ', durationMs: 151000 }, hjPlain).files[0].url, 'https://rr1.googlevideo.com/vidHjP15100');
 }
 
 // 8. Direct videoId vs text search (Crossed Flames, mcbaise - Alice)
@@ -507,6 +531,24 @@ function assertNoRemovedCalls(calls, context) {
   calls.length = 0;
   const textSearch = hooks['download-source']({ id: 'spMcbaise', title: 'Alice', artist: 'mcbaise', durationMs: 220000, quality: 'small' });
   assert.strictEqual(textSearch.files[0].url, 'https://rr1.googlevideo.com/alice', 'Text search must reject Random Cover and pick mcbaise - Alice');
+
+  // Text search for Crossed Flames rejects wrong artist
+  const cfWrong = loadWithMock((req) => {
+    if (req.url.includes('qbz-api.fly.dev')) return httpErr(404, {});
+    if (req.url.includes('api.deezer.com')) return okJson({ data: [] });
+    if (req.url.includes('music.youtube.com/youtubei/v1/search')) {
+      return okText(JSON.stringify({ responseContext: { visitorData: 'VIS_CF' }, contents: [{ videoId: 'cfWrong0001', musicVideoType: 'MUSIC_VIDEO_TYPE_ATV' }] }));
+    }
+    if (req.url.includes('music.youtube.com/youtubei/v1/player')) {
+      return okJson({
+        videoDetails: { title: 'Crossed Flames', author: 'Wrong Artist', lengthSeconds: '195' },
+        streamingData: { adaptiveFormats: [{ mimeType: 'audio/mp4; codecs="mp4a.40.2"', bitrate: 128000, url: 'https://rr1.googlevideo.com/cfwrong' }] },
+      });
+    }
+    return httpErr(404, {});
+  });
+  const cfRes = cfWrong.hooks['download-source']({ id: 'spCrossed', title: 'Crossed Flames', artist: 'Artist CF', durationMs: 195000, quality: 'small' });
+  assert.strictEqual(cfRes.files.length, 0, 'Text search for Crossed Flames must reject Wrong Artist');
 }
 
 // 9. Server Source Gateway integration: minimal metadata, untrusted URL refusal, graceful failure without silent AAC switch
@@ -525,7 +567,7 @@ function assertNoRemovedCalls(calls, context) {
         sample_rate: 96000,
         duration_ms: 180000,
         isrc_matched: true,
-        grant_url: '/v1/grants/grant-abc',
+        grant_url: 'https://gw.tail1234.ts.net:443/v1/grants/grant-abc',
         expires_in: 120,
       });
     }

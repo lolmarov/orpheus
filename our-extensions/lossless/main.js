@@ -638,6 +638,15 @@ function qobuzArtistNames(item) {
   return list.join(', ');
 }
 
+function artistSetExact(mine, theirs) {
+  if (!mine.length || !theirs.length) return false;
+  if (mine.length !== theirs.length) return false;
+  for (var i = 0; i < mine.length; i++) {
+    if (theirs.indexOf(mine[i]) < 0) return false;
+  }
+  return true;
+}
+
 function pickQobuzItems(items, track, wantIsrc) {
   if (!items || !items.length) return [];
   var wantU = wantIsrc ? String(wantIsrc).toUpperCase() : '';
@@ -648,12 +657,13 @@ function pickQobuzItems(items, track, wantIsrc) {
   var wideHits = [];
   var seen = {};
 
-  function pushHit(list, item, byIsrc, gap) {
+  function pushHit(list, item, byIsrc, gap, aExact) {
     var id = String(item.id);
     if (seen[id]) return;
     seen[id] = true;
     list.push({
       gap: gap,
+      aExact: aExact ? 1 : 0,
       hit: {
         id: id,
         byIsrc: !!byIsrc,
@@ -670,7 +680,7 @@ function pickQobuzItems(items, track, wantIsrc) {
       if (!it || !it.id || it.streamable === false) continue;
       ms = Number(it.duration || 0) * 1000;
       if (String(it.isrc || '').toUpperCase() === wantU && nearMs(ms, track.durationMs)) {
-        pushHit(exactIsrc, it, true, Math.abs(ms - (track.durationMs || 0)));
+        pushHit(exactIsrc, it, true, Math.abs(ms - (track.durationMs || 0)), artistSetExact(mine, artists(qobuzArtistNames(it))));
       }
     }
   }
@@ -678,12 +688,13 @@ function pickQobuzItems(items, track, wantIsrc) {
     it = items[i];
     if (!it || !it.id || it.streamable === false) continue;
     var qArt = qobuzArtistNames(it);
+    var qArts = artists(qArt);
     if (!titleOk(it.title, track.title, track.artist) || !requiredModifierOk(it.title, track.title)) continue;
-    if (strict && !sameArtist(mine, artists(qArt))) continue;
+    if (strict && !sameArtist(mine, qArts)) continue;
     if (strict && missingRequestedFeat(track.title, it.title, qArt)) continue;
     ms = Number(it.duration || 0) * 1000;
     if (nearMs(ms, track.durationMs)) {
-      pushHit(strictMeta, it, false, Math.abs(ms - (track.durationMs || 0)));
+      pushHit(strictMeta, it, false, Math.abs(ms - (track.durationMs || 0)), artistSetExact(mine, qArts));
     }
   }
   for (i = 0; i < items.length; i++) {
@@ -692,16 +703,21 @@ function pickQobuzItems(items, track, wantIsrc) {
     ms = Number(it.duration || 0) * 1000;
     if (!wideMs(ms, track.durationMs)) continue;
     var qArtW = qobuzArtistNames(it);
+    var qArtsW = artists(qArtW);
     var isrcOk = wantU && String(it.isrc || '').toUpperCase() === wantU;
     var metaOk = titleOk(it.title, track.title, track.artist) &&
       requiredModifierOk(it.title, track.title) &&
-      (!strict || (sameArtist(mine, artists(qArtW)) && !missingRequestedFeat(track.title, it.title, qArtW)));
+      (!strict || (sameArtist(mine, qArtsW) && !missingRequestedFeat(track.title, it.title, qArtW)));
     if (!isrcOk && !metaOk) continue;
-    pushHit(wideHits, it, isrcOk, Math.abs(ms - (track.durationMs || 0)));
+    pushHit(wideHits, it, isrcOk, Math.abs(ms - (track.durationMs || 0)), artistSetExact(mine, qArtsW));
   }
-  exactIsrc.sort(function (a, b) { return a.gap - b.gap; });
-  strictMeta.sort(function (a, b) { return a.gap - b.gap; });
-  wideHits.sort(function (a, b) { return a.gap - b.gap; });
+  function byExactThenGap(a, b) {
+    if (b.aExact !== a.aExact) return b.aExact - a.aExact;
+    return a.gap - b.gap;
+  }
+  exactIsrc.sort(byExactThenGap);
+  strictMeta.sort(byExactThenGap);
+  wideHits.sort(byExactThenGap);
   var out = [];
   var all = exactIsrc.concat(strictMeta, wideHits);
   for (i = 0; i < all.length && out.length < 3; i++) out.push(all[i].hit);
@@ -839,6 +855,12 @@ function isSafePublicHttpsUrl(url) {
   return true;
 }
 
+function normalizePort(scheme, port) {
+  if (!port) return '';
+  if ((scheme === 'https' && port === '443') || (scheme === 'http' && port === '80')) return '';
+  return port;
+}
+
 function parseOrigin(url) {
   var s = String(url || '').trim().replace(/\/+$/, '');
   if (!s || s.indexOf('@') >= 0 || s.indexOf('?') >= 0 || s.indexOf('#') >= 0) return null;
@@ -846,7 +868,7 @@ function parseOrigin(url) {
   if (!m) return null;
   var scheme = m[1].toLowerCase();
   var host = m[2].toLowerCase();
-  var port = m[3] || '';
+  var port = normalizePort(scheme, m[3] || '');
   var pathPrefix = m[4] || '';
   var isLoopback = host === '127.0.0.1' || host === 'localhost';
   if (scheme === 'http' && !isLoopback) return null;
@@ -882,9 +904,9 @@ function resolveGatewayMediaUrl(rawUrl, gw) {
   if (!m) return null;
   var scheme = m[1].toLowerCase();
   var host = m[2].toLowerCase();
-  var port = m[3] || '';
+  var port = normalizePort(scheme, m[3] || '');
   var origin = scheme + '://' + host + (port ? ':' + port : '');
-  if (origin === gw.origin) return s;
+  if (origin === gw.origin) return scheme + '://' + host + (port ? ':' + port : '') + (m[4] || '');
   if (scheme !== 'https' || isPrivateOrLocalHost(host)) return null;
   for (var i = 0; i < TRUSTED_GATEWAY_MEDIA_SUFFIXES.length; i++) {
     var suf = TRUSTED_GATEWAY_MEDIA_SUFFIXES[i];
@@ -997,7 +1019,7 @@ function gatewayFetchFlac(track, isrc, want, gw, isAudio) {
     return null;
   }
   var headers = { 'User-Agent': UA };
-  if (safeMediaUrl.indexOf(gw.origin) === 0) {
+  if (safeMediaUrl === gw.origin || safeMediaUrl.indexOf(gw.origin + '/') === 0) {
     headers['Authorization'] = 'Bearer ' + gw.token;
   }
   var bitDepth = Number(body.bit_depth || body.bitDepth || 16);
@@ -1285,7 +1307,8 @@ function ytFromAnswer(answer, track, keepOrder, maxTry) {
     }
     var near = !played.ms || !track.durationMs || nearMs(played.ms, track.durationMs);
     var gap = (played.ms && track.durationMs) ? Math.abs(played.ms - track.durationMs) : 0;
-    if (tier === 3 && near && played.ms > 0 && track.durationMs > 0 && gap <= 2000) {
+    var aExact = artistSetExact(artists(track.artist || ''), artists(stripTopic(played.author))) ? 1 : 0;
+    if (tier === 3 && near && aExact && played.ms > 0 && track.durationMs > 0 && gap <= 2000) {
       log('youtube: ' + played.codec.toUpperCase() + ' ' + Math.round((played.format.bitrate || 0) / 1000) + ' kbps');
       return [ytFile(played, false, tier)];
     }
@@ -1297,7 +1320,7 @@ function ytFromAnswer(answer, track, keepOrder, maxTry) {
     }
     if (tier === 2 && (!played.ms || !track.durationMs || !nearMs(played.ms, track.durationMs))) continue;
     if (tier === 1 && played.ms && track.durationMs && played.ms < track.durationMs - 6000) continue;
-    var rank = tier * 10 + (near ? 1 : 0);
+    var rank = tier * 20 + (near ? 2 : 0) + aExact;
     cands.push({ found: played, rank: rank, gap: gap, near: near, tier: tier });
   }
   if (cands.length) {

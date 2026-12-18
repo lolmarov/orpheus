@@ -568,6 +568,15 @@ if (mode === 'ok') {
     id: 'test:track-1', title: 'Orpheus Signal', artist: 'Test Artist', durationMs: 180000, quality: 'hi-res',
   });
   assert.strictEqual(dl.outcome, 'sign-in');
+} else if (mode === 'forbidden_403') {
+  const dl = hooks['download-source']({
+    id: 'test:track-1', title: 'Orpheus Signal', artist: 'Test Artist', durationMs: 180000, quality: 'hi-res',
+  });
+  assert.strictEqual(dl.outcome, 'sign-in');
+  const au = hooks['audio-source']({
+    id: 'test:track-1', title: 'Orpheus Signal', artist: 'Test Artist', durationMs: 180000, ahead: false,
+  });
+  assert.strictEqual(au, null);
 } else if (mode === 'version_mismatch') {
   const dl = hooks['download-source']({
     id: 'test:track-1', title: 'Orpheus Signal (Live)', artist: 'Test Artist', durationMs: 180000, quality: 'hi-res',
@@ -595,6 +604,10 @@ console.log('E2E_OK_' + mode);
 
             out_df = subprocess.check_output(["node", "-e", script], env=dict(env, TEST_MODE="download_forbidden"), text=True)
             self.assertIn("E2E_OK_download_forbidden", out_df)
+
+            self.test_adapter.inject_failure("403", count=1)
+            out_403 = subprocess.check_output(["node", "-e", script], env=dict(env, TEST_MODE="forbidden_403"), text=True)
+            self.assertIn("E2E_OK_forbidden_403", out_403)
 
             self.test_adapter.inject_failure("timeout", count=1)
             out_to = subprocess.check_output(["node", "-e", script], env=dict(env, TEST_MODE="timeout"), text=True)
