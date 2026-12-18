@@ -61,6 +61,8 @@ class PodcastDownloaderAuditRegressionTest {
 
     @After
     fun tearDown() {
+        PodcastDownloader.beforeApplyRestoreForTests = null
+        PodcastDownloader.beforeWritePendingForTests = null
         PodcastDownloader.downloadForTests = null
         PodcastDownloader.stopAll()
         awaitIdle()
@@ -242,5 +244,91 @@ class PodcastDownloaderAuditRegressionTest {
         PodcastDownloader.requests.clear()
         val accepted = PodcastDownloader.retry("episode:missing_retry_request")
         assertFalse("retry without metadata must report that nothing was scheduled", accepted)
+    }
+
+    @Test
+    fun audit12_resumePendingCancelledOnStopAndAccountSwitchBeforeApplying() {
+        val epA = "episode:ep_restore_a"
+        File(root, "owner").writeText("owner_A")
+        val reqA = PodcastDownloader.Request(epA, "Episode A", "Host A", "Show A", "", 120_000L)
+        OfflineStore.podcastPendingFile.writeText(org.json.JSONArray().put(reqA.toJson()).toString())
+
+        val readEntered = CountDownLatch(1)
+        val allowApply = CountDownLatch(1)
+        PodcastDownloader.beforeApplyRestoreForTests = {
+            readEntered.countDown()
+            allowApply.await(5, TimeUnit.SECONDS)
+        }
+
+        // Start restore for Account A; pause between IO read and memory/disk apply.
+        PodcastDownloader.resumePending()
+        assertTrue(readEntered.await(5, TimeUnit.SECONDS))
+
+        // Switch to Account B and stopAll before restore finishes applying.
+        PodcastDownloader.stopAll()
+        val rootB = Files.createTempDirectory("podcast-dl-audit-b").toFile()
+        try {
+            File(rootB, "audio").mkdirs()
+            File(rootB, "covers").mkdirs()
+            File(rootB, "owner").writeText("owner_B")
+            OfflineStore.load(rootB)
+
+            allowApply.countDown()
+            Thread.sleep(150)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            assertFalse("Stale A restore must not repopulate B's pending queue", OfflineStore.podcastPendingFile.exists())
+            assertNull("Stale A restore must not populate requests", PodcastDownloader.requests[epA])
+            assertNull("Stale A restore must not populate status", OfflineStore.status[epA])
+            assertEquals(0, PodcastDownloader.activeSummary().remaining)
+        } finally {
+            PodcastDownloader.beforeApplyRestoreForTests = null
+            OfflineStore.load(root)
+            rootB.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun audit13_stalePendingSnapshotCannotOverwriteEmptyQueueAfterCancel() {
+        val ep = "episode:ep_stale_snap"
+        val enteredWrite = CountDownLatch(1)
+        val releaseStaleWrite = CountDownLatch(1)
+        val firstSnapshotHeld = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        PodcastDownloader.downloadForTests = { req ->
+            // Hold worker so enqueue stays pending while snapshot write is delayed
+            Thread.sleep(300)
+            createDownloadedEpisode(req)
+        }
+        PodcastDownloader.beforeWritePendingForTests = { _, items ->
+            if (items.isNotEmpty() && firstSnapshotHeld.compareAndSet(false, true)) {
+                enteredWrite.countDown()
+                releaseStaleWrite.await(5, TimeUnit.SECONDS)
+            }
+        }
+
+        PodcastDownloader.enqueue(episodeSong(ep))
+        assertTrue(enteredWrite.await(5, TimeUnit.SECONDS))
+
+        // Cancel / stopAll writes empty queue [] at a higher revision while rev 1 is still paused.
+        PodcastDownloader.stopAll()
+        assertEquals("[]", OfflineStore.podcastPendingFile.readText().trim())
+
+        // Release stale rev 1 write; monotonic revision check must discard it so [] remains on disk!
+        releaseStaleWrite.countDown()
+        Thread.sleep(150)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals("Stale snapshot must not overwrite empty queue", "[]", OfflineStore.podcastPendingFile.readText().trim())
+
+        // Simulate restart: 0 episodes restored.
+        PodcastDownloader.beforeWritePendingForTests = null
+        PodcastDownloader.requests.clear()
+        OfflineStore.status.clear()
+        PodcastDownloader.resumePending()
+        Thread.sleep(150)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(0, PodcastDownloader.activeSummary().remaining)
+        assertNull(PodcastDownloader.requests[ep])
     }
 }

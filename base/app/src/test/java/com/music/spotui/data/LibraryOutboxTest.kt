@@ -238,4 +238,52 @@ class LibraryOutboxTest {
         assertEquals(1, rig.sent.size)
         assertTrue(rig.saved.isNotEmpty())
     }
+
+    @Test fun newerUnlikeSupersedesInFlightSnapshotSoOlderLikeIsNotSent() = test { rig ->
+        rig.hold = CompletableDeferred()
+        rig.sync.put("spotify:track:first", true)
+        rig.sync.put("spotify:track:target", true)
+        settle()
+
+        // While "first" is in flight, the user unlikes "target" (newer decision).
+        rig.sync.put("spotify:track:target", false)
+        rig.hold!!.complete(Unit)
+        settle()
+
+        val targetSends = rig.sent.filter { it.second == "spotify:track:target" }.map { it.third }
+        assertEquals(listOf(false), targetSends)
+        assertEquals(0, rig.sync.waiting)
+    }
+
+    @Test fun pendingSentVersionedDoesNotEraseNewerToggleWithSameBoolean() {
+        val pending = LibraryOutbox.Pending(null)
+        pending.put("spotify:track:a", true)
+        pending.put("spotify:track:a", false)
+        // Old v1 true is NOT removed if v3 true arrives later; test via Book + Sync
+        val book = LibraryOutbox.Book(null)
+        book.signedIn("user-a")
+        book.put("spotify:track:a", true)
+        book.put("spotify:track:a", false)
+        book.put("spotify:track:a", true)
+        assertEquals(mapOf("spotify:track:a" to true), book.due("user-a"))
+    }
+
+    @Test fun failureThenSupersedingUnlikePreventsOlderRetryFromReLiking() = test { rig ->
+        // 1) Offline / failing like queued for track:a
+        rig.fail = { java.io.IOException("network error") }
+        rig.sync.put("spotify:track:a", true)
+        settle()
+        assertEquals(1, rig.sync.waiting)
+        assertEquals(listOf(5_000L), rig.pauses)
+
+        // 2) Network recovers and user explicitly unlikes track:a online (superseding old outbox entry)
+        rig.fail = { null }
+        rig.sync.supersede("spotify:track:a")
+        assertEquals(0, rig.sync.waiting)
+
+        // 3) Old retry timer fires -> nothing is sent, so old like never undoes newer unlike!
+        rig.resume.send(Unit)
+        settle()
+        assertTrue("Stale retry must not re-like track:a after supersede", rig.sent.isEmpty())
+    }
 }

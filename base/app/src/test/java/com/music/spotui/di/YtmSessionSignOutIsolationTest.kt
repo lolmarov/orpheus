@@ -16,8 +16,12 @@ import app.myspoti.api.RecentEntry
 import app.myspoti.api.RecentItem
 import app.myspoti.api.Shelf
 import app.myspoti.api.Track
+import app.myspoti.ytmusic.InnerTube
 import app.myspoti.ytmusic.Ytm
+import app.myspoti.ytmusic.YtmLibrary
 import app.myspoti.ytmusic.YtmParse
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.toResponseBody
 import com.music.spotui.data.api.ScreenCache
 import com.music.spotui.data.entity.AlbumsModel
 import com.music.spotui.data.entity.ContextPageModel
@@ -597,5 +601,148 @@ class YtmSessionSignOutIsolationTest {
         } finally {
             tmpDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun signOutAndAccountSwitchInvalidateYtmLibraryCursorsWithoutEagerLazyAccountInit() = runBlocking {
+        // 1) Sign-out without touching YtmSessionManager.account must NOT eagerly initialize lazy account/WebView.
+        YtmSessionManager.refreshSignInProvider = { false }
+        YtmSessionManager.signOutAction = {}
+        assertFalse(YtmSessionManager.isAccountInitializedForTests())
+        YtmSessionManager.signOut()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(
+            "YtmSessionManager.signOut() must not eagerly initialize lazy YtmAccount",
+            YtmSessionManager.isAccountInitializedForTests(),
+        )
+
+        // 2) Active YtmLibrary cursor with same browseId (VLLM) across A -> B switch and late A browseMore response.
+        val browseMoreStarted = CompletableDeferred<Unit>()
+        val browseMoreRelease = CompletableDeferred<Unit>()
+        var activeDataset = "A"
+        val rec = okhttp3.Interceptor { chain ->
+            val r = chain.request()
+            val token = r.url.queryParameter("ctoken")
+            val bodyJson = if (token == null) {
+                val trackId = if (activeDataset == "A") "vidA_0001" else "vidB_0001"
+                """
+                {
+                  "contents": {
+                    "singleColumnBrowseResultsRenderer": {
+                      "tabs": [{
+                        "tabRenderer": {
+                          "content": {
+                            "sectionListRenderer": {
+                              "contents": [{
+                                "musicPlaylistShelfRenderer": {
+                                  "contents": [
+                                    {
+                                      "musicResponsiveListItemRenderer": {
+                                        "flexColumns": [{
+                                          "musicResponsiveListItemFlexColumnRenderer": {
+                                            "text": { "runs": [{ "text": "Song $activeDataset 1", "navigationEndpoint": { "watchEndpoint": { "videoId": "$trackId" } } }] }
+                                          }
+                                        }, {
+                                          "musicResponsiveListItemFlexColumnRenderer": {
+                                            "text": { "runs": [{ "text": "Artist $activeDataset" }] }
+                                          }
+                                        }],
+                                        "playlistItemData": { "videoId": "$trackId" }
+                                      }
+                                    },
+                                    {
+                                      "continuationItemRenderer": {
+                                        "continuationEndpoint": { "continuationCommand": { "token": "NEXT-$activeDataset" } }
+                                      }
+                                    }
+                                  ]
+                                }
+                              }]
+                            }
+                          }
+                        }
+                      }]
+                    }
+                  }
+                }
+                """.trimIndent()
+            } else {
+                if (token == "NEXT-A") {
+                    browseMoreStarted.complete(Unit)
+                    runBlocking { browseMoreRelease.await() }
+                }
+                val trackId = if (token == "NEXT-A") "vidA_0002" else "vidB_0002"
+                val title = if (token == "NEXT-A") "Song A 2" else "Song B 2"
+                """
+                {
+                  "onResponseReceivedActions": [{
+                    "appendContinuationItemsAction": {
+                      "continuationItems": [
+                        {
+                          "musicResponsiveListItemRenderer": {
+                            "flexColumns": [{
+                              "musicResponsiveListItemFlexColumnRenderer": {
+                                "text": { "runs": [{ "text": "$title", "navigationEndpoint": { "watchEndpoint": { "videoId": "$trackId" } } }] }
+                              }
+                            }, {
+                              "musicResponsiveListItemFlexColumnRenderer": {
+                                "text": { "runs": [{ "text": "Artist" }] }
+                              }
+                            }],
+                            "playlistItemData": { "videoId": "$trackId" }
+                          }
+                        }
+                      ]
+                    }
+                  }]
+                }
+                """.trimIndent()
+            }
+            okhttp3.Response.Builder()
+                .request(r)
+                .protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(bodyJson.toResponseBody("application/json".toMediaType()))
+                .build()
+        }
+        val innerTube = InnerTube(
+            okhttp3.OkHttpClient.Builder().addInterceptor(rec).build(),
+            cookies = { "PREF=x; SAPISID=test; SID=test" },
+            clientVersion = { "1.2.3" },
+            nowSeconds = { 1_700_000_000L },
+        )
+        val ytmLib = YtmLibrary(innerTube)
+        YtmSessionManager.libraryForTests = ytmLib
+        YtmSessionManager.refreshSignInProvider = { true }
+        YtmSessionManager.accountNameProvider = { if (activeDataset == "A") "@accA" else "@accB" }
+        YtmSessionManager.accountKeyProvider = { if (activeDataset == "A") "UC_YTM_A" else "UC_YTM_B" }
+
+        YtmSessionManager.onSignInFinished(true)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        val pageA1 = ytmLib.likedTracks(offset = 0, limit = 1)
+        assertEquals(listOf("ytmusic:track:vidA_0001"), pageA1.items.map { it.uri })
+
+        val inFlightA = launch(Dispatchers.IO) {
+            ytmLib.likedTracks(offset = 1, limit = 1)
+        }
+        browseMoreStarted.await()
+
+        // Switch A -> B: YtmSessionManager must invalidate YtmLibrary cursors immediately.
+        activeDataset = "B"
+        YtmSessionManager.onSignInFinished(true)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        // Complete late A browseMore response; it must NOT poison B's cursor for VLLM.
+        browseMoreRelease.complete(Unit)
+        inFlightA.join()
+
+        val pageB = ytmLib.likedTracks(offset = 0, limit = 10)
+        assertEquals(
+            listOf("ytmusic:track:vidB_0001", "ytmusic:track:vidB_0002"),
+            pageB.items.map { it.uri },
+        )
+        assertFalse(pageB.items.any { it.uri.contains("vidA") })
     }
 }

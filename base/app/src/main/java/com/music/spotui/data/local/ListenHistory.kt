@@ -113,6 +113,19 @@ object ListenHistory {
         }
     }
 
+    private fun isEventOwnerCurrentLocked(event: ListeningEvent): Boolean {
+        return if (isYtmEvent(event)) {
+            val activeYtm = ytmOwnerKey() ?: pendingYtmKey ?: "default"
+            val explicitOwner = event.serviceOwnerKey?.trim()?.takeIf { it.isNotBlank() }
+                ?: event.profileId.takeIf { it.startsWith("ytm_channel_") || it.startsWith("ytm_") }
+            explicitOwner == null || explicitOwner == activeYtm
+        } else {
+            val activeProfile = ownerKey() ?: "default"
+            val eventOwner = event.serviceOwnerKey?.trim()?.takeIf { it.isNotBlank() } ?: event.profileId
+            eventOwner == activeProfile
+        }
+    }
+
     fun recordEvent(event: ListeningEvent) {
         if (privateSession) return
         if (!event.legacy && event.playedMs < MIN_PLAYED_MS) return
@@ -120,6 +133,7 @@ object ListenHistory {
         val ytm = isYtmEvent(event)
         val line = event.toJson().toString()
         synchronized(lock) {
+            if (!isEventOwnerCurrentLocked(event)) return
             val f = (if (ytm) ytmEventsFile else eventsFile) ?: return
             val current = if (ytm) readYtmV2Locked() else readV2Locked()
             if (current.any { it.eventId == event.eventId }) return
@@ -229,15 +243,29 @@ object ListenHistory {
         if (!includeMigratedLegacy) return@synchronized v2
         val seen = v2.map { it.eventId }.toHashSet()
         val profile = ownerKey() ?: "default"
+        val activeYtm = ytmOwnerKey() ?: pendingYtmKey ?: "default"
         val migrated = (readLegacyLocked() + readYtmLegacyLocked()).mapNotNull { l ->
             val id = legacyEventId(l)
             if (!seen.add(id)) return@mapNotNull null
-            migrateLegacyListen(l, id, profile)
+            val migratedEvent = migrateLegacyListen(l, id, profile)
+            if (isYtmListen(l)) migratedEvent.copy(serviceOwnerKey = activeYtm) else migratedEvent
         }
         migrated + v2
     }
 
-    fun clear() = synchronized(lock) {
+    /** Clears active Spotify/local listening history and owner stamp without touching YTM history or owner. */
+    fun clearSpotify() = synchronized(lock) {
+        extractYtmFromSharedLocked()
+        loaded = null
+        loadedEvents = null
+        file?.delete()
+        eventsFile?.delete()
+        owner()?.delete()
+        Unit
+    }
+
+    /** Clears both Spotify/local and YTM listening history and owner stamps. */
+    fun clearAll() = synchronized(lock) {
         loaded = null
         loadedEvents = null
         loadedYtm = null
@@ -249,7 +277,10 @@ object ListenHistory {
         ytmFile?.delete()
         ytmEventsFile?.delete()
         ytmOwner()?.delete()
+        Unit
     }
+
+    fun clear() = clearAll()
 
     /*
      * The history belongs to the account it was heard on, as the downloads do (OfflineAccounts): on an
@@ -330,6 +361,7 @@ object ListenHistory {
     fun park(key: String?) = synchronized(lock) {
         val f = file ?: return@synchronized
         val ef = eventsFile
+        extractYtmFromSharedLocked()
         val owner = ownerKey() ?: key ?: "unclaimed-${java.util.UUID.randomUUID()}"
         runCatching { if (f.exists()) moveInto(f, parked(owner)!!) }
         runCatching { if (ef != null && ef.exists()) moveInto(ef, parkedV2(owner)!!) }

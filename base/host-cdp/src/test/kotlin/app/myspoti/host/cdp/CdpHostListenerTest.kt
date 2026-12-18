@@ -83,4 +83,57 @@ class CdpHostListenerTest {
         }.exceptionOrNull()
         assertTrue(postCloseErr != null)
     }
+
+    @Test
+    fun audit17_reloadArmsLoadWaiterBeforeSendSoFastLoadEventDoesNotHang() = runBlocking {
+        val listener = CdpHost.Listener()
+        lateinit var ws: WebSocket
+        ws = Proxy.newProxyInstance(
+            WebSocket::class.java.classLoader,
+            arrayOf(WebSocket::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "send" -> {
+                    val payload = args?.getOrNull(0) as? String ?: ""
+                    if (payload.contains("\"Page.reload\"")) {
+                        // Fast synchronous Page.loadEventFired arrives BEFORE Page.reload's reply and BEFORE awaitLoad().
+                        listener.onMessage(ws, """{"method":"Page.loadEventFired","params":{}}""")
+                        val id = Regex("\"id\":(\\d+)").find(payload)?.groupValues?.get(1)?.toInt() ?: 1
+                        listener.onMessage(ws, """{"id":$id,"result":{}}""")
+                    }
+                    true
+                }
+                "close" -> true
+                "cancel" -> Unit
+                else -> null
+            }
+        } as WebSocket
+
+        val host = CdpHost(ws, listener)
+        withTimeout(2_000) {
+            host.reload()
+            host.awaitLoad()
+        }
+    }
+
+    @Test
+    fun audit17_disconnectCompletesAwaitLoadWaiterInsteadOfHanging() = runBlocking {
+        val listener = CdpHost.Listener()
+        val ws = fakeWebSocket()
+        val host = CdpHost(ws, listener)
+
+        val failure = CompletableDeferred<Throwable>()
+        val job = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+            try {
+                host.awaitLoad()
+            } catch (t: Throwable) {
+                failure.complete(t)
+            }
+        }
+
+        listener.onClosed(ws, 1006, "socket dropped")
+        val err = withTimeout(2_000) { failure.await() }
+        job.join()
+        assertTrue(err.message.orEmpty().contains("1006"))
+    }
 }

@@ -360,4 +360,139 @@ class YtmHistoryIsolationCatalogAuditTest {
         val after = ListenHistory.all()
         assertEquals(setOf("Shared Spotify", "Shared Local"), after.map { it.title }.toSet())
     }
+
+    @Test
+    fun audit2_delayedYtmFinalizationAcrossAccountSwitchNeverLandsInBOrDoubleRecordsOnReturn() = runBlocking {
+        var currentId = "UC_ACC_A"
+        var currentName = "@accA"
+        YtmSessionManager.refreshSignInProvider = { true }
+        YtmSessionManager.accountKeyProvider = { currentId }
+        YtmSessionManager.accountNameProvider = { currentName }
+
+        // Sign into YTM Account A.
+        YtmSessionManager.onSignInFinished(true)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        val keyA = YtmSessionManager.stableAccountKey("UC_ACC_A")
+        assertEquals(keyA, ListenHistory.currentYtmAccountKey())
+
+        // Simulate playback on Account A via ListeningSessionTracker (> 30s).
+        val tracker = com.music.spotui.data.local.ListeningSessionTracker(
+            minPlayedMs = 30_000L,
+            onRecord = { ev -> ListenHistory.recordEvent(ev) },
+        )
+        var elapsed = 1_000L
+        var wall = 1_710_000_000_000L
+        tracker.onTick(
+            profileId = ListenHistory.currentProfileId(),
+            trackKey = "ytmusic:track:yt_delayed_a",
+            title = "Delayed A Song",
+            artist = "Artist A",
+            artists = listOf("Artist A"),
+            album = "Album A",
+            cover = "",
+            catalog = ListeningCatalog.YTM,
+            delivery = PlaybackDelivery.ONLINE,
+            durationMs = 180_000L,
+            positionMs = 0L,
+            isPlaying = true,
+            isBuffering = false,
+            visibleOfficialClip = false,
+            elapsedNowMs = elapsed,
+            wallNowMs = wall,
+        )
+        elapsed += 45_000L
+        wall += 45_000L
+        tracker.onTick(
+            profileId = ListenHistory.currentProfileId(),
+            trackKey = "ytmusic:track:yt_delayed_a",
+            title = "Delayed A Song",
+            artist = "Artist A",
+            artists = listOf("Artist A"),
+            album = "Album A",
+            cover = "",
+            catalog = ListeningCatalog.YTM,
+            delivery = PlaybackDelivery.ONLINE,
+            durationMs = 180_000L,
+            positionMs = 45_000L,
+            isPlaying = true,
+            isBuffering = false,
+            visibleOfficialClip = false,
+            elapsedNowMs = elapsed,
+            wallNowMs = wall,
+        )
+        // Capture a stale/delayed event created under A before switching to B, AND flush A before switch.
+        val lateEventsFromA = mutableListOf<ListeningEvent>()
+        val staleTracker = com.music.spotui.data.local.ListeningSessionTracker(
+            minPlayedMs = 30_000L,
+            onRecord = { ev -> lateEventsFromA += ev },
+        )
+        staleTracker.onTick(
+            profileId = ListenHistory.currentProfileId(),
+            trackKey = "ytmusic:track:yt_late_a",
+            title = "Late A Event",
+            artist = "Artist A",
+            artists = listOf("Artist A"),
+            album = "Album A",
+            cover = "",
+            catalog = ListeningCatalog.YTM,
+            delivery = PlaybackDelivery.ONLINE,
+            durationMs = 180_000L,
+            positionMs = 0L,
+            isPlaying = true,
+            isBuffering = false,
+            visibleOfficialClip = false,
+            elapsedNowMs = 1_000L,
+            wallNowMs = 1_710_000_000_000L,
+        )
+        staleTracker.onTick(
+            profileId = ListenHistory.currentProfileId(),
+            trackKey = "ytmusic:track:yt_late_a",
+            title = "Late A Event",
+            artist = "Artist A",
+            artists = listOf("Artist A"),
+            album = "Album A",
+            cover = "",
+            catalog = ListeningCatalog.YTM,
+            delivery = PlaybackDelivery.ONLINE,
+            durationMs = 180_000L,
+            positionMs = 40_000L,
+            isPlaying = true,
+            isBuffering = false,
+            visibleOfficialClip = false,
+            elapsedNowMs = 41_000L,
+            wallNowMs = 1_710_000_040_000L,
+        )
+        staleTracker.flush(41_000L, 1_710_000_040_000L)
+        assertEquals(1, lateEventsFromA.size)
+        assertEquals(keyA, lateEventsFromA[0].serviceOwnerKey)
+
+        // Flush tracker into A before switching, then switch to Account B.
+        tracker.flush(elapsed, wall)
+        currentId = "UC_ACC_B"
+        currentName = "@accB"
+        YtmSessionManager.onSignInFinished(true)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        val keyB = YtmSessionManager.stableAccountKey("UC_ACC_B")
+        assertEquals(keyB, ListenHistory.currentYtmAccountKey())
+        assertTrue(ListenHistory.allEvents().none { it.title == "Delayed A Song" })
+
+        // Now deliver the late Account A event while B is active -> MUST be rejected!
+        ListenHistory.recordEvent(lateEventsFromA[0])
+        assertTrue(
+            "Late Account A event must never land in Account B history",
+            ListenHistory.allEvents().none { it.eventId == lateEventsFromA[0].eventId || it.title == "Late A Event" },
+        )
+
+        // Switch back to Account A -> Delayed A Song recorded exactly once, and repeating recordEvent does not duplicate.
+        currentId = "UC_ACC_A"
+        currentName = "@accA"
+        YtmSessionManager.onSignInFinished(true)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        val backEvents = ListenHistory.allEvents().filter { it.title == "Delayed A Song" }
+        assertEquals("Returning to Account A must keep single record without double-recording", 1, backEvents.size)
+        ListenHistory.recordEvent(backEvents[0])
+        assertEquals(1, ListenHistory.allEvents().count { it.title == "Delayed A Song" })
+    }
 }

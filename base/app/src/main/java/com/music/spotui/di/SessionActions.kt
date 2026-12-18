@@ -40,9 +40,31 @@ object SessionActions {
      * and cache (in the host). Downloads are put aside under the account (OfflineAccounts), not deleted.
      * With other accounts kept on the phone, this one is removed and the one used last takes over.
      */
+    internal interface HostDriver {
+        val multiProfile: Boolean
+        val accounts: app.myspoti.host.android.AccountList
+        fun logout()
+        fun switchProfile(profile: String)
+        fun addProfile()
+        fun removeProfile(profile: String)
+        fun accountChanged()
+    }
+
+    internal var hostDriverForTests: HostDriver? = null
+
+    private fun driver(): HostDriver = hostDriverForTests ?: object : HostDriver {
+        override val multiProfile: Boolean get() = MyspotiRuntime.host.multiProfile
+        override val accounts: app.myspoti.host.android.AccountList get() = MyspotiRuntime.host.accounts.list.value
+        override fun logout() { MyspotiRuntime.host.logout() }
+        override fun switchProfile(profile: String) = MyspotiRuntime.host.switchProfile(profile)
+        override fun addProfile() = MyspotiRuntime.host.addProfile()
+        override fun removeProfile(profile: String) = MyspotiRuntime.host.removeProfile(profile)
+        override fun accountChanged() = MyspotiRuntime.accountChanged()
+    }
+
     fun logout(context: android.content.Context) {
-        val host = MyspotiRuntime.host
-        val list = host.accounts.list.value
+        val host = driver()
+        val list = host.accounts
         if (host.multiProfile && list.others.isNotEmpty()) {
             removeAccount(context, list.active)
             return
@@ -66,8 +88,9 @@ object SessionActions {
         switchProfile: () -> Unit = {},
     ) {
         // This account's downloads go aside: the next account on the phone sees none of them.
+        val host = driver()
         val account = com.music.spotui.data.api.ProfileCache.id
-        val key = account?.let { com.music.spotui.data.offline.OfflineAccounts.keyOf(it) } ?: MyspotiRuntime.host.accounts.list.value.current?.key
+        val key = account?.let { com.music.spotui.data.offline.OfflineAccounts.keyOf(it) } ?: host.accounts.current?.key
         MyspotiRuntime.scope.launch {
             runCatching { com.music.spotui.data.offline.OfflineAccounts.park(app, account) }
                 .onFailure { Logbook.log("offline: sign-out park failed: ${it.message}") }
@@ -76,11 +99,15 @@ object SessionActions {
             .edit().putBoolean("LoggedIn", false).remove("CurrentAccountName").apply()
         com.music.spotui.data.repository.AccountRepository.onSpotifyDisconnected()
         // Nothing of the account keeps playing or showing: local songs, the clip, the notification.
-        LocalPlayer.stop()
+        if (hostDriverForTests == null) {
+            LocalPlayer.stop()
+            com.music.spotui.video.MusicVideoController.clearSession()
+            PlaybackService.end()
+        }
         com.music.spotui.data.preferences.OfflineModePref.clearAll()
-        com.music.spotui.video.MusicVideoController.clearSession()
-        PlaybackService.end()
-        runCatching { MyspotiRuntime.scope.launch { runCatching { MyspotiRuntime.api.player.pause() } } }
+        if (MyspotiRuntime.isStarted) {
+            runCatching { MyspotiRuntime.scope.launch { runCatching { MyspotiRuntime.api.player.pause() } } }
+        }
         com.music.spotui.ui.screens.ContextViewModel.clearCache()
         com.music.spotui.data.repository.DualHomeRepository.invalidate()
         com.music.spotui.ai.AiDjSessionManager.deactivate()
@@ -103,7 +130,7 @@ object SessionActions {
             app.getSharedPreferences(name, android.content.Context.MODE_PRIVATE).edit().clear().apply()
         }
         com.music.spotui.ai.PlaybackTelemetry.onAccountSwitched(flushPrevious = !forget)
-        if (forget) com.music.spotui.data.local.ListenHistory.clear()
+        if (forget) com.music.spotui.data.local.ListenHistory.clearSpotify()
         else com.music.spotui.data.local.ListenHistory.park(key)
         com.music.spotui.ai.AiDjSessionManager.onProfileChanged(
             com.music.spotui.data.local.ListenHistory.currentProfileId(),
@@ -112,7 +139,7 @@ object SessionActions {
         // Switch profile before accountChanged() so MyspotiRuntime reads the incoming active profile.
         switchProfile()
         // The API's token, username and Jam, and the plan: the next account's are read.
-        MyspotiRuntime.accountChanged()
+        host.accountChanged()
     }
 
     /**
@@ -121,9 +148,9 @@ object SessionActions {
      * profile, signed in as it was left. Without WebView profiles, one account at a time: signs out.
      */
     fun switchAccount(context: android.content.Context, profile: String) {
-        val host = MyspotiRuntime.host
+        val host = driver()
         if (!host.multiProfile) { logout(context); return }
-        val list = host.accounts.list.value
+        val list = host.accounts
         if (profile == list.active || list.accounts.none { it.profile == profile }) return
         Logbook.log("account: switching to another account kept on the phone")
         leaveAccount(context.applicationContext, forget = false) {
@@ -134,7 +161,7 @@ object SessionActions {
 
     /** "Add account": this one stays kept, and Spotify's sign-in page opens in a new profile. Without profiles: signs out. */
     fun addAccount(context: android.content.Context) {
-        val host = MyspotiRuntime.host
+        val host = driver()
         if (!host.multiProfile) { logout(context); return }
         Logbook.log("account: adding an account")
         leaveAccount(context.applicationContext, forget = false) {
@@ -149,9 +176,9 @@ object SessionActions {
      * used last takes over again. False when there is none to go back to.
      */
     fun backToPreviousAccount(context: android.content.Context): Boolean {
-        val host = MyspotiRuntime.host
+        val host = driver()
         if (!host.multiProfile) return false
-        val list = host.accounts.list.value
+        val list = host.accounts
         val previous = list.others.firstOrNull() ?: return false
         val left = list.current
         switchAccount(context, previous.profile)
@@ -166,8 +193,8 @@ object SessionActions {
      * account is first left for the one used last; the only account left is signed out instead.
      */
     fun removeAccount(context: android.content.Context, profile: String) {
-        val host = MyspotiRuntime.host
-        val list = host.accounts.list.value
+        val host = driver()
+        val list = host.accounts
         val gone = list.accounts.firstOrNull { it.profile == profile } ?: return
         if (profile == list.active) {
             val next = list.others.firstOrNull()

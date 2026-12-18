@@ -22,16 +22,55 @@ object LibraryOutbox {
     private const val LEGACY = "pending"
     private const val BOOK = "book"
 
+    data class DueEntry(val uri: String, val saved: Boolean, val version: Long)
+
     /** What waits, in order: item uri -> saved. Pure, for tests: see [Pending]. */
     class Pending(text: String?) {
+        private var nextVersion = 0L
+        private val versions = HashMap<String, Long>()
         private val items = LinkedHashMap<String, Boolean>().apply {
-            runCatching { JSONObject(text ?: "{}") }.getOrNull()?.let { o -> o.keys().forEach { put(it, o.optBoolean(it)) } }
+            runCatching { JSONObject(text ?: "{}") }.getOrNull()?.let { o ->
+                o.keys().forEach {
+                    put(it, o.optBoolean(it))
+                    versions[it] = ++nextVersion
+                }
+            }
         }
         val all: Map<String, Boolean> get() = items
 
         /** The newest tap on [uri]: it moves to the end, the earlier one is forgotten. */
-        fun put(uri: String, saved: Boolean) { items.remove(uri); items[uri] = saved }
-        fun sent(uri: String, saved: Boolean) { if (items[uri] == saved) items.remove(uri) }
+        fun put(uri: String, saved: Boolean) { putVersioned(uri, saved) }
+        fun putVersioned(uri: String, saved: Boolean): Long {
+            val v = ++nextVersion
+            items.remove(uri)
+            items[uri] = saved
+            versions[uri] = v
+            return v
+        }
+        fun versionOf(uri: String): Long = versions[uri] ?: 0L
+        fun entries(): List<DueEntry> = items.entries.map { (u, s) -> DueEntry(u, s, versions[u] ?: 0L) }
+        fun supersede(uri: String): Long {
+            val v = ++nextVersion
+            items.remove(uri)
+            versions[uri] = v
+            return v
+        }
+        internal fun restoreVersions(raw: JSONObject?) {
+            raw ?: return
+            raw.keys().forEach { uri ->
+                val v = raw.optLong(uri, 0L)
+                if (v > (versions[uri] ?: 0L)) versions[uri] = v
+                if (v > nextVersion) nextVersion = v
+            }
+        }
+        internal fun versionsJson(): JSONObject = JSONObject().apply {
+            versions.forEach { (u, v) -> if (v > 0L) put(u, v) }
+        }
+        fun sent(uri: String, saved: Boolean) { sentVersioned(uri, saved, expectedVersion = null) }
+        fun sentVersioned(uri: String, saved: Boolean, expectedVersion: Long?) {
+            val matchesVersion = expectedVersion == null || versions[uri] == expectedVersion
+            if (matchesVersion && items[uri] == saved) items.remove(uri)
+        }
         fun text(): String = JSONObject(items as Map<*, *>).toString()
     }
 
@@ -50,18 +89,27 @@ object LibraryOutbox {
             runCatching { JSONObject(text ?: "{}") }.getOrNull()?.let { o ->
                 account = o.optString("account").ifBlank { null }
                 o.optJSONObject("lists")?.let { l -> l.keys().forEach { k -> lists[k] = Pending(l.optJSONObject(k)?.toString()) } }
+                o.optJSONObject("versions")?.let { v ->
+                    v.keys().forEach { k -> list(k).restoreVersions(v.optJSONObject(k)) }
+                }
             }
         }
 
         /** The list sent now: the account's, or the session's while its account is not known. */
         val key: String get() = account ?: SESSION
         fun due(key: String): Map<String, Boolean> = lists[key]?.all.orEmpty()
+        fun dueEntries(key: String): List<DueEntry> = lists[key]?.entries().orEmpty()
+        fun versionOf(key: String, uri: String): Long = lists[key]?.versionOf(uri) ?: 0L
         /** Changes kept for another account (or put aside), not sent in this session. */
         val keptForOthers: Int get() = lists.filterKeys { it != key }.values.sumOf { it.all.size }
 
-        fun put(uri: String, saved: Boolean) = list(key).put(uri, saved)
-        fun sent(key: String, uri: String, saved: Boolean) {
-            lists[key]?.let { it.sent(uri, saved); if (it.all.isEmpty()) lists.remove(key) }
+        fun put(uri: String, saved: Boolean) { list(key).put(uri, saved) }
+        fun supersede(uri: String): Long = list(key).supersede(uri)
+        fun sent(key: String, uri: String, saved: Boolean, expectedVersion: Long? = null) {
+            lists[key]?.let {
+                it.sentVersioned(uri, saved, expectedVersion)
+                if (it.all.isEmpty() && it.versionsJson().length() == 0) lists.remove(key)
+            }
         }
 
         /** The session's account is [id]: what the session did before is that account's (and newer). */
@@ -95,6 +143,12 @@ object LibraryOutbox {
         fun text(): String = JSONObject().apply {
             account?.let { put("account", it) }
             put("lists", JSONObject().apply { lists.forEach { (k, p) -> if (p.all.isNotEmpty()) put(k, JSONObject(p.text())) } })
+            put("versions", JSONObject().apply {
+                lists.forEach { (k, p) ->
+                    val vj = p.versionsJson()
+                    if (vj.length() > 0) put(k, vj)
+                }
+            })
         }.toString()
 
         private fun list(key: String) = lists.getOrPut(key) { Pending(null) }
@@ -175,6 +229,14 @@ object LibraryOutbox {
             request()
         }
 
+        /** Records a newer confirmed online action for the active profile so older outbox retries cannot undo it. */
+        fun supersede(uri: String): Long = synchronized(book) {
+            claim()
+            val v = book.supersede(uri)
+            save(book.text())
+            v
+        }
+
         fun signedOut() = synchronized(book) { book.signedOut(); save(book.text()) }
 
         val waiting: Int get() = synchronized(book) { claim(); book.due(book.key).size }
@@ -204,26 +266,31 @@ object LibraryOutbox {
 
         /** Sends the session account's changes, oldest first. */
         private suspend fun pass(): Outcome {
-            val (key, due) = synchronized(book) { claim(); book.key to book.due(book.key).toList() }
+            val (key, due) = synchronized(book) { claim(); book.key to book.dueEntries(book.key) }
             var later = false
-            for ((uri, saved) in due) {
-                // Another account signed in meanwhile: its own list, in a new round.
-                if (synchronized(book) { claim(); book.key } != key) return Outcome.AGAIN
-                val error = try { send(uri, saved); null } catch (e: CancellationException) { throw e } catch (e: Exception) { e }
+            for (entry in due) {
+                // Verify account and monotonic action version before sending so stale retries never undo newer taps.
+                val latest = synchronized(book) {
+                    claim()
+                    if (book.key != key) return Outcome.AGAIN
+                    book.dueEntries(key).firstOrNull { it.uri == entry.uri }
+                }
+                if (latest == null || latest.version != entry.version || latest.saved != entry.saved) continue
+                val error = try { send(entry.uri, entry.saved); null } catch (e: CancellationException) { throw e } catch (e: Exception) { e }
                 if (error == null) {
-                    synchronized(book) { book.sent(key, uri, saved); save(book.text()) }
-                    log("library: $uri ${if (saved) "saved" else "removed"} on Spotify (kept from earlier)")
+                    synchronized(book) { book.sent(key, entry.uri, entry.saved, entry.version); save(book.text()) }
+                    log("library: ${entry.uri} ${if (entry.saved) "saved" else "removed"} on Spotify (kept from earlier)")
                     continue
                 }
                 val why = "${error.javaClass.simpleName} ${error.message}"
                 when (failureOf(error)) {
                     Failure.REFUSED -> {
-                        synchronized(book) { book.sent(key, uri, saved); save(book.text()) }
-                        log("library: $uri dropped, Spotify refused it ($why)")
+                        synchronized(book) { book.sent(key, entry.uri, entry.saved, entry.version); save(book.text()) }
+                        log("library: ${entry.uri} dropped, Spotify refused it ($why)")
                     }
-                    Failure.SERVER -> { later = true; log("library: $uri still kept for later ($why)") }
-                    Failure.NETWORK -> { log("library: $uri still kept for later ($why)"); return Outcome.LATER }
-                    Failure.SESSION -> { log("library: $uri still kept for later, waiting for the session ($why)"); return Outcome.LATER }
+                    Failure.SERVER -> { later = true; log("library: ${entry.uri} still kept for later ($why)") }
+                    Failure.NETWORK -> { log("library: ${entry.uri} still kept for later ($why)"); return Outcome.LATER }
+                    Failure.SESSION -> { log("library: ${entry.uri} still kept for later, waiting for the session ($why)"); return Outcome.LATER }
                 }
             }
             return if (later) Outcome.LATER else Outcome.DONE
@@ -233,6 +300,8 @@ object LibraryOutbox {
     @Volatile private var sync: Sync? = null
 
     fun put(uri: String, saved: Boolean) { sync?.put(uri, saved) }
+    /** Marks any queued offline decision for [uri] on the active profile as superseded by a newer decision. */
+    fun supersede(uri: String) { sync?.supersede(uri) }
     /** Sends what waits (one worker: see [Sync]). */
     fun request() { sync?.request() }
     /** At sign-out: the account's changes stay its own, the next account starts with none. */

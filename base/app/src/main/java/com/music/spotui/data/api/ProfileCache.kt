@@ -36,12 +36,19 @@ object ProfileCache {
     }
 
     fun ensure(context: Context) {
-        if (name != null) return
+        val currentId = id
+        if (name != null && (currentId == null || !com.music.spotui.data.offline.OfflineAccounts.needsConfirmationOrRetry(currentId))) return
         if (!fetching.compareAndSet(false, true)) return
         MyspotiRuntime.scope.launch {
             try {
                 while (true) {
                     val requestGeneration = generation.get()
+                    val resolvedId = id
+                    if (name != null && !resolvedId.isNullOrBlank()) {
+                        if (generation.get() != requestGeneration) continue
+                        com.music.spotui.data.offline.OfflineAccounts.claim(context.applicationContext, resolvedId)
+                        return@launch
+                    }
                     MyspotiRuntime.api.ready.first { it }
                     val me = runCatching { MyspotiRuntime.api.users.me() }.getOrNull()
                     // The session was lost meanwhile: this profile may be the account before, the next one's is read.

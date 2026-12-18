@@ -1,8 +1,11 @@
 package app.myspoti.ytmusic
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -471,5 +474,97 @@ class YtmLibraryPaginationTest {
         assertEquals(dupCount, stats.duplicateRows)
         assertEquals(nonSongCount, stats.nonSongRows)
         assertFalse(stats.hasMore)
+    }
+
+    @Test
+    fun `browseMore timeout does not burn continuation token so retry at offset 2 loads 3 and 4`() = runTest {
+        var nextCalls = 0
+        val rec = Recorded { r, _ ->
+            val token = r.url.queryParameter("ctoken")
+            if (token == null) {
+                buildFirstPage(listOf(1, 2), nextToken = "NEXT", headerTotal = 4)
+            } else {
+                assertEquals("NEXT", token)
+                nextCalls++
+                if (nextCalls == 1) {
+                    throw java.net.SocketTimeoutException("simulated NEXT timeout")
+                }
+                buildContinuationPage(listOf(3, 4), nextToken = null)
+            }
+        }
+
+        val lib = YtmLibrary(api(rec))
+        val first = lib.likedTracks(offset = 0, limit = 2)
+        assertEquals(listOf("ytmusic:track:vid00000001", "ytmusic:track:vid00000002"), first.items.map { it.uri })
+        assertEquals(2, first.nextOffset)
+
+        val err = runCatching { lib.likedTracks(offset = 2, limit = 2) }.exceptionOrNull()
+        assertNotNull(err, "Expected timeout on first NEXT attempt")
+        assertEquals(1, nextCalls)
+
+        val retry = lib.likedTracks(offset = 2, limit = 2)
+        assertEquals(2, nextCalls)
+        assertEquals(listOf("ytmusic:track:vid00000003", "ytmusic:track:vid00000004"), retry.items.map { it.uri })
+        assertEquals(4, retry.total)
+        assertNull(retry.nextOffset)
+    }
+
+    @Test
+    fun `cancellation during browseMore does not burn continuation token on retry`() = runBlocking {
+        var nextCalls = 0
+        val started = CompletableDeferred<Unit>()
+        val rec = Recorded { r, _ ->
+            val token = r.url.queryParameter("ctoken")
+            if (token == null) {
+                buildFirstPage(listOf(1, 2), nextToken = "NEXT", headerTotal = 4)
+            } else {
+                nextCalls++
+                if (nextCalls == 1) {
+                    started.complete(Unit)
+                    Thread.sleep(250)
+                }
+                buildContinuationPage(listOf(3, 4), nextToken = null)
+            }
+        }
+
+        val lib = YtmLibrary(api(rec))
+        val first = lib.likedTracks(offset = 0, limit = 2)
+        assertEquals(2, first.items.size)
+
+        val job = launch(Dispatchers.IO) {
+            lib.likedTracks(offset = 2, limit = 2)
+        }
+        started.await()
+        job.cancel()
+        job.join()
+
+        val retry = lib.likedTracks(offset = 2, limit = 2)
+        assertEquals(listOf("ytmusic:track:vid00000003", "ytmusic:track:vid00000004"), retry.items.map { it.uri })
+        assertEquals(4, retry.total)
+        assertNull(retry.nextOffset)
+    }
+
+    @Test
+    fun `malformed browseMore response does not partially mutate cursor before retry`() = runTest {
+        var nextCalls = 0
+        val rec = Recorded { r, _ ->
+            val token = r.url.queryParameter("ctoken")
+            if (token == null) {
+                buildFirstPage(listOf(1, 2), nextToken = "NEXT", headerTotal = 4)
+            } else {
+                nextCalls++
+                if (nextCalls == 1) "{not-valid-json" else buildContinuationPage(listOf(3, 4), nextToken = null)
+            }
+        }
+
+        val lib = YtmLibrary(api(rec))
+        lib.likedTracks(offset = 0, limit = 2)
+        assertNotNull(runCatching { lib.likedTracks(offset = 2, limit = 2) }.exceptionOrNull())
+
+        val retry = lib.likedTracks(offset = 2, limit = 2)
+        assertEquals(2, nextCalls)
+        assertEquals(listOf("ytmusic:track:vid00000003", "ytmusic:track:vid00000004"), retry.items.map { it.uri })
+        assertEquals(4, retry.total)
+        assertNull(retry.nextOffset)
     }
 }

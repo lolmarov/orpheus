@@ -60,12 +60,14 @@ object YtmSessionManager {
     internal var accountNameProvider: (suspend () -> String?)? = null
     internal var accountKeyProvider: (suspend () -> String?)? = null
     internal var signOutAction: (suspend () -> Unit)? = null
+    internal var libraryForTests: YtmLibrary? = null
 
     internal fun resetHooksForTests() {
         refreshSignInProvider = null
         accountNameProvider = null
         accountKeyProvider = null
         signOutAction = null
+        libraryForTests = null
     }
 
     internal fun stableAccountKey(rawId: String): String {
@@ -81,7 +83,7 @@ object YtmSessionManager {
     internal fun countryForLocale(locale: Locale = Locale.getDefault()): String =
         InnerTube.sanitizeCountry(locale.country)
 
-    val account: YtmAccount by lazy {
+    private val accountLazy = lazy {
         YtmAccount(
             host = host,
             cookies = host,
@@ -91,6 +93,10 @@ object YtmSessionManager {
             country = { countryForLocale() },
         ).also { a -> a.bridge.logger = { line -> Logbook.log("ytmusic $line") } }
     }
+
+    val account: YtmAccount by accountLazy
+
+    internal fun isAccountInitializedForTests(): Boolean = accountLazy.isInitialized()
 
     val api: InnerTube get() = account.api
     val library: YtmLibrary get() = account.library
@@ -165,6 +171,10 @@ object YtmSessionManager {
 
     private fun clearYtmCachesAndState() {
         clearYtmLibraryEntries()
+        if (accountLazy.isInitialized()) {
+            account.library.invalidateCursors()
+        }
+        libraryForTests?.invalidateCursors()
         DualHomeRepository.invalidateYtm()
         SearchViewModel.clearYtmCache()
         ContextViewModel.clearYtmCache()
@@ -209,6 +219,7 @@ object YtmSessionManager {
         if (made || Graph.isInitialized) {
             runCatching { host.flush() }
         }
+        SongPlayer.flushListenSession()
         val epoch = _sessionEpoch.incrementAndGet()
         val previousKey = _accountKey.value
         ListenHistory.parkYtm(previousKey)
@@ -275,6 +286,7 @@ object YtmSessionManager {
                 ?: previousKey
 
             if (previousKey != null && effectiveKey != null && previousKey != effectiveKey) {
+                SongPlayer.flushListenSession()
                 _sessionEpoch.incrementAndGet()
                 ListenHistory.parkYtm(previousKey)
                 _userName.value = null
@@ -300,6 +312,7 @@ object YtmSessionManager {
             val hadSession = _signedIn.value || !_userName.value.isNullOrBlank() || !_accountKey.value.isNullOrBlank()
             val previousKey = _accountKey.value
             if (hadSession) {
+                SongPlayer.flushListenSession()
                 _sessionEpoch.incrementAndGet()
                 ListenHistory.parkYtm(previousKey)
             }
@@ -323,6 +336,7 @@ object YtmSessionManager {
 
     /** Signs out of YouTube Music, clearing session cookies, YTM caches, and persisted state. */
     fun signOut() {
+        SongPlayer.flushListenSession()
         _sessionEpoch.incrementAndGet()
         val previousKey = _accountKey.value
         _signedIn.value = false

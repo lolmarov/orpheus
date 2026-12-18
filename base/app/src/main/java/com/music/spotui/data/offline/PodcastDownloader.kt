@@ -92,6 +92,10 @@ object PodcastDownloader {
     /** Waiting requests, in order (persisted in podcasts-pending.json: a restart resumes them). */
     private val pending = LinkedHashMap<String, Request>()
     private val pendingWriteLock = Any()
+    private var pendingRevision = 0L
+    private var lastWrittenRevision = -1L
+    private var restoreGeneration = 0L
+    private var restoreJob: Job? = null
     private val retryStoreLock = Any()
     private val running = ConcurrentHashMap<String, Job>()
     private val queuedIds = ConcurrentHashMap<String, Request>()
@@ -99,6 +103,46 @@ object PodcastDownloader {
     @Volatile private var started = false
     @Volatile private var networkPaused = false
     internal var downloadForTests: (suspend (Request) -> OfflineTrack)? = null
+    internal var beforeApplyRestoreForTests: (suspend () -> Unit)? = null
+    internal var beforeWritePendingForTests: ((revision: Long, items: List<Request>) -> Unit)? = null
+
+    private data class PendingSnapshot(
+        val revision: Long,
+        val targetFile: File?,
+        val items: List<Request>,
+    )
+
+    private fun currentOwnerContext(): Pair<File?, String?> {
+        val dir = runCatching { OfflineStore.audioDir.parentFile }.getOrNull()
+        val owner = dir?.let { File(it, "owner") }?.takeIf { it.isFile }?.let { f ->
+            runCatching { f.readText().trim().ifBlank { null } }.getOrNull()
+        }
+        return dir to owner
+    }
+
+    private fun capturePendingSnapshotLocked(): PendingSnapshot {
+        val rev = ++pendingRevision
+        val target = runCatching { OfflineStore.podcastPendingFile }.getOrNull()
+        return PendingSnapshot(rev, target, pending.values.toList())
+    }
+
+    private fun writePendingSnapshot(snapshot: PendingSnapshot) {
+        beforeWritePendingForTests?.invoke(snapshot.revision, snapshot.items)
+        val target = snapshot.targetFile ?: return
+        synchronized(pendingWriteLock) {
+            if (snapshot.revision <= lastWrittenRevision) return
+            val latestRev = synchronized(pending) { pendingRevision }
+            if (snapshot.revision < latestRev) return
+            val currentTarget = runCatching { OfflineStore.podcastPendingFile }.getOrNull()
+            if (currentTarget != null && currentTarget != target) return
+            lastWrittenRevision = snapshot.revision
+            runCatching {
+                val a = JSONArray()
+                snapshot.items.forEach { a.put(it.toJson()) }
+                com.music.spotui.data.writeTextSafely(target, a.toString())
+            }
+        }
+    }
 
     private fun hasNetworkNow(): Boolean = runCatching { OfflineStore.hasNetwork(Graph.app) }.getOrDefault(true)
 
@@ -212,49 +256,78 @@ object PodcastDownloader {
 
     /** Loads the episodes that were waiting when the app last stopped and starts once online. */
     fun resumePending() {
-        scope.launch {
-            val saved = runCatching {
-                val a = JSONArray(OfflineStore.podcastPendingFile.readText())
-                (0 until a.length()).map { Request.fromJson(a.getJSONObject(it)) }
-            }.getOrDefault(emptyList())
-            val failed = loadPersistedRetries()
-            if (failed.isNotEmpty()) {
-                scope.launch(Dispatchers.Main) {
-                    failed.forEach { (r, status) ->
-                        if (!OfflineStore.isDownloaded(r.trackId) &&
-                            synchronized(pending) { !pending.containsKey(r.trackId) } &&
-                            requests[r.trackId] == null
-                        ) {
-                            requests[r.trackId] = r
-                            if (status != null) OfflineStore.status[r.trackId] = status
+        val expectedOwnerCtx = currentOwnerContext()
+        val generation: Long
+        val job: Job
+        synchronized(pending) {
+            restoreJob?.cancel()
+            generation = ++restoreGeneration
+            job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                val saved = runCatching {
+                    val a = JSONArray(OfflineStore.podcastPendingFile.readText())
+                    (0 until a.length()).map { Request.fromJson(a.getJSONObject(it)) }
+                }.getOrDefault(emptyList())
+                val failed = loadPersistedRetries()
+                beforeApplyRestoreForTests?.invoke()
+                currentCoroutineContext().ensureActive()
+                suspend fun isStillValidRestore(): Boolean =
+                    currentCoroutineContext().isActive &&
+                        synchronized(pending) { generation == restoreGeneration } &&
+                        currentOwnerContext() == expectedOwnerCtx
+                if (!isStillValidRestore()) return@launch
+                if (failed.isNotEmpty()) {
+                    scope.launch(Dispatchers.Main) {
+                        if (synchronized(pending) { generation != restoreGeneration } || currentOwnerContext() != expectedOwnerCtx) {
+                            return@launch
+                        }
+                        failed.forEach { (r, status) ->
+                            if (!OfflineStore.isDownloaded(r.trackId) &&
+                                synchronized(pending) { generation == restoreGeneration && !pending.containsKey(r.trackId) } &&
+                                requests[r.trackId] == null
+                            ) {
+                                requests[r.trackId] = r
+                                if (status != null) OfflineStore.status[r.trackId] = status
+                            }
                         }
                     }
                 }
-            }
-            if (saved.isEmpty()) return@launch
-            val added = synchronized(pending) {
-                saved.filter { r ->
-                    isEpisodeKey(r.trackId) && !OfflineStore.isDownloaded(r.trackId) &&
-                        pending.putIfAbsent(r.trackId, r) == null
+                if (saved.isEmpty()) return@launch
+                var snapToWrite: PendingSnapshot? = null
+                val added = synchronized(pending) {
+                    if (generation != restoreGeneration || currentOwnerContext() != expectedOwnerCtx) return@launch
+                    val kept = saved.filter { r ->
+                        isEpisodeKey(r.trackId) && !OfflineStore.isDownloaded(r.trackId) &&
+                            pending.putIfAbsent(r.trackId, r) == null
+                    }
+                    if (kept.isNotEmpty()) {
+                        snapToWrite = capturePendingSnapshotLocked()
+                    }
+                    kept
                 }
-            }
-            if (added.isEmpty()) return@launch
-            savePending()
-            scope.launch(Dispatchers.Main) {
-                added.forEach {
-                    if (synchronized(pending) { pending.containsKey(it.trackId) }) {
-                        requests[it.trackId] = it
-                        OfflineStore.status[it.trackId] = OfflineStatus.Queued
+                if (added.isEmpty()) return@launch
+                snapToWrite?.let(::writePendingSnapshot)
+                if (!isStillValidRestore()) return@launch
+                scope.launch(Dispatchers.Main) {
+                    if (synchronized(pending) { generation != restoreGeneration } || currentOwnerContext() != expectedOwnerCtx) {
+                        return@launch
+                    }
+                    added.forEach {
+                        if (synchronized(pending) { generation == restoreGeneration && pending.containsKey(it.trackId) }) {
+                            requests[it.trackId] = it
+                            OfflineStore.status[it.trackId] = OfflineStatus.Queued
+                        }
                     }
                 }
+                if (isOnlineNow() && isStillValidRestore()) {
+                    networkPaused = false
+                    start()
+                    added.forEach(::queueRequest)
+                    syncService()
+                }
             }
-            if (isOnlineNow()) {
-                networkPaused = false
-                start()
-                added.forEach(::queueRequest)
-                syncService()
-            }
+            restoreJob = job
         }
+        job.start()
     }
 
     /** Downloads [song], which must be an episode row (`url = "episode:<id>"`). */
@@ -279,6 +352,7 @@ object PodcastDownloader {
 
     private fun enqueueAll(list: List<Request>): Boolean {
         var alreadyActive = false
+        var snapshot: PendingSnapshot? = null
         val added = synchronized(pending) {
             val out = ArrayList<Request>()
             for (r in list) {
@@ -290,10 +364,11 @@ object PodcastDownloader {
                 pending[r.trackId] = r
                 out += r
             }
+            if (out.isNotEmpty()) snapshot = capturePendingSnapshotLocked()
             out
         }
         if (added.isEmpty()) return alreadyActive
-        scope.launch { savePending() }
+        snapshot?.let { snap -> scope.launch { writePendingSnapshot(snap) } }
         scope.launch(Dispatchers.Main) {
             added.forEach {
                 if (synchronized(pending) { pending.containsKey(it.trackId) }) {
@@ -318,7 +393,20 @@ object PodcastDownloader {
     internal suspend fun forgetSession() {
         networkPaused = false
         drainQueue()
-        synchronized(pending) { pending.clear() }
+        val pendingRestore: Job?
+        val rev: Long
+        synchronized(pending) {
+            restoreGeneration++
+            pendingRestore = restoreJob
+            restoreJob = null
+            pending.clear()
+            rev = ++pendingRevision
+        }
+        pendingRestore?.cancel()
+        kotlinx.coroutines.withTimeoutOrNull(2_000) { pendingRestore?.join() }
+        synchronized(pendingWriteLock) {
+            if (rev > lastWrittenRevision) lastWrittenRevision = rev
+        }
         val jobs = running.values.toList()
         running.clear()
         jobs.forEach { it.cancel() }
@@ -329,8 +417,10 @@ object PodcastDownloader {
     }
 
     fun cancel(trackId: String) {
-        val removed = synchronized(pending) { pending.remove(trackId) != null }
-        if (removed) savePending()
+        val snap = synchronized(pending) {
+            if (pending.remove(trackId) != null) capturePendingSnapshotLocked() else null
+        }
+        snap?.let(::writePendingSnapshot)
         running.remove(trackId)?.cancel()
         forgetPersistedRetry(trackId)
         scope.launch(Dispatchers.Main) { OfflineStore.status.remove(trackId); requests.remove(trackId) }
@@ -341,9 +431,19 @@ object PodcastDownloader {
     fun stopAll() {
         networkPaused = false
         drainQueue()
+        val pendingRestore: Job?
+        val snap: PendingSnapshot
         val pendingIds = synchronized(pending) {
-            pending.keys.toList().also { pending.clear(); savePending() }
+            restoreGeneration++
+            pendingRestore = restoreJob
+            restoreJob = null
+            pending.keys.toList().also {
+                pending.clear()
+                snap = capturePendingSnapshotLocked()
+            }
         }
+        pendingRestore?.cancel()
+        writePendingSnapshot(snap)
         val runningIds = running.keys.toList()
         val ids = (pendingIds + runningIds).distinct()
         running.values.forEach { it.cancel() }
@@ -434,14 +534,8 @@ object PodcastDownloader {
     }
 
     private fun savePending() {
-        val snapshot = synchronized(pending) { pending.values.toList() }
-        synchronized(pendingWriteLock) {
-            runCatching {
-                val a = JSONArray()
-                snapshot.forEach { a.put(it.toJson()) }
-                com.music.spotui.data.writeTextSafely(OfflineStore.podcastPendingFile, a.toString())
-            }
-        }
+        val snapshot = synchronized(pending) { capturePendingSnapshotLocked() }
+        writePendingSnapshot(snapshot)
     }
 
     private suspend fun setStatus(id: String, s: OfflineStatus?) = withContext(Dispatchers.Main) {
@@ -493,8 +587,10 @@ object PodcastDownloader {
                             return@withContext
                         }
                         OfflineStore.add(t)
-                        val removed = synchronized(pending) { pending.remove(r.trackId) != null }
-                        if (removed) savePending()
+                        val snap = synchronized(pending) {
+                            if (pending.remove(r.trackId) != null) capturePendingSnapshotLocked() else null
+                        }
+                        snap?.let(::writePendingSnapshot)
                         forgetPersistedRetry(r.trackId)
                         withContext(Dispatchers.Main) { requests.remove(r.trackId) }
                     }
@@ -523,9 +619,11 @@ object PodcastDownloader {
                 }
             }
             if (cancelledOnLoss || completed) return@launch
-            val stillPending = synchronized(pending) { pending.remove(r.trackId) != null }
-            if (stillPending) savePending()
-            if (!stillPending) return@launch
+            val snap = synchronized(pending) {
+                if (pending.remove(r.trackId) != null) capturePendingSnapshotLocked() else null
+            }
+            snap?.let(::writePendingSnapshot)
+            if (snap == null) return@launch
             if (outcome != null) {
                 persistRetryRequest(r, outcome)
                 setStatus(r.trackId, outcome)

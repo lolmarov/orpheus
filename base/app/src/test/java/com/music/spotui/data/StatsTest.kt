@@ -1,8 +1,15 @@
 package com.music.spotui.data
 
+import app.myspoti.api.Artist
 import app.myspoti.api.TimeRange
+import app.myspoti.api.TopContent
 import com.music.spotui.data.api.TopStats
 import com.music.spotui.data.local.ListenHistory
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -61,5 +68,65 @@ class StatsTest {
         val w = ListenHistory.weekly(listOf(listen(at(2026, 10, 18, 9), 4)), 1, now, utc, Calendar.SUNDAY)
         assertEquals(at(2026, 10, 18, 0), w.single().startMs)
         assertEquals(4L, w.single().minutes)
+    }
+
+    @After
+    fun resetTopStats() {
+        TopStats.resetForTests()
+    }
+
+    @Test
+    fun audit7_topStatsPartitionsByProfileAndGenerationAndDiscardsLateHttpResponses() = runBlocking {
+        TopStats.resetForTests()
+        var currentProfile = "user_A"
+        val gateA = CompletableDeferred<Unit>()
+        val startedA = CompletableDeferred<Unit>()
+        val contentA = TopContent(
+            artists = listOf(Artist("spotify:artist:A1", "Artist A", emptyList())),
+            tracks = emptyList(),
+        )
+        val contentB = TopContent(
+            artists = listOf(Artist("spotify:artist:B1", "Artist B", emptyList())),
+            tracks = emptyList(),
+        )
+
+        TopStats.profileKeyProvider = { currentProfile }
+        TopStats.fetcher = {
+            if (currentProfile == "user_A") {
+                startedA.complete(Unit)
+                gateA.await()
+                contentA
+            } else {
+                contentB
+            }
+        }
+
+        // 1) Start HTTP request for user_A (suspends in flight).
+        val jobA = launch(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { TopStats.get(TimeRange.SHORT_TERM) }
+        }
+        startedA.await()
+
+        // 2) User signs out / switches to user_B before A's HTTP response arrives.
+        TopStats.clear()
+        currentProfile = "user_B"
+        assertNull("Cache must be empty before B's first request", TopStats.cached(TimeRange.SHORT_TERM))
+
+        // 3) Late HTTP response for user_A now arrives: must be discarded, NEVER cached under B!
+        gateA.complete(Unit)
+        jobA.join()
+        assertNull(
+            "Late Account A TopStats response must not populate Account B cache",
+            TopStats.cached(TimeRange.SHORT_TERM),
+        )
+
+        // 4) Account B fetches its own top stats cleanly.
+        val bResult = TopStats.get(TimeRange.SHORT_TERM)
+        assertEquals(listOf("Artist B"), bResult.artists.map { it.name })
+        assertEquals(listOf("Artist B"), TopStats.cached(TimeRange.SHORT_TERM)?.artists?.map { it.name })
+
+        // 5) Even if clear() isn't called, changing profileKey does not leak B's cache into user_C.
+        currentProfile = "user_C"
+        assertNull(TopStats.cached(TimeRange.SHORT_TERM))
     }
 }

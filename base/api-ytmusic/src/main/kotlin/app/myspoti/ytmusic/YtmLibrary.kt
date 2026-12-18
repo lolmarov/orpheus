@@ -85,8 +85,11 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 100) : 
     private fun mutexFor(browseId: String): Mutex =
         synchronized(cursorLock) { browseMutexes.getOrPut(browseId) { Mutex() } }
 
-    private fun ingestAnswer(cursor: SongCursor, answer: JsonObject) {
-        val rows = YtmParse.rows(answer)
+    private fun ingestParsed(
+        cursor: SongCursor,
+        rows: List<Item>,
+        nextContinuation: String?,
+    ) {
         var nonSong = 0
         var dupes = 0
         rows.forEach { item ->
@@ -102,7 +105,11 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 100) : 
         }
         cursor.duplicateRows += dupes
         cursor.nonSongRows += nonSong
-        cursor.continuation = YtmParse.continuation(answer)
+        cursor.continuation = nextContinuation
+    }
+
+    private fun ingestAnswer(cursor: SongCursor, answer: JsonObject) {
+        ingestParsed(cursor, YtmParse.rows(answer), YtmParse.continuation(answer))
     }
 
     /**
@@ -148,14 +155,17 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 100) : 
         while (cursor.tracks.size < needed) {
             val token = cursor.continuation ?: break
             if (pagesThisCall >= maxPages || cursor.pagesFetched >= sessionPageCap) break
-            if (!cursor.seenTokens.add(token)) {
+            if (token in cursor.seenTokens) {
                 cursor.continuation = null
                 break
             }
             val answer = api.browseMore(token)
+            val rows = YtmParse.rows(answer)
+            val nextContinuation = YtmParse.continuation(answer)
+            cursor.seenTokens.add(token)
             cursor.pagesFetched++
             pagesThisCall++
-            ingestAnswer(cursor, answer)
+            ingestParsed(cursor, rows, nextContinuation)
         }
 
         val snapshotTracks = ArrayList(cursor.tracks)

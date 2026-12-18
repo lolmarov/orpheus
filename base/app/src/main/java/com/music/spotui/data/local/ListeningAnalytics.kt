@@ -237,12 +237,50 @@ object ListeningAnalytics {
         }
     }
 
-    /** Deduplicates by [ListeningEvent.eventId] (first occurrence wins) and optionally filters by profile. */
-    fun dedupe(events: List<ListeningEvent>, profileId: String? = null): List<ListeningEvent> {
+    private fun isYtmEvent(e: ListeningEvent): Boolean =
+        e.catalog == ListeningCatalog.YTM || e.trackKey.startsWith("ytmusic:")
+
+    private fun matchesServiceOwner(
+        e: ListeningEvent,
+        profileId: String?,
+        ytmProfileId: String?,
+    ): Boolean {
+        if (!isYtmEvent(e)) {
+            return profileId == null || e.profileId == profileId
+        }
+        val eventYtmOwner = e.serviceOwnerKey?.trim()?.takeIf { it.isNotBlank() }
+            ?: e.profileId.takeIf { it.startsWith("ytm_channel_") || it.startsWith("ytm_") }
+        if (ytmProfileId != null) {
+            if (eventYtmOwner != null) return eventYtmOwner == ytmProfileId
+            return if (ytmProfileId == "default") {
+                e.profileId == "default"
+            } else {
+                profileId == null || e.profileId == profileId || e.profileId == "default"
+            }
+        }
+        if (profileId == null) return true
+        val activeYtm = ListenHistory.currentYtmAccountKey()
+        if (activeYtm != null) {
+            return if (eventYtmOwner != null) {
+                eventYtmOwner == activeYtm
+            } else {
+                e.profileId == profileId || e.profileId == "default"
+            }
+        }
+        if (eventYtmOwner != null && eventYtmOwner != "default") return false
+        return e.profileId == profileId || e.profileId == "default"
+    }
+
+    /** Deduplicates by [ListeningEvent.eventId] (first occurrence wins) and optionally filters by service owner. */
+    fun dedupe(
+        events: List<ListeningEvent>,
+        profileId: String? = null,
+        ytmProfileId: String? = null,
+    ): List<ListeningEvent> {
         val seen = HashSet<String>(events.size)
         val out = ArrayList<ListeningEvent>(events.size)
         for (e in events) {
-            if (profileId != null && e.profileId != profileId) continue
+            if (!matchesServiceOwner(e, profileId, ytmProfileId)) continue
             if (e.eventId.isNotBlank() && !seen.add(e.eventId)) continue
             out += e
         }
@@ -257,8 +295,9 @@ object ListeningAnalytics {
         events: List<ListeningEvent>,
         profileId: String? = null,
         currentYear: Int = LocalDate.now().year,
+        ytmProfileId: String? = null,
     ): List<YearTotal> {
-        val uniq = dedupe(events, profileId)
+        val uniq = dedupe(events, profileId, ytmProfileId)
         val totals = HashMap<Int, LongArray>() // [playedMs, playCount]
         for (e in uniq) {
             if (!isCountableMusic(e)) continue
@@ -287,17 +326,19 @@ object ListeningAnalytics {
         from: LocalDate,
         to: LocalDate,
         profileId: String? = null,
+        ytmProfileId: String? = null,
     ): ListeningCoreResult {
         if (events.isEmpty() || to.isBefore(from)) {
             return ListeningCoreResult(emptyList(), emptyList(), emptyList(), emptyList())
         }
         val fromStr = from.toString()
         val toStr = to.toString()
-        val uniq = dedupe(events, profileId)
+        val uniq = dedupe(events, profileId, ytmProfileId)
 
         // All countable music across full known history (including visible official clips promoted to music)
         val music = uniq.mapNotNull { e ->
             when {
+                e.kind == EventKind.EPISODE || isEpisodeTrackKey(e.trackKey) -> null
                 e.kind == EventKind.MUSIC -> e
                 e.isOfficialVisibleClip -> e.copy(kind = EventKind.MUSIC)
                 else -> null
@@ -398,6 +439,7 @@ object ListeningAnalytics {
         period: StatsPeriod,
         today: LocalDate = LocalDate.now(),
         profileId: String? = null,
+        ytmProfileId: String? = null,
     ): ListeningReport {
         val bounds = resolvePeriod(period, today)
         val fromStr = bounds.from.toString()
@@ -405,9 +447,9 @@ object ListeningAnalytics {
         val prevFromStr = bounds.previousFrom.toString()
         val prevToStr = bounds.previousTo.toString()
 
-        val uniq = dedupe(events, profileId)
-        val core = analyzeListening(uniq, bounds.from, bounds.to, profileId = null)
-        val pastYears = availablePastYears(uniq, profileId = null, currentYear = today.year)
+        val uniq = dedupe(events, profileId, ytmProfileId)
+        val core = analyzeListening(uniq, bounds.from, bounds.to, profileId = null, ytmProfileId = null)
+        val pastYears = availablePastYears(uniq, profileId = null, currentYear = today.year, ytmProfileId = null)
 
         val earliestDate = core.music.firstOrNull()?.let { parseDateOrNull(it.localDate) }
 
@@ -822,7 +864,7 @@ object ListeningAnalytics {
     )
 
     private fun isCountableMusic(e: ListeningEvent): Boolean =
-        e.kind == EventKind.MUSIC || e.isOfficialVisibleClip
+        e.kind != EventKind.EPISODE && !isEpisodeTrackKey(e.trackKey) && (e.kind == EventKind.MUSIC || e.isOfficialVisibleClip)
 
     private fun effectiveSlices(e: ListeningEvent): List<TimeSlice> =
         if (e.slices.isNotEmpty()) e.slices

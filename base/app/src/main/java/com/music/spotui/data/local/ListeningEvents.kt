@@ -83,6 +83,22 @@ enum class GenreSource {
 enum class EventKind {
     MUSIC,
     CLIP,
+    EPISODE,
+}
+
+internal fun isEpisodeTrackKey(trackKey: String): Boolean {
+    if (trackKey.startsWith("spotify:episode:") || trackKey.startsWith("episode:")) return true
+    if (trackKey.startsWith("local:")) {
+        val raw = trackKey.removePrefix("local:")
+        val localId = raw.toLongOrNull()
+        if (localId != null && com.music.spotui.data.offline.OfflineStore.byLocalId(localId)?.isEpisode == true) {
+            return true
+        }
+        if (raw.contains("/episode_") || raw.substringAfterLast('/').startsWith("episode_")) {
+            return true
+        }
+    }
+    return false
 }
 
 enum class ClipVideoType {
@@ -207,6 +223,7 @@ data class ListeningEvent(
     val likedAtMs: Long? = null,
     val legacy: Boolean = false,
     val slices: List<TimeSlice> = emptyList(),
+    val serviceOwnerKey: String? = null,
 ) {
     val verifiedGenre: String?
         get() {
@@ -264,6 +281,7 @@ data class ListeningEvent(
         if (liked) put("liked", true)
         if (likedAtMs != null) put("likedAt", likedAtMs)
         if (legacy) put("legacy", true)
+        if (!serviceOwnerKey.isNullOrBlank()) put("serviceOwner", serviceOwnerKey)
         if (slices.isNotEmpty()) {
             val arr = JSONArray()
             slices.forEach { s ->
@@ -366,6 +384,7 @@ data class ListeningEvent(
                 likedAtMs = if (o.has("likedAt") && !o.isNull("likedAt")) o.getLong("likedAt") else null,
                 legacy = o.optBoolean("legacy", false),
                 slices = slices,
+                serviceOwnerKey = o.optString("serviceOwner").ifBlank { null },
             )
         }.getOrNull()
     }
@@ -380,10 +399,12 @@ class ListeningSessionTracker(
     private val minPlayedMs: Long = ListenHistory.MIN_PLAYED_MS,
     private val onRecord: (ListeningEvent) -> Unit,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
+    private val ytmOwnerProvider: () -> String? = { ListenHistory.currentYtmAccountKey() },
 ) {
     private data class ActiveSession(
         val eventId: String,
         val profileId: String,
+        val ytmOwnerKey: String?,
         val trackKey: String,
         var artistId: String,
         var title: String,
@@ -445,15 +466,22 @@ class ListeningSessionTracker(
         wallNowMs: Long,
         zoneId: ZoneId = ZoneId.systemDefault(),
     ) = synchronized(lock) {
-        if (isEpisode || trackKey.startsWith("spotify:episode:") || trackKey.isBlank() || title.isBlank()) {
+        if (isEpisode || isEpisodeTrackKey(trackKey) || trackKey.isBlank() || title.isBlank()) {
             flushLocked(elapsedNowMs, wallNowMs)
             return@synchronized
         }
         val effectiveVisibleClip = visibleOfficialClip && clipVideoType == ClipVideoType.OFFICIAL
+        val isYtm = catalog == ListeningCatalog.YTM || trackKey.startsWith("ytmusic:")
+        val resolvedYtmOwner = if (isYtm) {
+            ytmOwnerProvider()?.trim()?.takeIf { it.isNotBlank() } ?: "default"
+        } else null
 
         val cur = active
         if (cur != null) {
-            val sameTrack = cur.trackKey == trackKey && cur.profileId == profileId && cur.catalog == catalog
+            val sameTrack = cur.trackKey == trackKey &&
+                cur.profileId == profileId &&
+                cur.catalog == catalog &&
+                cur.ytmOwnerKey == resolvedYtmOwner
             val autoRepeat = sameTrack &&
                 cur.durationMs >= minPlayedMs &&
                 cur.lastPositionMs >= (cur.durationMs * 0.85).toLong() &&
@@ -491,6 +519,7 @@ class ListeningSessionTracker(
         active = ActiveSession(
             eventId = idGenerator(),
             profileId = profileId,
+            ytmOwnerKey = resolvedYtmOwner,
             trackKey = trackKey,
             artistId = artistId,
             title = title,
@@ -651,6 +680,11 @@ class ListeningSessionTracker(
             likedAtMs = cur.likedAtMs,
             legacy = false,
             slices = sliceList,
+            serviceOwnerKey = if (cur.catalog == ListeningCatalog.YTM || cur.trackKey.startsWith("ytmusic:")) {
+                cur.ytmOwnerKey
+            } else {
+                cur.profileId
+            },
         )
         onRecord(event)
     }

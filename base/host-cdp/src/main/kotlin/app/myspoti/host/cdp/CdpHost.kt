@@ -35,19 +35,25 @@ import java.util.concurrent.atomic.AtomicInteger
  * binding, and fails ad audio requests ([AdBlock]) with `BlockedByClient`, like the
  * Android host does in `shouldInterceptRequest`.
  */
-class CdpHost private constructor(private val socket: WebSocket, private val listener: Listener) : BridgeHost {
+class CdpHost internal constructor(private val socket: WebSocket, private val listener: Listener) : BridgeHost {
 
     override val messages: SharedFlow<String> = listener.messages
 
     /** Suspends until the next page load; the API re-injects the bridge then. */
-    suspend fun awaitLoad() { listener.pageLoads.first() }
+    suspend fun awaitLoad() { listener.awaitLoad() }
 
     override suspend fun evaluate(script: String) {
         send("Runtime.evaluate", buildJsonObject { put("expression", script); put("awaitPromise", false) })
     }
 
     suspend fun reload() {
-        send("Page.reload", buildJsonObject {})
+        val waiter = listener.armReloadWaiter()
+        try {
+            send("Page.reload", buildJsonObject {})
+        } catch (t: Throwable) {
+            listener.cancelReloadWaiter(waiter)
+            throw t
+        }
     }
 
     fun close() = socket.close(1000, null)
@@ -61,7 +67,43 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
         val opened = CompletableDeferred<Unit>()
         private val loads = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
         val pageLoads: SharedFlow<Unit> = loads
+        private val loadLock = Any()
+        private val loadWaiters = ArrayList<CompletableDeferred<Unit>>()
+        private var armedReloadWaiter: CompletableDeferred<Unit>? = null
         @Volatile private var closedError: Throwable? = null
+
+        fun armReloadWaiter(): CompletableDeferred<Unit> = synchronized(loadLock) {
+            closedError?.let { throw it }
+            val waiter = CompletableDeferred<Unit>()
+            armedReloadWaiter?.cancel()
+            armedReloadWaiter = waiter
+            loadWaiters += waiter
+            waiter
+        }
+
+        fun cancelReloadWaiter(waiter: CompletableDeferred<Unit>) = synchronized(loadLock) {
+            if (armedReloadWaiter === waiter) armedReloadWaiter = null
+            loadWaiters.remove(waiter)
+            waiter.cancel()
+        }
+
+        suspend fun awaitLoad() {
+            val waiter = synchronized(loadLock) {
+                val armed = armedReloadWaiter
+                if (armed != null) {
+                    armedReloadWaiter = null
+                    armed
+                } else {
+                    closedError?.let { throw it }
+                    CompletableDeferred<Unit>().also { loadWaiters += it }
+                }
+            }
+            try {
+                waiter.await()
+            } finally {
+                synchronized(loadLock) { loadWaiters.remove(waiter) }
+            }
+        }
 
         suspend fun send(ws: WebSocket, method: String, params: JsonObject): JsonObject {
             closedError?.let { throw it }
@@ -107,7 +149,13 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                     }
                     webSocket.send(reply.toString())
                 }
-                "Page.loadEventFired" -> loads.tryEmit(Unit)
+                "Page.loadEventFired" -> {
+                    loads.tryEmit(Unit)
+                    val waiters = synchronized(loadLock) {
+                        loadWaiters.toList().also { loadWaiters.clear() }
+                    }
+                    waiters.forEach { it.complete(Unit) }
+                }
             }
         }
 
@@ -132,6 +180,11 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
             pending.keys.toList().forEach { id ->
                 pending.remove(id)?.completeExceptionally(t)
             }
+            val waiters = synchronized(loadLock) {
+                armedReloadWaiter = null
+                loadWaiters.toList().also { loadWaiters.clear() }
+            }
+            waiters.forEach { it.completeExceptionally(t) }
         }
     }
 

@@ -1072,4 +1072,145 @@ class ListeningAnalyticsTest {
         assertEquals(2, recorded.size)
         assertEquals("Final segment before track switch must count toward completed90", true, recorded[1].completed90)
     }
+
+    @Test
+    fun preExistingYtmEventsUnderDefaultStayVisibleAfterFirstSpotifyLoginWithoutReassigningForeignEvents() {
+        val events = listOf(
+            ev(
+                id = "ytm-before-login",
+                profileId = "default",
+                trackKey = "ytmusic:track:yt1",
+                title = "Pre-login YTM",
+                artist = "YTM Artist",
+                catalog = ListeningCatalog.YTM,
+                mins = 4,
+            ),
+            ev(
+                id = "sp-foreign-default",
+                profileId = "default",
+                trackKey = "spotify:track:sp_old",
+                title = "Unknown Spotify",
+                artist = "Foreign Artist",
+                catalog = ListeningCatalog.SPOTIFY,
+                mins = 9,
+            ),
+            ev(
+                id = "sp-foreign-other",
+                profileId = "sp-other",
+                trackKey = "spotify:track:sp_other",
+                title = "Other Account Spotify",
+                artist = "Other Artist",
+                catalog = ListeningCatalog.SPOTIFY,
+                mins = 7,
+            ),
+            ev(
+                id = "sp-current",
+                profileId = "sp-user-1",
+                trackKey = "spotify:track:sp_1",
+                title = "Current Spotify",
+                artist = "Current Artist",
+                catalog = ListeningCatalog.SPOTIFY,
+                mins = 3,
+            ),
+        )
+
+        val report = ListeningAnalytics.buildReport(
+            events = events,
+            period = StatsPeriod.Last7Days,
+            today = LocalDate.parse("2024-01-10"),
+            profileId = "sp-user-1",
+        )
+
+        assertEquals(setOf("Pre-login YTM", "Current Spotify"), report.topTracks.map { it.name }.toSet())
+        assertEquals(7L, report.totalMinutes)
+    }
+
+    @Test
+    fun localDownloadedPodcastEpisodeDoesNotEnterMusicTopsSameAsOnlineEpisode() {
+        val storeRoot = tempFolder.newFolder("offline_episode_store")
+        java.io.File(storeRoot, "audio").mkdirs()
+        java.io.File(storeRoot, "covers").mkdirs()
+        com.music.spotui.data.offline.OfflineStore.load(storeRoot)
+        try {
+            val epId = "episode:ep_local_1"
+            java.io.File(com.music.spotui.data.offline.OfflineStore.audioDir, "episode_ep_local_1.mp3").writeText("id3")
+            com.music.spotui.data.offline.OfflineStore.add(
+                com.music.spotui.data.offline.OfflineTrack(
+                    trackId = epId,
+                    title = "Downloaded Podcast Episode",
+                    artist = "Podcast Host",
+                    album = "Podcast Show",
+                    albumId = "",
+                    durationMs = 1_800_000L,
+                    coverUrl = "",
+                    file = "episode_ep_local_1.mp3",
+                    cover = "",
+                    source = "podcast",
+                    verified = false,
+                    bytes = 128_000L,
+                    addedAt = 1_000L,
+                    kind = com.music.spotui.data.offline.OfflineTrack.KIND_PODCAST,
+                ),
+            )
+            val localId = com.music.spotui.data.offline.OfflineStore.localIdOf(epId)
+
+            val recorded = mutableListOf<ListeningEvent>()
+            val tracker = ListeningSessionTracker(minPlayedMs = 30_000L, onRecord = { recorded += it })
+            var elapsed = 1_000L
+            var wall = 1_709_161_200_000L
+
+            // Online episode (45s) -> excluded from music events
+            tracker.onTick(
+                profileId = "p1",
+                trackKey = "spotify:episode:ep_online_1",
+                title = "Online Podcast Episode",
+                artist = "Podcast Host",
+                artists = listOf("Podcast Host"),
+                album = "Podcast Show",
+                cover = "",
+                catalog = ListeningCatalog.SPOTIFY,
+                delivery = PlaybackDelivery.ONLINE,
+                durationMs = 1_800_000L,
+                positionMs = 0L,
+                isPlaying = true,
+                isBuffering = false,
+                visibleOfficialClip = false,
+                isEpisode = true,
+                elapsedNowMs = elapsed,
+                wallNowMs = wall,
+            )
+            elapsed += 45_000L
+            wall += 45_000L
+            tracker.flush(elapsedNowMs = elapsed, wallNowMs = wall)
+
+            // Offline downloaded episode played via LocalPlayer ("local:<localId>", song.isEpisode=false)
+            tracker.onTick(
+                profileId = "p1",
+                trackKey = "local:$localId",
+                title = "Downloaded Podcast Episode",
+                artist = "Podcast Host",
+                artists = listOf("Podcast Host"),
+                album = "Podcast Show",
+                cover = "",
+                catalog = ListeningCatalog.LOCAL,
+                delivery = PlaybackDelivery.LOCAL_FILE,
+                durationMs = 1_800_000L,
+                positionMs = 0L,
+                isPlaying = true,
+                isBuffering = false,
+                visibleOfficialClip = false,
+                isEpisode = false,
+                elapsedNowMs = elapsed,
+                wallNowMs = wall,
+            )
+            elapsed += 45_000L
+            wall += 45_000L
+            tracker.flush(elapsedNowMs = elapsed, wallNowMs = wall)
+
+            assertTrue("Neither online nor downloaded offline podcast episodes may enter music tops", recorded.isEmpty())
+        } finally {
+            val empty = tempFolder.newFolder("offline_episode_empty")
+            com.music.spotui.data.offline.OfflineStore.load(empty)
+        }
+    }
 }

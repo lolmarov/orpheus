@@ -3,8 +3,9 @@ package com.music.spotui.data.api
 import app.myspoti.api.TimeRange
 import app.myspoti.api.TopContent
 import app.myspoti.host.android.MyspotiRuntime
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.CancellationException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * The account's top artists and tracks as Spotify ranks them (`userTopContent`), per window,
@@ -15,20 +16,55 @@ object TopStats {
     const val LIMIT = 50
     private const val TTL_MS = 30 * 60_000L
 
-    private val lock = Mutex()
-    private val cache = java.util.concurrent.ConcurrentHashMap<TimeRange, Pair<Long, TopContent>>()
+    private data class CacheKey(
+        val profileKey: String,
+        val sessionGeneration: Long,
+        val range: TimeRange,
+    )
 
-    suspend fun get(range: TimeRange, force: Boolean = false): TopContent = lock.withLock {
-        val now = System.currentTimeMillis()
-        cache[range]?.takeIf { !force && now - it.first < TTL_MS }?.second
-            ?: MyspotiRuntime.api.users.top(range, LIMIT).also { cache[range] = now to it }
+    private val sessionGeneration = AtomicLong(0L)
+    private val cache = ConcurrentHashMap<CacheKey, Pair<Long, TopContent>>()
+
+    internal var profileKeyProvider: () -> String = { ProfileCache.id?.takeIf { it.isNotBlank() } ?: "anon" }
+    internal var fetcher: suspend (TimeRange) -> TopContent = { MyspotiRuntime.api.users.top(it, LIMIT) }
+    internal var clockMs: () -> Long = { System.currentTimeMillis() }
+
+    internal fun resetForTests() {
+        profileKeyProvider = { ProfileCache.id?.takeIf { it.isNotBlank() } ?: "anon" }
+        fetcher = { MyspotiRuntime.api.users.top(it, LIMIT) }
+        clockMs = { System.currentTimeMillis() }
+        clear()
+    }
+
+    private fun currentProfileKey(): String = profileKeyProvider().trim().ifBlank { "anon" }
+
+    suspend fun get(range: TimeRange, force: Boolean = false): TopContent {
+        val gen = sessionGeneration.get()
+        val profileKey = currentProfileKey()
+        val key = CacheKey(profileKey, gen, range)
+        val now = clockMs()
+        if (!force) {
+            cache[key]?.takeIf { now - it.first < TTL_MS }?.second?.let { return it }
+        }
+        val fresh = fetcher(range)
+        if (sessionGeneration.get() != gen || currentProfileKey() != profileKey) {
+            throw CancellationException("TopStats session changed before response completed")
+        }
+        cache[key] = clockMs() to fresh
+        return fresh
     }
 
     /** What is cached, without asking Spotify. */
-    fun cached(range: TimeRange): TopContent? = cache[range]?.second
+    fun cached(range: TimeRange): TopContent? {
+        val key = CacheKey(currentProfileKey(), sessionGeneration.get(), range)
+        return cache[key]?.takeIf { clockMs() - it.first < TTL_MS }?.second
+    }
 
     /** Forgets every answer (sign-out: they belong to one account). */
-    fun clear() = cache.clear()
+    fun clear() {
+        sessionGeneration.incrementAndGet()
+        cache.clear()
+    }
 
     /**
      * Where an artist ranks in the account's top artists, as the badge on its page says it:
