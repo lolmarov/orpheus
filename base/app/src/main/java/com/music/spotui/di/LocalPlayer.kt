@@ -130,7 +130,9 @@ object LocalPlayer {
     /** Each player's automation stage, set as its renderers are built (see [AudioRenderers]). */
     private val segueStages = java.util.WeakHashMap<ExoPlayer, com.music.spotui.automix.SegueProcessor>()
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    private var lastSegueStage: com.music.spotui.automix.SegueProcessor? = null
+    private object SegueStageHolder {
+        var last: Any? = null
+    }
     private val transitionSeq = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var currentTransitionId: Long = 0L
     @Volatile private var bufferingStartedAtMs: Long = 0L
@@ -181,7 +183,7 @@ object LocalPlayer {
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun build(main: Boolean, deck: Boolean = false): ExoPlayer {
-        lastSegueStage = null
+        SegueStageHolder.last = null
         return ExoPlayer.Builder(Graph.app, if (deck) DeckRenderers else Renderers)
             // The fading-out copy of a crossfade owns neither the audio focus nor the noisy-audio pause:
             // the main player has them and the fade follows its play state.
@@ -195,7 +197,7 @@ object LocalPlayer {
             .build()
             // The speed and the silence skipping of the settings (the fading-out copy too: both are heard).
             .also(::tune)
-            .also { p -> lastSegueStage?.let { segueStages[p] = it }; lastSegueStage = null }
+            .also { p -> (SegueStageHolder.last as? com.music.spotui.automix.SegueProcessor)?.let { segueStages[p] = it }; SegueStageHolder.last = null }
     }
 
     /**
@@ -212,7 +214,7 @@ object LocalPlayer {
                 .setEnableFloatOutput(enableFloatOutput)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
             val stage = com.music.spotui.automix.SegueProcessor()
-            lastSegueStage = stage
+            SegueStageHolder.last = stage
             return com.music.spotui.automix.SegueSink(builder.setAudioProcessors(arrayOf(stage, EqualizerProcessor(), SpatialProcessor())).build(), stage)
         }
     }
@@ -1248,6 +1250,7 @@ object LocalPlayer {
     private var segueWork: SegueWork? = null
 
     /** Whether [choosePlan] has its answer for this pair; asked for the first time, it starts the work. */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun segueDecided(a: LocalTrack, b: LocalTrack, ra: app.myspoti.automix.TrackAnalysis, rb: app.myspoti.automix.TrackAnalysis, earliest: Double): Boolean {
         if (!com.music.spotui.automix.AutoMix.segueActive) return true
         segueWork?.takeIf { it.ra === ra && it.rb === rb }?.let { return it.done }

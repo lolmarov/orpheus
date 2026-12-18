@@ -204,7 +204,8 @@ object DataSaverGlide {
                     centerMinLuma = minOf(centerMinLuma, l)
                 }
             }
-            if (centerMaxLuma < 40 || centerMaxLuma - centerMinLuma < 24) return null
+            val barMax = maxOf(topMaxLuma, bottomMaxLuma)
+            if (centerMaxLuma < 40 || centerMaxLuma - barMax < 32) return null
             if (innerTopEdgeMax < 24 && innerBottomEdgeMax < 24 && centerMaxLuma < 64) return null
             return top to bottomStart
         }

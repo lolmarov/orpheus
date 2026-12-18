@@ -194,7 +194,7 @@ object OfflineAccounts {
         OfflineStore.notAnswering.clear()
         val quarantine = File(context.filesDir, "offline-blocked").apply { mkdirs() }
         OfflineStore.load(quarantine)
-        OfflineCollections.resetForTests()
+        OfflineCollections.clearInMemoryState()
     }
 
     private suspend fun reopen(context: Context) = withContext(Dispatchers.Main) {

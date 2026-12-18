@@ -270,6 +270,7 @@ class PlayerArtworkBoundsTest {
 
     @Test
     fun keepScreenOnActivatesImmediatelyForAlreadyPlayingClipAndSurvivesLyricsDispose() {
+        com.music.spotui.di.Graph::class.java.getDeclaredField("app").apply { isAccessible = true }.set(null, RuntimeEnvironment.getApplication())
         LyricsKeepAwakePref.set(RuntimeEnvironment.getApplication(), true)
         val playingClip = MediaSessionState(
             trackKey = "ytm:demon",

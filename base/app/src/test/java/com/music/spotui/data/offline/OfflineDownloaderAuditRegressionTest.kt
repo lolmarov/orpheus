@@ -501,11 +501,14 @@ class OfflineDownloaderAuditRegressionTest {
         File(OfflineStore.audioDir, "stuck_1.flac").writeText("locked")
         OfflineStore.add(stuck)
 
-        val res = kotlinx.coroutines.runBlocking {
-            OfflineDownloader.removeAllVerified(deleteFileHook = { f ->
+        var outcome: OfflineDownloader.RemoveAllOutcome? = null
+        val removeJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            outcome = OfflineDownloader.removeAllVerified(deleteFileHook = { f ->
                 if (f.name == "stuck_1.flac") false else f.delete()
             })
         }
+        awaitUntil(timeoutMs = 5_000L) { removeJob.isCompleted }
+        val res = outcome!!
         assertFalse("removeAllVerified must report failure when file delete fails", res.success)
         assertTrue(res.storeResult.failedFiles > 0)
         assertTrue(File(OfflineStore.audioDir, "stuck_1.flac").exists())

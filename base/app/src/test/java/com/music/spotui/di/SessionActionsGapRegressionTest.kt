@@ -176,7 +176,8 @@ class SessionActionsGapRegressionTest {
         assertTrue("YTM v2 history must survive Spotify sign-out", ytmV2.isFile)
         assertTrue("YTM owner marker must survive Spotify sign-out", ytmOwner.isFile)
         assertEquals("ytm_channel_A", ListenHistory.currentYtmAccountKey())
-        assertEquals(listOf("YTM Track"), ListenHistory.all().map { it.title })
+        assertEquals(setOf("YTM Track"), ListenHistory.all().map { it.title }.toSet())
+        assertEquals(listOf("ev-yt-1"), ListenHistory.allEvents(includeMigratedLegacy = false).map { it.eventId })
 
         // 2) Spotify account switch parks Spotify without deleting Spotify or YTM files.
         seedSpotifyAndYtmHistory(dir)

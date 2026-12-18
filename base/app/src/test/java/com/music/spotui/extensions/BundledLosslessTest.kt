@@ -61,14 +61,14 @@ class BundledLosslessTest {
         val pkg = ExtensionPackage.read(bundledZip)
         assertEquals(Extensions.BUNDLED_LOSSLESS_ID, pkg.manifest.id)
         assertEquals("Lossless sources", pkg.manifest.name)
-        assertEquals("4.3.1", pkg.manifest.version)
-        assertEquals(43, pkg.manifest.versionCode)
+        assertEquals("4.4.0", pkg.manifest.version)
+        assertEquals(44, pkg.manifest.versionCode)
         assertEquals(emptyList<String>(), pkg.manifest.problems())
         val actions = pkg.manifest.actionSet()
         assertTrue(Action.AUDIO_SOURCE in actions)
         assertTrue(Action.DOWNLOAD_SOURCE in actions)
         assertTrue(Action.SETTINGS_PAGE in actions)
-        assertEquals(listOf("strict_artist", "check"), pkg.manifest.settings.map { it.key })
+        assertEquals(listOf("strict_artist", "skip_when_no_flac", "gateway_url", "gateway_token", "check"), pkg.manifest.settings.map { it.key })
     }
 
     @Test
@@ -122,8 +122,8 @@ class BundledLosslessTest {
         }
         assertTrue(Extensions.ensureBundledExtension(bundledZip, startImmediately = false))
         val upgraded = Extensions.registry.value.find(Extensions.BUNDLED_LOSSLESS_ID)!!
-        assertEquals(43, upgraded.versionCode)
-        assertEquals("4.3.1", upgraded.version)
+        assertEquals(44, upgraded.versionCode)
+        assertEquals("4.4.0", upgraded.version)
         assertFalse(upgraded.enabled)
         assertEquals("""{"strict_artist":"false"}""", settingsFile.readText())
         assertEquals("""{"cached":"ok"}""", storageFile.readText())

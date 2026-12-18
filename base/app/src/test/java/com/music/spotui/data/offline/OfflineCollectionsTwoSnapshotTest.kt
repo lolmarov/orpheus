@@ -928,8 +928,13 @@ class OfflineCollectionsTwoSnapshotTest {
         assertEquals("Stopped collection must NOT auto-resume on sync/reconnect", 0, enqueueCalls)
 
         // Explicit removal deletes all 4 finished files and reports post-disk outcome
+        val cancelled = mutableListOf<String>()
         val outcome = kotlinx.coroutines.runBlocking {
-            OfflineCollections.removePageVerified(uri, stoppedCol.trackIds) { id ->
+            OfflineCollections.removePageVerified(
+                uri = uri,
+                trackIds = stoppedCol.trackIds,
+                cancelDownload = { cancelled += it },
+            ) { id ->
                 OfflineStore.removeVerified(id)
             }
         }
@@ -963,14 +968,18 @@ class OfflineCollectionsTwoSnapshotTest {
             ),
         )
 
+        val cancelled = mutableListOf<String>()
         val outcome = kotlinx.coroutines.runBlocking {
             OfflineCollections.removePageVerified(
                 uri = "spotify:playlist:pl_a",
                 trackIds = listOf("only_a", "shared_ab", "single_1", "fail_del"),
+                cancelDownload = { cancelled += it },
             ) { id ->
                 if (id == "fail_del") false else OfflineStore.removeVerified(id)
             }
         }
+        assertFalse("kept track shared_ab must not be cancelled", "shared_ab" in cancelled)
+        assertFalse("kept single_1 must not be cancelled", "single_1" in cancelled)
         assertEquals(1, outcome.deletedCount)
         assertEquals(2, outcome.keptCount)
         assertEquals(1, outcome.failedCount)

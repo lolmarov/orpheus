@@ -157,9 +157,7 @@ object OfflineCollections {
         runCatching { read(file.readText()) }
     }
 
-    internal fun resetForTests() {
-        snapshotSaveForTests = null
-        beforeAcceptCommitForTests = null
+    fun clearInMemoryState() {
         synchronized(lock) {
             collectionGeneration++
             collections.clear()
@@ -170,6 +168,12 @@ object OfflineCollections {
             syncing.clear()
             knownCompositions.clear()
         }
+    }
+
+    internal fun resetForTests() {
+        snapshotSaveForTests = null
+        beforeAcceptCommitForTests = null
+        clearInMemoryState()
     }
 
     internal fun seedCollectionForTests(col: OfflineCollection) {
@@ -492,12 +496,17 @@ object OfflineCollections {
         knownCompositions.remove(canonical)
         val c: OfflineCollection?
         val keptElsewhere: HashSet<String>
+        val storedIds: Set<String>
         val ids: Set<String>
         synchronized(lock) {
             c = collections.remove(canonical)
-            ids = (c?.trackIds.orEmpty() + c?.pendingSnapshot?.trackIds.orEmpty() + trackIds)
+            storedIds = (c?.trackIds.orEmpty() + c?.pendingSnapshot?.trackIds.orEmpty())
                 .map(OfflineStore::canonicalTrackKey)
                 .filter { it.isNotBlank() && !isEpisodeKey(it) }
+                .toSet()
+            ids = (storedIds + trackIds
+                .map(OfflineStore::canonicalTrackKey)
+                .filter { it.isNotBlank() && !isEpisodeKey(it) })
                 .toSet()
             if (ids.isEmpty() && c == null) {
                 runCatching { app.myspoti.host.android.Logbook.log("offline: nothing to remove for $canonical, and the page has no songs yet") }
@@ -527,7 +536,7 @@ object OfflineCollections {
                     }
                 }
             }
-            stillOrphaned.forEach(removeFile)
+            stillOrphaned.filter { it in storedIds || OfflineStore.isExactDownloaded(it) }.forEach(removeFile)
         }
         return files
     }
@@ -539,8 +548,9 @@ object OfflineCollections {
     suspend fun removePageVerified(
         uri: String,
         trackIds: Collection<String>,
+        cancelDownload: (String) -> Unit = { OfflineDownloader.cancel(it) },
         removeFile: suspend (String) -> Boolean = { id ->
-            OfflineDownloader.cancel(id)
+            cancelDownload(id)
             OfflineStore.removeVerified(id)
         },
     ): PlaylistRemovalOutcome = withContext(Dispatchers.IO) {
@@ -575,7 +585,7 @@ object OfflineCollections {
         // Cancel any active/pending queue items for tracks we are deleting (never touch kept ones).
         val keptSet = keptBySingle + keptByOtherLists.keys
         val gone = ids - keptSet
-        gone.forEach { OfflineDownloader.cancel(it) }
+        gone.forEach(cancelDownload)
 
         val savedOk = saveSync()
         runCatching { com.music.spotui.data.api.ScreenCache.dropOfflinePage(canonical.substringAfterLast(':')) }

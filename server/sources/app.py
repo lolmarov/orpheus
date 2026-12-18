@@ -1,5 +1,6 @@
 """Orpheus Server Source Gateway. Isolated from Hermes and orpheus-dj."""
 import json
+import math
 import os
 import re
 import secrets
@@ -15,6 +16,7 @@ from auth import AuthStore
 VERSION = "0.1.0"
 MAX_BODY = 16384
 CONFIG = Path("/etc/orpheus-sources")
+STATE_DIR = Path(os.environ.get("ORPHEUS_SOURCES_STATE_DIR", "/var/lib/orpheus-sources"))
 FORBIDDEN_URL_KEYS = {"url", "target_url", "fetch_url", "media_url", "download_url", "stream_url"}
 VALID_QUALITIES = {"hi-res", "cd", "small", "flac", "lossy", "aac320"}
 
@@ -38,7 +40,7 @@ def _validate_resolve_payload(payload: dict) -> tuple[dict | None, str | None]:
             return None, "bad_request"
     if not (catalog_id.strip() or isrc.strip() or title.strip()):
         return None, "bad_request"
-    if not isinstance(duration_ms, (int, float)) or isinstance(duration_ms, bool) or duration_ms < 0:
+    if not isinstance(duration_ms, (int, float)) or isinstance(duration_ms, bool) or not math.isfinite(duration_ms) or duration_ms < 0:
         return None, "bad_request"
     if quality not in VALID_QUALITIES:
         return None, "bad_request"
@@ -143,6 +145,8 @@ def create_app(auth_store: AuthStore, adapters=None, clock=time.time):
             try:
                 length = int(env.get("CONTENT_LENGTH") or "0")
             except ValueError:
+                return None, err(400, "bad_request")
+            if length < 0:
                 return None, err(400, "bad_request")
             if length > MAX_BODY:
                 return None, err(413, "body_too_large")
@@ -336,7 +340,14 @@ def create_app(auth_store: AuthStore, adapters=None, clock=time.time):
                     return err(429, cap_err, "Слишком много запросов с устройства", corr_id=corr, retry_after=15)
 
                 try:
-                    # Try configured active sources in priority order; track the most informative failure if all miss.
+                    # Try configured active sources in priority order; retain highest-severity failure if all miss.
+                    def _outcome_priority(outcome) -> int:
+                        if outcome.http_status in (429, 401, 403) or outcome.http_status >= 500:
+                            return 3
+                        if outcome.http_status in (409, 422):
+                            return 2
+                        return 1
+
                     best_outcome = None
                     active_adapters = [a for a in adapter_list if a.configured]
                     for a in active_adapters:
@@ -367,7 +378,8 @@ def create_app(auth_store: AuthStore, adapters=None, clock=time.time):
                                 "grant_url": grant["grant_url"],
                                 "expires_in": grant["expires_in"],
                             })
-                        best_outcome = res
+                        if best_outcome is None or _outcome_priority(res) > _outcome_priority(best_outcome):
+                            best_outcome = res
 
                     if best_outcome is None:
                         corr = record_event("device.resolve", None, dev_id, "error", 503, error_code="not_connected", detail="Аккаунт не подключён")
@@ -404,7 +416,7 @@ if __name__ == "__main__":
 
     tok_path = CONFIG / "owner-token-hash"
     owner_hash = tok_path.read_text(encoding="utf-8").strip() if tok_path.exists() else ""
-    store = AuthStore(owner_token_hash=owner_hash, state_path=CONFIG / "devices.json")
+    store = AuthStore(owner_token_hash=owner_hash, state_path=STATE_DIR / "devices.json")
     adapters = [
         UnconnectedPlaceholderAdapter("qobuz_account", "Qobuz", "lossless"),
         UnconnectedPlaceholderAdapter("tidal_account", "Tidal", "lossless"),

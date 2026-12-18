@@ -961,11 +961,14 @@ object OfflineStore {
     fun removeAllVerified(deleteFileHook: ((File) -> Boolean)? = null): RemoveAllResult {
         return synchronized(folderLock) {
             synchronized(lock) {
-                val hadStatus = status.isNotEmpty()
-                status.clear()
-                notAnswering.clear()
-                missReasons.clear()
-                errorReasons.clear()
+                var hadStatus = false
+                androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                    hadStatus = status.isNotEmpty()
+                    status.clear()
+                    notAnswering.clear()
+                    missReasons.clear()
+                    errorReasons.clear()
+                }
 
                 var deletedFiles = 0
                 var failedFiles = 0
@@ -990,8 +993,12 @@ object OfflineStore {
                     val stillOnDisk = ::root.isInitialized && File(audioDir, t.file).exists()
                     if (stillOnDisk) surviving += t else removedTracks += t
                 }
-                tracks.clear()
-                surviving.forEach { tracks[it.trackId] = it }
+                androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                    tracks.clear()
+                    surviving.forEach { tracks[it.trackId] = it }
+                    bumpTracksVersion()
+                    if (hadStatus) bumpStatusVersion()
+                }
                 if (surviving.isEmpty()) {
                     indexedById.clear()
                     titleIndex.clear()
@@ -1002,8 +1009,6 @@ object OfflineStore {
 
                 val indexSaved = writeIndex()
                 clearEventsLocked()
-                bumpTracksVersion()
-                if (hadStatus) bumpStatusVersion()
                 deleted(removedTracks)
 
                 val diskAudioCount = if (::root.isInitialized) (audioDir.listFiles()?.count { it.isFile } ?: 0) else 0

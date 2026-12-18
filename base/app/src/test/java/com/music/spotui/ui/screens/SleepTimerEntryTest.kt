@@ -81,7 +81,7 @@ class SleepTimerEntryTest {
             MaterialTheme(typography = Typography) {
                 OrpheusPlayerHeader(
                     navController = rememberNavController(),
-                    np = SongPlayer.NowPlaying(title = "Track", artist = "Artist"),
+                    np = SongPlayer.NowPlaying(contextName = "Album", uri = "spotify:track:123"),
                     service = ServiceSource.SPOTIFY,
                     fallbackName = "Album",
                     overCanvas = false,

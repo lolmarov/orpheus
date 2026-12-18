@@ -30,7 +30,9 @@ class PlayerMediaSessionTest {
         }
 
         fun trigger(expectedMs: Long? = null) {
-            val w = activeWaiters.firstOrNull() ?: error("Expected an active delay waiter")
+            val w = (if (expectedMs != null) activeWaiters.firstOrNull { it.ms == expectedMs } else null)
+                ?: activeWaiters.firstOrNull()
+                ?: error("Expected an active delay waiter${expectedMs?.let { " ($it ms)" } ?: ""}")
             if (expectedMs != null) assertEquals(expectedMs, w.ms)
             w.gate.complete(Unit)
         }

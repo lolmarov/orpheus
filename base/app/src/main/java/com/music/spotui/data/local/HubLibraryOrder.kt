@@ -438,8 +438,8 @@ object HubLibraryNavigation {
     var requestVersion by mutableIntStateOf(0)
         private set
 
-    var downloadedFilterActive by mutableStateOf(false)
-        private set
+    private val _downloadedFilterActive = mutableStateOf(false)
+    val downloadedFilterActive: Boolean get() = _downloadedFilterActive.value
 
     fun requestDownloadedFilter() {
         pendingDownloaded.set(true)
@@ -449,7 +449,7 @@ object HubLibraryNavigation {
     fun consumeDownloadedFilterRequest(): Boolean = pendingDownloaded.getAndSet(false)
 
     fun setDownloadedFilterActive(active: Boolean) {
-        downloadedFilterActive = active
+        _downloadedFilterActive.value = active
     }
 }
 

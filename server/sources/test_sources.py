@@ -627,5 +627,80 @@ console.log('E2E_OK_' + mode);
             server.server_close()
 
 
+class SecurityValidationAndPersistenceTests(GatewayBaseTest):
+    def test_negative_content_length_and_non_finite_duration_return_400(self):
+        _, dev_tok = self.pair_device("Validation Phone")
+        # Negative CONTENT_LENGTH must return 400 without calling read(-1)
+        out = []
+        status_box = []
+        self.app(
+            {
+                "REQUEST_METHOD": "POST",
+                "PATH_INFO": "/v1/resolve",
+                "CONTENT_TYPE": "application/json",
+                "CONTENT_LENGTH": "-5",
+                "HTTP_AUTHORIZATION": "Bearer " + dev_tok,
+                "wsgi.input": io.BytesIO(b"{}"),
+            },
+            lambda s, h: status_box.append(int(s.split(" ", 1)[0])),
+        )
+        self.assertEqual(status_box[0], 400)
+
+        # NaN durationMs must return 400 cleanly
+        bad_payload = b'{"catalogId":"test:track-1","title":"Orpheus Signal","durationMs":NaN}'
+        status_nan = []
+        resp_nan = self.app(
+            {
+                "REQUEST_METHOD": "POST",
+                "PATH_INFO": "/v1/resolve",
+                "CONTENT_TYPE": "application/json",
+                "CONTENT_LENGTH": str(len(bad_payload)),
+                "HTTP_AUTHORIZATION": "Bearer " + dev_tok,
+                "wsgi.input": io.BytesIO(bad_payload),
+            },
+            lambda s, h: status_nan.append(int(s.split(" ", 1)[0])),
+        )
+        self.assertEqual(status_nan[0], 400)
+        self.assertEqual(json.loads(b"".join(resp_nan).decode())["error"], "bad_request")
+
+    def test_error_precedence_preserves_401_over_subsequent_404(self):
+        class Stub404Adapter(TestSourceAdapter):
+            def __init__(self, clock):
+                super().__init__(clock=clock)
+                self.id = "stub_404"
+                self.configured = True
+
+            def resolve(self, query):
+                from adapters import ResolveOutcome
+                return ResolveOutcome(ok=False, http_status=404, error_code="track_not_found", detail="not found", source_id=self.id)
+
+        first = TestSourceAdapter(clock=self.clock)
+        first.id = "first_401"
+        first.inject_failure("401", count=1)
+        second = Stub404Adapter(clock=self.clock)
+        app = create_app(self.store, adapters=[first, second], clock=self.clock)
+
+        _, dev_tok = self.pair_device("Precedence Phone")
+        code, body, _ = wsgi_call(
+            app,
+            "POST",
+            "/v1/resolve",
+            {"catalogId": "test:track-1", "title": "Orpheus Signal", "artist": "Test Artist", "durationMs": 180000, "quality": "hi-res"},
+            auth="Bearer " + dev_tok,
+        )
+        self.assertEqual(code, 401)
+        self.assertEqual(body["error"], "unauthorized")
+
+    def test_pair_code_persists_across_store_instances_for_manage_cli(self):
+        cli_store = AuthStore(state_path=self.store.state_path, clock=self.clock)
+        created = cli_store.create_pair_code("CLI Phone")
+        # Separate running service store reading the same state_path
+        daemon_store = AuthStore(owner_token_hash=self.store.owner_token_hash, state_path=self.store.state_path, clock=self.clock)
+        claimed, err_code = daemon_store.claim_pair_code(created["pair_code"], "CLI Phone")
+        self.assertIsNone(err_code)
+        self.assertEqual(claimed["label"], "CLI Phone")
+        self.assertTrue(claimed["device_token"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -5,7 +5,9 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.music.spotui.data.api.ProfileCache
 import com.music.spotui.di.Graph
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -18,6 +20,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.concurrent.CompletableFuture
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
@@ -84,8 +87,25 @@ class OfflineAccountsTransferTest {
         return live
     }
 
+    private fun <T> runWithMainPumped(block: suspend () -> T): T {
+        val future = CompletableFuture<T>()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                future.complete(block())
+            } catch (t: Throwable) {
+                future.completeExceptionally(t)
+            }
+        }
+        val looper = Shadows.shadowOf(Looper.getMainLooper())
+        while (!future.isDone) {
+            looper.idle()
+            Thread.sleep(10)
+        }
+        return future.get()
+    }
+
     @Test
-    fun renameFailureNotClearedKeepsFolderAIntactAndBlocksReadsWritesUntilRetrySucceeds() = runBlocking {
+    fun renameFailureNotClearedKeepsFolderAIntactAndBlocksReadsWritesUntilRetrySucceeds() {
         val live = seedAccountADownloads()
         val keyA = OfflineAccounts.keyOf("userA")
         val keyB = OfflineAccounts.keyOf("userB")
@@ -121,8 +141,7 @@ class OfflineAccountsTransferTest {
             if (!allowRename) false else from.renameTo(to)
         }
 
-        val result = OfflineAccounts.claim(app, "userB")
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        val result = runWithMainPumped { OfflineAccounts.claim(app, "userB") }
 
         assertEquals(OfflineAccounts.ClaimResult.NOT_CLEARED, result)
         assertTrue("OfflineAccounts must block reads/writes after NOT_CLEARED", OfflineAccounts.isBlocked)
@@ -141,8 +160,7 @@ class OfflineAccountsTransferTest {
 
         // Now rename succeeds and retry runs -> A is parked, B is restored and confirmed.
         allowRename = true
-        val retryResult = OfflineAccounts.claim(app, "userB")
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        val retryResult = runWithMainPumped { OfflineAccounts.claim(app, "userB") }
 
         assertEquals(OfflineAccounts.ClaimResult.READY, retryResult)
         assertFalse(OfflineAccounts.isBlocked)
@@ -154,7 +172,7 @@ class OfflineAccountsTransferTest {
     }
 
     @Test
-    fun renameFailureNotBroughtBackNeverTreatsTransferFailureAsEmptyProfileB() = runBlocking {
+    fun renameFailureNotBroughtBackNeverTreatsTransferFailureAsEmptyProfileB() {
         val live = File(app.filesDir, "offline")
         val keyB = OfflineAccounts.keyOf("userB")
         val parkedB = File(app.filesDir, "offline-accounts/$keyB")
@@ -188,8 +206,7 @@ class OfflineAccountsTransferTest {
             if (failBringBack && from == parkedB) false else from.renameTo(to)
         }
 
-        val failed = OfflineAccounts.claim(app, "userB")
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        val failed = runWithMainPumped { OfflineAccounts.claim(app, "userB") }
 
         assertEquals(OfflineAccounts.ClaimResult.NOT_BROUGHT_BACK, failed)
         assertTrue(OfflineAccounts.isBlocked)
@@ -199,8 +216,7 @@ class OfflineAccountsTransferTest {
 
         // Retry succeeds -> B's parked folder is brought back properly.
         failBringBack = false
-        val ok = OfflineAccounts.claim(app, "userB")
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        val ok = runWithMainPumped { OfflineAccounts.claim(app, "userB") }
 
         assertEquals(OfflineAccounts.ClaimResult.READY, ok)
         assertFalse(OfflineAccounts.isBlocked)

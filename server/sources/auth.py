@@ -42,19 +42,39 @@ class AuthStore:
         raw = json.loads(self.state_path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
             return
-        for dev_id, rec in raw.items():
+        devices_obj = raw.get("devices") if "devices" in raw and isinstance(raw.get("devices"), dict) else raw
+        for dev_id, rec in devices_obj.items():
             if isinstance(rec, dict) and isinstance(rec.get("token_hash"), str):
                 self._devices[dev_id] = dict(rec)
                 self._token_index[rec["token_hash"]] = dev_id
+        codes_obj = raw.get("pair_codes")
+        if isinstance(codes_obj, dict):
+            now = self._clock()
+            for code, entry in codes_obj.items():
+                if isinstance(entry, dict) and entry.get("expires_at", 0) > now:
+                    self._pair_codes[code] = dict(entry)
 
     def _save(self) -> None:
         if not self.state_path:
             return
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(self._devices, ensure_ascii=False, sort_keys=True)
+        now = self._clock()
+        active_codes = {c: v for c, v in self._pair_codes.items() if v.get("expires_at", 0) > now}
+        payload = json.dumps(
+            {"devices": self._devices, "pair_codes": active_codes},
+            ensure_ascii=False,
+            sort_keys=True,
+        )
         with tempfile.NamedTemporaryFile("w", dir=self.state_path.parent, delete=False, encoding="utf-8") as f:
             f.write(payload)
             f.flush()
+            if hasattr(os, "fchown") and hasattr(os, "geteuid") and os.geteuid() == 0:
+                try:
+                    import grp
+                    gid = grp.getgrnam("orpheus-sources").gr_gid
+                    os.fchown(f.fileno(), 0, gid)
+                except (ImportError, KeyError, OSError):
+                    pass
             if hasattr(os, "fchmod"):
                 try:
                     os.fchmod(f.fileno(), 0o640)
@@ -93,6 +113,7 @@ class AuthStore:
                 "created_at": now,
                 "expires_at": now + ttl_s,
             }
+            self._save()
             return {"pair_code": code, "expires_in": ttl_s, "label": clean_label}
 
     def claim_pair_code(self, pair_code: str, device_name: str | None = None) -> tuple[dict | None, str | None]:
@@ -103,7 +124,13 @@ class AuthStore:
                 return None, "rate_limited"
             self._pair_attempts.append(now)
             entry = self._pair_codes.pop(pair_code, None)
+            if not entry:
+                # Reload if an external provisioning CLI wrote a newer pair code to disk.
+                if self.state_path and self.state_path.exists():
+                    self._load()
+                    entry = self._pair_codes.pop(pair_code, None)
             if not entry or entry["expires_at"] <= now:
+                self._save()
                 return None, "invalid_pair_code"
             dev_id = "dev_" + secrets.token_hex(6)
             raw_token = secrets.token_urlsafe(32)

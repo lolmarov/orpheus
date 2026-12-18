@@ -12,14 +12,15 @@ from pathlib import Path
 
 from auth import AuthStore
 
-ROOT = Path("/etc/orpheus-sources")
-OWNER_HASH = ROOT / "owner-token-hash"
-DEVICES = ROOT / "devices.json"
+CONFIG_DIR = Path(os.environ.get("ORPHEUS_SOURCES_CONFIG_DIR", "/etc/orpheus-sources"))
+STATE_DIR = Path(os.environ.get("ORPHEUS_SOURCES_STATE_DIR", "/var/lib/orpheus-sources"))
+OWNER_HASH = CONFIG_DIR / "owner-token-hash"
+DEVICES = STATE_DIR / "devices.json"
 
 
 def save(path: Path, contents: str) -> None:
-    ROOT.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", dir=ROOT, delete=False, encoding="utf-8") as f:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8") as f:
         f.write(contents)
         f.flush()
         os.fchown(f.fileno(), 0, grp.getgrnam("orpheus-sources").gr_gid)

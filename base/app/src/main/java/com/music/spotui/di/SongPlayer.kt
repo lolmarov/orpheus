@@ -1109,13 +1109,14 @@ object SongPlayer {
             // extension's song, or their shuffle button could only ever turn it on (reported).
             shuffle = isShuffleOn(),
             episode = resolved.episode,
-            // Phase 2 integration: adStatusActive = resolved.adStatusActive
+            adStatusActive = resolved.adStatusActive,
         ))
         com.music.spotui.widget.NowPlayingWidget.show(Graph.app,
             title = resolved.title,
             artist = resolved.artist,
             coverUrl = resolved.coverUrl,
-            playing = resolved.playing) // Phase 2 integration: adStatusActive = resolved.adStatusActive
+            playing = resolved.playing,
+            adStatusActive = resolved.adStatusActive)
     }
 
     /** The hidden songs ("Not interested") skipped in a row; one met twice means the list holds nothing else. */
@@ -3442,6 +3443,7 @@ object SongPlayer {
                         }
                     }
                     app.myspoti.host.android.Logbook.log("library: $uri ${if (on) "saved" else "removed"} on Spotify")
+                    com.music.spotui.data.LibraryOutbox.supersede(uri)
                     if (confirmedOnly && write == libraryWrites[uri]?.get()) {
                         intentUri = uri
                         intentValue = on

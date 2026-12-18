@@ -2063,6 +2063,9 @@ object OfflineSwitchController {
     }
 
     private fun startOfflinePlaylistAround(trackId: String, contextName: String?, contextUri: String, startMs: Long, paused: Boolean) {
+        val run = recoveryEngine.activeRun()
+        val key = OfflineModePref.canonicalKey(contextUri)
+        val usingOrderedSnapshot = run != null && run.contextKey == key && activeRunSongs.isNotEmpty()
         val base = findDownloadedTracksForContext(contextUri).toMutableList()
         val chosen = trackIdForOfflineLookup(trackId)
         val chosenKey = chosen?.playbackKey ?: trackId
@@ -2077,7 +2080,7 @@ object OfflineSwitchController {
         LocalPlayer.play(
             base.map(OfflineStore::toLocalTrack),
             at,
-            shuffle = SongPlayer.isShuffleOn(),
+            shuffle = if (usingOrderedSnapshot) false else SongPlayer.isShuffleOn(),
             context = resolvedName.ifBlank { null },
             contextUri = contextUri,
             startMs = startMs,
