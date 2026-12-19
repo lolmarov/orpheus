@@ -591,6 +591,7 @@ fun HubLibraryScreen(navController: NavController) {
         val homeState by DualHomeRepository.homeState.collectAsState()
         val paused by OfflineDownloader.pausedState
         val flacSummary by OfflineDownloader.flacSummary
+        val outageBatch by OfflineDownloader.outageBatch.collectAsState()
         val nowPlaying by SongPlayer.nowPlaying
         val pendingUpdates by remember {
             derivedStateOf { OfflineCollections.collections.values.filter { it.pendingSnapshot != null } }
@@ -647,6 +648,19 @@ fun HubLibraryScreen(navController: NavController) {
                         )
                     }
                 }
+                val activeOutageBatch = outageBatch
+                if (activeOutageBatch != null && activeOutageBatch.count > 0) {
+                    val liveStrictMode = runCatching {
+                        com.music.spotui.data.preferences.getFlacFallbackMode(context) == com.music.spotui.data.preferences.FlacFallbackMode.SKIP_STRICT
+                    }.getOrDefault(activeOutageBatch.strictMode)
+                    item(key = "dl-flac-outage-batch") {
+                        FlacOutageBatchBanner(
+                            batch = activeOutageBatch,
+                            strictMode = liveStrictMode,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                        )
+                    }
+                }
                 if (downloadedOnly) {
                     if (paused) {
                         item(key = "dl-pause-resume") {
@@ -690,7 +704,10 @@ fun HubLibraryScreen(navController: NavController) {
                             }
                         }
                     }
-                    if (downloadedState.failedCount > 0) {
+                    val nonOutageFailedRequests = activeOutageBatch?.let { batch ->
+                        downloadedState.failedRequests.filterNot { it.trackId in batch.parkedTrackIds }
+                    } ?: downloadedState.failedRequests
+                    if (nonOutageFailedRequests.isNotEmpty()) {
                         item(key = "dl-failed-banner") {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -701,12 +718,12 @@ fun HubLibraryScreen(navController: NavController) {
                                     .background(OrpheusColors.AccentCoral.copy(alpha = 0.14f))
                                     .border(1.dp, OrpheusColors.AccentCoral.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
                                     .pressable(0.98f) {
-                                        downloadedState.failedRequests.forEach { OfflineDownloader.retry(it.trackId) }
+                                        nonOutageFailedRequests.forEach { OfflineDownloader.retry(it.trackId) }
                                     }
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                             ) {
                                 Column(Modifier.weight(1f)) {
-                                    Text("Ошибок загрузки: ${downloadedState.failedCount}", color = OrpheusColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("Ошибок загрузки: ${nonOutageFailedRequests.size}", color = OrpheusColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                                     Text("Нажмите, чтобы повторить все", color = OrpheusColors.TextSecondary, fontSize = 12.sp)
                                 }
                                 Text("Повторить", color = OrpheusColors.AccentCoral, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -830,7 +847,20 @@ fun HubLibraryScreen(navController: NavController) {
                         }
                     }
                 } else {
-                    if (downloadedOnly) {
+                    val activeOutageBatch = outageBatch
+                if (activeOutageBatch != null && activeOutageBatch.count > 0) {
+                    val liveStrictMode = runCatching {
+                        com.music.spotui.data.preferences.getFlacFallbackMode(context) == com.music.spotui.data.preferences.FlacFallbackMode.SKIP_STRICT
+                    }.getOrDefault(activeOutageBatch.strictMode)
+                    item(key = "dl-flac-outage-batch") {
+                        FlacOutageBatchBanner(
+                            batch = activeOutageBatch,
+                            strictMode = liveStrictMode,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                if (downloadedOnly) {
                         val waiting = downloadedState.activeRequests + downloadedState.failedRequests
                         items(waiting, key = { "dl-req:${it.trackId}" }) { req ->
                             val st = OfflineStore.status[req.trackId]
@@ -1017,16 +1047,26 @@ private fun hubRequestToSong(req: OfflineDownloader.Request): SongsModel {
 private fun hubDownloadProblemText(trackId: String, status: OfflineStatus?, paused: Boolean): String {
     val reasonLabel = when (OfflineStore.errorReasons[trackId]) {
         DownloadErrorReason.TIMEOUT -> "Таймаут загрузки"
-        DownloadErrorReason.UNAVAILABLE -> "Трек недоступен"
-        DownloadErrorReason.MISMATCH -> "Несовпадение трека"
-        DownloadErrorReason.WRITE_FAILED -> "Ошибка записи на диск"
+        DownloadErrorReason.UNAVAILABLE, DownloadErrorReason.NOT_FOUND -> "Трек недоступен"
+        DownloadErrorReason.MISMATCH, DownloadErrorReason.VERSION_MISMATCH -> "Несовпадение трека"
+        DownloadErrorReason.WRITE_FAILED, DownloadErrorReason.DISK_ERROR -> "Ошибка записи на диск"
+        DownloadErrorReason.DOWNLOAD_FORBIDDEN -> "Загрузка запрещена"
+        DownloadErrorReason.SESSION_EXPIRED -> "Сессия истекла"
+        DownloadErrorReason.DEVICE_REVOKED -> "Устройство отозвано"
+        DownloadErrorReason.RATE_LIMITED -> "Лимит запросов"
+        DownloadErrorReason.NETWORK_ERROR -> "Ошибка сети"
+        DownloadErrorReason.SERVER_DOWN -> "Сервер временно недоступен"
         null -> when (OfflineStore.missReasons[trackId]) {
-            FlacMissReason.NO_OFFER -> "FLAC не найден"
-            FlacMissReason.FILE_REJECTED -> "Файл отклонён"
+            FlacMissReason.NO_OFFER, FlacMissReason.NOT_FOUND -> "FLAC не найден"
+            FlacMissReason.FILE_REJECTED, FlacMissReason.VERSION_MISMATCH -> "Файл отклонён"
+            FlacMissReason.DOWNLOAD_FORBIDDEN -> "Загрузка запрещена"
             FlacMissReason.TIMEOUT -> "Таймаут сети"
             FlacMissReason.RATE_LIMITED -> "Лимит запросов"
-            FlacMissReason.AUTH_REQUIRED -> "Нужен вход в источник"
-            FlacMissReason.OFFLINE -> "Нет сети"
+            FlacMissReason.AUTH_REQUIRED, FlacMissReason.SESSION_EXPIRED -> "Нужен вход в источник"
+            FlacMissReason.DEVICE_REVOKED -> "Устройство отозвано"
+            FlacMissReason.SERVER_DOWN -> "Сервер временно недоступен"
+            FlacMissReason.DISK_ERROR -> "Недостаточно места на диске"
+            FlacMissReason.OFFLINE, FlacMissReason.NETWORK_ERROR -> "Нет сети"
             FlacMissReason.NONE, FlacMissReason.UNKNOWN, null -> null
         }
     }
@@ -1044,6 +1084,78 @@ private val FACET_ACTIVE_BG = Color(0xFFFFCAD4)
 private val FACET_ACTIVE_FG = Color(0xFF35121B)
 private val FACET_INACTIVE_FG = Color(0xFFE4DEEE)
 private val LIBRARY_DOWNLOADED_GREEN = Color(0xFF4ADE80)
+
+/** Consolidated FLAC check outage banner shared by HubLibraryScreen and ContextScreen (playlists/albums). */
+@Composable
+internal fun FlacOutageBatchBanner(
+    batch: com.music.spotui.data.offline.FlacOutageBatch,
+    strictMode: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(OrpheusColors.SurfaceRaised)
+            .border(1.dp, OrpheusColors.AccentCoral.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.Top) {
+            Text(
+                batch.bannerMessage,
+                color = OrpheusColors.TextPrimary,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                Icons.Default.Close,
+                contentDescription = "Скрыть",
+                tint = OrpheusColors.TextSecondary,
+                modifier = Modifier
+                    .size(18.dp)
+                    .pressable(0.95f) { OfflineDownloader.dismissOutageBatch() },
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(top = 10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(OrpheusColors.AccentCoral.copy(alpha = 0.18f))
+                    .pressable(0.97f) { OfflineDownloader.retryOutageBatchLater() }
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+            ) {
+                Text(
+                    "Повторить позже",
+                    color = OrpheusColors.AccentCoral,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            if (!strictMode && batch.parkedTrackIds.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(OrpheusColors.Surface)
+                        .border(1.dp, OrpheusColors.HairlineBorder, RoundedCornerShape(8.dp))
+                        .pressable(0.97f) { OfflineDownloader.downloadOutageBatchAsLossy() }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                ) {
+                    Text(
+                        "Скачать в AAC/Opus",
+                        color = OrpheusColors.TextPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun HubSheetOptionRow(

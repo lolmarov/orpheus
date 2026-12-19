@@ -102,6 +102,13 @@ const CASES = [
   ['HEAVENLY JUMPSTYLE (Slowed)', 'HEAVENLY JUMPSTYLE (Super Slowed)', false, 'Slowed не принимает Super Slowed'],
   ['HEAVENLY JUMPSTYLE (Super Slowed)', 'HEAVENLY JUMPSTYLE (Slowed)', false, 'Super Slowed не принимает Slowed'],
   ['HEAVENLY JUMPSTYLE (Super Slowed)', 'HEAVENLY JUMPSTYLE (Super Slowed)', true, 'Super Slowed к Super Slowed'],
+  ['HEAVENLY JUMPSTYLE', 'HEAVENLY JUMPSTYLE (Slowed)', false, 'оригинал не принимает Slowed'],
+  ['HEAVENLY JUMPSTYLE', 'HEAVENLY JUMPSTYLE (Super Slowed)', false, 'оригинал не принимает Super Slowed'],
+  ['HEAVENLY JUMPSTYLE', 'HEAVENLY JUMPSTYLE (Sped Up)', false, 'оригинал не принимает Sped Up'],
+  ['Test Drive', 'Test Drive (Piano Tutorial)', false, 'фортепианный урок отброшен'],
+  ['Test Drive', 'Test Drive Lesson', false, 'урок отброшен'],
+  ['POP IN 2', 'POP IN 2 (Short Ver.)', false, 'полная версия не матчит Short Ver'],
+  ['POP IN 2 (Full Ver.)', 'POP IN 2 (Short Ver.)', false, 'Full Ver не матчит Short Ver'],
 ];
 
 let ok = 0, bad = 0;

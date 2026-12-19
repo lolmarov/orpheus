@@ -15,23 +15,60 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Why a track did not obtain a verified FLAC file (distinct from whether a compressed copy was saved). */
-enum class FlacMissReason {
-    NONE,
-    NO_OFFER,
-    FILE_REJECTED,
-    TIMEOUT,
-    RATE_LIMITED,
-    AUTH_REQUIRED,
-    OFFLINE,
-    UNKNOWN;
+enum class FlacMissReason(val wireCode: String) {
+    NONE("none"),
+    NO_OFFER("not_found"),
+    NOT_FOUND("not_found"),
+    VERSION_MISMATCH("version_mismatch"),
+    DOWNLOAD_FORBIDDEN("download_forbidden"),
+    FILE_REJECTED("version_mismatch"),
+    SESSION_EXPIRED("session_expired"),
+    DEVICE_REVOKED("device_revoked"),
+    AUTH_REQUIRED("session_expired"),
+    RATE_LIMITED("rate_limited"),
+    NETWORK_ERROR("network_error"),
+    DISK_ERROR("disk_error"),
+    SERVER_DOWN("service_unavailable"),
+    TIMEOUT("timeout"),
+    OFFLINE("network_error"),
+    UNKNOWN("unknown");
+
+    /** Confirmed FLAC absence or policy denial (NOT a transient outage). */
+    val isConfirmedFlacAbsence: Boolean
+        get() = this == NO_OFFER || this == NOT_FOUND || this == VERSION_MISMATCH ||
+            this == DOWNLOAD_FORBIDDEN || this == FILE_REJECTED
+
+    /** FLAC check outage: NEVER silently downgrade a batch to AAC/Opus. */
+    val isOutage: Boolean
+        get() = this == TIMEOUT || this == RATE_LIMITED || this == SERVER_DOWN ||
+            this == NETWORK_ERROR || this == SESSION_EXPIRED || this == AUTH_REQUIRED ||
+            this == DEVICE_REVOKED
 
     /** Technical/provider failure (not ordinary single-track absence or offline state). */
     val isTechnicalFailure: Boolean
-        get() = this == FILE_REJECTED || this == TIMEOUT || this == RATE_LIMITED || this == AUTH_REQUIRED
+        get() = this == FILE_REJECTED || this == TIMEOUT || this == RATE_LIMITED ||
+            this == AUTH_REQUIRED || this == SESSION_EXPIRED || this == DEVICE_REVOKED ||
+            this == SERVER_DOWN || this == NETWORK_ERROR || this == DISK_ERROR
 
     companion object {
-        fun of(name: String?): FlacMissReason =
-            entries.firstOrNull { it.name == name } ?: NONE
+        fun of(name: String?): FlacMissReason {
+            val raw = name?.trim().orEmpty()
+            if (raw.isEmpty()) return NONE
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }?.let { return it }
+            return when (raw.lowercase()) {
+                "not_found", "not-found", "no_offer" -> NOT_FOUND
+                "version_mismatch", "mismatch", "file_rejected" -> VERSION_MISMATCH
+                "download_forbidden", "forbidden" -> DOWNLOAD_FORBIDDEN
+                "session_expired", "unauthorized", "auth_required", "sign_in", "sign-in" -> SESSION_EXPIRED
+                "device_revoked", "revoked" -> DEVICE_REVOKED
+                "rate_limited", "rate-limited" -> RATE_LIMITED
+                "network_error", "network", "offline" -> NETWORK_ERROR
+                "disk_error", "write_failed", "enospc" -> DISK_ERROR
+                "server_down", "server-down", "service_unavailable" -> SERVER_DOWN
+                "timeout" -> TIMEOUT
+                else -> NONE
+            }
+        }
     }
 }
 
@@ -56,7 +93,16 @@ enum class DownloadErrorReason(val wireName: String) {
     TIMEOUT("timeout"),
     UNAVAILABLE("unavailable"),
     MISMATCH("mismatch"),
-    WRITE_FAILED("write_failed");
+    WRITE_FAILED("write_failed"),
+    NOT_FOUND("not_found"),
+    VERSION_MISMATCH("version_mismatch"),
+    DOWNLOAD_FORBIDDEN("download_forbidden"),
+    SESSION_EXPIRED("session_expired"),
+    DEVICE_REVOKED("device_revoked"),
+    RATE_LIMITED("rate_limited"),
+    NETWORK_ERROR("network_error"),
+    DISK_ERROR("disk_error"),
+    SERVER_DOWN("service_unavailable");
 
     companion object {
         fun of(raw: String?): DownloadErrorReason? {

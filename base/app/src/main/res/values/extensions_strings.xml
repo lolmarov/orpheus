@@ -257,4 +257,25 @@
     <string name="why_source_ext_quality">Its setting: %1$s (%2$s)</string>
     <string name="extensions_guide">How to install extensions</string>
     <string name="extension_log_copy">Copy log</string>
+    <string name="gateway_sources_server_title">Сервер источников</string>
+    <string name="gateway_auto_status_connected_auto">Подключено автоматически</string>
+    <string name="gateway_auto_status_connected_paired">Подключено вручную</string>
+    <string name="gateway_auto_status_revoked">Устройство отозвано</string>
+    <string name="gateway_auto_status_unavailable">Сервер временно недоступен — работают независимые источники</string>
+    <string name="gateway_auto_status_unconfigured">Автосервер не задан — работают локальные источники</string>
+    <string name="gateway_auto_status_connecting">Подключение…</string>
+    <string name="gateway_auto_retry">Повторить подключение</string>
+    <string name="gateway_advanced_connection">Расширенное подключение</string>
+    <string name="gateway_pairing_title">Подключение устройства</string>
+    <string name="gateway_pairing_hint">Ссылка и код сопряжения</string>
+    <string name="gateway_pairing_description">Скопируйте ссылку привязки в Orpheus Monitor и вставьте её сюда. Можно также ввести адрес и код через пробел.</string>
+    <string name="gateway_pairing_connect">Подключить</string>
+    <string name="gateway_pairing_disconnect">Отключить</string>
+    <string name="gateway_pairing_connected">Устройство подключено</string>
+    <string name="gateway_pairing_not_connected">Устройство не подключено</string>
+    <string name="gateway_pairing_progress">Подключение…</string>
+    <string name="gateway_pairing_error_empty">Вставьте ссылку и код сопряжения</string>
+    <string name="gateway_pairing_error_url">Скопируйте ссылку из Orpheus Monitor. Поддерживаются HTTPS, домен .ts.net и порты 443 или 10000.</string>
+    <string name="gateway_pairing_error_code">Код сопряжения — от 12 до 64 символов base64url</string>
+    <string name="gateway_pairing_error_failed">Не удалось подключить устройство. Проверьте ссылку и код и повторите попытку</string>
 </resources>

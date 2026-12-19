@@ -126,12 +126,37 @@ object Extensions {
             )
         }
         val allAuth = outcomes.isNotEmpty() && outcomes.all { it is Outcome.SignIn } && notAskedReasons.isEmpty()
+        val signInDetails = outcomes.filterIsInstance<Outcome.SignIn>().mapNotNull { it.detail?.lowercase() }
+        val qualityDetails = outcomes.filterIsInstance<Outcome.QualityUnavailable>().mapNotNull { it.detail?.lowercase() }
+        val networkDetails = outcomes.filterIsInstance<Outcome.Network>().mapNotNull { it.detail?.lowercase() }
+        val notAskedLower = notAskedReasons.map { it.lowercase() }
         val reason = when {
+            signInDetails.any { it.contains("device_revoked") } ->
+                com.music.spotui.data.offline.FlacMissReason.DEVICE_REVOKED
+            signInDetails.any { it.contains("session_expired") } ->
+                com.music.spotui.data.offline.FlacMissReason.SESSION_EXPIRED
             allAuth -> com.music.spotui.data.offline.FlacMissReason.AUTH_REQUIRED
             outcomes.any { it is Outcome.SignIn } -> com.music.spotui.data.offline.FlacMissReason.AUTH_REQUIRED
             outcomes.any { it is Outcome.RateLimited } -> com.music.spotui.data.offline.FlacMissReason.RATE_LIMITED
-            outcomes.any { it is Outcome.Network || it is Outcome.ServerDown || it is Outcome.Skipped } || notAskedReasons.isNotEmpty() ->
+            outcomes.any { it is Outcome.ServerDown } -> com.music.spotui.data.offline.FlacMissReason.SERVER_DOWN
+            networkDetails.any { it.contains("network_error") } ->
+                com.music.spotui.data.offline.FlacMissReason.NETWORK_ERROR
+            outcomes.any { it is Outcome.Network || it is Outcome.Skipped } ->
                 com.music.spotui.data.offline.FlacMissReason.TIMEOUT
+            notAskedLower.any { it.contains("rate-limited") || it.contains("rate_limited") } ->
+                com.music.spotui.data.offline.FlacMissReason.RATE_LIMITED
+            notAskedLower.any { it.contains("server-down") || it.contains("service_unavailable") } ->
+                com.music.spotui.data.offline.FlacMissReason.SERVER_DOWN
+            notAskedLower.any { it.contains("network_error") } ->
+                com.music.spotui.data.offline.FlacMissReason.NETWORK_ERROR
+            notAskedReasons.isNotEmpty() ->
+                com.music.spotui.data.offline.FlacMissReason.TIMEOUT
+            qualityDetails.any { it.contains("download_forbidden") } ->
+                com.music.spotui.data.offline.FlacMissReason.DOWNLOAD_FORBIDDEN
+            qualityDetails.any { it.contains("version_mismatch") } ->
+                com.music.spotui.data.offline.FlacMissReason.VERSION_MISMATCH
+            qualityDetails.any { it.contains("not_found") } ->
+                com.music.spotui.data.offline.FlacMissReason.NOT_FOUND
             outcomes.isEmpty() || outcomes.all { it is Outcome.NotFound || it is Outcome.QualityUnavailable } ->
                 com.music.spotui.data.offline.FlacMissReason.NO_OFFER
             else -> com.music.spotui.data.offline.FlacMissReason.UNKNOWN
@@ -1201,6 +1226,9 @@ object Extensions {
     /** [providing] without the sources set aside ([cooldown]); each one skipped is logged and added to [skipped]. */
     private fun available(hook: Hook, skipped: MutableList<PlayAttempt.Ask>? = null): List<Pair<String, ExtensionRuntime>> =
         providing(hook).filter { (id, _) ->
+            // Bundled Lossless manages per-source backoff internally (gateway vs Qobuz vs YTM),
+            // so a global extension cooldown must never bench healthy Qobuz or explicit AAC/Opus downloads.
+            if (id == BUNDLED_LOSSLESS_ID && hook == Hook.DOWNLOAD_SOURCE) return@filter true
             val why = cooldown.reason(id) ?: return@filter true
             Logbook.log("${hook.key}: $id skipped (set aside: $why)")
             skipped?.add(PlayAttempt.Ask(id, Outcome.Skipped().key, 0, "set aside: $why"))
@@ -1265,9 +1293,21 @@ object Extensions {
     /** Logs [o] of [id]'s [hook] call; sets the source aside or asks for a sign-in when it says so. */
     private fun noted(id: String, hook: Hook, o: Outcome, ms: Long) {
         log(id, "${hook.key}: ${o.describe()} ($ms ms)")
-        cooldown.note(id, o)?.let { log(id, "set aside for ${it / 1000} s (${o.key}): not asked meanwhile") }
+        if (!(id == BUNDLED_LOSSLESS_ID && hook == Hook.DOWNLOAD_SOURCE)) {
+            cooldown.note(id, o)?.let { log(id, "set aside for ${it / 1000} s (${o.key}): not asked meanwhile") }
+        }
         when (o) {
-            is Outcome.SignIn -> signInNeeded(id, o.detail)
+            is Outcome.SignIn -> {
+                val lower = o.detail?.lowercase().orEmpty()
+                val isGatewayDetail = lower.startsWith("gateway:") || lower.contains("gateway: ")
+                if (id == BUNDLED_LOSSLESS_ID && isGatewayDetail && lower.contains("device_revoked")) {
+                    GatewayAuthManager.onDeviceRevokedFromExtension()
+                } else if (id == BUNDLED_LOSSLESS_ID && isGatewayDetail && lower.contains("session_expired")) {
+                    GatewayAuthManager.refreshOnUnauthorizedAsync()
+                } else {
+                    signInNeeded(id, o.detail)
+                }
+            }
             Outcome.Found -> if (id in _signIns.value) dismissSignIn(id)
             else -> {}
         }
@@ -1522,6 +1562,33 @@ object Extensions {
         }.onFailure {
             Logbook.log("ext: failed to unpack bundled $BUNDLED_LOSSLESS_ID: ${it.message}")
         }
+        // Re-sync any early background auto-registration credentials into the freshly installed extension.
+        runCatching { GatewayAuthManager.syncPersistedToExtension() }
+    }
+
+    /**
+     * Validated HTTPS gateway hosts allowed dynamically ONLY for the bundled `dev.mark.lossless`
+     * extension (derived from `BuildConfig.SOURCES_GATEWAY_URL` and validated `gateway_url` setting).
+     */
+    internal fun dynamicBundledGatewayHosts(): Set<String> {
+        val hosts = LinkedHashSet<String>()
+        fun addValidated(raw: String?) {
+            val clean = raw?.let(GatewayAuthClient::validatePublicGatewayUrl) ?: return
+            runCatching { java.net.URI(clean).host?.lowercase(java.util.Locale.US) }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?.let { hosts += it }
+        }
+        addValidated(app.myspoti.engine.BuildConfig.SOURCES_GATEWAY_URL)
+        runCatching { settingValues(BUNDLED_LOSSLESS_ID)[com.music.spotui.ui.screens.GatewayPairing.URL_KEY] }
+            .getOrNull()
+            ?.let { raw ->
+                runCatching { kotlinx.serialization.json.Json.parseToJsonElement(raw) }
+                    .getOrNull()
+                    ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+            }
+            ?.let(::addValidated)
+        return hosts
     }
 
     /** Restores/re-enables the bundled `dev.mark.lossless` extension from app assets. */
@@ -1622,7 +1689,12 @@ object Extensions {
         if (p.sha256 != e.sha256) return disable(e.id, "its package changed on the phone")
         // Unticked back when the prompt allowed it: it waits for the user's OK on its page.
         if (Grants.refused(e, p.manifest).isNotEmpty()) return disable(e.id, "it waits for your OK on its page")
-        var rt = ExtensionRuntime(p.manifest, p.script, AndroidHost, e.granted)
+        val isBundledLossless = e.id == BUNDLED_LOSSLESS_ID && e.source == "bundled"
+        if (isBundledLossless) {
+            runCatching { GatewayAuthManager.syncPersistedToExtension() }
+        }
+        val extraHosts: () -> Set<String> = if (isBundledLossless) ::dynamicBundledGatewayHosts else { { emptySet() } }
+        var rt = ExtensionRuntime(p.manifest, p.script, AndroidHost, e.granted, extraHttpsHosts = extraHosts)
         try {
             try {
                 rt.start()
@@ -1630,7 +1702,7 @@ object Extensions {
                 // Right after an update or a cold start the phone may be busy: once more, with more time.
                 rt.close()
                 log(e.id, "slow to load: trying once more")
-                rt = ExtensionRuntime(p.manifest, p.script, AndroidHost, e.granted, ExtensionRuntime.Limits(loadMs = SLOW_LOAD_MS))
+                rt = ExtensionRuntime(p.manifest, p.script, AndroidHost, e.granted, ExtensionRuntime.Limits(loadMs = SLOW_LOAD_MS), extraHttpsHosts = extraHosts)
                 rt.start()
             }
             // Turned off, removed or updated while it loaded: what loaded is not what should run.

@@ -13,11 +13,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -49,11 +53,14 @@ import app.myspoti.engine.R
 import app.myspoti.extensions.Ask
 import app.myspoti.extensions.Setting
 import com.music.spotui.extensions.Extensions
+import com.music.spotui.extensions.GatewayAuthManager
+import com.music.spotui.extensions.GatewayConnectionState
 import com.music.spotui.extensions.Grants
 import com.music.spotui.ui.theme.AppAccent
 import com.music.spotui.ui.theme.AppMuted
 import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.tone
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -302,9 +309,217 @@ internal fun ExtensionSectionSettings(p: com.music.spotui.extensions.SectionPlac
     p.settings.forEach { s -> networkEditors(p.extensionId, s).forEach { SettingEditor(p.extensionId, it) } }
 }
 
+private fun pairingErrorText(reason: PairingError): Int = when (reason) {
+    PairingError.EMPTY -> R.string.gateway_pairing_error_empty
+    PairingError.URL -> R.string.gateway_pairing_error_url
+    PairingError.CODE -> R.string.gateway_pairing_error_code
+}
+
+/** Automatic sources server status card with optional collapsed manual pair-code section. */
+@Composable
+private fun GatewayPairingControl(id: String) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val authStatus by GatewayAuthManager.status.collectAsState()
+    var input by remember(id) { mutableStateOf("") }
+    var busy by remember(id) { mutableStateOf(false) }
+    var connected by remember(id) { mutableStateOf(GatewayPairing.isConnected(id)) }
+    var message by remember(id) { mutableStateOf<Int?>(null) }
+    var advancedExpanded by remember(id) { mutableStateOf(false) }
+
+    LaunchedEffect(id) {
+        GatewayAuthManager.refreshStatus(context)
+        connected = GatewayPairing.isConnected(id)
+    }
+
+    val statusTextRes = when (authStatus.state) {
+        GatewayConnectionState.CONNECTED_AUTO -> R.string.gateway_auto_status_connected_auto
+        GatewayConnectionState.CONNECTED_PAIRED -> R.string.gateway_auto_status_connected_paired
+        GatewayConnectionState.REVOKED -> R.string.gateway_auto_status_revoked
+        GatewayConnectionState.UNAVAILABLE -> R.string.gateway_auto_status_unavailable
+        GatewayConnectionState.UNCONFIGURED -> R.string.gateway_auto_status_unconfigured
+        GatewayConnectionState.CONNECTING -> R.string.gateway_auto_status_connecting
+    }
+    val statusColor = when (authStatus.state) {
+        GatewayConnectionState.CONNECTED_AUTO, GatewayConnectionState.CONNECTED_PAIRED -> AppAccent
+        GatewayConnectionState.REVOKED, GatewayConnectionState.UNAVAILABLE -> Warning
+        GatewayConnectionState.UNCONFIGURED, GatewayConnectionState.CONNECTING -> AppMuted
+    }
+
+    fun connect() {
+        if (busy) return
+        when (val parsed = GatewayPairing.parse(input)) {
+            is PairingInput.Invalid -> message = pairingErrorText(parsed.reason)
+            is PairingInput.Valid -> {
+                busy = true
+                message = null
+                scope.launch {
+                    val token = try {
+                        GatewayPairing.claim(parsed.target)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (token == null) {
+                        message = R.string.gateway_pairing_error_failed
+                        busy = false
+                        return@launch
+                    }
+                    val saved = try {
+                        GatewayPairing.savePairing(id, parsed.target, token)
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if (saved) {
+                        input = ""
+                        connected = true
+                        message = R.string.gateway_pairing_connected
+                        GatewayAuthManager.refreshStatus(context)
+                    } else {
+                        message = R.string.gateway_pairing_error_failed
+                    }
+                    busy = false
+                }
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
+        // Automatic sources server status card
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(tone(0xFF232323))
+                .padding(14.dp),
+        ) {
+            Text(
+                stringResource(R.string.gateway_sources_server_title),
+                color = AppText,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(top = 6.dp),
+            ) {
+                if (authStatus.busy) {
+                    CircularProgressIndicator(
+                        color = AppAccent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(
+                    stringResource(statusTextRes),
+                    color = statusColor,
+                    fontSize = 13.sp,
+                )
+            }
+            if (authStatus.state == GatewayConnectionState.UNAVAILABLE && !authStatus.busy) {
+                OutlinedButton(
+                    onClick = { GatewayAuthManager.retryNow(context) },
+                    border = BorderStroke(1.dp, AppAccent.copy(alpha = 0.6f)),
+                    modifier = Modifier.padding(top = 10.dp),
+                ) {
+                    Text(stringResource(R.string.gateway_auto_retry), color = AppAccent)
+                }
+            }
+        }
+
+        // Optional collapsed manual pair-code form (never required for normal users)
+        TextButton(
+            onClick = { advancedExpanded = !advancedExpanded },
+            modifier = Modifier.padding(top = 6.dp),
+        ) {
+            Text(
+                stringResource(R.string.gateway_advanced_connection) + if (advancedExpanded) " ▲" else " ▼",
+                color = AppMuted,
+                fontSize = 13.sp,
+            )
+        }
+
+        if (advancedExpanded) {
+            Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                Text(stringResource(R.string.gateway_pairing_title), color = AppText, fontSize = 15.sp)
+                Text(stringResource(R.string.gateway_pairing_description), color = AppMuted, fontSize = 12.sp)
+                Text(
+                    stringResource(if (connected) R.string.gateway_pairing_connected else R.string.gateway_pairing_not_connected),
+                    color = if (connected) AppAccent else AppMuted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it; if (!busy) message = null },
+                    label = { Text(stringResource(R.string.gateway_pairing_hint)) },
+                    singleLine = true,
+                    enabled = !busy,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Button(
+                        onClick = ::connect,
+                        enabled = !busy,
+                        colors = ButtonDefaults.buttonColors(containerColor = AppAccent, contentColor = Color.Black),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        if (busy) {
+                            CircularProgressIndicator(color = Color.Black, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.gateway_pairing_progress))
+                        } else {
+                            Text(stringResource(R.string.gateway_pairing_connect), fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    if (connected) {
+                        OutlinedButton(
+                            onClick = {
+                                GatewayPairing.clearToken(id)
+                                connected = false
+                                input = ""
+                                message = null
+                                GatewayAuthManager.refreshStatus(context)
+                            },
+                            enabled = !busy,
+                            border = BorderStroke(1.dp, Warning.copy(alpha = 0.6f)),
+                        ) { Text(stringResource(R.string.gateway_pairing_disconnect), color = Warning) }
+                    }
+                }
+                message?.let {
+                    val isConnectedMessage = it == R.string.gateway_pairing_connected
+                    Text(
+                        stringResource(it),
+                        color = if (isConnectedMessage) AppMuted else Warning,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
 /** One of the extension's options (manifest `settings`), saved as JSON as it changes. */
 @Composable
 internal fun SettingEditor(id: String, s: Setting) {
+    if (id == Extensions.BUNDLED_LOSSLESS_ID) {
+        val registry by Extensions.registry.collectAsState()
+        if (registry.find(id)?.source == "bundled") {
+            when (s.key) {
+                GatewayPairing.URL_KEY -> { GatewayPairingControl(id); return }
+                GatewayPairing.TOKEN_KEY -> return
+            }
+        }
+    }
     var value by remember(id, s.key) { mutableStateOf(settingInitial(id, s)) }
     fun save(v: String) {
         value = v

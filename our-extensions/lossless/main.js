@@ -62,12 +62,17 @@ function isSkipWhenNoFlac(track) {
 
 // ── Per-source health & bounded recovery probe ──────────────────────────────────────────
 
+var MAX_BACKOFF_MS = 300000;
+var PROBE_LEASE_MS = 30000;
+
 var sourceHealth = {
-  qobuz: { streak: 0, downUntil: 0, rateLimitedUntil: 0, lastErrorKind: null, lastStatus: 0, retryAfterMs: 0, probing: false },
-  gateway: { streak: 0, downUntil: 0, rateLimitedUntil: 0, lastErrorKind: null, lastStatus: 0, retryAfterMs: 0, probing: false },
-  youtube: { streak: 0, downUntil: 0, rateLimitedUntil: 0, lastErrorKind: null, lastStatus: 0, retryAfterMs: 0, probing: false },
-  deezer: { streak: 0, downUntil: 0, rateLimitedUntil: 0, lastErrorKind: null, lastStatus: 0, retryAfterMs: 0, probing: false }
+  qobuz: { streak: 0, downUntil: 0, rateLimitedUntil: 0, lastErrorKind: null, lastReason: null, lastStatus: 0, retryAfterMs: 0, probing: false, probingUntil: 0 },
+  gateway: { streak: 0, downUntil: 0, rateLimitedUntil: 0, lastErrorKind: null, lastReason: null, lastStatus: 0, retryAfterMs: 0, probing: false, probingUntil: 0 },
+  youtube: { streak: 0, downUntil: 0, rateLimitedUntil: 0, lastErrorKind: null, lastReason: null, lastStatus: 0, retryAfterMs: 0, probing: false, probingUntil: 0 },
+  deezer: { streak: 0, downUntil: 0, rateLimitedUntil: 0, lastErrorKind: null, lastReason: null, lastStatus: 0, retryAfterMs: 0, probing: false, probingUntil: 0 }
 };
+
+var lastGatewayFingerprint = null;
 
 function sourceOfWhat(what) {
   var w = String(what || '');
@@ -76,6 +81,34 @@ function sourceOfWhat(what) {
   if (w.indexOf('youtube') === 0 || w === 'probe.youtube') return 'youtube';
   if (w.indexOf('deezer') === 0 || w === 'probe.deezer') return 'deezer';
   return null;
+}
+
+function defaultReasonFor(kind, status, src) {
+  if (kind === 'rate-limited') return 'rate_limited';
+  if (kind === 'auth') {
+    if (src === 'gateway') return status === 403 ? 'device_revoked' : 'session_expired';
+    return 'service_unavailable';
+  }
+  if (kind === 'network') return 'network_error';
+  return 'service_unavailable';
+}
+
+function classifyTransportError(msg) {
+  var m = String(msg || '').toLowerCase();
+  if (m.indexOf('enetunreach') >= 0 ||
+      m.indexOf('ehostunreach') >= 0 ||
+      m.indexOf('network is unreachable') >= 0 ||
+      m.indexOf('no route to host') >= 0 ||
+      m.indexOf('no internet') >= 0 ||
+      m.indexOf('offline') >= 0 ||
+      m.indexOf('no address associated') >= 0 ||
+      m.indexOf('unknownhost') >= 0 ||
+      m.indexOf('unable to resolve host') >= 0 ||
+      m.indexOf('getaddrinfo') >= 0 ||
+      m.indexOf('dns') >= 0) {
+    return { kind: 'network', reason: 'network_error' };
+  }
+  return { kind: 'server', reason: 'service_unavailable' };
 }
 
 function headerIgnoreCase(headers, name) {
@@ -93,25 +126,41 @@ function parseRetryAfterMs(r, fallbackMs) {
   var raw = r ? headerIgnoreCase(r.headers, 'retry-after').trim() : '';
   if (!raw) return fallbackMs;
   var sec = Number(raw);
-  if (!isNaN(sec) && sec > 0) return Math.max(5000, Math.min(300000, Math.round(sec * 1000)));
+  if (!isNaN(sec) && sec > 0) return Math.max(5000, Math.min(MAX_BACKOFF_MS, Math.round(sec * 1000)));
   var dt = Date.parse(raw);
   if (!isNaN(dt)) {
     var diff = dt - now();
-    if (diff > 0) return Math.max(5000, Math.min(300000, diff));
+    if (diff > 0) return Math.max(5000, Math.min(MAX_BACKOFF_MS, diff));
   }
   return fallbackMs;
+}
+
+function isSourceAvailable(name) {
+  var h = sourceHealth[name];
+  if (!h) return true;
+  var t = now();
+  if (h.probing && t < h.probingUntil) return false;
+  if (t < h.rateLimitedUntil || t < h.downUntil) return false;
+  return true;
 }
 
 function canUseSource(name) {
   var h = sourceHealth[name];
   if (!h) return true;
   var t = now();
+  if (h.probing) {
+    if (t < h.probingUntil) return false;
+    // Safety lease expired without completion: re-acquire single-flight probe lock.
+    h.probingUntil = t + PROBE_LEASE_MS;
+    return true;
+  }
   if (t < h.rateLimitedUntil || t < h.downUntil) return false;
   if (h.downUntil > 0 || h.rateLimitedUntil > 0) {
-    // Cooldown expired: allow exactly one bounded recovery probe.
+    // Cooldown expired: allow exactly one shared recovery probe across concurrent callers.
     h.downUntil = 0;
     h.rateLimitedUntil = 0;
     h.probing = true;
+    h.probingUntil = t + PROBE_LEASE_MS;
   }
   return true;
 }
@@ -123,37 +172,58 @@ function resetSourceHealth(name) {
   h.downUntil = 0;
   h.rateLimitedUntil = 0;
   h.lastErrorKind = null;
+  h.lastReason = null;
   h.lastStatus = 0;
   h.retryAfterMs = 0;
   h.probing = false;
+  h.probingUntil = 0;
 }
 
-function recordSourceFailure(what, kind, status, retryAfterMs) {
+function resetSourcesOnNetworkRecovery() {
+  for (var name in sourceHealth) {
+    if (Object.prototype.hasOwnProperty.call(sourceHealth, name) &&
+        sourceHealth[name].lastErrorKind === 'network') {
+      resetSourceHealth(name);
+    }
+  }
+}
+
+function recordSourceFailure(what, kind, status, retryAfterMs, reason) {
   var name = sourceOfWhat(what);
   if (!name) return;
   var h = sourceHealth[name];
+  var resolvedReason = reason || defaultReasonFor(kind, status, name);
   h.streak++;
   h.lastErrorKind = kind;
+  h.lastReason = resolvedReason;
   h.lastStatus = status || 0;
 
   if (kind === 'rate-limited') {
-    var waitRl = retryAfterMs || 60000;
+    var waitRl = Math.max(5000, Math.min(MAX_BACKOFF_MS, retryAfterMs || 60000));
     h.retryAfterMs = waitRl;
     h.rateLimitedUntil = now() + waitRl;
     h.probing = false;
-    log(name + ': rate-limited (429), skipped for ' + Math.round(waitRl / 1000) + ' s');
+    h.probingUntil = 0;
+    log(name + ': rate_limited (429), skipped for ' + Math.round(waitRl / 1000) + ' s');
     return;
   }
 
   var waitMs;
-  if (kind === 'auth') {
-    waitMs = h.probing ? 300000 : (h.streak >= 2 ? 180000 : 60000);
+  if (retryAfterMs > 0) {
+    waitMs = Math.max(5000, Math.min(MAX_BACKOFF_MS, retryAfterMs));
+  } else if (kind === 'network') {
+    waitMs = h.streak >= 3 ? 60000 : (h.streak >= 2 ? 30000 : 15000);
+    try {
+      if (myspoti.work && typeof myspoti.work.whenOnline === 'function') myspoti.work.whenOnline();
+    } catch (e) { /* optional host API */ }
   } else {
-    waitMs = h.probing ? 180000 : (h.streak >= 3 ? 300000 : (h.streak >= 2 ? 180000 : 60000));
+    waitMs = h.probing ? MAX_BACKOFF_MS : (h.streak >= 3 ? MAX_BACKOFF_MS : (h.streak >= 2 ? 180000 : 60000));
   }
+  h.retryAfterMs = retryAfterMs > 0 ? waitMs : 0;
   h.downUntil = now() + waitMs;
   h.probing = false;
-  log(name + ': ' + kind + (status ? ' (http ' + status + ')' : '') + ', skipped for ' + Math.round(waitMs / 1000) + ' s');
+  h.probingUntil = 0;
+  log(name + ': ' + resolvedReason + (status ? ' (http ' + status + ')' : '') + ', skipped for ' + Math.round(waitMs / 1000) + ' s');
 }
 
 function recordSourceAlive(what) {
@@ -179,19 +249,45 @@ var callNetErrors = 0;
 var callAnswered = false;
 var lastHttpCode = 0;
 var callSourceIssues = {};
+var callFlacReasons = {};
 
-function noteCallIssue(what, kind, status, retryAfterMs) {
+function noteFlacReason(src, reason) {
+  if (!src || !reason) return;
+  callFlacReasons[src] = reason;
+}
+
+function pickConfirmedFlacReason(enabledSources) {
+  var rank = { download_forbidden: 3, version_mismatch: 2, not_found: 1 };
+  var best = 'not_found';
+  var bestScore = 0;
+  for (var i = 0; i < enabledSources.length; i++) {
+    var r = callFlacReasons[enabledSources[i]];
+    if (r && (rank[r] || 0) > bestScore) {
+      best = r;
+      bestScore = rank[r];
+    }
+  }
+  return best;
+}
+
+function noteCallIssue(what, kind, status, retryAfterMs, reason) {
   var src = sourceOfWhat(what);
   if (!src) return;
-  callSourceIssues[src] = { kind: kind, status: status || 0, retryAfterMs: retryAfterMs || 0 };
+  callSourceIssues[src] = {
+    kind: kind,
+    reason: reason || defaultReasonFor(kind, status, src),
+    status: status || 0,
+    retryAfterMs: retryAfterMs || 0
+  };
 }
 
 function acceptResponse(spec, r) {
   var what = spec.what;
+  var src = sourceOfWhat(what);
   if (!r) {
     callNetErrors++;
-    recordSourceFailure(what, 'timeout', 0, 0);
-    noteCallIssue(what, 'timeout', 0, 0);
+    recordSourceFailure(what, 'server', 0, 0, 'service_unavailable');
+    noteCallIssue(what, 'server', 0, 0, 'service_unavailable');
     log(what + ': no answer');
     return null;
   }
@@ -201,25 +297,44 @@ function acceptResponse(spec, r) {
   }
   if (r.status === 429) {
     var retryMs = parseRetryAfterMs(r, 60000);
-    recordSourceFailure(what, 'rate-limited', 429, retryMs);
-    noteCallIssue(what, 'rate-limited', 429, retryMs);
+    recordSourceFailure(what, 'rate-limited', 429, retryMs, 'rate_limited');
+    noteCallIssue(what, 'rate-limited', 429, retryMs, 'rate_limited');
     return null;
   }
   if (r.status === 401 || r.status === 403) {
-    recordSourceFailure(what, 'auth', r.status, 0);
-    noteCallIssue(what, 'auth', r.status, 0);
-    log(what + ': http ' + r.status);
+    var authBody = jsonOf(r);
+    var authErr = authBody && authBody.error ? String(authBody.error) : '';
+    if (authErr === 'download_forbidden') {
+      recordSourceAlive(what);
+      noteFlacReason(src, 'download_forbidden');
+      log(what + ': download_forbidden');
+      return null;
+    }
+    if (src === 'gateway') {
+      var gwAuthReason = authErr === 'device_revoked' ? 'device_revoked'
+        : (authErr === 'session_expired' ? 'session_expired' : (r.status === 401 ? 'session_expired' : 'service_unavailable'));
+      var gwKind = gwAuthReason === 'service_unavailable' ? 'server' : 'auth';
+      recordSourceFailure(what, gwKind, r.status, 0, gwAuthReason);
+      noteCallIssue(what, gwKind, r.status, 0, gwAuthReason);
+      log(what + ': http ' + r.status + ' (' + gwAuthReason + ')');
+    } else {
+      recordSourceFailure(what, 'server', r.status, 0, 'service_unavailable');
+      noteCallIssue(what, 'server', r.status, 0, 'service_unavailable');
+      log(what + ': http ' + r.status + ' (service_unavailable)');
+    }
     return null;
   }
   if (r.status >= 500) {
-    recordSourceFailure(what, 'server', r.status, 0);
-    noteCallIssue(what, 'server', r.status, 0);
+    var srvRetryMs = parseRetryAfterMs(r, 0);
+    recordSourceFailure(what, 'server', r.status, srvRetryMs, 'service_unavailable');
+    noteCallIssue(what, 'server', r.status, srvRetryMs, 'service_unavailable');
     log(what + ': http ' + r.status);
     return null;
   }
   if (r.status === 404) {
     // Track not found means the source is reachable and healthy.
     recordSourceAlive(what);
+    noteFlacReason(src, 'not_found');
     log(what + ': http 404');
     return null;
   }
@@ -227,12 +342,30 @@ function acceptResponse(spec, r) {
     log(what + ': http ' + r.status);
     return null;
   }
+  if (spec.expectJson || src === 'qobuz' || src === 'deezer' || src === 'gateway') {
+    var parsed = jsonOf(r);
+    if (!parsed || typeof parsed !== 'object') {
+      recordSourceFailure(what, 'server', r.status, 0, 'service_unavailable');
+      noteCallIssue(what, 'server', r.status, 0, 'service_unavailable');
+      log(what + ': invalid JSON response (http ' + r.status + ')');
+      return null;
+    }
+  }
   recordSourceAlive(what);
   return r;
 }
 
 function get(spec) {
-  if (left() < 2500) { log(spec.what + ': out of time'); return null; }
+  if (left() < 2500) {
+    log(spec.what + ': out of time');
+    noteCallIssue(spec.what, 'server', 0, 0, 'service_unavailable');
+    var tSrc = sourceOfWhat(spec.what);
+    if (tSrc && sourceHealth[tSrc].probing) {
+      sourceHealth[tSrc].probing = false;
+      sourceHealth[tSrc].probingUntil = 0;
+    }
+    return null;
+  }
   noteReq(1);
   try {
     var r = spec.method === 'POST'
@@ -245,10 +378,17 @@ function get(spec) {
     var msg = String(e || '');
     if (msg.indexOf('in a minute') >= 0 || msg.indexOf('quota') >= 0) {
       callQuotaHit = true;
+      noteCallIssue(spec.what, 'rate-limited', 429, 30000, 'rate_limited');
+      var qSrc = sourceOfWhat(spec.what);
+      if (qSrc && sourceHealth[qSrc].probing) {
+        sourceHealth[qSrc].probing = false;
+        sourceHealth[qSrc].probingUntil = 0;
+      }
     } else {
       callNetErrors++;
-      recordSourceFailure(spec.what, 'timeout', 0, 0);
-      noteCallIssue(spec.what, 'timeout', 0, 0);
+      var cls = classifyTransportError(msg);
+      recordSourceFailure(spec.what, cls.kind, 0, 0, cls.reason);
+      noteCallIssue(spec.what, cls.kind, 0, 0, cls.reason);
     }
     log(spec.what + ': ' + msg);
     return null;
@@ -294,8 +434,9 @@ function getAll(specs) {
           callQuotaHit = true;
         } else {
           callNetErrors++;
-          recordSourceFailure(chunk[i].what, 'timeout', 0, 0);
-          noteCallIssue(chunk[i].what, 'timeout', 0, 0);
+          var clsA = classifyTransportError(err);
+          recordSourceFailure(chunk[i].what, clsA.kind, 0, 0, clsA.reason);
+          noteCallIssue(chunk[i].what, clsA.kind, 0, 0, clsA.reason);
         }
         log(chunk[i].what + ': ' + err);
         out.push(null);
@@ -731,9 +872,11 @@ function qobuzParseSampleRate(body) {
 }
 
 function qobuzFetchFlac(track, isrc, want) {
-  if (!canUseSource('qobuz') || left() < 4000) return null;
+  if (left() < 4000 || !canUseSource('qobuz')) return null;
   var candidates = [];
   var seen = {};
+  var hadCatalogItems = false;
+  var matchedIsrcWrongDur = false;
   function appendCand(c) {
     if (!c || !c.id || seen[String(c.id)]) return;
     seen[String(c.id)] = true;
@@ -754,6 +897,8 @@ function qobuzFetchFlac(track, isrc, want) {
       var ims = Number(iTrack.duration || 0) * 1000;
       if (wideMs(ims, track.durationMs)) {
         appendCand({ id: String(iTrack.id), byIsrc: true, duration: Number(iTrack.duration || 0), via: 'qobuz ISRC' });
+      } else {
+        matchedIsrcWrongDur = true;
       }
     }
   }
@@ -770,11 +915,18 @@ function qobuzFetchFlac(track, isrc, want) {
     if (now() < sourceHealth.qobuz.downUntil || now() < sourceHealth.qobuz.rateLimitedUntil) return null;
     var sj = jsonOf(sr);
     var items = (sj && sj.tracks && Array.isArray(sj.tracks.items)) ? sj.tracks.items : [];
+    if (items.length) hadCatalogItems = true;
     var picked = pickQobuzItems(items, track, isrc);
     for (var pi = 0; pi < picked.length; pi++) appendCand(picked[pi]);
   }
 
-  if (!candidates.length) return null;
+  if (!candidates.length) {
+    if (!callSourceIssues.qobuz && !callQuotaHit) {
+      if (sourceHealth.qobuz.probing) resetSourceHealth('qobuz');
+      noteFlacReason('qobuz', (hadCatalogItems || matchedIsrcWrongDur) ? 'version_mismatch' : 'not_found');
+    }
+    return null;
+  }
 
   var primaryFmt = want === 'hi-res' ? '27' : '6';
   for (var ci = 0; ci < candidates.length && ci < 2 && left() >= 3500 && now() >= sourceHealth.qobuz.downUntil && now() >= sourceHealth.qobuz.rateLimitedUntil; ci++) {
@@ -812,6 +964,12 @@ function qobuzFetchFlac(track, isrc, want) {
         provider: 'Qobuz',
         isrcMatched: !!cand.byIsrc
       };
+    }
+  }
+  if (!callSourceIssues.qobuz && !callQuotaHit) {
+    if (sourceHealth.qobuz.probing) resetSourceHealth('qobuz');
+    if (!callFlacReasons.qobuz) {
+      noteFlacReason('qobuz', 'not_found');
     }
   }
   return null;
@@ -877,6 +1035,7 @@ function parseOrigin(url) {
     scheme: scheme,
     host: host,
     port: port,
+    pathPrefix: pathPrefix.replace(/\/+$/, ''),
     origin: scheme + '://' + host + (port ? ':' + port : ''),
     baseUrl: scheme + '://' + host + (port ? ':' + port : '') + pathPrefix.replace(/\/+$/, ''),
     isLoopback: isLoopback
@@ -890,14 +1049,23 @@ function gatewayConfig() {
   var parsed = parseOrigin(rawUrl);
   var tok = rawTok.trim();
   if (!parsed || !tok || tok.length < 3) return null;
-  return { baseUrl: parsed.baseUrl, origin: parsed.origin, host: parsed.host, token: tok, isLoopback: parsed.isLoopback };
+  var fp = parsed.baseUrl + '|' + tok;
+  if (lastGatewayFingerprint !== null && fp !== lastGatewayFingerprint) {
+    resetSourceHealth('gateway');
+  }
+  lastGatewayFingerprint = fp;
+  return { baseUrl: parsed.baseUrl, origin: parsed.origin, pathPrefix: parsed.pathPrefix, host: parsed.host, token: tok, isLoopback: parsed.isLoopback };
 }
 
 function resolveGatewayMediaUrl(rawUrl, gw) {
   var s = String(rawUrl || '').trim();
   if (!s || !gw) return null;
   if (s.indexOf('/') === 0 && s.indexOf('//') !== 0) {
-    s = gw.origin + s;
+    if (gw.pathPrefix && s.indexOf(gw.pathPrefix + '/') !== 0 && s !== gw.pathPrefix) {
+      s = gw.baseUrl + s;
+    } else {
+      s = gw.origin + s;
+    }
   }
   if (s.indexOf('@') >= 0 || hasForbiddenMediaFragment(s)) return null;
   var m = /^(https?):\/\/([a-z0-9.-]+)(?::(\d+))?(\/.*)?$/i.exec(s);
@@ -916,7 +1084,7 @@ function resolveGatewayMediaUrl(rawUrl, gw) {
 }
 
 function gatewayFetchFlac(track, isrc, want, gw, isAudio) {
-  if (!gw || !canUseSource('gateway') || left() < 3000) return null;
+  if (!gw || left() < 3000 || !canUseSource('gateway')) return null;
   var timeoutMs = Math.min(isAudio ? 4500 : 6000, Math.max(1500, left() - 1000));
   noteReq(1);
   var r = null;
@@ -943,11 +1111,15 @@ function gatewayFetchFlac(track, isrc, want, gw, isAudio) {
     );
   } catch (e) {
     var msg = String(e || '');
-    if (msg.indexOf('in a minute') >= 0 || msg.indexOf('quota') >= 0) callQuotaHit = true;
-    else {
+    if (msg.indexOf('in a minute') >= 0 || msg.indexOf('quota') >= 0) {
+      callQuotaHit = true;
+      sourceHealth.gateway.probing = false;
+      sourceHealth.gateway.probingUntil = 0;
+    } else {
       callNetErrors++;
-      recordSourceFailure('gateway.resolve', 'timeout', 0, 0);
-      noteCallIssue('gateway.resolve', 'timeout', 0, 0);
+      var gwCls = classifyTransportError(msg);
+      recordSourceFailure('gateway.resolve', gwCls.kind, 0, 0, gwCls.reason);
+      noteCallIssue('gateway.resolve', gwCls.kind, 0, 0, gwCls.reason);
     }
     log('gateway: ' + msg);
     return null;
@@ -955,8 +1127,8 @@ function gatewayFetchFlac(track, isrc, want, gw, isAudio) {
 
   if (!r) {
     callNetErrors++;
-    recordSourceFailure('gateway.resolve', 'timeout', 0, 0);
-    noteCallIssue('gateway.resolve', 'timeout', 0, 0);
+    recordSourceFailure('gateway.resolve', 'server', 0, 0, 'service_unavailable');
+    noteCallIssue('gateway.resolve', 'server', 0, 0, 'service_unavailable');
     log('gateway: no answer');
     return null;
   }
@@ -970,38 +1142,46 @@ function gatewayFetchFlac(track, isrc, want, gw, isAudio) {
   if (r.status === 401 || r.status === 403) {
     if (errCode === 'download_forbidden') {
       recordSourceAlive('gateway.resolve');
-      log('gateway: download forbidden for track');
+      noteFlacReason('gateway', 'download_forbidden');
+      log('gateway: download_forbidden');
       return null;
     }
-    recordSourceFailure('gateway.resolve', 'auth', r.status, 0);
-    noteCallIssue('gateway.resolve', 'auth', r.status, 0);
-    log('gateway: auth error (' + (errCode || ('http ' + r.status)) + ')');
+    var gwAuthReason = errCode === 'device_revoked' ? 'device_revoked'
+      : (errCode === 'session_expired' ? 'session_expired' : (r.status === 401 ? 'session_expired' : 'service_unavailable'));
+    var gwAuthKind = gwAuthReason === 'service_unavailable' ? 'server' : 'auth';
+    recordSourceFailure('gateway.resolve', gwAuthKind, r.status, 0, gwAuthReason);
+    noteCallIssue('gateway.resolve', gwAuthKind, r.status, 0, gwAuthReason);
+    log('gateway: auth error (' + gwAuthReason + ')');
     return null;
   }
   if (r.status === 429) {
-    var retryMs = body && body.retry_after ? Math.max(5000, Math.min(300000, Number(body.retry_after) * 1000))
+    var retryMs = body && body.retry_after ? Math.max(5000, Math.min(MAX_BACKOFF_MS, Number(body.retry_after) * 1000))
       : parseRetryAfterMs(r, 60000);
-    recordSourceFailure('gateway.resolve', 'rate-limited', 429, retryMs);
-    noteCallIssue('gateway.resolve', 'rate-limited', 429, retryMs);
-    return null;
-  }
-  if (r.status === 504) {
-    recordSourceFailure('gateway.resolve', 'timeout', 504, 0);
-    noteCallIssue('gateway.resolve', 'timeout', 504, 0);
+    recordSourceFailure('gateway.resolve', 'rate-limited', 429, retryMs, 'rate_limited');
+    noteCallIssue('gateway.resolve', 'rate-limited', 429, retryMs, 'rate_limited');
     return null;
   }
   if (r.status >= 500) {
-    recordSourceFailure('gateway.resolve', 'server', r.status, 0);
-    noteCallIssue('gateway.resolve', 'server', r.status, 0);
+    var srvRetryMs = parseRetryAfterMs(r, 0);
+    recordSourceFailure('gateway.resolve', 'server', r.status, srvRetryMs, 'service_unavailable');
+    noteCallIssue('gateway.resolve', 'server', r.status, srvRetryMs, 'service_unavailable');
     return null;
   }
   if (r.status === 404 || r.status === 422) {
     // Track not found / version mismatch / quality unavailable -> source itself is alive.
     recordSourceAlive('gateway.resolve');
+    var gwMissReason = (errCode === 'version_mismatch' || errCode === 'isrc_mismatch' || errCode === 'duration_mismatch')
+      ? 'version_mismatch'
+      : (errCode === 'quality_unavailable' ? 'not_found' : (r.status === 422 ? 'version_mismatch' : 'not_found'));
+    noteFlacReason('gateway', gwMissReason);
     log('gateway: ' + (errCode || ('http ' + r.status)));
     return null;
   }
   if (r.status < 200 || r.status > 299 || !body) {
+    if (sourceHealth.gateway.probing) {
+      sourceHealth.gateway.probing = false;
+      sourceHealth.gateway.probingUntil = 0;
+    }
     log('gateway: http ' + r.status);
     return null;
   }
@@ -1010,11 +1190,13 @@ function gatewayFetchFlac(track, isrc, want, gw, isAudio) {
   var rawMediaUrl = body.url || body.grant_url || '';
   var safeMediaUrl = resolveGatewayMediaUrl(rawMediaUrl, gw);
   if (!safeMediaUrl) {
+    noteFlacReason('gateway', 'version_mismatch');
     log('gateway: refused untrusted media URL');
     return null;
   }
   var fmt = String(body.format || '').toLowerCase();
   if (fmt !== 'flac' && fmt !== 'dash-flac' && fmt !== 'm4a' && fmt !== 'mp3') {
+    noteFlacReason('gateway', 'version_mismatch');
     log('gateway: unsupported format ' + fmt);
     return null;
   }
@@ -1379,27 +1561,92 @@ function parseYtmVideoId(track) {
 }
 
 function pickOutageOutcome(enabledSources) {
+  var t = now();
   for (var i = 0; i < enabledSources.length; i++) {
     var name = enabledSources[i];
     var issue = callSourceIssues[name] || null;
     var h = sourceHealth[name];
-    var kind = (issue && issue.kind) || (h && (now() < h.rateLimitedUntil ? 'rate-limited' : (now() < h.downUntil ? h.lastErrorKind : null)));
+    var activeFromHealth = h && (
+      t < h.rateLimitedUntil ? 'rate-limited' :
+      (t < h.downUntil ? (h.lastErrorKind || 'server') :
+      (h.probing && t < h.probingUntil ? (h.lastErrorKind || 'server') : null))
+    );
+    var kind = (issue && issue.kind) || activeFromHealth;
     if (!kind) continue;
+    var status = (issue && issue.status) || (h && h.lastStatus) || 0;
+    var reason = (issue && issue.reason) || (h && h.lastReason) || defaultReasonFor(kind, status, name);
     var label = name === 'qobuz' ? 'Qobuz' : 'Server Gateway';
+    var suffix = status ? (' (' + status + ')') : '';
     if (kind === 'rate-limited') {
-      var retryMs = (issue && issue.retryAfterMs) || (h && Math.max(5000, h.rateLimitedUntil - now())) || 60000;
-      return { outcome: 'rate-limited', retryAfterMs: retryMs, detail: label + ' rate-limited (429)' };
+      var retryMs = (issue && issue.retryAfterMs) || (h && h.rateLimitedUntil > t ? Math.max(5000, h.rateLimitedUntil - t) : 60000);
+      return { outcome: 'rate-limited', reason: 'rate_limited', retryAfterMs: retryMs, detail: label + ': rate_limited' + suffix };
     }
-    if (kind === 'auth') {
-      return { outcome: 'sign-in', detail: label + ' authorization required' };
+    if (kind === 'auth' && name === 'gateway') {
+      var authReason = (reason === 'device_revoked' || reason === 'session_expired') ? reason : 'session_expired';
+      return { outcome: 'sign-in', reason: authReason, detail: label + ': ' + authReason + suffix };
     }
-    if (kind === 'server') {
-      var waitS = h && h.downUntil > now() ? Math.max(30000, h.downUntil - now()) : 60000;
-      return { outcome: 'server-down', retryAfterMs: waitS, detail: label + ' temporarily unavailable' };
+    if (kind === 'network') {
+      return { outcome: 'network', reason: 'network_error', detail: label + ': network_error' + suffix };
     }
-    return { outcome: 'network', detail: label + ' unreachable or timed out' };
+    var waitS = (issue && issue.retryAfterMs) || (h && h.downUntil > t ? Math.max(5000, h.downUntil - t) : 60000);
+    return { outcome: 'server-down', reason: 'service_unavailable', retryAfterMs: waitS, detail: label + ': service_unavailable' + suffix };
   }
   return null;
+}
+
+function isFlacFile(f) {
+  return !!f && (f.format === 'flac' || f.format === 'dash-flac');
+}
+
+function lookupDeezerIsrc(normTrack, artistStr) {
+  var r = get({
+    what: 'deezer.find',
+    url: DEEZER_API + '/search?q=' +
+      encodeURIComponent(coreTitle(normTrack.title || '') + ' ' + artistStr) + '&limit=25',
+    timeout: 3500
+  });
+  return parseDeezerIsrc(r, normTrack, artistStr);
+}
+
+function parseDeezerIsrc(answer, normTrack, artistStr) {
+  if (!answer) return '';
+  var dz = jsonOf(answer);
+  var rows = (dz && dz.data) || [];
+  var lead = artists(artistStr);
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i];
+    if (!row || !row.id || !row.isrc) continue;
+    if (!titleOk(row.title, normTrack.title, normTrack.artist)) continue;
+    if (!sameArtist(lead, artists((row.artist && row.artist.name) || ''))) continue;
+    if (!nearMs(msFrom(row), normTrack.durationMs)) continue;
+    return String(row.isrc);
+  }
+  return '';
+}
+
+function ytSearchSpec(normTrack, artistStr, isAudio) {
+  return {
+    what: 'youtube.search', method: 'POST',
+    url: MUSIC + '/youtubei/v1/search?prettyPrint=false',
+    headers: ytHeaders(),
+    body: {
+      context: { client: { clientName: 'WEB_REMIX', clientVersion: '1.20250101.01.00', hl: 'en', gl: 'US' } },
+      query: coreTitle(normTrack.title || '') +
+        (artistStr ? ' ' + artistStr.split(',')[0] : ''),
+      params: 'EgWKAQIIAWoKEAkQChAFEAMQBA=='
+    },
+    timeout: isAudio ? 7000 : 12000
+  };
+}
+
+function ytVisitorSpec(isAudio) {
+  return {
+    what: 'youtube.visitor', method: 'POST',
+    url: MUSIC + '/youtubei/v1/visitor_id?prettyPrint=false',
+    headers: ytHeaders(),
+    body: { context: { client: YT_CLIENT } },
+    timeout: isAudio ? 5000 : 7000
+  };
 }
 
 function files(track, opts) {
@@ -1413,12 +1660,13 @@ function files(track, opts) {
   callNetErrors = 0;
   callAnswered = false;
   callSourceIssues = {};
+  callFlacReasons = {};
   visitorRefreshedThisCall = false;
   pruneReqs();
   if (reqTimes.length >= 108) {
     var waitMs = Math.max(5000, 61000 - (now() - reqTimes[0]));
     log('pacing: ' + reqTimes.length + ' req/min, waiting ' + Math.round(waitMs / 1000) + ' s');
-    return { outcome: 'rate-limited', retryAfterMs: waitMs, detail: 'pacing HTTP quota' };
+    return { outcome: 'rate-limited', reason: 'rate_limited', retryAfterMs: waitMs, detail: 'rate_limited: pacing HTTP quota' };
   }
 
   var want = String((track && track.quality) || 'cd');
@@ -1426,8 +1674,8 @@ function files(track, opts) {
   var gw = gatewayConfig();
   var qobuzEnabled = !skipQobuz && !lossyWanted;
   var gatewayEnabled = !!gw && !skipGateway && !lossyWanted;
-  var qobuzAvail = qobuzEnabled && canUseSource('qobuz');
-  var gatewayAvail = gatewayEnabled && canUseSource('gateway');
+  var qobuzAvail = qobuzEnabled && isSourceAvailable('qobuz');
+  var gatewayAvail = gatewayEnabled && isSourceAvailable('gateway');
 
   var isrc = String((track && track.isrc) || '').trim();
   var ytmVideoId = parseYtmVideoId(track);
@@ -1435,114 +1683,132 @@ function files(track, opts) {
     ? String(track.artist)
     : ((track && Array.isArray(track.artists) && track.artists.length) ? track.artists.join(', ') : '');
   var normTrack = Object.assign({}, track || {}, { artist: artistStr });
-  var needIsrc = !isrc && canUseSource('deezer') && (qobuzAvail || gatewayAvail);
+  var needIsrc = !isrc && isSourceAvailable('deezer') && (qobuzAvail || gatewayAvail);
   var needVisitor = !visitor || (now() - visitorAt) >= 1800000;
 
-  var round = [
-    needIsrc ? { what: 'deezer.find',
-      url: DEEZER_API + '/search?q=' +
-        encodeURIComponent(coreTitle(normTrack.title || '') + ' ' + artistStr) + '&limit=25',
-      timeout: 3500 } : null,
-    ytmVideoId
-      ? (needVisitor ? { what: 'youtube.visitor', method: 'POST',
-          url: MUSIC + '/youtubei/v1/visitor_id?prettyPrint=false',
-          headers: ytHeaders(),
-          body: { context: { client: YT_CLIENT } },
-          timeout: isAudio ? 5000 : 7000 } : null)
-      : { what: 'youtube.search', method: 'POST',
-          url: MUSIC + '/youtubei/v1/search?prettyPrint=false',
-          headers: ytHeaders(),
-          body: {
-            context: { client: { clientName: 'WEB_REMIX', clientVersion: '1.20250101.01.00', hl: 'en', gl: 'US' } },
-            query: coreTitle(normTrack.title || '') +
-              (artistStr ? ' ' + artistStr.split(',')[0] : ''),
-            params: 'EgWKAQIIAWoKEAkQChAFEAMQBA=='
-          },
-          timeout: isAudio ? 7000 : 12000 }
-  ];
-  var answers = getAll(round);
-
-  if (answers[1]) visitorFrom(textOf(answers[1]));
-
-  if (!isrc && answers[0]) {
-    var dz = jsonOf(answers[0]);
-    var rows = (dz && dz.data) || [];
-    var lead = artists(artistStr);
-    for (var i = 0; i < rows.length && !isrc; i++) {
-      var row = rows[i];
-      if (!row || !row.id || !row.isrc) continue;
-      if (!titleOk(row.title, normTrack.title, normTrack.artist)) continue;
-      if (!sameArtist(lead, artists((row.artist && row.artist.name) || ''))) continue;
-      if (!nearMs(msFrom(row), normTrack.durationMs)) continue;
-      isrc = String(row.isrc);
-    }
-  }
-
   var out = [];
+  var ytSearchAnswer = null;
   var titleQuery = coreTitle(normTrack.title || '');
 
-  // Priority 1 FLAC: Qobuz
-  if (qobuzAvail && left() >= 4000) {
-    var qobuzHit = qobuzFetchFlac(normTrack, isrc, want);
-    if (qobuzHit) out.push(qobuzHit);
-  }
+  if (isAudio) {
+    // Playback preserves parallel Deezer + YTM pre-flight for lowest time-to-first-audio.
+    var round = [
+      needIsrc ? { what: 'deezer.find',
+        url: DEEZER_API + '/search?q=' +
+          encodeURIComponent(titleQuery + ' ' + artistStr) + '&limit=25',
+        timeout: 3500 } : null,
+      ytmVideoId
+        ? (needVisitor ? ytVisitorSpec(true) : null)
+        : ytSearchSpec(normTrack, artistStr, true)
+    ];
+    var answers = getAll(round);
+    if (answers[1]) visitorFrom(textOf(answers[1]));
+    ytSearchAnswer = answers[1];
+    if (!isrc && answers[0]) isrc = parseDeezerIsrc(answers[0], normTrack, artistStr);
 
-  // Priority 2 FLAC: Optional Server Source Gateway (skipped in audio mode if Qobuz already succeeded)
-  if (gatewayAvail && (!isAudio || !out.length) && left() >= 3000) {
-    var gwHit = gatewayFetchFlac(normTrack, isrc, want, gw, isAudio);
-    if (gwHit) out.push(gwHit);
-  }
+    if (qobuzAvail && left() >= 4000) {
+      var qobuzStream = qobuzFetchFlac(normTrack, isrc, want);
+      if (qobuzStream) out.push(qobuzStream);
+    }
+    if (gatewayAvail && !out.length && left() >= 3000) {
+      var gwStream = gatewayFetchFlac(normTrack, isrc, want, gw, true);
+      if (gwStream) out.push(gwStream);
+    }
+  } else if (!lossyWanted) {
+    // Strict FLAC download order: ZERO YouTube search before FLAC sources are checked!
+    if (needIsrc) {
+      isrc = lookupDeezerIsrc(normTrack, artistStr);
+    }
+    if (gatewayEnabled && left() >= 3000) {
+      var owned = gatewayFetchFlac(normTrack, isrc, want, gw, false);
+      if (owned) out.push(owned);
+    }
+    var hasFlacAfterGw = out.some(isFlacFile);
+    if (!hasFlacAfterGw && qobuzEnabled && left() >= 4000) {
+      var qobuzHit = qobuzFetchFlac(normTrack, isrc, want);
+      if (qobuzHit) out.push(qobuzHit);
+    }
+    var hasFlacDl = out.some(isFlacFile);
+    if (hasFlacDl) {
+      out.sort(function (a, b) {
+        var d = score(b, want) - score(a, want);
+        if (d !== 0) return d;
+        return (b.isrcMatched ? 1 : 0) - (a.isrcMatched ? 1 : 0);
+      });
+      log((normTrack.title || '?') + ': ' + out.length + ' file(s) — ' +
+        out.map(function (f) { return f.provider; }).join(', ') +
+        ', isrc=' + (isrc || '-') + ' (' + Math.round(now() - startedAt) + ' ms)');
+      return { files: out.slice(0, 10) };
+    }
 
-  var hasFlac = out.some(function (f) { return f.format === 'flac' || f.format === 'dash-flac'; });
-
-  // In download mode requesting FLAC: if NO FLAC was obtained and an enabled FLAC source is in outage/auth/rate-limit,
-  // fail explicitly instead of silently switching a whole queue to AAC.
-  if (!isAudio && !lossyWanted && !hasFlac) {
     var enabledFlac = [];
-    if (qobuzEnabled) enabledFlac.push('qobuz');
     if (gatewayEnabled) enabledFlac.push('gateway');
+    if (qobuzEnabled) enabledFlac.push('qobuz');
     var outage = pickOutageOutcome(enabledFlac);
     if (outage) {
-      log((normTrack.title || '?') + ': FLAC outage (' + outage.outcome + ': ' + outage.detail + ')');
+      log((normTrack.title || '?') + ': FLAC outage (' + outage.outcome + '/' + outage.reason + ': ' + outage.detail + ')');
       return outage;
+    }
+
+    if (isSkipWhenNoFlac(normTrack)) {
+      var confirmedReason = pickConfirmedFlacReason(enabledFlac);
+      log((normTrack.title || '?') + ': FLAC unavailable (' + confirmedReason + '), skipped by policy');
+      return {
+        outcome: 'quality-unavailable',
+        reason: confirmedReason,
+        available: ['small'],
+        detail: 'FLAC unavailable (' + confirmedReason + '); skipped'
+      };
+    }
+
+    // Confirmed FLAC absence in normal mode: only NOW query YouTube Music.
+    if (ytmVideoId) {
+      if (needVisitor) visitorFrom(textOf(get(ytVisitorSpec(false))));
+    } else {
+      ytSearchAnswer = get(ytSearchSpec(normTrack, artistStr, false));
+      if (ytSearchAnswer) visitorFrom(textOf(ytSearchAnswer));
+    }
+  } else {
+    // Compressed audio requested directly: skip FLAC sources and go straight to YouTube Music.
+    if (ytmVideoId) {
+      if (needVisitor) visitorFrom(textOf(get(ytVisitorSpec(false))));
+    } else {
+      ytSearchAnswer = get(ytSearchSpec(normTrack, artistStr, false));
+      if (ytSearchAnswer) visitorFrom(textOf(ytSearchAnswer));
     }
   }
 
-  var skipLossy = !isAudio && !lossyWanted && !hasFlac && isSkipWhenNoFlac(normTrack);
-
-  // Fallback audio: YouTube Music (skipped in download mode if "Пропустить" is active and no FLAC is needed/allowed)
+  // Fallback audio: YouTube Music
   var yts = [];
-  if (!skipLossy) {
-    if (ytmVideoId) {
-      if (!isAudio || !out.length || lossyWanted) {
-        if (!visitor) visitorAsk();
-        var directYt = left() >= 3500 ? ytPlayer(ytmVideoId) : null;
-        if (directYt) {
-          log('youtube: direct ' + ytmVideoId + ' ' + directYt.codec.toUpperCase() + ' ' + Math.round((directYt.format.bitrate || 0) / 1000) + ' kbps');
-          yts.push(ytFile(directYt, false, 3));
-        }
+  if (ytmVideoId) {
+    if (!isAudio || !out.length || lossyWanted) {
+      if (!visitor) visitorAsk();
+      var directYt = left() >= 3500 ? ytPlayer(ytmVideoId) : null;
+      if (directYt) {
+        log('youtube: direct ' + ytmVideoId + ' ' + directYt.codec.toUpperCase() + ' ' + Math.round((directYt.format.bitrate || 0) / 1000) + ' kbps');
+        yts.push(ytFile(directYt, false, 3));
       }
-    } else if (!isAudio || !out.length || lossyWanted) {
-      yts = ytFromAnswer(answers[1], normTrack, false, out.length ? 1 : 4);
     }
+  } else if (!isAudio || !out.length || lossyWanted) {
+    yts = ytFromAnswer(ytSearchAnswer, normTrack, false, out.length ? 1 : 4);
+  }
 
-    var bestYtTier = yts.length ? yts[0]._tier : 0;
-    if ((!yts.length || bestYtTier < 2) && (!out.length || lossyWanted) && left() >= 5000) {
-      var ytAll = get({
-        what: 'youtube.search.all', method: 'POST',
-        url: MUSIC + '/youtubei/v1/search?prettyPrint=false',
-        headers: ytHeaders(),
-        body: {
-          context: { client: { clientName: 'WEB_REMIX', clientVersion: '1.20250101.01.00', hl: 'en', gl: 'US' } },
-          query: titleQuery + (artistStr ? ' ' + artistStr.replace(/,\s*/g, ' ') : '')
-        },
-        timeout: isAudio ? 6000 : 10000
-      });
-      if (ytAll) {
-        var ytsAll = ytFromAnswer(ytAll, normTrack, true);
-        if (ytsAll.length) {
-          yts = ytsAll.concat(yts);
-        }
+  var bestYtTier = yts.length ? yts[0]._tier : 0;
+  if ((!yts.length || bestYtTier < 2) && (!out.length || lossyWanted) && left() >= 5000) {
+    var ytAll = get({
+      what: 'youtube.search.all', method: 'POST',
+      url: MUSIC + '/youtubei/v1/search?prettyPrint=false',
+      headers: ytHeaders(),
+      body: {
+        context: { client: { clientName: 'WEB_REMIX', clientVersion: '1.20250101.01.00', hl: 'en', gl: 'US' } },
+        query: titleQuery + (artistStr ? ' ' + artistStr.replace(/,\s*/g, ' ') : '')
+      },
+      timeout: isAudio ? 6000 : 10000
+    });
+    if (ytAll) {
+      var ytsAll = ytFromAnswer(ytAll, normTrack, true);
+      if (ytsAll.length) {
+        yts = ytsAll.concat(yts);
       }
     }
   }
@@ -1563,11 +1829,6 @@ function files(track, opts) {
     out.push(yf);
   }
 
-  if (skipLossy) {
-    log((normTrack.title || '?') + ': FLAC unavailable, skipped by policy');
-    return { outcome: 'quality-unavailable', available: ['small'], detail: 'FLAC unavailable; skipped' };
-  }
-
   out.sort(function (a, b) {
     var d = score(b, want) - score(a, want);
     if (d !== 0) return d;
@@ -1579,10 +1840,10 @@ function files(track, opts) {
     ', isrc=' + (isrc || '-') + ' (' + Math.round(now() - startedAt) + ' ms)');
 
   if (!out.length && callQuotaHit) {
-    return { outcome: 'rate-limited', retryAfterMs: 30000, detail: 'HTTP quota reached' };
+    return { outcome: 'rate-limited', reason: 'rate_limited', retryAfterMs: 30000, detail: 'rate_limited: HTTP quota reached' };
   }
   if (!out.length && callNetErrors > 0 && !callAnswered) {
-    return { outcome: 'network', detail: 'sources unreachable' };
+    return { outcome: 'network', reason: 'network_error', detail: 'network_error: sources unreachable' };
   }
   return { files: out.slice(0, 10) };
 }
@@ -1677,8 +1938,19 @@ myspoti.provide('download-source', function (track) {
 
 // ── "Check the sources now" ────────────────────────────────────────────────────────────
 
+try {
+  myspoti.on('online', function (e) {
+    if (!e || e.online !== false) resetSourcesOnNetworkRecovery();
+  });
+} catch (e) { /* older host without online event */ }
+
 myspoti.on('setting', function (e) {
-  if (!e || e.key !== 'check') return;
+  if (!e) return;
+  if (e.key === 'gateway_url' || e.key === 'gateway_token') {
+    resetSourceHealth('gateway');
+    return;
+  }
+  if (e.key !== 'check') return;
   activeBudgetMs = BUDGET_MS;
   startedAt = now();
   visitorRefreshedThisCall = false;
@@ -1708,8 +1980,11 @@ myspoti.on('setting', function (e) {
     var gj = jsonOf(gr);
     if (gj && gj.ok) {
       resetSourceHealth('gateway');
-      var activeSrc = Array.isArray(gj.sources) ? gj.sources.filter(function (s) { return s.state === 'connected'; }).length : 0;
-      lines.push('Gateway: ' + (activeSrc > 0 ? 'ok (' + activeSrc + ' active)' : 'Аккаунт не подключён'));
+      var activeSrc = Array.isArray(gj.sources) ? gj.sources.filter(function (s) {
+        return s.state === 'connected' && Array.isArray(s.capabilities) &&
+          s.capabilities.some(function (c) { return String(c).toLowerCase() === 'flac'; });
+      }).length : 0;
+      lines.push('Сервер: ' + (activeSrc > 0 ? 'источников FLAC — ' + activeSrc : 'Нет подключённых источников FLAC'));
     } else {
       lines.push('Gateway: ' + (gCode === 401 || gCode === 403 ? 'needs sign-in' : (gCode >= 300 ? 'http ' + gCode : 'no answer')));
     }

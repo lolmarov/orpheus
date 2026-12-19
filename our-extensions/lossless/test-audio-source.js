@@ -41,12 +41,16 @@ function loadWithMock(responder, opts) {
   const settingsMap = Object.assign({ strict_artist: true, skip_when_no_flac: false, gateway_url: '', gateway_token: '' }, opts.settings || {});
   const storageMap = opts.storage || new Map();
 
+  const ALLOWED_EVENTS = new Set(['track', 'playback', 'auth', 'online', 'setting']);
   global.myspoti = {
     apiVersion: 1,
-    extension: { id: 'dev.mark.lossless', name: 'Lossless sources', version: '4.4.0' },
+    extension: { id: 'dev.mark.lossless', name: 'Lossless sources', version: '4.6.0' },
     features: ['audio.manifest', 'audio.expires', 'audio.quality', 'audio.source', 'audio.ahead', 'http.all', 'status', 'results', 'util.sleep'],
     provide(n, f) { hooks[n] = f; },
-    on(n, f) { events[n] = f; },
+    on(n, f) {
+      if (!ALLOWED_EVENTS.has(n)) throw new Error('unknown event "' + n + '"');
+      events[n] = f;
+    },
     log(m) { logs.push(String(m)); },
     notify(m) { notifications.push(String(m)); },
     settings: {
@@ -287,9 +291,10 @@ function assertNoRemovedCalls(calls, context) {
       return httpErr(404, {});
     });
 
-    // Repeated 403 triggers outage outcome (no silent mass AAC switch) & enters backoff
+    // Repeated 403 on public Qobuz triggers server-down/service_unavailable outage (never device_revoked/session_expired) & enters backoff
     const res1 = hooks['download-source']({ id: 'ytm:bk111111111', title: 'Recovered Track', artist: 'Artist R', durationMs: 190000, isrc: 'US0000001', quality: 'hi-res' });
-    assert.strictEqual(res1.outcome, 'sign-in', '403 outage on FLAC must report auth/outage instead of silent AAC');
+    assert.strictEqual(res1.outcome, 'server-down', '403 outage on public Qobuz must report server-down instead of sign-in');
+    assert.strictEqual(res1.reason, 'service_unavailable', 'Public Qobuz 403 must map to service_unavailable, never device_revoked');
     const callsAfterFirst = qobuzCalls;
 
     // During backoff: Qobuz is skipped (0 new Qobuz calls), audio-source still plays YTM!
@@ -445,6 +450,12 @@ function assertNoRemovedCalls(calls, context) {
   ]);
   assert.strictEqual(jennRes.files[0].url, 'https://rr1.googlevideo.com/vidDracJenn', 'Dracula (with JENNIE) must pick JENNIE version, not solo');
 
+  // Dracula (with JENNIE) when ONLY solo exists must reject solo completely
+  const jennOnlySolo = runYtPick({ id: 'spDracOnlySolo', title: 'Dracula (with JENNIE)', artist: 'Tame Impala, JENNIE', durationMs: 205000 }, [
+    { id: 'vidDracSolo', title: 'Dracula', author: 'Tame Impala', sec: 205 },
+  ]);
+  assert.strictEqual(jennOnlySolo.files.length, 0, 'Dracula (with JENNIE) must NEVER match solo version');
+
   // Dracula solo vs JENNIE when JENNIE is ONLY in author metadata (not in title)
   const dracMetaOnly = [
     { id: 'vidDracMtaJ', title: 'Dracula', author: 'Tame Impala, JENNIE', sec: 205 },
@@ -483,6 +494,13 @@ function assertNoRemovedCalls(calls, context) {
   assert.strictEqual(runYtPick({ id: 'spHjP128', title: 'HEAVENLY JUMPSTYLE', artist: 'Artist HJ', durationMs: 128000 }, hjPlain).files[0].url, 'https://rr1.googlevideo.com/vidHjP12800');
   assert.strictEqual(runYtPick({ id: 'spHjP144', title: 'HEAVENLY JUMPSTYLE', artist: 'Artist HJ', durationMs: 144000 }, hjPlain).files[0].url, 'https://rr1.googlevideo.com/vidHjP14400');
   assert.strictEqual(runYtPick({ id: 'spHjP151', title: 'HEAVENLY JUMPSTYLE', artist: 'Artist HJ', durationMs: 151000 }, hjPlain).files[0].url, 'https://rr1.googlevideo.com/vidHjP15100');
+
+  // HEAVENLY JUMPSTYLE wrong speed titles must be rejected even when they are the only candidates
+  const hjWrongSpeeds = runYtPick({ id: 'spHjOnlyWrong', title: 'HEAVENLY JUMPSTYLE', artist: 'Artist HJ', durationMs: 128000 }, [
+    { id: 'vidHj144000', title: 'HEAVENLY JUMPSTYLE (Slowed)', author: 'Artist HJ', sec: 144 },
+    { id: 'vidHj151000', title: 'HEAVENLY JUMPSTYLE (Super Slowed)', author: 'Artist HJ', sec: 151 },
+  ]);
+  assert.strictEqual(hjWrongSpeeds.files.length, 0, 'HEAVENLY JUMPSTYLE 128s must NOT cross-match Slowed 144s or Super Slowed 151s');
 }
 
 // 8. Direct videoId vs text search (Crossed Flames, mcbaise - Alice)
@@ -593,6 +611,8 @@ function assertNoRemovedCalls(calls, context) {
   assert.strictEqual(gwDl.files[0].url, 'https://gw.tail1234.ts.net/v1/grants/grant-abc');
   assert.strictEqual(capturedBodies.length, 1);
   assert.strictEqual(capturedBodies[0].headers.Authorization, 'Bearer dev-tok-12345');
+  assert(!gatewayOk.calls.some((c) => c.url.includes('/youtubei/v1/search')), 'FLAC download from gateway must NOT waste YouTube search');
+  assert(!gatewayOk.calls.some((c) => c.url.includes('qbz-api.fly.dev')), 'FLAC download from gateway must NOT call Qobuz');
   assert.deepStrictEqual(
     Object.keys(capturedBodies[0].body).sort(),
     ['artist', 'catalogId', 'durationMs', 'isrc', 'quality', 'title', 'version'],
@@ -631,9 +651,61 @@ function assertNoRemovedCalls(calls, context) {
 
   const failDl = failingGw.hooks['download-source']({ id: 'ytm:gwFail11111', title: 'Fallback Play', artist: 'Art', durationMs: 180000, quality: 'hi-res' });
   assert.strictEqual(failDl.outcome, 'sign-in', 'Gateway 401 must fail gracefully with sign-in outcome instead of silent AAC');
+  assert.strictEqual(failDl.reason, 'device_revoked', 'Gateway error must propagate exact device_revoked reason');
+  assert(!failingGw.calls.some((c) => c.url.includes('/youtubei/v1/search') || c.url.includes('/youtubei/v1/player')), 'Outage download must NOT waste YouTube calls');
 
   const okAudio = failingGw.hooks['audio-source']({ id: 'ytm:gwFail11111', title: 'Fallback Play', artist: 'Art', durationMs: 180000, ahead: false });
   assert.strictEqual(okAudio.codec, 'aac', 'Gateway failure must never block playback');
 }
 
-console.log('test-audio-source: ALL PASSED (9/9 scenarios)');
+// 10. Strict download priority: Qobuz FLAC success skips YTM; gateway 403 device_revoked still tries Qobuz first
+{
+  // 10a: server-less Qobuz FLAC -> zero YTM calls
+  const qobuzFirst = loadWithMock((req) => {
+    if (req.url.includes('qbz-api.fly.dev/qobuz/tracks/find-by-isrc/')) {
+      return okJson({ id: 42, duration: 200, streamable: true });
+    }
+    if (req.url.includes('qbz-api.fly.dev/qobuz/tracks/42/file-url')) {
+      return okJson({ bit_depth: 24, sampling_rate: 96, duration: 200, url: 'https://streaming-qobuz-std.akamaized.net/42.flac' });
+    }
+    return httpErr(404, {});
+  });
+  const qRes = qobuzFirst.hooks['download-source']({ id: 'spQ1', title: 'FLAC First', artist: 'Artist', durationMs: 200000, isrc: 'USQ0000001', quality: 'hi-res' });
+  assert.strictEqual(qRes.files[0].format, 'flac');
+  assert(!qobuzFirst.calls.some((c) => c.url.includes('music.youtube.com')), 'Qobuz FLAC hit must NOT launch YouTube search');
+
+  // 10b: gateway 403 device_revoked -> independent Qobuz MUST still run and succeed
+  const gwRevokedQobuzOk = loadWithMock((req) => {
+    if (req.url === 'https://gw.tail1234.ts.net/v1/resolve') return httpErr(403, { error: 'device_revoked' });
+    if (req.url.includes('qbz-api.fly.dev/qobuz/tracks/find-by-isrc/')) return okJson({ id: 99, duration: 180, streamable: true });
+    if (req.url.includes('qbz-api.fly.dev/qobuz/tracks/99/file-url')) {
+      return okJson({ bit_depth: 16, sampling_rate: 44.1, duration: 180, url: 'https://streaming-qobuz-std.akamaized.net/99.flac' });
+    }
+    return httpErr(404, {});
+  }, { settings: { gateway_url: 'https://gw.tail1234.ts.net', gateway_token: 'rev-tok' } });
+  const revOk = gwRevokedQobuzOk.hooks['download-source']({ id: 'spRevOk', title: 'Saved By Qobuz', artist: 'Artist', durationMs: 180000, isrc: 'USQ0000099', quality: 'cd' });
+  assert.strictEqual(revOk.files[0].provider, 'Qobuz');
+  assert.strictEqual(revOk.files[0].format, 'flac');
+  assert(!gwRevokedQobuzOk.calls.some((c) => c.url.includes('music.youtube.com')), 'No YTM call when Qobuz rescues revoked gateway');
+
+  // 10c: confirmed absence reasons in strict skip mode (not_found, version_mismatch, download_forbidden)
+  const forbiddenGw = loadWithMock((req) => {
+    if (req.url === 'https://gw.tail1234.ts.net/v1/resolve') return httpErr(403, { error: 'download_forbidden' });
+    if (req.url.includes('qbz-api.fly.dev')) return httpErr(404, {});
+    return httpErr(404, {});
+  }, { settings: { gateway_url: 'https://gw.tail1234.ts.net', gateway_token: 'ok-tok', skip_when_no_flac: true } });
+  const forbRes = forbiddenGw.hooks['download-source']({ id: 'spForb', title: 'Private Only', artist: 'Artist', durationMs: 180000, isrc: 'USFORB001', quality: 'cd' });
+  assert.strictEqual(forbRes.outcome, 'quality-unavailable');
+  assert.strictEqual(forbRes.reason, 'download_forbidden');
+
+  const mismatchGw = loadWithMock((req) => {
+    if (req.url === 'https://gw.tail1234.ts.net/v1/resolve') return httpErr(422, { error: 'version_mismatch' });
+    if (req.url.includes('qbz-api.fly.dev')) return httpErr(404, {});
+    return httpErr(404, {});
+  }, { settings: { gateway_url: 'https://gw.tail1234.ts.net', gateway_token: 'ok-tok', skip_when_no_flac: true } });
+  const misRes = mismatchGw.hooks['download-source']({ id: 'spMis', title: 'Wrong Cut', artist: 'Artist', durationMs: 180000, isrc: 'USMIS001', quality: 'cd' });
+  assert.strictEqual(misRes.outcome, 'quality-unavailable');
+  assert.strictEqual(misRes.reason, 'version_mismatch');
+}
+
+console.log('test-audio-source: ALL PASSED (10/10 scenarios)');

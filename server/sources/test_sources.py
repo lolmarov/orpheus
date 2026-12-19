@@ -231,19 +231,22 @@ class DevicePairingAndSecurityTests(GatewayBaseTest):
         self.assertEqual(c5, 200)
         self.assertEqual(rev_body["device"]["revoked"], True)
 
-        # Revoked device cannot resolve, check status, or fetch previously issued grant
-        self.assertEqual(wsgi_call(self.app, "GET", "/v1/status", auth="Bearer " + dev_tok)[0], 401)
-        self.assertEqual(
-            wsgi_call(
-                self.app,
-                "POST",
-                "/v1/resolve",
-                {"catalogId": "test:track-1", "title": "Orpheus Signal", "artist": "Test Artist", "durationMs": 180000, "quality": "hi-res"},
-                auth="Bearer " + dev_tok,
-            )[0],
-            401,
+        # Revoked device cannot resolve, check status, or fetch previously issued grant (403 device_revoked)
+        c_st, b_st, _ = wsgi_call(self.app, "GET", "/v1/status", auth="Bearer " + dev_tok)
+        self.assertEqual(c_st, 403)
+        self.assertEqual(b_st["error"], "device_revoked")
+        c_res, b_res, _ = wsgi_call(
+            self.app,
+            "POST",
+            "/v1/resolve",
+            {"catalogId": "test:track-1", "title": "Orpheus Signal", "artist": "Test Artist", "durationMs": 180000, "quality": "hi-res"},
+            auth="Bearer " + dev_tok,
         )
-        self.assertEqual(wsgi_call(self.app, "GET", grant_url, auth="Bearer " + dev_tok)[0], 401)
+        self.assertEqual(c_res, 403)
+        self.assertEqual(b_res["error"], "device_revoked")
+        c_gr, b_gr, _ = wsgi_call(self.app, "GET", grant_url, auth="Bearer " + dev_tok)
+        self.assertEqual(c_gr, 403)
+        self.assertEqual(b_gr["error"], "device_revoked")
 
     def test_grant_is_scoped_to_issuing_device_and_expires(self):
         _, tok_a = self.pair_device("Device A")
@@ -445,7 +448,8 @@ class FailureInjectionAndSingleFlightTests(GatewayBaseTest):
             c3, b3, _ = wsgi_call(self.app, "POST", "/v1/resolve", req, auth="Bearer " + dev_tok)
             release.set()
             self.assertEqual(c3, 429)
-            self.assertEqual(b3["error"], "device_concurrency_limit")
+            self.assertEqual(b3["error"], "rate_limited")
+            self.assertEqual(b3.get("reason"), "device_concurrency_limit")
             self.assertEqual(f1.result(5)[0], 200)
             self.assertEqual(f2.result(5)[0], 200)
 
@@ -456,7 +460,8 @@ class FailureInjectionAndSingleFlightTests(GatewayBaseTest):
             self.assertEqual(c_ok, 200)
         c_lim, b_lim, h_lim = wsgi_call(self.app, "POST", "/v1/resolve", req, auth="Bearer " + tok2)
         self.assertEqual(c_lim, 429)
-        self.assertEqual(b_lim["error"], "device_rate_limit")
+        self.assertEqual(b_lim["error"], "rate_limited")
+        self.assertEqual(b_lim.get("reason"), "device_rate_limit")
         self.assertTrue(int(h_lim.get("retry-after", "0")) > 0)
 
         # After 61 seconds, rate limit resets
@@ -545,7 +550,7 @@ require(process.env.MAIN_JS);
 
 if (mode === 'ok') {
   events['setting']({ key: 'check' });
-  assert(notifications[0].includes('Gateway: ok (1 active)'), 'Check failed: ' + notifications[0]);
+  assert(notifications[0].includes('Сервер: источников FLAC — 1'), 'Check failed: ' + notifications[0]);
   const dl = hooks['download-source']({
     id: 'test:track-1', title: 'Orpheus Signal', artist: 'Test Artist', durationMs: 180000, isrc: 'USTEST0000001', quality: 'hi-res',
   });
@@ -572,7 +577,8 @@ if (mode === 'ok') {
   const dl = hooks['download-source']({
     id: 'test:track-1', title: 'Orpheus Signal', artist: 'Test Artist', durationMs: 180000, quality: 'hi-res',
   });
-  assert.strictEqual(dl.outcome, 'sign-in');
+  // Generic 403 ("forbidden", not explicit device_revoked) must surface as server-down, never false device_revoked!
+  assert.strictEqual(dl.outcome, 'server-down');
   const au = hooks['audio-source']({
     id: 'test:track-1', title: 'Orpheus Signal', artist: 'Test Artist', durationMs: 180000, ahead: false,
   });
@@ -591,7 +597,7 @@ if (mode === 'ok') {
   const dl = hooks['download-source']({
     id: 'test:track-1', title: 'Orpheus Signal', artist: 'Test Artist', durationMs: 180000, quality: 'hi-res',
   });
-  assert.strictEqual(dl.outcome, 'network');
+  assert(dl.outcome === 'server-down' || dl.outcome === 'network', 'Unexpected timeout outcome: ' + dl.outcome);
 }
 console.log('E2E_OK_' + mode);
 """

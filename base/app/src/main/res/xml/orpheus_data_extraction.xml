@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Preserve allowBackup=false on Android 12+ (API 31+) and exclude device-bound credentials from device transfer. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="extensions/" />
+        <exclude domain="sharedpref" path="orpheus_sources_auth.xml" />
+    </device-transfer>
+</data-extraction-rules>

@@ -65,6 +65,7 @@ class ExtensionRuntime(
     private val limits: Limits = Limits(),
     private val guard: SurfaceGuard = SurfaceGuard.app,
     private val raceChild: Boolean = false,
+    private val extraHttpsHosts: () -> Set<String> = { emptySet() },
 ) : AutoCloseable {
     private val granted: Set<String> = Action.migrateGranted(grantedKeys)
     private val declared: Set<Action> = manifest.actionSet()
@@ -454,7 +455,9 @@ class ExtensionRuntime(
         if (isPrivate(hostName)) return "http: $hostName is a local address"
         val listed = manifest.hosts()
         val anyHost = Action.NETWORK_ANY in granted && "*" in listed && Action.NETWORK in declared
-        val named = listed.any { it != "*" && hostMatches(it, hostName) }
+        val dynamicHosts = extraHttpsHosts().map { it.lowercase() }.filter { it.isNotBlank() && it != "*" && !isPrivate(it) }
+        val named = listed.any { it != "*" && hostMatches(it, hostName) } ||
+            (uri.scheme == "https" && dynamicHosts.any { it == hostName })
         if (!(anyHost || (Action.NETWORK.key in granted && Action.NETWORK in declared && named)))
             return "http: $hostName is not in this extension's network hosts"
         // Plain http only to a host named outright: never through a wildcard or "any host".
@@ -531,7 +534,7 @@ class ExtensionRuntime(
         val completion = java.util.concurrent.ExecutorCompletionService<String?>(parallel())
         val keys = granted.intersect(setOf("download.source", "audio.source", "network", "network.any", "storage", "notify"))
         val jobs = lanes.map { lane -> completion.submit(java.util.concurrent.Callable {
-            val child = ExtensionRuntime(manifest,script,sharedHost,keys,limits,guard,raceChild=true)
+            val child = ExtensionRuntime(manifest,script,sharedHost,keys,limits,guard,raceChild=true,extraHttpsHosts=extraHttpsHosts)
             children.add(child)
             try {
                 if (Thread.currentThread().isInterrupted) return@Callable null

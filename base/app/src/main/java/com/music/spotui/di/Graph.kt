@@ -46,6 +46,8 @@ object Graph {
         com.music.spotui.data.offline.PodcastDownloader.resumePending()
         // Installed extensions: each enabled one loads in its own sandbox, off the main thread.
         com.music.spotui.extensions.Extensions.init(application)
+        // Non-blocking background auto-registration with the public sources gateway (never blocks UI/playback).
+        com.music.spotui.extensions.GatewayAuthManager.ensureRegisteredAsync(application)
         // Live Radio: its own setting and favorites file (see com.music.spotui.radio).
         com.music.spotui.radio.RadioFeaturePref.init(application)
         com.music.spotui.radio.RadioFavoritesStore.init(application)

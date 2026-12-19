@@ -1,8 +1,8 @@
 {
   "id": "dev.mark.lossless",
   "name": "Lossless sources",
-  "version": "4.4.0",
-  "versionCode": 44,
+  "version": "4.6.0",
+  "versionCode": 46,
   "apiVersion": 1,
   "author": "Mark",
   "description": "FLAC from Qobuz (up to 24-bit/192 kHz) and optional Server Source Gateway, with YouTube Music audio fallback and Deezer ISRC metadata.",
@@ -86,5 +86,5 @@
       "description": "Checks Qobuz, Server Source Gateway, YouTube Music and Deezer and reports their status."
     }
   ],
-  "changelog": "Removed broken Monochrome, Tidal HiFi mirror and Rhythmax chains; added per-source outage backoff with bounded recovery probe, strict artist/version matching fixes (Audit #16), honest AAC/Opus reporting, and optional Server Source Gateway integration."
+  "changelog": "Strict FLAC-first download order without wasted YouTube search; unified error/reason taxonomy; 5-minute outage backoff with single shared recovery probe and network recovery reset; phone-offline vs server-down separation; safe gateway fallback to independent Qobuz without silent mass AAC downgrade."
 }

@@ -1207,8 +1207,20 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
         }
     }
 
+    val outageBatch by com.music.spotui.data.offline.OfflineDownloader.outageBatch.collectAsState()
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize().nestedScroll(revealPull)) {
         item {
+            val activeOutage = outageBatch
+            if (activeOutage != null && activeOutage.count > 0) {
+                val liveStrict = runCatching {
+                    com.music.spotui.data.preferences.getFlacFallbackMode(context) == com.music.spotui.data.preferences.FlacFallbackMode.SKIP_STRICT
+                }.getOrDefault(activeOutage.strictMode)
+                FlacOutageBatchBanner(
+                    batch = activeOutage,
+                    strictMode = liveStrict,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
             val appMode = com.music.spotui.data.preferences.AppModePref.mode
             val isHubMode = appMode == com.music.spotui.data.preferences.AppMode.HUB
             val headerState = com.music.spotui.ui.components.ContextHeaderState.build(

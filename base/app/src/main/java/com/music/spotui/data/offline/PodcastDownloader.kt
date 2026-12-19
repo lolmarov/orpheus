@@ -716,6 +716,7 @@ object PodcastDownloader {
             }
         } finally {
             tmp.delete()
+            OfflineDownloader.partMetaFile(tmp).delete()
         }
     }
 

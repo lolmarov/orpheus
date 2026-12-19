@@ -1,4 +1,9 @@
 """Orpheus Server Source Gateway. Isolated from Hermes and orpheus-dj."""
+from __future__ import annotations
+
+import hashlib
+import inspect
+import ipaddress
 import json
 import math
 import os
@@ -6,19 +11,269 @@ import re
 import secrets
 import threading
 import time
-from collections import Counter, deque
+from collections import Counter, OrderedDict, deque
 from http import HTTPStatus
 from pathlib import Path
+from urllib.parse import parse_qs
 
 from adapters import TestSourceAdapter, UnconnectedPlaceholderAdapter
 from auth import AuthStore
 
-VERSION = "0.1.0"
+VERSION = "0.3.0"
 MAX_BODY = 16384
 CONFIG = Path("/etc/orpheus-sources")
 STATE_DIR = Path(os.environ.get("ORPHEUS_SOURCES_STATE_DIR", "/var/lib/orpheus-sources"))
 FORBIDDEN_URL_KEYS = {"url", "target_url", "fetch_url", "media_url", "download_url", "stream_url"}
 VALID_QUALITIES = {"hi-res", "cd", "small", "flac", "lossy", "aac320"}
+_RANGE_RE = re.compile(r"^bytes=(\d{0,18})-(\d{0,18})$")
+_LOOPBACK_ADDRS = frozenset({"127.0.0.1", "::1"})
+_MAX_TELEMETRY_HISTORY = 10000
+_FILE_HASH_CACHE_MAX = 512
+
+# Unified error codes for events & outage telemetry
+_UNIFIED_ERROR_MAP = {
+    "not_found": "not_found",
+    "track_not_found": "not_found",
+    "grant_not_found": "not_found",
+    "device_not_found": "not_found",
+    "source_not_found": "not_found",
+    "version_mismatch": "version_mismatch",
+    "isrc_mismatch": "version_mismatch",
+    "download_forbidden": "download_forbidden",
+    "forbidden": "download_forbidden",
+    "grant_device_mismatch": "download_forbidden",
+    "session_expired": "session_expired",
+    "unauthorized": "session_expired",
+    "device_revoked": "device_revoked",
+    "rate_limited": "rate_limited",
+    "device_rate_limit": "rate_limited",
+    "device_concurrency_limit": "rate_limited",
+    "ip_rate_limit": "rate_limited",
+    "ip_challenge_rate_limit": "rate_limited",
+    "ip_register_rate_limit": "rate_limited",
+    "ip_refresh_rate_limit": "rate_limited",
+    "source_rate_limit": "rate_limited",
+    "source_concurrency_limit": "rate_limited",
+    "global_rate_limit": "rate_limited",
+    "global_concurrency_limit": "rate_limited",
+    "device_volume_limit": "rate_limited",
+    "ip_volume_limit": "rate_limited",
+    "source_volume_limit": "rate_limited",
+    "global_volume_limit": "rate_limited",
+    "pair_rate_limit": "rate_limited",
+    "busy": "rate_limited",
+    "network_error": "network_error",
+    "upstream_timeout": "network_error",
+    "service_unavailable": "service_unavailable",
+    "upstream_unavailable": "service_unavailable",
+    "not_connected": "service_unavailable",
+    "catalog_unavailable": "service_unavailable",
+    "catalog_invalid": "service_unavailable",
+    "auto_register_disabled": "service_unavailable",
+    "source_disabled": "service_unavailable",
+    "no_download_source": "service_unavailable",
+}
+
+_OUTAGE_CODES = {"rate_limited", "network_error", "service_unavailable"}
+
+
+def _normalize_error_code(code: str) -> str:
+    if not code:
+        return ""
+    return _UNIFIED_ERROR_MAP.get(code, code)
+
+
+def _truthy_env(name: str) -> bool:
+    return (os.environ.get(name) or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _validate_ip(candidate: str) -> str | None:
+    text = (candidate or "").strip()
+    if not text or len(text) > 64:
+        return None
+    try:
+        return ipaddress.ip_address(text).compressed
+    except ValueError:
+        return None
+
+
+def _extract_client_ip(env: dict, trust_proxy_header: bool) -> str:
+    remote_raw = (env.get("REMOTE_ADDR") or "").strip()
+    remote_ip = _validate_ip(remote_raw)
+    if trust_proxy_header and remote_ip in _LOOPBACK_ADDRS:
+        xff = (env.get("HTTP_X_FORWARDED_FOR") or "").strip()
+        if xff:
+            # Rightmost hop is appended by the trusted loopback reverse proxy.
+            rightmost = xff.split(",")[-1].strip()
+            parsed = _validate_ip(rightmost)
+            if parsed is not None:
+                return parsed
+        real_ip = _validate_ip(env.get("HTTP_X_REAL_IP") or "")
+        if real_ip is not None:
+            return real_ip
+    if remote_ip is not None:
+        return remote_ip
+    if remote_raw and len(remote_raw) <= 64:
+        return remote_raw
+    return "unknown"
+
+
+def _parse_byte_range(range_header: str, total_size: int) -> tuple[int, int] | None:
+    """Parse a single HTTP byte range header. Returns (start, end) inclusive, or None if unsatisfiable."""
+    if total_size <= 0:
+        return None
+    m = _RANGE_RE.fullmatch(range_header.strip())
+    if not m:
+        return None
+    start_s, end_s = m.group(1), m.group(2)
+    if not start_s and not end_s:
+        return None
+    try:
+        if start_s and not end_s:
+            start = int(start_s)
+            if start >= total_size:
+                return None
+            return start, total_size - 1
+        if not start_s and end_s:
+            suffix = int(end_s)
+            if suffix <= 0:
+                return None
+            start = max(0, total_size - suffix)
+            return start, total_size - 1
+        start = int(start_s)
+        end = int(end_s)
+    except ValueError:
+        return None
+    if start > end or start >= total_size:
+        return None
+    return start, min(end, total_size - 1)
+
+
+class _GrantStream:
+    """WSGI iterable that guarantees idempotent fd close and concurrency slot release."""
+
+    def __init__(self, file_obj, remaining: int, release_cb):
+        self._file = file_obj
+        self._remaining = remaining
+        self._release_cb = release_cb
+        self._closed = False
+
+    def __iter__(self):
+        return self
+
+    def __next__(self) -> bytes:
+        if self._closed or self._remaining <= 0:
+            self.close()
+            raise StopIteration
+        try:
+            chunk = self._file.read(min(64 * 1024, self._remaining))
+        except BaseException:
+            self.close()
+            raise
+        if not chunk:
+            self.close()
+            raise StopIteration
+        self._remaining -= len(chunk)
+        if self._remaining <= 0:
+            self.close()
+        return chunk
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        f = self._file
+        self._file = None
+        cb = self._release_cb
+        self._release_cb = None
+        try:
+            if f is not None:
+                f.close()
+        finally:
+            if cb is not None:
+                cb()
+
+    def __del__(self) -> None:
+        self.close()
+
+
+class _FileHashCache:
+    """Thread-safe bounded LRU cache mapping (st_dev, st_ino, st_size, st_mtime_ns) -> sha256 hex."""
+
+    def __init__(self, maxsize: int = _FILE_HASH_CACHE_MAX):
+        self._lock = threading.Lock()
+        self._maxsize = max(1, int(maxsize))
+        self._items: OrderedDict[tuple[int, int, int, int], str] = OrderedDict()
+
+    def get(self, key: tuple[int, int, int, int]) -> str | None:
+        with self._lock:
+            val = self._items.get(key)
+            if val is not None:
+                self._items.move_to_end(key)
+            return val
+
+    def put(self, key: tuple[int, int, int, int], digest: str) -> None:
+        with self._lock:
+            self._items[key] = digest
+            self._items.move_to_end(key)
+            while len(self._items) > self._maxsize:
+                self._items.popitem(last=False)
+
+
+def build_waitress_options(trust_proxy_header: bool | None = None) -> dict:
+    """Build hardened Waitress options; enable trusted loopback proxy only when explicitly configured."""
+    trust = _truthy_env("ORPHEUS_TRUST_PROXY_HEADER") if trust_proxy_header is None else bool(trust_proxy_header)
+    options = dict(
+        host="127.0.0.1",
+        threads=4,
+        channel_timeout=12,
+        cleanup_interval=5,
+        connection_limit=40,
+        max_request_header_size=8192,
+        max_request_body_size=MAX_BODY,
+        expose_tracebacks=False,
+        clear_untrusted_proxy_headers=True,
+    )
+    if trust:
+        options["trusted_proxy"] = "127.0.0.1"
+        options["trusted_proxy_headers"] = {"x-forwarded-for"}
+        options["trusted_proxy_count"] = 1
+    return options
+
+
+def _adapter_diagnostics(adapter, status: dict) -> dict:
+    if hasattr(adapter, "diagnostics"):
+        return adapter.diagnostics()
+    connected = status.get("state") == "connected"
+    is_test = bool(status.get("is_test"))
+    caps = status.get("capabilities") or []
+    return {
+        "process_ok": True,
+        "account_connected": connected,
+        "catalog_found": bool(connected and adapter.configured),
+        "download_allowed": bool(connected and adapter.configured and bool(caps)),
+        "flac_verified": bool(not is_test and connected and adapter.configured and "flac" in caps),
+    }
+
+
+_ACCEPTS_TRUST_SCOPE: dict[type, bool] = {}
+
+
+def _call_adapter_resolve(adapter, query: dict, trust_scope: str):
+    cls = type(adapter)
+    accepts = _ACCEPTS_TRUST_SCOPE.get(cls)
+    if accepts is None:
+        try:
+            sig = inspect.signature(adapter.resolve)
+            accepts = "trust_scope" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+        except (TypeError, ValueError):
+            accepts = False
+        _ACCEPTS_TRUST_SCOPE[cls] = accepts
+    if accepts:
+        return adapter.resolve(query, trust_scope=trust_scope)
+    return adapter.resolve(query)
 
 
 def _validate_resolve_payload(payload: dict) -> tuple[dict | None, str | None]:
@@ -55,24 +310,41 @@ def _validate_resolve_payload(payload: dict) -> tuple[dict | None, str | None]:
     }, None
 
 
-def create_app(auth_store: AuthStore, adapters=None, clock=time.time):
+def create_app(
+    auth_store: AuthStore,
+    adapters=None,
+    clock=time.time,
+    accounts=None,
+    trust_proxy_header: bool | None = None,
+):
     if adapters is None:
         adapters = [
             TestSourceAdapter(clock=clock),
             UnconnectedPlaceholderAdapter("qobuz_account", "Qobuz", "lossless"),
             UnconnectedPlaceholderAdapter("tidal_account", "Tidal", "lossless"),
         ]
-    adapter_list = list(adapters)
-    adapter_map = {a.id: a for a in adapter_list}
+    static_adapters = list(adapters)
 
     started_at = clock()
     tel_lock = threading.Lock()
     events = deque(maxlen=200)
-    error_history = deque()  # (ts, error_code)
+    error_history = deque(maxlen=_MAX_TELEMETRY_HISTORY)  # (ts, unified_error_code)
+    outage_history = deque(maxlen=_MAX_TELEMETRY_HISTORY)  # (ts, unified_error_code, retry_until | None)
+    file_hash_cache = _FileHashCache(_FILE_HASH_CACHE_MAX)
 
-    def record_event(kind: str, source_id: str | None, device_id: str | None, outcome: str, http_status: int, error_code: str = "", detail: str = "") -> str:
+    def record_event(
+        kind: str,
+        source_id: str | None,
+        device_id: str | None,
+        outcome: str,
+        http_status: int,
+        error_code: str = "",
+        detail: str = "",
+        retry_after: int = 0,
+    ) -> str:
         corr_id = "src_" + secrets.token_hex(6)
         now = clock()
+        unified = _normalize_error_code(error_code) if error_code else ""
         row = {
             "id": corr_id,
             "ts": now,
@@ -81,32 +353,56 @@ def create_app(auth_store: AuthStore, adapters=None, clock=time.time):
             "device_id": device_id,
             "outcome": outcome,
             "http_status": http_status,
-            "error_code": error_code or None,
+            "error_code": unified or None,
             "detail": (detail or "")[:160] or None,
         }
         with tel_lock:
             events.appendleft(row)
-            if error_code:
-                error_history.append((now, error_code))
+            if unified:
+                error_history.append((now, unified))
+            is_outage = (
+                outcome == "error"
+                and kind.startswith("device.")
+                and (unified in _OUTAGE_CODES or http_status >= 500 or http_status == 429)
+            )
+            if is_outage:
+                retry_until = (now + retry_after) if retry_after > 0 else None
+                outage_history.append((now, unified or "service_unavailable", retry_until))
             cutoff = now - 86400
             while error_history and error_history[0][0] <= cutoff:
                 error_history.popleft()
+            while outage_history and outage_history[0][0] <= cutoff:
+                outage_history.popleft()
         return corr_id
 
-    def error_counters() -> tuple[dict, dict]:
+    def telemetry_snapshot() -> tuple[dict, dict, int, int, str | None, float | None]:
         now = clock()
         c1h = Counter()
         c24h = Counter()
+        affected_1h = 0
+        affected_24h = 0
+        last_outage_reason = None
+        next_retry_at = None
         with tel_lock:
             cutoff_24h = now - 86400
+            cutoff_1h = now - 3600
             while error_history and error_history[0][0] <= cutoff_24h:
                 error_history.popleft()
-            cutoff_1h = now - 3600
             for ts, code in error_history:
                 c24h[code] += 1
                 if ts > cutoff_1h:
                     c1h[code] += 1
-        return dict(c1h), dict(c24h)
+            while outage_history and outage_history[0][0] <= cutoff_24h:
+                outage_history.popleft()
+            for ts, reason, retry_until in outage_history:
+                affected_24h += 1
+                if ts > cutoff_1h:
+                    affected_1h += 1
+                last_outage_reason = reason
+                if retry_until is not None and retry_until > now:
+                    if next_retry_at is None or retry_until > next_retry_at:
+                        next_retry_at = retry_until
+        return dict(c1h), dict(c24h), affected_1h, affected_24h, last_outage_reason, next_retry_at
 
     def app(env, start_response):
         def send_json(status: int, body: dict, extra=()):
@@ -130,15 +426,27 @@ def create_app(auth_store: AuthStore, adapters=None, clock=time.time):
             start_response(f"{status} {HTTPStatus(status).phrase}", headers)
             return [data]
 
-        def err(status: int, code: str, detail: str = "", corr_id: str = "", retry_after: int = 0):
+        def err(
+            status: int,
+            code: str,
+            detail: str = "",
+            corr_id: str = "",
+            retry_after: int = 0,
+            reason: str = "",
+            extra_headers=(),
+        ):
             body = {"error": code}
             if detail:
                 body["detail"] = detail
             if corr_id:
                 body["correlation_id"] = corr_id
             if retry_after > 0:
-                body["retry_after"] = retry_after
-            extra = [("Retry-After", str(retry_after))] if retry_after > 0 else []
+                body["retry_after"] = int(retry_after)
+            if reason:
+                body["reason"] = reason
+            extra = list(extra_headers)
+            if retry_after > 0:
+                extra.append(("Retry-After", str(int(retry_after))))
             return send_json(status, body, extra)
 
         def read_json(required: bool = False):
@@ -174,9 +482,27 @@ def create_app(auth_store: AuthStore, adapters=None, clock=time.time):
 
         method = env.get("REQUEST_METHOD", "GET")
         route = env.get("PATH_INFO", "/")
+        use_proxy_hdr = _truthy_env("ORPHEUS_TRUST_PROXY_HEADER") if trust_proxy_header is None else bool(trust_proxy_header)
+        client_ip = _extract_client_ip(env, use_proxy_hdr)
+        adapter_list = accounts.snapshot() if accounts else static_adapters
+        adapter_map = {a.id: a for a in adapter_list}
 
         if method == "GET" and route == "/health":
             return send_json(200, {"ok": True, "service": "orpheus-sources", "version": VERSION})
+
+        if route == "/oauth/callback" and accounts and method == "GET":
+            try:
+                params = parse_qs(env.get("QUERY_STRING", ""), max_num_fields=12)
+            except ValueError:
+                return err(400, "invalid_callback")
+            state = params.get("state", [""])[0]
+            code = params.get("code", [""])[0]
+            if (not state or not code or len(code) > 2048 or len(state) > 256 or
+                    not any(a.callback(state, code) for a in adapter_list if hasattr(a, "callback"))):
+                return err(400, "invalid_or_expired_code")
+            return send_bytes(200, "text/plain; charset=utf-8",
+                              "Вернитесь в Orpheus Monitor и подтвердите подключение.".encode(),
+                              [("Referrer-Policy", "no-referrer")])
 
         # ── Owner API (/owner/...) ──────────────────────────────────────────────
         if route.startswith("/owner/"):
@@ -185,21 +511,73 @@ def create_app(auth_store: AuthStore, adapters=None, clock=time.time):
                 return err(401, "owner_unauthorized")
 
             if method == "GET" and route == "/owner/status":
-                c1h, c24h = error_counters()
+                c1h, c24h, aff_1h, aff_24h, last_outage, next_retry = telemetry_snapshot()
                 statuses = [a.status() for a in adapter_list]
-                active_sources = sum(1 for s in statuses if s["state"] == "connected")
+                diag_rows = []
+                confirmed_ids = []
+                active_sources = 0
+                for a, s in zip(adapter_list, statuses):
+                    diag = _adapter_diagnostics(a, s)
+                    if a.configured and s["state"] == "connected" and not s.get("is_test"):
+                        active_sources += 1
+                    if diag.get("flac_verified") and not s.get("is_test"):
+                        confirmed_ids.append(s["id"])
+                    diag_rows.append({
+                        "id": s["id"],
+                        "state": s["state"],
+                        "is_test": bool(s.get("is_test")),
+                        **diag,
+                    })
                 return send_json(200, {
                     "version": VERSION,
                     "uptime_s": max(0, int(clock() - started_at)),
+                    "auto_register_enabled": auth_store.auto_register_enabled,
                     "active_sources": active_sources,
                     "sources_total": len(statuses),
+                    "confirmed_flac_sources": {
+                        "count": len(confirmed_ids),
+                        "ids": confirmed_ids,
+                    },
+                    "confirmed_flac_sources_count": len(confirmed_ids),
+                    "confirmed_flac_source_ids": confirmed_ids,
                     "device_count": auth_store.active_device_count(),
                     "errors_1h": c1h,
                     "errors_24h": c24h,
+                    "affected_requests_1h": aff_1h,
+                    "affected_requests_24h": aff_24h,
+                    "last_outage_reason": last_outage,
+                    "next_retry_at": next_retry,
+                    "sources": diag_rows,
                 })
 
+            if method == "POST" and route == "/owner/settings":
+                body, bad = read_json(required=True)
+                if bad:
+                    return bad
+                if "auto_register_enabled" not in body or not isinstance(body["auto_register_enabled"], bool):
+                    return err(400, "bad_request", "auto_register_enabled must be boolean")
+                enabled = auth_store.set_auto_register_enabled(body["auto_register_enabled"])
+                record_event("settings.updated", None, None, "ok", 200)
+                return send_json(200, {"auto_register_enabled": enabled})
+
             if method == "GET" and route == "/owner/sources":
-                return send_json(200, {"sources": [a.status() for a in adapter_list]})
+                if accounts:
+                    with accounts.lock:
+                        return send_json(200, {"sources": [accounts.describe(a) for a in accounts.snapshot()]})
+                out_sources = []
+                for a in adapter_list:
+                    st = a.status()
+                    out_sources.append({**st, **_adapter_diagnostics(a, st)})
+                return send_json(200, {"sources": out_sources})
+
+            edit = re.fullmatch(r"/owner/sources/([a-z0-9_]+)/([a-z]+)", route)
+            if (accounts and method == "POST" and
+                    (route == "/owner/accounts" or edit and edit[2] in ("remove", "priority"))):
+                body, bad = read_json(required=True)
+                if bad:
+                    return bad
+                result, status = accounts.change(edit[2] if edit else "add", edit[1] if edit else "", body)
+                return send_json(status, result)
 
             if method == "GET" and route == "/owner/devices":
                 return send_json(200, {"devices": auth_store.list_devices()})
@@ -246,12 +624,13 @@ def create_app(auth_store: AuthStore, adapters=None, clock=time.time):
                         error_code=res.get("error_code") or "",
                         detail=res.get("detail") or "",
                     )
-                    return send_json(200, {"source": adapter.status(), "check": res, "correlation_id": corr})
+                    st = adapter.status()
+                    return send_json(200, {"source": {**st, **_adapter_diagnostics(adapter, st)}, "check": res, "correlation_id": corr})
 
                 if action == "disconnect":
                     st = adapter.disconnect()
                     corr = record_event("source.disconnect", src_id, None, "ok", 200)
-                    return send_json(200, {"source": st, "correlation_id": corr})
+                    return send_json(200, {"source": {**st, **_adapter_diagnostics(adapter, st)}, "correlation_id": corr})
 
                 if action == "connect/start":
                     resp, st_code = adapter.connect_start()
@@ -272,7 +651,7 @@ def create_app(auth_store: AuthStore, adapters=None, clock=time.time):
 
             return err(404, "not_found")
 
-        # ── Device API (/v1/...) ────────────────────────────────────────────────
+        # ── Public Device Auth API (/v1/pair/claim, /v1/install/...) ────────────
         if route == "/v1/pair/claim":
             if method != "POST":
                 return err(405, "post_required")
@@ -285,27 +664,105 @@ def create_app(auth_store: AuthStore, adapters=None, clock=time.time):
                 return err(400, "bad_request")
             claimed, fail_code = auth_store.claim_pair_code(code_str, str(dev_name) if dev_name else None)
             if fail_code == "rate_limited":
-                return err(429, "pair_rate_limit", retry_after=60)
+                record_event("device.pair_failed", None, None, "error", 429, error_code="rate_limited", retry_after=60)
+                return err(429, "rate_limited", retry_after=60, reason="pair_rate_limit")
             if not claimed:
                 record_event("device.pair_failed", None, None, "error", 401, error_code="invalid_pair_code")
                 return err(401, "invalid_pair_code")
             record_event("device.paired", None, claimed["device_id"], "ok", 200)
             return send_json(200, claimed)
 
+        if route == "/v1/install/challenge":
+            if method != "POST":
+                return err(405, "post_required")
+            retry_after, rl_reason = auth_store.check_public_ip_rate(client_ip, "challenge")
+            if rl_reason:
+                record_event("device.challenge", None, None, "error", 429, error_code="rate_limited", retry_after=retry_after)
+                return err(429, "rate_limited", retry_after=retry_after, reason=rl_reason)
+            _, bad = read_json(required=False)
+            if bad:
+                return bad
+            payload, status_code, c_err = auth_store.issue_install_challenge()
+            if c_err:
+                record_event("device.challenge", None, None, "error", status_code, error_code=c_err)
+                return err(status_code, c_err)
+            return send_json(200, payload)
+
+        if route == "/v1/install/register":
+            if method != "POST":
+                return err(405, "post_required")
+            retry_after, rl_reason = auth_store.check_public_ip_rate(client_ip, "register")
+            if rl_reason:
+                record_event("device.register", None, None, "error", 429, error_code="rate_limited", retry_after=retry_after)
+                return err(429, "rate_limited", retry_after=retry_after, reason=rl_reason)
+            body, bad = read_json(required=True)
+            if bad:
+                return bad
+            result, status_code, r_err = auth_store.register_installation(
+                installation_id=body.get("installation_id"),
+                public_key_pem=body.get("public_key_pem"),
+                challenge_id=body.get("challenge_id"),
+                signature=body.get("signature"),
+                label=body.get("label"),
+                app_version=body.get("app_version", ""),
+            )
+            if r_err:
+                record_event("device.register", None, None, "error", status_code, error_code=r_err)
+                return err(status_code, r_err)
+            record_event("device.registered", None, result["device_id"], "ok", 200)
+            return send_json(200, result)
+
+        if route == "/v1/install/refresh":
+            if method != "POST":
+                return err(405, "post_required")
+            retry_after, rl_reason = auth_store.check_public_ip_rate(client_ip, "refresh")
+            if rl_reason:
+                record_event("device.refresh", None, None, "error", 429, error_code="rate_limited", retry_after=retry_after)
+                return err(429, "rate_limited", retry_after=retry_after, reason=rl_reason)
+            body, bad = read_json(required=True)
+            if bad:
+                return bad
+            result, status_code, r_err = auth_store.refresh_installation(
+                installation_id=body.get("installation_id"),
+                challenge_id=body.get("challenge_id"),
+                signature=body.get("signature"),
+                app_version=body.get("app_version", ""),
+            )
+            if r_err:
+                record_event("device.refresh", None, None, "error", status_code, error_code=r_err)
+                return err(status_code, r_err)
+            record_event("device.refreshed", None, result["device_id"], "ok", 200)
+            return send_json(200, result)
+
+        # ── Authenticated Device API (/v1/...) ──────────────────────────────────
         if route.startswith("/v1/"):
             tok = bearer_token()
             device, auth_err = auth_store.authenticate_device(tok)
             if auth_err:
+                ip_retry, ip_reason = auth_store.check_ip_request_rate(client_ip)
+                if ip_reason:
+                    return err(429, "rate_limited", retry_after=ip_retry, reason=ip_reason)
+                if auth_err == "device_revoked":
+                    record_event("device.auth", None, None, "error", 403, error_code="device_revoked")
+                    return err(403, "device_revoked")
+                if auth_err == "session_expired":
+                    record_event("device.auth", None, None, "error", 401, error_code="session_expired")
+                    return err(401, "session_expired")
                 return err(401, auth_err)
             dev_id = device["device_id"]
+            device_key = device.get("installation_id") or dev_id
+            trust_scope = device.get("trust_scope", "owner_granted")
 
             if method == "GET" and route == "/v1/status":
+                ip_retry, ip_reason = auth_store.check_ip_request_rate(client_ip)
+                if ip_reason:
+                    return err(429, "rate_limited", retry_after=ip_retry, reason=ip_reason)
                 sources_summary = []
                 for a in adapter_list:
                     st = a.status()
                     sources_summary.append({
                         "id": st["id"],
-                        "label": st["label"],
+                        "label": "Orpheus" if accounts else st["label"],
                         "state": st["state"],
                         "state_label": st["state_label"],
                         "capabilities": st["capabilities"],
@@ -314,15 +771,166 @@ def create_app(auth_store: AuthStore, adapters=None, clock=time.time):
                     "ok": True,
                     "device_id": dev_id,
                     "label": device["label"],
+                    "auth_mode": device.get("auth_mode", "paired"),
+                    "trust_scope": trust_scope,
                     "sources": sources_summary,
                 })
 
             m_grant = re.fullmatch(r"/v1/grants/([A-Za-z0-9_-]+)", route)
             if method == "GET" and m_grant:
-                grant, status_code, g_err = auth_store.consume_grant(m_grant.group(1), dev_id)
-                if g_err:
-                    return err(status_code, g_err)
-                return send_bytes(200, grant["content_type"], grant["data_bytes"])
+                # Rate-limit and acquire device/IP/global concurrency slot BEFORE consume_grant
+                retry_after, cap_reason = auth_store.try_acquire_request_slot(
+                    device_key, client_ip=client_ip, source_id=None, count_rate=True
+                )
+                if cap_reason:
+                    corr = record_event(
+                        "device.grant", None, dev_id, "error", 429,
+                        error_code="rate_limited", retry_after=retry_after,
+                    )
+                    return err(429, "rate_limited", corr_id=corr, retry_after=retry_after, reason=cap_reason)
+
+                acquired_source: str | None = None
+                transferred = False
+                try:
+                    grant, status_code, g_err = auth_store.consume_grant(
+                        m_grant.group(1), dev_id, trust_scope=trust_scope
+                    )
+                    if g_err:
+                        record_event("device.grant", None, dev_id, "error", status_code, error_code=g_err)
+                        return err(status_code, g_err)
+
+                    source_id = grant["source_id"]
+                    src_retry, src_reason = auth_store.try_acquire_source_slot(source_id)
+                    if src_reason:
+                        corr = record_event(
+                            "device.grant", source_id, dev_id, "error", 429,
+                            error_code="rate_limited", retry_after=src_retry,
+                        )
+                        return err(429, "rate_limited", corr_id=corr, retry_after=src_retry, reason=src_reason)
+                    acquired_source = source_id
+
+                    def _resolve_range(total_size: int, etag_val: str):
+                        range_hdr = (env.get("HTTP_RANGE") or "").strip()
+                        if not range_hdr:
+                            return 200, 0, total_size - 1, None
+                        if_range = (env.get("HTTP_IF_RANGE") or "").strip()
+                        if if_range and if_range != etag_val:
+                            # ETag mismatch in If-Range -> serve full 200 OK per RFC 9110
+                            return 200, 0, total_size - 1, None
+                        parsed = _parse_byte_range(range_hdr, total_size)
+                        if parsed is None:
+                            return 416, 0, 0, [
+                                ("Content-Range", f"bytes */{total_size}"),
+                                ("ETag", etag_val),
+                                ("Accept-Ranges", "bytes"),
+                            ]
+                        return 206, parsed[0], parsed[1], None
+
+                    if grant.get("media_path") is not None:
+                        adapter = adapter_map.get(source_id)
+                        if not adapter or not adapter.configured or adapter.status()["state"] != "connected":
+                            record_event("device.grant", source_id, dev_id, "error", 403, error_code="service_unavailable")
+                            return err(403, "source_disabled")
+                        if hasattr(adapter, "is_grant_authorized"):
+                            if not adapter.is_grant_authorized(grant["track_key"], grant["media_sha256"], trust_scope):
+                                record_event("device.grant", source_id, dev_id, "error", 403, error_code="download_forbidden")
+                                return err(403, "download_forbidden")
+                        path = Path(grant["media_path"])
+                        f = None
+                        stream = None
+                        try:
+                            if path.is_symlink() or not path.is_file() or path.resolve() != path:
+                                raise OSError()
+                            f = path.open("rb")
+                            fst = os.fstat(f.fileno())
+                            size = fst.st_size
+                            if not 10_000 <= size <= 200 * 1024 * 1024 or f.read(4) != b"fLaC":
+                                raise OSError()
+                            cache_key = (fst.st_dev, fst.st_ino, fst.st_size, fst.st_mtime_ns)
+                            actual_sha = file_hash_cache.get(cache_key)
+                            if actual_sha is None:
+                                f.seek(0)
+                                actual_sha = hashlib.file_digest(f, "sha256").hexdigest()
+                                file_hash_cache.put(cache_key, actual_sha)
+                            if actual_sha != grant["media_sha256"]:
+                                raise OSError()
+                            etag = f'"{actual_sha}"'
+                            resp_status, start_pos, end_pos, err_hdrs = _resolve_range(size, etag)
+                            if resp_status == 416:
+                                return err(416, "range_not_satisfiable", extra_headers=err_hdrs)
+                            send_len = (end_pos - start_pos) + 1
+                            vol_retry, vol_reason = auth_store.check_and_record_volume(
+                                device_key, client_ip, source_id, send_len
+                            )
+                            if vol_reason:
+                                corr = record_event(
+                                    "device.grant", source_id, dev_id, "error", 429,
+                                    error_code="rate_limited", retry_after=vol_retry,
+                                )
+                                return err(429, "rate_limited", corr_id=corr, retry_after=vol_retry, reason=vol_reason)
+                            f.seek(start_pos)
+                            headers = [
+                                ("Content-Type", grant["content_type"] or "audio/flac"),
+                                ("Content-Length", str(send_len)),
+                                ("Accept-Ranges", "bytes"),
+                                ("ETag", etag),
+                                ("Cache-Control", "no-store"),
+                                ("X-Content-Type-Options", "nosniff"),
+                            ]
+                            if resp_status == 206:
+                                headers.append(("Content-Range", f"bytes {start_pos}-{end_pos}/{size}"))
+                            stream = _GrantStream(
+                                f,
+                                send_len,
+                                lambda d_key=device_key, s_id=acquired_source: auth_store.release_request_slot(
+                                    d_key, source_id=s_id
+                                ),
+                            )
+                            f = None  # ownership moved to _GrantStream
+                            transferred = True
+                            start_response(f"{resp_status} {HTTPStatus(resp_status).phrase}", headers)
+                            return stream
+                        except OSError:
+                            if stream is not None:
+                                stream.close()
+                            elif f is not None:
+                                f.close()
+                            return err(410, "recording_unavailable")
+                        except BaseException:
+                            if stream is not None:
+                                stream.close()
+                            elif f is not None:
+                                f.close()
+                            raise
+                        finally:
+                            if f is not None:
+                                f.close()
+
+                    # In-memory grant bytes (e.g., TestSourceAdapter)
+                    raw_bytes = grant["data_bytes"]
+                    size = len(raw_bytes)
+                    sha_hex = grant["media_sha256"] or hashlib.sha256(raw_bytes).hexdigest()
+                    etag = f'"{sha_hex}"'
+                    resp_status, start_pos, end_pos, err_hdrs = _resolve_range(size, etag)
+                    if resp_status == 416:
+                        return err(416, "range_not_satisfiable", extra_headers=err_hdrs)
+                    sliced = raw_bytes[start_pos:end_pos + 1] if resp_status == 206 else raw_bytes
+                    vol_retry, vol_reason = auth_store.check_and_record_volume(
+                        device_key, client_ip, source_id, len(sliced)
+                    )
+                    if vol_reason:
+                        corr = record_event(
+                            "device.grant", source_id, dev_id, "error", 429,
+                            error_code="rate_limited", retry_after=vol_retry,
+                        )
+                        return err(429, "rate_limited", corr_id=corr, retry_after=vol_retry, reason=vol_reason)
+                    extra = [("Accept-Ranges", "bytes"), ("ETag", etag)]
+                    if resp_status == 206:
+                        extra.append(("Content-Range", f"bytes {start_pos}-{end_pos}/{size}"))
+                    return send_bytes(resp_status, grant["content_type"], sliced, extra)
+                finally:
+                    if not transferred:
+                        auth_store.release_request_slot(device_key, source_id=acquired_source)
 
             if route == "/v1/resolve":
                 if method != "POST":
@@ -334,10 +942,22 @@ def create_app(auth_store: AuthStore, adapters=None, clock=time.time):
                 if val_err:
                     return err(400, val_err)
 
-                cap_err = auth_store.try_acquire_device_slot(dev_id)
-                if cap_err:
-                    corr = record_event("device.resolve", None, dev_id, "error", 429, error_code=cap_err)
-                    return err(429, cap_err, "Слишком много запросов с устройства", corr_id=corr, retry_after=15)
+                retry_after, cap_reason = auth_store.try_acquire_request_slot(
+                    device_key, client_ip=client_ip, source_id=None, count_rate=True
+                )
+                if cap_reason:
+                    corr = record_event(
+                        "device.resolve", None, dev_id, "error", 429,
+                        error_code="rate_limited", retry_after=retry_after,
+                    )
+                    return err(
+                        429,
+                        "rate_limited",
+                        "Слишком много запросов с устройства",
+                        corr_id=corr,
+                        retry_after=retry_after,
+                        reason=cap_reason,
+                    )
 
                 try:
                     # Try configured active sources in priority order; retain highest-severity failure if all miss.
@@ -349,9 +969,18 @@ def create_app(auth_store: AuthStore, adapters=None, clock=time.time):
                         return 1
 
                     best_outcome = None
-                    active_adapters = [a for a in adapter_list if a.configured]
+                    active_adapters = [a for a in adapter_list if a.configured and
+                                       (not accounts or a.status()["state"] == "connected")]
                     for a in active_adapters:
-                        res = a.resolve(query)
+                        src_retry, src_reason = auth_store.check_source_rate(a.id)
+                        if src_reason:
+                            corr = record_event(
+                                "device.resolve", a.id, dev_id, "error", 429,
+                                error_code="rate_limited", retry_after=src_retry,
+                            )
+                            return err(429, "rate_limited", corr_id=corr, retry_after=src_retry, reason=src_reason)
+
+                        res = _call_adapter_resolve(a, query, trust_scope)
                         if res.ok:
                             grant = auth_store.issue_grant(
                                 device_id=dev_id,
@@ -360,13 +989,16 @@ def create_app(auth_store: AuthStore, adapters=None, clock=time.time):
                                 fmt=res.fmt,
                                 content_type=res.content_type,
                                 data_bytes=res.media_bytes,
+                                media_path=getattr(res, "media_path", None),
+                                media_sha256=getattr(res, "media_sha256", ""),
+                                visibility=getattr(res, "visibility", "private"),
                                 ttl_s=120,
                             )
                             corr = record_event("device.resolve", res.source_id, dev_id, "ok", 200)
                             return send_json(200, {
                                 "correlation_id": corr,
                                 "source_id": res.source_id,
-                                "provider": res.provider,
+                                "provider": "Orpheus" if accounts else res.provider,
                                 "format": res.fmt,
                                 "bit_depth": res.bit_depth,
                                 "sample_rate": res.sample_rate,
@@ -382,8 +1014,17 @@ def create_app(auth_store: AuthStore, adapters=None, clock=time.time):
                             best_outcome = res
 
                     if best_outcome is None:
-                        corr = record_event("device.resolve", None, dev_id, "error", 503, error_code="not_connected", detail="Аккаунт не подключён")
-                        return err(503, "not_connected", "Аккаунт не подключён", corr_id=corr)
+                        if accounts:
+                            corr = record_event(
+                                "device.resolve", None, dev_id, "error", 404,
+                                error_code="not_found", detail="Нет подключённых источников скачивания",
+                            )
+                            return err(404, "not_found", "Нет подключённых источников скачивания", corr_id=corr, reason="no_download_source")
+                        corr = record_event(
+                            "device.resolve", None, dev_id, "error", 503,
+                            error_code="service_unavailable", detail="Аккаунт не подключён",
+                        )
+                        return err(503, "service_unavailable", "Аккаунт не подключён", corr_id=corr)
 
                     corr = record_event(
                         "device.resolve",
@@ -393,6 +1034,7 @@ def create_app(auth_store: AuthStore, adapters=None, clock=time.time):
                         best_outcome.http_status,
                         error_code=best_outcome.error_code,
                         detail=best_outcome.detail,
+                        retry_after=best_outcome.retry_after,
                     )
                     return err(
                         best_outcome.http_status,
@@ -402,7 +1044,7 @@ def create_app(auth_store: AuthStore, adapters=None, clock=time.time):
                         retry_after=best_outcome.retry_after,
                     )
                 finally:
-                    auth_store.release_device_slot(dev_id)
+                    auth_store.release_request_slot(device_key, source_id=None)
 
             return err(404, "not_found")
 
@@ -411,28 +1053,30 @@ def create_app(auth_store: AuthStore, adapters=None, clock=time.time):
     return app
 
 
+def restricted(app, *, public):
+    """Never let the public listener dispatch an owner or browser callback request."""
+    def handle(env, start_response):
+        route = env.get("PATH_INFO", "")
+        if route == "/health" or (route.startswith("/v1/") if public else
+                                 route.startswith("/owner/") or route == "/oauth/callback"):
+            return app(env, start_response)
+        start_response("404 Not Found", [("Content-Length", "0"), ("Cache-Control", "no-store")])
+        return []
+    return handle
+
+
 if __name__ == "__main__":
-    from waitress import serve
+    from waitress import create_server
+    from accounts import Accounts
 
     tok_path = CONFIG / "owner-token-hash"
     owner_hash = tok_path.read_text(encoding="utf-8").strip() if tok_path.exists() else ""
     store = AuthStore(owner_token_hash=owner_hash, state_path=STATE_DIR / "devices.json")
-    adapters = [
-        UnconnectedPlaceholderAdapter("qobuz_account", "Qobuz", "lossless"),
-        UnconnectedPlaceholderAdapter("tidal_account", "Tidal", "lossless"),
-    ]
-    if (CONFIG / "enable-test-source").exists() or os.environ.get("ORPHEUS_SOURCES_TEST_ADAPTER") == "1":
-        adapters.insert(0, TestSourceAdapter())
-    serve(
-        create_app(store, adapters=adapters),
-        host="127.0.0.1",
-        port=19188,
-        threads=4,
-        channel_timeout=12,
-        cleanup_interval=5,
-        connection_limit=40,
-        max_request_header_size=8192,
-        max_request_body_size=MAX_BODY,
-        expose_tracebacks=False,
-        clear_untrusted_proxy_headers=True,
-    )
+    accounts = Accounts(STATE_DIR, CONFIG / "providers.json", Path("/srv/orpheus-library"))
+    application = create_app(store, adapters=[], accounts=accounts)
+    options = build_waitress_options()
+    # Separate event maps, shared process for one-use pairing and revocation.
+    owner = create_server(restricted(application, public=False), map={}, port=19188, **options)
+    device = create_server(restricted(application, public=True), map={}, port=19189, **options)
+    threading.Thread(target=owner.run, daemon=True, name="owner").start()
+    device.run()

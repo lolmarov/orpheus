@@ -1,3 +1,5 @@
+import java.net.URI
+import java.util.Locale
 import java.util.Properties
 
 plugins {
@@ -35,7 +37,7 @@ android {
     // signed with the first key, as "Orpheus Beta"; releases are "app.myspoti.stable",
     // signed with their own key, as "Orpheus".
     // Local builds (no version given) are on the beta side, like the phone test builds.
-    val version = (findProperty("appVersionName") as String?) ?: "0.5.10"
+    val version = (findProperty("appVersionName") as String?) ?: "0.5.12"
     // "-beta" / "-alpha" predicate for the app id, the label and the log stripping.
     val beta = findProperty("appVersionName") == null || version.contains("-beta") || version.contains("-alpha")
     defaultConfig {
@@ -47,7 +49,7 @@ android {
         minSdk = 29
         targetSdk = 36
         // CI release builds pass the tag's version (-PappVersionName / -PappVersionCode).
-        versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 510
+        versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 512
         versionName = version
         // Public origin only. Never put credentials or a user-specific endpoint in the APK.
         val djOrigin = providers.gradleProperty("djGatewayUrl").orNull.orEmpty().trim().trimEnd('/')
@@ -55,6 +57,49 @@ android {
             "djGatewayUrl must be a public HTTPS origin"
         }
         buildConfigField("String", "DJ_GATEWAY_URL", "\"$djOrigin\"")
+        val sourcesOrigin = providers.gradleProperty("sourcesGatewayUrl").orNull.orEmpty().trim().trimEnd('/')
+        if (sourcesOrigin.isNotEmpty()) {
+            require(!sourcesOrigin.any { it.isWhitespace() || it.isISOControl() || it == '\\' || it == '"' }) {
+                "sourcesGatewayUrl must be a clean public HTTPS origin"
+            }
+            val uri = URI(sourcesOrigin)
+            val host = uri.host?.lowercase(Locale.US).orEmpty()
+            val port = uri.port
+            val authority = uri.rawAuthority?.lowercase(Locale.US).orEmpty()
+            val labelRe = Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+            val tldRe = Regex("^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$")
+            val segmentRe = Regex("^[A-Za-z0-9._~-]+$")
+            val privateTlds = setOf("localhost", "local", "internal", "lan", "home", "corp", "arpa")
+            val labels = host.split('.')
+            val validHost = host.length in 1..253 &&
+                !host.endsWith(".") &&
+                !host.contains(':') &&
+                !host.startsWith("[") &&
+                labels.size >= 2 &&
+                labels.all(labelRe::matches) &&
+                tldRe.matches(labels.last()) &&
+                labels.last() !in privateTlds
+            val validAuthority = authority == host || (port != -1 && authority == "$host:$port")
+            val validPath = uri.rawPath.isNullOrEmpty() ||
+                (uri.rawPath.startsWith("/") && uri.rawPath.substring(1).split('/').all {
+                    it.isNotEmpty() && it != "." && it != ".." && segmentRe.matches(it)
+                })
+            require(
+                uri.isAbsolute &&
+                    uri.scheme.equals("https", ignoreCase = true) &&
+                    uri.rawUserInfo == null &&
+                    uri.rawQuery == null &&
+                    uri.rawFragment == null &&
+                    port != 9443 &&
+                    (port == -1 || port in 1..65535) &&
+                    validHost &&
+                    validAuthority &&
+                    validPath
+            ) {
+                "sourcesGatewayUrl must be a public HTTPS origin (no http, IP literals, private/loopback/Tailscale hosts, port 9443, query, or userinfo)"
+            }
+        }
+        buildConfigField("String", "SOURCES_GATEWAY_URL", "\"$sourcesOrigin\"")
         // -Pabis=arm64-v8a: one APK for one phone (the test builds). Without it, the ABI splits below.
         (findProperty("abis") as String?)?.let { ndk { abiFilters += it.split(",") } }
         // On-device tests (codecs): ./gradlew connectedDebugAndroidTest
@@ -237,7 +282,7 @@ dependencies {
  */
 tasks.register("collectApks") {
     mustRunAfter("assembleRelease")
-    val version = (findProperty("appVersionName") as String?) ?: "0.5.9"
+    val version = (findProperty("appVersionName") as String?) ?: "0.5.12"
     val beta = findProperty("appVersionName") == null || version.contains("-beta") || version.contains("-alpha")
     val app = when { findProperty("overDev") != null -> "Orpheus-dev"; else -> "Orpheus" }
     // Copies: the configuration cache cannot keep a reference to the script's own values.
