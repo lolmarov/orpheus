@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/design/player-options/logos/1-lyre.svg" alt="Orpheus" width="84" />
+<img src="assets/orpheus-logo.svg" alt="Orpheus" width="84" />
 
 # Orpheus
 
@@ -38,7 +38,6 @@ Orpheus объединяет **Spotify** и **YouTube Music** в одном пр
 | `our-extensions/lossless` | Встроенное расширение lossless-источников |
 | `server/sources` | Сервер шлюза источников и публикации обновлений APK |
 | `server/dj` | Серверная часть ИИ DJ |
-| `docs/` | Архитектура, отчёты проверок, дизайн-макеты и справочники |
 
 ## Сборка и тестирование
 
@@ -65,18 +64,7 @@ cd base
 
 На Windows используйте `.\gradlew.bat` вместо `./gradlew`.
 
-## Документация
-
-| Документ | Описание |
-| --- | --- |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Архитектура модулей, воспроизведения, клипов, Хаба и офлайна |
-| [docs/LISTENING-SYNC-REPORT.md](docs/LISTENING-SYNC-REPORT.md) | Отчёт по синхронизации онлайн-прослушиваний Spotify и YouTube Music |
-| [docs/api/CATALOG.md](docs/api/CATALOG.md) | Справочник моделей каталога |
-| [docs/extensions/GUIDE.md](docs/extensions/GUIDE.md) | Руководство по расширениям источников |
-| [docs/automix/README.md](docs/automix/README.md) | Описание модуля AutoMix |
-| [PLAN.MD](PLAN.MD) | Актуальный план разработки и статус задач |
-
 ## Безопасность
 
 > [!IMPORTANT]
-> Ключи подписи (`*.jks`, `*.keystore`, `keystore.properties`), файлы `.env`, токены, куки, реквизиты серверов и содержимое `tools/qa-results/` исключены из Git через `.gitignore`. Не коммитьте адреса VPS, подписанные URL потоков или секреты в репозиторий.
+> Ключи подписи (`*.jks`, `*.keystore`, `keystore.properties`), файлы `.env`, токены, куки, реквизиты серверов, `tools/qa-results/` и локальные заметки/планы для ИИ (`AGENTS.md`, `PLAN.MD`, `_ai/`, `docs/`) исключены из Git через `.gitignore`. Не коммитьте адреса VPS, подписанные URL потоков или секреты в репозиторий.

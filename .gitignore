@@ -34,3 +34,12 @@ keystore.properties
 .env.*
 *.pem
 *.key
+
+# Local AI instructions, working plans, ideas, and design/reference dumps (never pushed to GitHub)
+AGENTS.md
+PLAN.MD
+FORK.md
+GEMINIIDEAS/
+prototype/
+docs/
+_ai/
