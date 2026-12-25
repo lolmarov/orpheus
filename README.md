@@ -64,7 +64,8 @@ cd base
 
 На Windows используйте `.\gradlew.bat` вместо `./gradlew`.
 
-## Безопасность
+---
 
-> [!IMPORTANT]
-> Ключи подписи (`*.jks`, `*.keystore`, `keystore.properties`), файлы `.env`, токены, куки, реквизиты серверов, `tools/qa-results/` и локальные заметки/планы для ИИ (`AGENTS.md`, `PLAN.MD`, `_ai/`, `docs/`) исключены из Git через `.gitignore`. Не коммитьте адреса VPS, подписанные URL потоков или секреты в репозиторий.
+<div align="center">
+  <img src="assets/made-with-gemini.svg" alt="Сделано с помощью Gemini" width="276" />
+</div>
