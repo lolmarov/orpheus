@@ -110,6 +110,9 @@ object MusicVideoController {
     private val playerState = mutableStateOf<ExoPlayer?>(null)
     private var followerPlayer: ExoPlayer? = null
     @Volatile private var unifiedModeActive: Boolean = false
+    @Volatile private var lastSurfaceFrameTimestampNs: Long = -1L
+    @Volatile private var lastSurfaceFramePosMs: Long = -1L
+    private var unifiedWatchdogJob: Job? = null
     val player: ExoPlayer? get() = playerState.value
 
     private fun extractAttemptTag(rawTag: Any?): Any? =
@@ -338,30 +341,40 @@ object MusicVideoController {
                     attemptTag = attempt,
                     videoSourceFactory = { vs.createTaggedSource(attempt, withSound = false) },
                 )
-                val up = LocalPlayer.attachUnifiedClip(spec, videoEnabled = true)
+                val up = LocalPlayer.exoPlayerForUnifiedVideo()
                 if (up != null) {
-                    unifiedModeActive = true
-                    activeStartTrackId = ready.trackId
-                    activeAttempt = attempt
-                    warmedFor = null
-                    playerState.value = up
+                    // Switch TextureView owner BEFORE attaching unified clip so DisposableEffect
+                    // does not tear down the surface and drop onRenderedFirstFrame mid-prepare.
+                    if (playerState.value !== up) {
+                        playerState.value = up
+                    }
                     boundTextureView?.let { tv ->
                         if (tv.isAvailable) up.setVideoTextureView(tv)
                     }
-                    Logbook.log("yt_trace: ref=${Logbook.aliasFor(YouTubeSource.videoId(ready.videoUrl))} stage=video_unified_attach gen=${startBinding.clipAttemptGen} offsetMs=$unifiedOffsetMs surface=${startBinding.surfaceGen}")
-                    session.dispatch(
-                        MediaIntent.ClipPlaybackStateChanged(
-                            attemptGen = startBinding.clipAttemptGen,
-                            trackId = startBinding.trackKey,
-                            videoUrl = ready.videoUrl,
-                            quality = startBinding.quality,
-                            buffering = up.playbackState == Player.STATE_BUFFERING,
-                            positionAdvancing = false,
-                            transitionGen = startBinding.transitionGen,
-                            surfaceGen = startBinding.surfaceGen.takeIf { it > 0L },
+                    val attachedUp = LocalPlayer.attachUnifiedClip(spec, videoEnabled = true)
+                    if (attachedUp != null) {
+                        unifiedModeActive = true
+                        activeStartTrackId = ready.trackId
+                        activeAttempt = attempt
+                        warmedFor = null
+                        lastSurfaceFrameTimestampNs = -1L
+                        lastSurfaceFramePosMs = -1L
+                        startUnifiedWatchdog(attachedUp, attempt)
+                        Logbook.log("yt_trace: ref=${Logbook.aliasFor(YouTubeSource.videoId(ready.videoUrl))} stage=video_unified_attach gen=${startBinding.clipAttemptGen} offsetMs=$unifiedOffsetMs surface=${startBinding.surfaceGen}")
+                        session.dispatch(
+                            MediaIntent.ClipPlaybackStateChanged(
+                                attemptGen = startBinding.clipAttemptGen,
+                                trackId = startBinding.trackKey,
+                                videoUrl = ready.videoUrl,
+                                quality = startBinding.quality,
+                                buffering = attachedUp.playbackState == Player.STATE_BUFFERING,
+                                positionAdvancing = false,
+                                transitionGen = startBinding.transitionGen,
+                                surfaceGen = startBinding.surfaceGen.takeIf { it > 0L },
+                            )
                         )
-                    )
-                    return
+                        return
+                    }
                 }
             } else if (unifiedModeActive) {
                 LocalPlayer.detachUnifiedClip(keepAudioPlaying = true)
@@ -415,6 +428,8 @@ object MusicVideoController {
 
         override fun stop(clearMedia: Boolean) {
             syncJob?.cancel()
+            unifiedWatchdogJob?.cancel()
+            unifiedWatchdogJob = null
             activeAttempt = null
             barrierReleasedAtMs = 0L
             setFirstFrameRendered(false)
@@ -827,7 +842,9 @@ object MusicVideoController {
             boundTextureView = null
             boundSurfaceGen = 0L
             boundSurfaceReady = false
-            activeAttempt = null
+            if (!unifiedModeActive || player !== LocalPlayer.exoPlayerForUnifiedVideo() || !session.state.value.clipOn) {
+                activeAttempt = null
+            }
             setFirstFrameRendered(false)
             if (player != null && view != null) {
                 player.clearVideoTextureView(view)
@@ -854,7 +871,9 @@ object MusicVideoController {
         viewSurfaceGens[view] = surfaceGen
         boundSurfaceGen = surfaceGen
         boundSurfaceReady = true
-        activeAttempt = null
+        if (!unifiedModeActive || activeAttempt == null) {
+            activeAttempt = null
+        }
         setFirstFrameRendered(false)
         lastSurfaceUpdateGen.set(0L)
         lastSurfaceUpdateAtMs.set(0L)
@@ -890,11 +909,19 @@ object MusicVideoController {
         if (!s.clipOn || !s.playing || s.clipFailed || !s.appVisible) return
         val attempt = activeAttempt ?: return
         if (attempt.binding.surfaceGen != surfaceGen || attempt.binding.trackKey != s.trackKey) return
+        val texTs = runCatching { view.surfaceTexture?.timestamp ?: -1L }.getOrDefault(-1L)
+        val curPosMs = player?.currentPosition ?: -1L
+        val frameMoved = texTs > 0L && (lastSurfaceFrameTimestampNs < 0L || texTs != lastSurfaceFrameTimestampNs) &&
+            (lastSurfaceFramePosMs < 0L || curPosMs > lastSurfaceFramePosMs)
+        if (texTs > 0L && texTs != lastSurfaceFrameTimestampNs) {
+            lastSurfaceFrameTimestampNs = texTs
+        }
+        if (curPosMs >= 0L) lastSurfaceFramePosMs = curPosMs
         if (lastFrame1AtMs > 0L && lastFrame2LoggedGen != attempt.binding.clipAttemptGen &&
-            player?.playWhenReady == true
+            player?.playWhenReady == true && (frameMoved || texTs <= 0L)
         ) {
             lastFrame2LoggedGen = attempt.binding.clipAttemptGen
-            Logbook.log("yt_trace: ref=${Logbook.aliasFor(YouTubeSource.videoId(attempt.videoUrl))} stage=surface_frame_2 gen=${attempt.binding.clipAttemptGen} surface=$surfaceGen dtFromFrame1Ms=${now - lastFrame1AtMs} posMs=${player?.currentPosition ?: -1L}")
+            Logbook.log("yt_trace: ref=${Logbook.aliasFor(YouTubeSource.videoId(attempt.videoUrl))} stage=surface_frame_2 gen=${attempt.binding.clipAttemptGen} surface=$surfaceGen dtFromFrame1Ms=${now - lastFrame1AtMs} posMs=$curPosMs texTs=$texTs")
         }
         val isFirstForSurface = lastHeartbeatGen.get() != surfaceGen
         val dueHeartbeat = now - lastHeartbeatAtMs.get() >= 400L
@@ -1393,7 +1420,8 @@ object MusicVideoController {
             }
             .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         val clipVid = YouTubeSource.videoId(url) ?: url.hashCode().toString()
-        val videoCacheKey = "clip_v:$clipVid:${v.height}:${v.codec.orEmpty()}:${v.itagItem?.id ?: v.id}"
+        val videoClen = Regex("""[?&]clen=(\d+)""").find(v.content)?.groupValues?.get(1).orEmpty()
+        val videoCacheKey = "clip_v:$clipVid:${v.height}:${v.codec.orEmpty()}:${v.itagItem?.id ?: v.id}:$videoClen"
         val videoMediaItem = MediaItem.Builder().setUri(v.content).setCustomCacheKey(videoCacheKey).build()
         val item = v.itagItem
         // Single progressive file with its own seek index. A synthetic DASH manifest
@@ -1419,9 +1447,10 @@ object MusicVideoController {
                 .setCache(SongPlayer.mediaCache(app))
                 .setUpstreamDataSourceFactory(ahttp)
                 .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            val audioClen = Regex("""[?&]clen=(\d+)""").find(a.content)?.groupValues?.get(1).orEmpty()
             val candidateItem = MediaItem.Builder()
                 .setUri(a.content)
-                .setCustomCacheKey("clip_a:$clipVid:${a.averageBitrate}")
+                .setCustomCacheKey("clip_a:$clipVid:${a.itagItem?.id ?: a.id}:${a.codec.orEmpty()}:${a.averageBitrate}:$audioClen")
                 .build()
             runCatching {
                 val ai = a.itagItem
@@ -1453,6 +1482,59 @@ object MusicVideoController {
             deliveryLimited = deliveryBps != null,
             heights = heights,
         )
+    }
+
+    private fun startUnifiedWatchdog(p: ExoPlayer, attempt: ClipAttempt) {
+        unifiedWatchdogJob?.cancel()
+        unifiedWatchdogJob = scope.launch {
+            var lastTexTs = lastSurfaceFrameTimestampNs
+            var lastPos = p.currentPosition
+            var lastAdvanceAt = SystemClock.elapsedRealtime()
+            var reboundOnce = false
+            while (isActive && unifiedModeActive) {
+                delay(750L)
+                val s = session.state.value
+                if (!s.clipOn || !s.appVisible || s.clipFailed) continue
+                if (p.playbackState != Player.STATE_READY || !p.playWhenReady) {
+                    lastAdvanceAt = SystemClock.elapsedRealtime()
+                    continue
+                }
+                val now = SystemClock.elapsedRealtime()
+                val texTs = lastSurfaceFrameTimestampNs
+                val pos = p.currentPosition
+                if (texTs != lastTexTs && texTs > 0L) {
+                    lastTexTs = texTs
+                    lastPos = pos
+                    lastAdvanceAt = now
+                    continue
+                }
+                if (pos > lastPos + 500L && now - lastAdvanceAt >= 3_500L) {
+                    if (!reboundOnce) {
+                        reboundOnce = true
+                        lastAdvanceAt = now
+                        boundTextureView?.let { tv ->
+                            if (tv.isAvailable) runCatching { p.setVideoTextureView(tv) }
+                        }
+                        Logbook.log("yt_trace: ref=${Logbook.aliasFor(YouTubeSource.videoId(attempt.videoUrl))} stage=unified_surface_rebind gen=${attempt.binding.clipAttemptGen} posMs=$pos")
+                    } else {
+                        Logbook.log("yt_trace: ref=${Logbook.aliasFor(YouTubeSource.videoId(attempt.videoUrl))} stage=unified_frozen_abort gen=${attempt.binding.clipAttemptGen} posMs=$pos")
+                        val b = attempt.binding
+                        session.dispatch(
+                            MediaIntent.VideoPlaybackError(
+                                trackId = b.trackKey,
+                                videoUrl = attempt.videoUrl,
+                                attemptGen = b.clipAttemptGen,
+                                quality = b.quality,
+                                transitionGen = b.transitionGen,
+                                surfaceGen = b.surfaceGen,
+                                reason = "Видео остановилось",
+                            ),
+                        )
+                        return@launch
+                    }
+                }
+            }
+        }
     }
 
     private fun outputLagMs(): Long {

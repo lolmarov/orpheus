@@ -11,6 +11,7 @@ internal class SingleFlightCache<K : Any, V : Any>(
 ) {
     private data class Entry<V>(val value: V, val at: Long)
     private val lock = Any()
+    private var epoch = 0L
     private val values = LinkedHashMap<K, Entry<V>>(16, 0.75f, true)
     private val flights = HashMap<K, CompletableFuture<V>>()
 
@@ -20,13 +21,17 @@ internal class SingleFlightCache<K : Any, V : Any>(
     internal val inFlightCount: Int get() = synchronized(lock) { flights.size }
 
     fun clear() {
-        synchronized(lock) { values.clear() }
+        synchronized(lock) {
+            epoch++
+            values.clear()
+        }
     }
 
     fun get(key: K, fresh: Boolean = false, retryAbandoned: Boolean = false, load: () -> V): V {
         checkInterrupted()
         val future: CompletableFuture<V>
         val owner: Boolean
+        val startEpoch: Long
         synchronized(lock) {
             val now = nowMs()
             values.entries.removeAll { (_, entry) -> now - entry.at !in 0 until ttlMs }
@@ -34,6 +39,7 @@ internal class SingleFlightCache<K : Any, V : Any>(
             if (active != null) {
                 future = active
                 owner = false
+                startEpoch = epoch
             } else {
                 if (!fresh) values[key]?.let { return it.value }
                 // A forced refresh normally follows a refused URL; do not reuse it after failure.
@@ -41,6 +47,7 @@ internal class SingleFlightCache<K : Any, V : Any>(
                 future = CompletableFuture()
                 flights[key] = future
                 owner = true
+                startEpoch = epoch
             }
         }
         if (!owner) {
@@ -65,7 +72,7 @@ internal class SingleFlightCache<K : Any, V : Any>(
             val value = load()
             checkInterrupted()
             synchronized(lock) {
-                if (ttlMs > 0) values[key] = Entry(value, nowMs())
+                if (ttlMs > 0 && epoch == startEpoch) values[key] = Entry(value, nowMs())
                 while (values.size > capacity) values.remove(values.keys.first())
                 flights.remove(key)
                 future.complete(value)

@@ -13,6 +13,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -146,5 +147,152 @@ class SharedHttpAndLadderTest {
         // After cooldown expires, cipher path is allowed again.
         nowMs += 600_001L
         assertTrue(YouTubeSource.shouldAllowSignatureCipher(nowMs, YouTubeSource.sigCipherBrokenUntilMs))
+    }
+
+    @Test
+    fun signedInPlaybackSharesOnePlayerResponseBetweenAudioAndVideo() {
+        val calls = mutableListOf<String>()
+        YouTubeSource.clearAccountCaches()
+        YouTubeSource.isMainThreadCheck = { false }
+        YouTubeSource.accountPlaybackEnabledProvider = { true }
+        YouTubeSource.sigCipherBrokenUntilMs = Long.MAX_VALUE
+        YouTubeSource.authenticatedDirectFetcher = { id, _, _, _ ->
+            calls += "account"
+            buildJsonObject {
+                put("client", "WEB_REMIX")
+                putJsonObject("playabilityStatus") { put("status", "OK") }
+                putJsonObject("videoDetails") { put("videoId", id) }
+                putJsonObject("streamingData") {
+                    putJsonArray("adaptiveFormats") {
+                        for ((tag, mime) in listOf(251 to "audio/webm", 136 to "video/mp4")) {
+                            add(buildJsonObject {
+                                put("itag", tag)
+                                put("mimeType", mime)
+                                put("url", "https://rr1.googlevideo.com/videoplayback?itag=$tag")
+                                if (tag == 136) { put("width", 1280); put("height", 720) }
+                            })
+                        }
+                    }
+                }
+            }
+        }
+        YouTubeSource.visionOsFetcher = { _, _, _ -> calls += "guest"; error("guest") }
+        YouTubeSource.androidVrFetcher = { _, _, _ -> calls += "guest"; error("guest") }
+        val url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        val audio = YouTubeSource.playbackInfo(url)
+        val video = YouTubeSource.playbackInfo(url, requireVideo = true)
+        assertEquals(listOf("account"), calls)
+        assertSame(audio, video)
+        assertTrue(video.videoOnlyStreams.isNotEmpty())
+        YouTubeSource.playbackInfo(url, fresh = true, requireVideo = true)
+        assertEquals(listOf("account", "account"), calls)
+    }
+
+    @Test
+    fun explicitAccountChallengeDoesNotLaunchGuestRequests() {
+        val calls = mutableListOf<String>()
+        YouTubeSource.clearAccountCaches()
+        YouTubeSource.isMainThreadCheck = { false }
+        YouTubeSource.accountPlaybackEnabledProvider = { true }
+        YouTubeSource.sigCipherBrokenUntilMs = Long.MAX_VALUE
+        YouTubeSource.authenticatedDirectFetcher = { _, _, _, _ ->
+            calls += "account"
+            buildJsonObject {
+                put("client", "WEB_REMIX")
+                putJsonObject("playabilityStatus") {
+                    put("status", "LOGIN_REQUIRED")
+                    put("reason", "Sign in to confirm you're not a bot")
+                }
+            }
+        }
+        YouTubeSource.visionOsFetcher = { _, _, _ -> calls += "guest"; error("guest") }
+        val url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        for (fresh in listOf(false, true)) {
+            val cause = runCatching { YouTubeSource.playbackInfo(url, fresh, true) }.exceptionOrNull()
+            assertTrue(cause is org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException)
+        }
+        assertEquals(listOf("account", "account"), calls)
+    }
+
+    @Test
+    fun videoOnlyFallbackStillUsesSignedInAccountHandler() {
+        val calls = mutableListOf<String>()
+        YouTubeSource.clearAccountCaches()
+        YouTubeSource.isMainThreadCheck = { false }
+        YouTubeSource.accountPlaybackEnabledProvider = { true }
+        YouTubeSource.sigCipherBrokenUntilMs = Long.MAX_VALUE
+        var callNum = 0
+        YouTubeSource.authenticatedDirectFetcher = { id, _, _, _ ->
+            callNum++
+            calls += "account_$callNum"
+            buildJsonObject {
+                put("client", if (callNum == 1) "WEB_REMIX" else "TVHTML5")
+                putJsonObject("playabilityStatus") { put("status", "OK") }
+                putJsonObject("videoDetails") { put("videoId", id) }
+                putJsonObject("streamingData") {
+                    putJsonArray("adaptiveFormats") {
+                        add(buildJsonObject {
+                            put("itag", 251)
+                            put("mimeType", "audio/webm")
+                            put("url", "https://rr1.googlevideo.com/videoplayback?itag=251")
+                        })
+                        if (callNum >= 2) {
+                            add(buildJsonObject {
+                                put("itag", 136)
+                                put("mimeType", "video/mp4")
+                                put("width", 1280)
+                                put("height", 720)
+                                put("url", "https://rr1.googlevideo.com/videoplayback?itag=136")
+                            })
+                        }
+                    }
+                }
+            }
+        }
+        YouTubeSource.visionOsFetcher = { _, _, _ -> calls += "guest"; error("guest") }
+        YouTubeSource.androidVrFetcher = { _, _, _ -> calls += "guest"; error("guest") }
+        val url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        val video = YouTubeSource.playbackInfo(url, fresh = false, requireVideo = true)
+        assertTrue(video.videoOnlyStreams.isNotEmpty())
+        assertEquals(listOf("account_1", "account_2"), calls)
+    }
+
+    @Test
+    fun singleFlightCacheClearPreventsStaleInFlightRepopulation() {
+        val cache = SingleFlightCache<String, String>(capacity = 8, ttlMs = 60_000L)
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val exec = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            val future = exec.submit<String> {
+                cache.get("k") {
+                    entered.countDown()
+                    release.await()
+                    "stale"
+                }
+            }
+            assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+            cache.clear()
+            release.countDown()
+            assertEquals("stale", future.get(2, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(0, cache.cachedSize)
+        } finally {
+            exec.shutdownNow()
+        }
+    }
+
+    @Test
+    fun throttleDeobfuscationFailureOnNParamDoesNotReturnThrottledUrl() {
+        val fmt = buildJsonObject {
+            put("itag", 251)
+            put("mimeType", "audio/webm")
+            put("url", "https://rr1.googlevideo.com/videoplayback?itag=251&n=OBFUSCATED")
+        }
+        val resolved = YtmPlaybackInfo.resolveAuthenticatedFormatUrl(
+            videoId = "dQw4w9WgXcQ",
+            format = fmt,
+            deobfuscateThrottle = { _, _ -> throw org.schabi.newpipe.extractor.exceptions.ParsingException("n failed") },
+        )
+        assertNull(resolved)
     }
 }

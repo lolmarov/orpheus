@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -284,9 +285,18 @@ fun SettingsScreen(
     var sub by rememberSaveable(initialSub) { mutableStateOf(initialSub) }
     var subFromDownloads by rememberSaveable { mutableStateOf(false) }
     var transferFromData by rememberSaveable { mutableStateOf(false) }
+    var openedFromSearch by rememberSaveable { mutableStateOf(false) }
+    var highlightSettingId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val handleBack: () -> Unit = {
         when {
+            openedFromSearch && sub != null -> {
+                sub = null
+                openedFromSearch = false
+                highlightSettingId = null
+                subFromDownloads = false
+                transferFromData = false
+            }
             sub == SUB_TRANSITIONS -> sub = SUB_AUDIO
             sub == SUB_TRANSFER && transferFromData -> {
                 sub = SUB_DATA
@@ -323,8 +333,15 @@ fun SettingsScreen(
     var ytmSignInOpen by remember { mutableStateOf(false) }
     var ytmAccountDialogOpen by remember { mutableStateOf(false) }
 
-    val storageUsage by produceState<AppStorage.Usage?>(null) {
-        value = withContext(Dispatchers.IO) { AppStorage.usage(ctx) }
+    val storageSnapshot by AppStorage.usageFlow.collectAsStateWithLifecycle()
+    LaunchedEffect(sub) {
+        AppStorage.refreshUsage(ctx)
+    }
+    val storageUsage = remember(storageSnapshot) {
+        val m = storageSnapshot.mediaBytes
+        val i = storageSnapshot.imagesBytes
+        val a = storageSnapshot.automixBytes
+        if (m != null && i != null && a != null) AppStorage.Usage(m, a, i) else null
     }
 
     if (ytmSignInOpen) {
@@ -462,7 +479,10 @@ fun SettingsScreen(
                 sub = sub!!,
                 navController = navController,
                 storageUsage = storageUsage,
+                highlightSettingId = highlightSettingId,
+                onHighlightConsumed = { highlightSettingId = null },
                 onOpenSub = { target ->
+                    openedFromSearch = false
                     subFromDownloads = sub == SUB_DOWNLOADS || sub == SUB_DOWNLOAD_QUALITY
                     transferFromData = sub == SUB_DATA && target == SUB_TRANSFER
                     sub = target
@@ -560,7 +580,7 @@ fun SettingsScreen(
                 val transSummary = when (TransitionPref.mode) {
                     TransitionMode.AUTOMIX -> stringResource(R.string.settings_automix_title)
                     TransitionMode.CROSSFADE -> stringResource(R.string.settings_transition_crossfade_value, CrossfadePref.seconds)
-                    TransitionMode.OFF -> stringResource(R.string.settings_crossfade_off)
+                    TransitionMode.OFF -> "Переходы: ${stringResource(R.string.settings_crossfade_off).lowercase()}"
                 }
                 val eqSummary = if (EqualizerPref.enabled) {
                     stringResource(eqPresetLabel(EqualizerPref.preset))
@@ -571,7 +591,7 @@ fun SettingsScreen(
                 val dlQuality = getDownloadQuality(ctx)
                 val flacSource = getFlacDownloadSource(ctx)
                 val flacSourceLabel = when (flacSource) {
-                    FlacDownloadSource.AUTO -> stringResource(R.string.flac_source_auto)
+                    FlacDownloadSource.AUTO -> "Сервер + телефон"
                     FlacDownloadSource.SERVER_ONLY -> stringResource(R.string.flac_source_server_only)
                     FlacDownloadSource.PHONE_ONLY -> stringResource(R.string.flac_source_phone_only)
                 }
@@ -743,6 +763,8 @@ fun SettingsScreen(
                                 shape = segmentedShape(idx, hits.size),
                                 onClick = {
                                     subFromDownloads = false
+                                    openedFromSearch = true
+                                    highlightSettingId = hit.id.takeIf { it.isNotBlank() }
                                     sub = SettingsSearch.subScreenForPlace(hit.place)
                                 },
                             )
@@ -1098,15 +1120,19 @@ private fun TonalSwitchRow(
     shape: Shape,
     subtitleMaxLines: Int = 2,
     enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    highlighted: Boolean = false,
     onChecked: (Boolean) -> Unit,
 ) {
+    val bgColor = if (highlighted) OrpheusColors.AccentCoral.copy(alpha = 0.16f) else TONAL_SURFACE
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .alpha(if (enabled) 1f else 0.45f)
             .clip(shape)
-            .background(TONAL_SURFACE)
+            .background(bgColor)
+            .then(if (highlighted) Modifier.border(1.dp, OrpheusColors.AccentCoral.copy(alpha = 0.65f), shape) else Modifier)
             .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChecked)
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
@@ -1212,6 +1238,8 @@ private fun SettingsSubPage(
     sub: String,
     navController: NavController,
     storageUsage: AppStorage.Usage?,
+    highlightSettingId: String? = null,
+    onHighlightConsumed: () -> Unit = {},
     onOpenSub: (String) -> Unit,
     onOpenSpotifyAccount: () -> Unit,
     onOpenYtmAccount: () -> Unit,
@@ -1222,11 +1250,24 @@ private fun SettingsSubPage(
     val accountStatus by AccountRepository.status.collectAsStateWithLifecycle()
     val registry by Extensions.registry.collectAsStateWithLifecycle()
     val session by Extensions.sessionSource.collectAsStateWithLifecycle()
+    val scrollState = rememberScrollState()
+    val anchorRequesters = remember(sub) { mutableMapOf<String, androidx.compose.foundation.relocation.BringIntoViewRequester>() }
+    fun requesterFor(id: String) = anchorRequesters.getOrPut(id) { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+    var activeHighlight by remember(sub, highlightSettingId) { mutableStateOf(highlightSettingId) }
+
+    LaunchedEffect(sub, highlightSettingId) {
+        if (highlightSettingId.isNullOrBlank()) return@LaunchedEffect
+        delay(120L)
+        anchorRequesters[highlightSettingId]?.bringIntoView()
+        delay(1800L)
+        activeHighlight = null
+        onHighlightConsumed()
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .navigationBarsPadding(),
     ) {
         when (sub) {
@@ -1371,6 +1412,8 @@ private fun SettingsSubPage(
                         enabled = ytmSignedIn,
                         shape = segmentedShape(7, 8),
                         subtitleMaxLines = 4,
+                        modifier = Modifier.bringIntoViewRequester(requesterFor("ytm_account_playback")),
+                        highlighted = activeHighlight == "ytm_account_playback",
                         onChecked = { on ->
                             if (ytmSignedIn) {
                                 ytmAccountPlayback = on
@@ -1431,13 +1474,30 @@ private fun SettingsSubPage(
                         shape = segmentedShape(1, count),
                         modifier = Modifier.testTag("settings_spotify_download_local_only_row"),
                     )
+                    var ytmHistoryExpanded by remember { mutableStateOf(false) }
                     TonalSwitchRow(
                         title = stringResource(R.string.settings_ytm_history_sync_title),
                         subtitle = stringResource(R.string.settings_ytm_history_sync_detail),
                         checked = com.music.spotui.data.preferences.YtmHistorySyncPref.on,
-                        subtitleMaxLines = 6,
+                        subtitleMaxLines = 4,
                         shape = segmentedShape(2, count),
+                        modifier = Modifier.bringIntoViewRequester(requesterFor("ytm_history_sync")),
+                        highlighted = activeHighlight == "ytm_history_sync",
                         onChecked = { com.music.spotui.data.preferences.YtmHistorySyncPref.set(ctx, it) },
+                    )
+                    Text(
+                        text = if (ytmHistoryExpanded) {
+                            "Учитывает приватную сессию и экономию трафика. Приложение не знает, поставлена ли история просмотра на паузу на стороне YouTube, и не гарантирует попадание в Recap. (Скрыть)"
+                        } else {
+                            "Подробнее о приватности и Recap…"
+                        },
+                        color = OrpheusColors.TextMuted,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { ytmHistoryExpanded = !ytmHistoryExpanded }
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
                     )
                     if (hasDownloads) {
                         RemoveDownloadsRow(shape = segmentedShape(3, 4))
@@ -3044,17 +3104,106 @@ private fun LyricsTranslationRow(shape: Shape = RoundedCornerShape(TONAL_OUTER_R
 }
 
 @Composable
-internal fun cacheSizeLabel(mb: Int): String =
-    if (mb >= 1024) stringResource(R.string.settings_storage_gb, mb / 1024) else stringResource(R.string.settings_storage_mb, mb)
+internal fun cacheSizeLabel(mb: Int): String = AppStorage.formatBudgetMb(mb.toLong())
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StorageRows() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val storage = AppStorage
-    var refresh by remember { mutableIntStateOf(0) }
+    val snap by storage.usageFlow.collectAsStateWithLifecycle()
     var clearing by remember { mutableStateOf(false) }
-    val usage by produceState<AppStorage.Usage?>(null, refresh) { value = storage.usage(ctx) }
+    var customOpen by remember { mutableStateOf(false) }
+    var customUnit by remember { mutableStateOf(storage.budgetUnit) }
+    var customText by remember {
+        mutableStateOf(
+            AppStorage.formatBudgetInputForUnit(
+                (storage.budgetBytes / AppStorage.MB_BYTES).coerceAtLeast(AppStorage.MIN_CUSTOM_MB),
+                storage.budgetUnit,
+            ),
+        )
+    }
+
+    LaunchedEffect(Unit) { storage.refreshUsage(ctx) }
+
+    val totalUsedText = snap.totalCachesBytes?.let(AppStorage::formatBinaryBytes) ?: if (snap.readError) "ошибка чтения" else "…"
+    val limitText = when (snap.activeMode) {
+        AppStorage.CacheBudgetMode.UNIFIED_UNLIMITED -> "Без лимита"
+        AppStorage.CacheBudgetMode.LEGACY_SPLIT -> snap.activeTotalLimitBytes?.let { "${AppStorage.formatBinaryBytes(it)} (раздельный)" } ?: "—"
+        AppStorage.CacheBudgetMode.UNIFIED_FIXED -> snap.activeTotalLimitBytes?.let(AppStorage::formatBinaryBytes) ?: "—"
+    }
+
+    if (customOpen) {
+        val parsed = AppStorage.parseCustomBudget(customText, customUnit)
+        AlertDialog(
+            onDismissRequest = { customOpen = false },
+            containerColor = OrpheusColors.SurfaceRaised,
+            title = { Text("Свой размер кеша", color = AppText) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (unit in AppStorage.BudgetUnit.entries) {
+                            val active = customUnit == unit
+                            Text(
+                                text = if (unit == AppStorage.BudgetUnit.MB) "МБ" else "ГБ",
+                                color = if (active) Color.White else AppText,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (active) OrpheusColors.AccentCoral else TONAL_SURFACE)
+                                    .clickable {
+                                        if (customUnit != unit) {
+                                            val curMb = (parsed as? AppStorage.ParsedBudget.Valid)?.mb
+                                            customUnit = unit
+                                            if (curMb != null) {
+                                                customText = AppStorage.formatBudgetInputForUnit(curMb, unit)
+                                            }
+                                        }
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = customText,
+                        onValueChange = { customText = it },
+                        singleLine = true,
+                        label = { Text(if (customUnit == AppStorage.BudgetUnit.MB) "Размер в МБ" else "Размер в ГБ (можно 1,5)") },
+                    )
+                    val preview = when (parsed) {
+                        is AppStorage.ParsedBudget.Valid -> if (parsed.roundedFromInput) {
+                            "Сохранится: ${parsed.mb} МБ (${AppStorage.formatBudgetMb(parsed.mb)})"
+                        } else {
+                            "Лимит: ${AppStorage.formatBudgetMb(parsed.mb)}"
+                        }
+                        is AppStorage.ParsedBudget.Invalid -> "Введите число от ${AppStorage.MIN_CUSTOM_MB} МБ до ${AppStorage.MAX_CUSTOM_MB / 1024} ГБ"
+                    }
+                    Text(
+                        preview,
+                        color = if (parsed is AppStorage.ParsedBudget.Valid) AppMuted else OrpheusColors.AccentCoral,
+                        fontSize = 12.sp,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = parsed is AppStorage.ParsedBudget.Valid,
+                    onClick = {
+                        val valid = parsed as? AppStorage.ParsedBudget.Valid ?: return@TextButton
+                        storage.chooseUnifiedFixedMb(valid.mb, customUnit, ctx)
+                        customOpen = false
+                        scope.launch { storage.refreshUsage(ctx) }
+                    },
+                ) { Text("Сохранить") }
+            },
+            dismissButton = {
+                TextButton(onClick = { customOpen = false }) { Text("Отмена") }
+            },
+        )
+    }
+
     Column(
         verticalArrangement = Arrangement.spacedBy(TONAL_GAP),
         modifier = Modifier
@@ -3068,17 +3217,51 @@ private fun StorageRows() {
                 .background(TONAL_SURFACE)
                 .padding(16.dp),
         ) {
-            Text(stringResource(R.string.settings_storage_media_cache), color = AppText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            val open = storage.mediaCacheMbOpen
             Text(
-                stringResource(if (open != null && open != storage.mediaCacheMb) R.string.settings_storage_media_cache_restart else R.string.settings_storage_media_cache_detail),
+                "Кеш приложения · занято $totalUsedText из $limitText",
+                color = AppText,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+            )
+            Text(
+                stringResource(R.string.settings_storage_media_cache_detail),
                 color = AppMuted,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 2.dp),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
-                for (mb in storage.MEDIA_CACHE_CHOICES) {
-                    val selected = storage.mediaCacheMb == mb
+            val mediaTxt = snap.mediaBytes?.let(AppStorage::formatBinaryBytes) ?: "—"
+            val imgTxt = snap.imagesBytes?.let(AppStorage::formatBinaryBytes) ?: "—"
+            val mixTxt = snap.automixBytes?.let(AppStorage::formatBinaryBytes) ?: "—"
+            val dlTxt = snap.offlineBytes?.let(AppStorage::formatBinaryBytes) ?: "—"
+            Text(
+                "Музыка и видео: $mediaTxt · Обложки: $imgTxt · Данные AutoMix: $mixTxt",
+                color = AppMuted,
+                fontSize = 11.5.sp,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+            Text(
+                "Скачанное (вне лимита): $dlTxt",
+                color = AppMuted,
+                fontSize = 11.5.sp,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+            if (snap.activeMode == AppStorage.CacheBudgetMode.LEGACY_SPLIT) {
+                Text(
+                    "Сейчас действует прежний раздельный лимит. Выберите вариант ниже, чтобы перейти на общий бюджет.",
+                    color = OrpheusColors.TextMuted,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(top = 10.dp),
+            ) {
+                for (mb in storage.UNIFIED_PRESET_MB) {
+                    val selected = storage.budgetMode == AppStorage.CacheBudgetMode.UNIFIED_FIXED &&
+                        storage.budgetBytes == mb.toLong() * AppStorage.MB_BYTES
                     Text(
                         cacheSizeLabel(mb),
                         color = if (selected) Color.White else AppText,
@@ -3087,10 +3270,46 @@ private fun StorageRows() {
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (selected) OrpheusColors.AccentCoral else OrpheusColors.SurfaceRaised)
-                            .clickable { storage.chooseMediaCacheMb(mb) }
+                            .clickable {
+                                storage.chooseUnifiedFixedMb(mb.toLong(), AppStorage.BudgetUnit.MB, ctx)
+                                scope.launch { storage.refreshUsage(ctx) }
+                            }
                             .padding(horizontal = 14.dp, vertical = 8.dp),
                     )
                 }
+                val unlimitedSelected = storage.budgetMode == AppStorage.CacheBudgetMode.UNIFIED_UNLIMITED
+                Text(
+                    "Без лимита",
+                    color = if (unlimitedSelected) Color.White else AppText,
+                    fontSize = 13.5.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (unlimitedSelected) OrpheusColors.AccentCoral else OrpheusColors.SurfaceRaised)
+                        .clickable {
+                            storage.chooseUnifiedUnlimited(ctx)
+                            scope.launch { storage.refreshUsage(ctx) }
+                        }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                )
+                val isCustom = storage.budgetMode == AppStorage.CacheBudgetMode.UNIFIED_FIXED &&
+                    storage.UNIFIED_PRESET_MB.none { storage.budgetBytes == it.toLong() * AppStorage.MB_BYTES }
+                Text(
+                    if (isCustom) "Свой: ${AppStorage.formatBinaryBytes(storage.budgetBytes)}" else "Свой размер",
+                    color = if (isCustom) Color.White else AppText,
+                    fontSize = 13.5.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isCustom) OrpheusColors.AccentCoral else OrpheusColors.SurfaceRaised)
+                        .clickable {
+                            customUnit = storage.budgetUnit
+                            customText = AppStorage.formatBudgetInputForUnit(
+                                (storage.budgetBytes / AppStorage.MB_BYTES).coerceAtLeast(AppStorage.MIN_CUSTOM_MB),
+                                storage.budgetUnit,
+                            )
+                            customOpen = true
+                        }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                )
             }
         }
         Column(
@@ -3101,17 +3320,21 @@ private fun StorageRows() {
                 .clickable(enabled = !clearing) {
                     clearing = true
                     scope.launch {
-                        storage.clearCaches(ctx)
+                        val res = storage.clearCaches(ctx)
                         clearing = false
-                        refresh++
-                        Toast.makeText(ctx, ctx.getString(R.string.settings_storage_cleared), Toast.LENGTH_SHORT).show()
+                        val msg = if (res.fullSuccess) {
+                            ctx.getString(R.string.settings_storage_cleared)
+                        } else {
+                            "Очищено частично (${res.failedBuckets.joinToString(", ")})"
+                        }
+                        Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
                     }
                 }
                 .padding(16.dp),
         ) {
             Text(stringResource(R.string.settings_storage_clear_cache), color = AppText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Text(
-                usage?.let { stringResource(R.string.settings_storage_clear_cache_detail, Formatter.formatShortFileSize(ctx, it.caches)) }.orEmpty(),
+                snap.totalCachesBytes?.let { stringResource(R.string.settings_storage_clear_cache_detail, AppStorage.formatBinaryBytes(it)) }.orEmpty(),
                 color = AppMuted,
                 fontSize = 12.sp,
             )

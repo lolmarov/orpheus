@@ -194,7 +194,7 @@ object LocalPlayer {
     internal var onUnifiedTrackCleared: (() -> Unit)? = null
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    private class UnifiedMediaSourceFactory(
+    internal class UnifiedMediaSourceFactory(
         private val delegate: androidx.media3.exoplayer.source.MediaSource.Factory,
     ) : androidx.media3.exoplayer.source.MediaSource.Factory {
         override fun setDrmSessionManagerProvider(
@@ -214,8 +214,17 @@ object LocalPlayer {
         override fun getSupportedTypes(): IntArray = delegate.supportedTypes
 
         override fun createMediaSource(mediaItem: MediaItem): androidx.media3.exoplayer.source.MediaSource {
-            val audioSource = delegate.createMediaSource(mediaItem)
-            val spec = mediaItem.localConfiguration?.tag as? UnifiedClipSpec ?: return audioSource
+            val spec = mediaItem.localConfiguration?.tag as? UnifiedClipSpec
+            // ProgressiveMediaSource ignores tag changes, and MergingMediaSource asks its
+            // first child. A different video must rebuild the source, not just its metadata.
+            val audioSource = object : androidx.media3.exoplayer.source.WrappingMediaSource(
+                delegate.createMediaSource(mediaItem),
+            ) {
+                override fun canUpdateMediaItem(updated: MediaItem): Boolean =
+                    (updated.localConfiguration?.tag as? UnifiedClipSpec) === spec &&
+                        super.canUpdateMediaItem(updated)
+            }
+            if (spec == null) return audioSource
             val rawVideo = spec.videoSourceFactory()
             val alignedVideo = if (spec.offsetMs > 0L) {
                 androidx.media3.exoplayer.source.ClippingMediaSource(rawVideo, spec.offsetMs * 1_000L, C.TIME_END_OF_SOURCE)
@@ -509,7 +518,14 @@ object LocalPlayer {
         ) {
             // Same merged stream: refresh attemptTag and toggle video track with ZERO seek or reconnect.
             activeUnifiedClip = spec
+            clipStartHeld = false
             setUnifiedVideoTrackEnabled(videoEnabled)
+            if (!explicitPause && !CastPlayback.active && p.playbackState == Player.STATE_READY && !p.playWhenReady) {
+                p.play()
+            }
+            if (p.playbackState == Player.STATE_READY && !unifiedVideoDisabled) {
+                onUnifiedPlaybackState?.invoke(p, Player.STATE_READY, spec.attemptTag)
+            }
             return p
         }
 
@@ -664,18 +680,24 @@ object LocalPlayer {
         // Each change of what the player does, one line each, so a song that never starts says why.
         override fun onRenderedFirstFrame() {
             if (exo === p) {
-                activeUnifiedClip?.let { spec -> onUnifiedFirstFrame?.invoke(p, spec.attemptTag) }
+                val tag = (p.currentMediaItem?.localConfiguration?.tag as? UnifiedClipSpec)?.attemptTag
+                    ?: activeUnifiedClip?.attemptTag
+                tag?.let { onUnifiedFirstFrame?.invoke(p, it) }
             }
         }
         override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
             if (exo === p) {
-                activeUnifiedClip?.let { spec -> onUnifiedVideoSize?.invoke(videoSize, spec.attemptTag) }
+                val tag = (p.currentMediaItem?.localConfiguration?.tag as? UnifiedClipSpec)?.attemptTag
+                    ?: activeUnifiedClip?.attemptTag
+                tag?.let { onUnifiedVideoSize?.invoke(videoSize, it) }
             }
         }
         override fun onPlaybackStateChanged(state: Int) {
             if (exo === p && state != Player.STATE_IDLE) _ytmPlaybackFailure.value = null
             if (exo === p && !unifiedVideoDisabled && (state == Player.STATE_BUFFERING || state == Player.STATE_READY)) {
-                activeUnifiedClip?.let { spec -> onUnifiedPlaybackState?.invoke(p, state, spec.attemptTag) }
+                val tag = (p.currentMediaItem?.localConfiguration?.tag as? UnifiedClipSpec)?.attemptTag
+                    ?: activeUnifiedClip?.attemptTag
+                tag?.let { onUnifiedPlaybackState?.invoke(p, state, it) }
             }
             val route = routeLabelFor(p.currentMediaItem?.localConfiguration?.uri ?: current()?.uri)
             val bufferedMs = (p.bufferedPosition - p.currentPosition).coerceAtLeast(0L)
@@ -2872,9 +2894,8 @@ object LocalPlayer {
         OfflineSwitchController.ownership.setPlayIntent(playIntent = false, explicitPause = true)
         OfflineSwitchController.ownership.advanceCommandGen()
         clipStartHeld = false
-        activeUnifiedClip = null
-        unifiedVideoDisabled = false
-        runCatching { exo?.clearVideoSurface() }
+        // Keep activeUnifiedClip and its video surface attached across pause/resume so ExoPlayer
+        // resumes seamlessly without losing first-frame callbacks or hitting clip_timeout_first_frame.
         com.music.spotui.video.MusicVideoController.onPlayIntentChanged(false)
         OfflineSwitchController.onUserPaused()
         handler.removeCallbacks(progressTicker)

@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -117,6 +118,8 @@ import com.music.spotui.ui.components.YtmSignInDialog
 import com.music.spotui.ui.components.bottomBarsSpace
 import com.music.spotui.ui.components.hasMixedServices
 import com.music.spotui.ui.components.pressable
+import com.music.spotui.ui.components.releaseCardItemKey
+import com.music.spotui.ui.components.shelfCardCoverUrls
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.allRecsRoute
 import com.music.spotui.ui.navigation.categoryRoute
@@ -330,11 +333,19 @@ fun HubExploreScreen(navController: NavController) {
                     }
                 }
                 item(key = "releases-row") {
+                    val releasesRowState = rememberLazyListState()
+                    val releaseCards = remember(state.newReleases) { state.newReleases.take(20) }
+                    val releaseKeys = remember(releaseCards) { releaseCards.map(::releaseCardItemKey) }
+                    val releaseCoverUrls = remember(releaseCards) { shelfCardCoverUrls(releaseCards) }
+                    // Same pixels as the tile's DualCoverBox(size(132.dp)) tile here, resolved under the same LocalDensity.
+                    val releaseCoverSizePx = with(LocalDensity.current) { 132.dp.roundToPx() }
+                    WarmRowCovers(releasesRowState, releaseKeys, releaseCoverUrls, releaseCoverSizePx, screen = "explore")
                     LazyRow(
+                        state = releasesRowState,
                         contentPadding = PaddingValues(horizontal = 20.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        items(state.newReleases.take(20), key = { "${it.service}:${it.uri.ifBlank { it.id }}" }) { card ->
+                        itemsIndexed(releaseCards, key = { _, it -> releaseCardItemKey(it) }) { _, card ->
                             Column(
                                 modifier = Modifier
                                     .width(132.dp)

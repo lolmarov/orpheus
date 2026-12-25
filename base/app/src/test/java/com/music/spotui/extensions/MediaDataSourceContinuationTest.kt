@@ -465,7 +465,7 @@ class MediaDataSourceContinuationTest {
                 else -> ex.sendResponseHeaders(404, 0)
             }
         }) { base ->
-            // 1) 1.2 MB native audio -> 3 bounded 512 KiB chunks
+            // 1) 1.2 MB native audio -> one bounded request, no forced reconnect at 512 KiB
             MediaDataSource(nativeVideo = false, httpOpener = ::localOpener, clockMs = { 100L }).apply {
                 nativeYtm = true
             }.let { ds ->
@@ -486,6 +486,7 @@ class MediaDataSourceContinuationTest {
             // 3) 403 on chunk 2 refreshes once and keeps bounding chunk 3
             MediaDataSource(nativeVideo = false, httpOpener = ::localOpener, clockMs = { 100L }).apply {
                 nativeYtm = true
+                audioPartBytes = 524_288L // exercise three continuations with a small fixture
                 onContinuationRefused = { pos, code ->
                     assertEquals(524_288L, pos)
                     assertEquals(403, code)
@@ -509,7 +510,7 @@ class MediaDataSourceContinuationTest {
 
         assertEquals(1, refreshes)
         assertEquals(
-            listOf("bytes=0-524287", "bytes=524288-1048575", "bytes=1048576-1199999"),
+            listOf("bytes=0-1199999"),
             seen.filter { it.first == "/audio" }.map { it.second },
         )
         assertEquals(listOf("bytes=0-299999"), seen.filter { it.first == "/small" }.map { it.second })

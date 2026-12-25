@@ -93,6 +93,15 @@ internal class EphemeralAliasMap(private val prefix: String = "t", private val m
     }
 }
 
+/** Immutable correlation context threaded from tap to playback, stall, or cancel. */
+data class PlaybackAttempt(
+    val attemptId: Long,
+    val qGen: Long,
+    val trackAlias: String,
+    val role: String,
+    val startedAtMs: Long,
+)
+
 /** Structured diagnostic event kept inside the bounded 2m pre-fault + 30s post-fault ring buffer. */
 internal data class DiagnosticEvent(
     val monotonicMs: Long,
@@ -249,13 +258,75 @@ object Logbook {
     private val stamp = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
     private val fileStamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
     private val sessionSeq = java.util.concurrent.atomic.AtomicLong(1L)
+    private val attemptSeq = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var currentSessionId: Long = 1L
+    @Volatile internal var elapsedClockMs: () -> Long = {
+        runCatching { android.os.SystemClock.elapsedRealtime() }.getOrDefault(System.currentTimeMillis())
+    }
     private val trackAliases = EphemeralAliasMap("t")
     private val contextAliases = EphemeralAliasMap("pl")
     private val eventBuffer = DiagnosticEventBuffer()
 
     fun newSessionId(): Long = sessionSeq.incrementAndGet().also { currentSessionId = it }
     fun sessionId(): Long = currentSessionId
+    fun nextAttemptId(): Long = attemptSeq.incrementAndGet()
+
+    fun newAttempt(
+        trackIdOrAlias: String?,
+        role: String,
+        qGen: Long = 0L,
+        startedAtMs: Long = elapsedClockMs(),
+    ): PlaybackAttempt = PlaybackAttempt(
+        attemptId = nextAttemptId(),
+        qGen = qGen,
+        trackAlias = if (trackIdOrAlias != null && Regex("""^(?:t|pl|ctx|d)\d{1,6}$""").matches(trackIdOrAlias)) {
+            trackIdOrAlias
+        } else {
+            aliasFor(trackIdOrAlias)
+        },
+        role = role,
+        startedAtMs = startedAtMs,
+    )
+
+    /** Records a redacted milestone correlated by [attempt] with monotonic elapsed `dtMs`. */
+    fun milestone(
+        attempt: PlaybackAttempt,
+        category: String,
+        stage: String,
+        decision: String = "",
+        reason: String = "",
+        catalog: String = "unknown",
+        engine: String = "unknown",
+        mode: String = "unknown",
+        commandSource: String = "unknown",
+        clipAttempt: Long = 0L,
+        surfaceGen: Long = 0L,
+        metrics: Map<String, String> = emptyMap(),
+    ) {
+        val now = elapsedClockMs()
+        val dtMs = (now - attempt.startedAtMs).coerceAtLeast(0L)
+        val merged = LinkedHashMap<String, String>(metrics.size + 2)
+        merged["role"] = attempt.role
+        merged["dtMs"] = dtMs.toString()
+        merged.putAll(metrics)
+        event(
+            category = category,
+            stage = stage,
+            queueGen = attempt.qGen,
+            transitionId = attempt.attemptId,
+            catalog = catalog,
+            engine = engine,
+            mode = mode,
+            commandSource = commandSource,
+            clipAttempt = clipAttempt,
+            surfaceGen = surfaceGen,
+            trackIdOrAlias = attempt.trackAlias,
+            decision = decision,
+            reason = reason,
+            metrics = merged,
+        )
+    }
+
     fun aliasFor(rawId: String?): String = trackAliases.aliasFor(rawId)
     fun contextAliasFor(rawNameOrId: String?): String = contextAliases.aliasFor(rawNameOrId)
 
@@ -292,7 +363,7 @@ object Logbook {
         }
         val ev = eventBuffer.record(
             DiagnosticEvent(
-                monotonicMs = android.os.SystemClock.elapsedRealtime(),
+                monotonicMs = elapsedClockMs(),
                 sessionId = sessionId,
                 queueGen = queueGen,
                 transitionId = transitionId,

@@ -744,12 +744,12 @@
     <string name="settings_download_lyrics_detail">Ένα τραγούδι που έχει ληφθεί κρατά τους στίχους του, που εμφανίζονται χωρίς σύνδεση</string>
     <string name="settings_section_storage">Αποθηκευτικός χώρος</string>
     <string name="settings_storage_media_cache">Προσωρινή μνήμη πολυμέσων</string>
-    <string name="settings_storage_media_cache_detail">Βίντεο Canvas που μένουν σε αυτό το τηλέφωνο, για να μην κατεβαίνουν ξανά.</string>
-    <string name="settings_storage_media_cache_restart">Βίντεο Canvas που μένουν σε αυτό το τηλέφωνο. Το νέο μέγεθος ισχύει στην επόμενη εκκίνηση της εφαρμογής.</string>
+    <string name="settings_storage_media_cache_detail">Ροή ήχου, βίντεο/κλιπ και Canvas σε αυτό το τηλέφωνο για γρήγορη αναπαραγωγή.</string>
+    <string name="settings_storage_media_cache_restart">Ροή ήχου, βίντεο/κλιπ και Canvas. Το νέο μέγεθος ισχύει με ασφάλεια στο παρασκήνιο ή στην επόμενη εκκίνηση.</string>
     <string name="settings_storage_mb">%1$d MB</string>
     <string name="settings_storage_gb">%1$d GB</string>
     <string name="settings_storage_clear_cache">Εκκαθάριση προσωρινής μνήμης</string>
-    <string name="settings_storage_clear_cache_detail">%1$s: βίντεο Canvas, εξώφυλλα και αναλύσεις AutoMix. Οι λήψεις διατηρούνται.</string>
+    <string name="settings_storage_clear_cache_detail">%1$s: ροή ήχου, βίντεο/κλιπ, Canvas, εξώφυλλα και αναλύσεις AutoMix. Οι λήψεις διατηρούνται.</string>
     <string name="settings_storage_cleared">Η προσωρινή μνήμη εκκαθαρίστηκε</string>
     <string name="settings_automix_cache">Αναλύσεις AutoMix</string>
     <string name="settings_automix_cache_detail">%1$s σε αυτό το τηλέφωνο. Μετά την εκκαθάριση, τα τραγούδια αναλύονται ξανά όταν παίζουν.</string>

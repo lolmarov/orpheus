@@ -142,7 +142,12 @@ internal fun WarmContextCovers(
                     }
                     delay(SETTLE_MS)
                     val urls = ContextCoverWindow.covers(listed, range) { song ->
-                        resolveTrackRowCoverUri(song.coverUri, song.url, contextCoverUri)
+                        resolveTrackRowCoverUri(
+                            song.coverUri,
+                            song.url,
+                            contextCoverUri,
+                            minPx = com.music.spotui.ui.components.COVER_TILE_MIN_PX,
+                        )
                     }
                     drop(targets.keys - urls.toSet())
                     for (url in urls) {
@@ -150,7 +155,9 @@ internal fun WarmContextCovers(
                             CoverTelemetry.onPreloadQueued("context", url, sizePx, "scroll")
                             requests.buildCoverCropRequest(url, sizePx)
                                 .priority(Priority.LOW)
-                                .listener(CoverTelemetry.preloadListener("context", url, sizePx))
+                                .listener(CoverTelemetry.preloadListener("context", url, sizePx) {
+                                    targets.remove(url)
+                                })
                                 .preload(sizePx, sizePx)
                         }
                     }

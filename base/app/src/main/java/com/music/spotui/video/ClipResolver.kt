@@ -6,6 +6,7 @@ import android.os.SystemClock
 import android.util.AtomicFile
 import android.util.Log
 import app.myspoti.host.android.MyspotiRuntime
+import app.myspoti.ytmusic.YtmParse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +21,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import org.json.JSONArray
 import org.json.JSONObject
 import org.schabi.newpipe.extractor.MediaFormat
@@ -135,9 +138,9 @@ internal class YouTubeClipResolver(
         }
     }
 
-    // Older YTM entries can point to an unrelated title-search result. Version 5 also
-    // replaces cached partial maps with provider segment maps where they are safe.
-    private fun matchRules(trackId: String) = if (trackId.startsWith("ytm:")) 5 else MATCH_RULES
+    // Older YTM entries can point to an unrelated title-search result. Version 7 also drops
+    // negative entries written before panel row ownership was validated.
+    private fun matchRules(trackId: String) = if (trackId.startsWith("ytm:")) 7 else MATCH_RULES
 
     private fun readCache(trackId: String): ClipState? = synchronized(cacheLock) {
         recentAnswer(trackId)?.let { return@synchronized it }
@@ -239,6 +242,7 @@ internal class YouTubeClipResolver(
         requestId: Long,
     ): ClipState? {
         readCache(trackId)?.let { return it }
+        val attempt = Logbook.newAttempt(trackId.removePrefix("ytm:"), role = "clip_resolve", qGen = requestId)
         // Coalesce duplicate lookups per trackId without blocking active tracks behind unrelated prefetches.
         while (true) {
             inFlightResolves[trackId]?.let { existing ->
@@ -252,7 +256,7 @@ internal class YouTubeClipResolver(
                     val resolved = recentAnswer(trackId) ?: run {
                         val out = if (trackId.startsWith("ytm:")) {
                             try {
-                                resolveYtm(trackId.removePrefix("ytm:"), trackId, title, artist, durationMs, requestId)
+                                resolveYtm(trackId.removePrefix("ytm:"), trackId, durationMs, requestId)
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
@@ -268,6 +272,17 @@ internal class YouTubeClipResolver(
                         }
                         out
                     }
+                    Logbook.milestone(
+                        attempt = attempt,
+                        category = "clip",
+                        stage = "clip_resolve",
+                        decision = when (resolved) {
+                            is ClipState.Ready -> "ready"
+                            is ClipState.Unavailable -> "unavailable"
+                            else -> "failed"
+                        },
+                        catalog = if (trackId.startsWith("ytm:")) "ytm" else "spotify",
+                    )
                     created.complete(resolved)
                     return resolved
                 } catch (t: Throwable) {
@@ -283,8 +298,6 @@ internal class YouTubeClipResolver(
     private suspend fun resolveYtm(
         videoId: String,
         trackKey: String,
-        title: String,
-        artist: String,
         durationMs: Long,
         requestId: Long,
     ): ClipState? {
@@ -320,27 +333,24 @@ internal class YouTubeClipResolver(
                 }
             }
         }
-        // Only a provider-linked alternate is allowed first for an audio-only row.
+        // Only a provider-linked alternate is allowed for an audio-only row; never a title search.
         val panel = withTimeoutOrNull(6_000L) {
-            runCatching { com.music.spotui.di.YtmSessionManager.api.next(videoId) }.getOrNull()
-        }
-        val paired = panel?.let { app.myspoti.ytmusic.YtmParse.linkedClip(videoId, it, durationMs) }
-        Logbook.log("clip: metadata=audio paired=${paired != null} segments=${paired?.segments?.size ?: 0}")
-        if (paired == null) {
-            // When YTM has no counterpart link (e.g. standalone ATV tracks), fall back to verified clip search.
-            if (title.isNotBlank() && artist.isNotBlank()) {
-                return resolveYtmFallbackClip(trackKey, url, title, artist, durationMs, requestId)
+            try {
+                com.music.spotui.di.YtmSessionManager.api.next(videoId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Logbook.log("clip: next failed reason=${e.javaClass.simpleName}")
+                null
             }
-            return if (panel == null) null else ClipState.Unavailable
         }
+        val paired = panel?.let { YtmParse.linkedClip(videoId, it, durationMs) }
+        Logbook.log("clip: metadata=audio panel=${panel != null} paired=${paired != null} segments=${paired?.segments?.size ?: 0}")
+        if (paired == null) return ytmMissingPairResult(videoId, panel)
         val companionUrl = "https://www.youtube.com/watch?v=${paired.videoId}"
+        ytmProviderReady(trackKey, companionUrl, paired.segments)?.let { return it }
         // The provider map is authoritative and needs no audio downloads; only an absent or
-        // unsafe map falls through to the existing pairwise alignment.
-        ytmProviderReady(trackKey, companionUrl, paired.segments)?.let { ready ->
-            Logbook.log("clip: provider map segments=${ready.map.segments.size}")
-            return ready
-        }
-        // No safe provider map: keep the existing pairwise alignment. It decodes bounded
+        // unsafe map falls through to the existing pairwise alignment. It decodes bounded
         // prefixes, but its range downloader still reads whole streams (left unchanged).
         // Different edits can have different intros. Align only this one pair.
         val files = RefinementFiles.empty(appContext.cacheDir)
@@ -362,81 +372,6 @@ internal class YouTubeClipResolver(
             return ClipState.Ready(trackKey, companionUrl, map, refinementToken = id)
         } finally {
             if (!retainedForRefinement) files.close()
-        }
-    }
-
-    private suspend fun resolveYtmFallbackClip(
-        trackKey: String,
-        referenceUrl: String,
-        title: String,
-        artist: String,
-        durationMs: Long,
-        requestId: Long,
-    ): ClipState? = coroutineScope {
-        val token = UUID.randomUUID().toString()
-        val refFile = File(appContext.cacheDir, "mv_ref_${trackKey.replace(':', '_')}_$token")
-        val candidateFiles = mutableListOf<File>()
-        try {
-            val candidates = withContext(Dispatchers.IO) {
-                runCatching { YouTubeSource.videoCandidates(title, artist, durationMs) }.getOrDefault(emptyList())
-            }.filter { it.url != referenceUrl }.take(5)
-            if (candidates.isEmpty()) return@coroutineScope ClipState.Unavailable
-            val referenceFeatures = async(Dispatchers.Default, start = kotlinx.coroutines.CoroutineStart.LAZY) {
-                downloadAudioFile(referenceUrl, refFile, nativeYtm = true)
-                runInterruptible { AudioAlign.features(AudioAlign.decode(refFile, 45)) }
-            }
-            val result = firstVerifiedClip(
-                candidates,
-                accepts = { it == "MUSIC_VIDEO_TYPE_OMV" || it == "MUSIC_VIDEO_TYPE_UGC" },
-                classify = { c -> withContext(Dispatchers.IO) { runInterruptible { YouTubeSource.musicVideoType(c.url) } } },
-                verify = { c ->
-                    val candFile = File(appContext.cacheDir, "mv_cand_${trackKey.replace(':', '_')}_${candidateFiles.size}_$token")
-                    candidateFiles.add(candFile)
-                    try {
-                        // Use full info() so isUploaderVerified (isTrustedClip) and previewFrames (isStatic) are populated.
-                        val info = withContext(Dispatchers.IO) { runInterruptible { YouTubeSource.info(c.url) } }
-                        val trusted = YouTubeSource.isTrustedClip(info, artist, spotifyHasVideo = false)
-                        val still = if (trusted) withContext(Dispatchers.IO) { runInterruptible { YouTubeSource.isStatic(info) } } else false
-                        when {
-                            !trusted -> ClipVerification<ClipState>()
-                            still == true -> ClipVerification<ClipState>()
-                            still == null -> ClipVerification<ClipState>(failed = true)
-                            else -> {
-                                referenceFeatures.start()
-                                downloadAudioFile(c.url, candFile, nativeYtm = true)
-                                val candidate = withContext(Dispatchers.Default) {
-                                    runInterruptible { AudioAlign.features(AudioAlign.decode(candFile, 100)) }
-                                }
-                                val reference = referenceFeatures.await()
-                                val map = withContext(Dispatchers.Default) {
-                                    AudioAlign.align(reference, candidate)
-                                }
-                                if (map.score >= MIN_SCORE && map.segments.isNotEmpty()) {
-                                    val files = RefinementFiles.retain(refFile, candFile, appContext.cacheDir)
-                                    val id = files?.reference?.name
-                                    if (files != null && id != null) retained[id] = Retained(requestId, files)
-                                    Logbook.log("clip: ytm_fallback_matched score=${"%.2f".format(map.score)}")
-                                    ClipVerification(ClipState.Ready(trackKey, c.url, map, refinementToken = id))
-                                } else {
-                                    ClipVerification<ClipState>()
-                                }
-                            }
-                        }
-                    } catch (t: CancellationException) {
-                        throw t
-                    } catch (_: Throwable) {
-                        currentCoroutineContext().ensureActive()
-                        ClipVerification<ClipState>(failed = true)
-                    } finally {
-                        candFile.delete()
-                    }
-                },
-            )
-            referenceFeatures.cancel()
-            result.value ?: if (result.failed) null else ClipState.Unavailable
-        } finally {
-            refFile.delete()
-            candidateFiles.forEach { it.delete() }
         }
     }
 
@@ -671,12 +606,19 @@ internal class YouTubeClipResolver(
                     "Referer" to "https://www.youtube.com/tv",
                 )
                 url.contains("c=WEB_REMIX") -> mapOf(
-                    "User-Agent" to app.myspoti.ytmusic.InnerTube.WEB_REMIX_POTOKEN_USER_AGENT,
+                    "User-Agent" to if (url.contains("pot=")) {
+                        app.myspoti.ytmusic.InnerTube.WEB_REMIX_POTOKEN_USER_AGENT
+                    } else {
+                        app.myspoti.ytmusic.InnerTube.DESKTOP_USER_AGENT
+                    },
                     "Origin" to "https://music.youtube.com",
                     "Referer" to "https://music.youtube.com/",
                 )
-                YoutubeParsingHelper.isAndroidStreamingUrl(url) -> mapOf("User-Agent" to YoutubeParsingHelper.getAndroidUserAgent(loc))
-                YoutubeParsingHelper.isIosStreamingUrl(url) -> mapOf("User-Agent" to YoutubeParsingHelper.getIosUserAgent(loc))
+                url.contains("c=WEB") || url.contains("c=MWEB") -> mapOf(
+                    "User-Agent" to app.myspoti.ytmusic.InnerTube.DESKTOP_USER_AGENT,
+                    "Origin" to "https://www.youtube.com",
+                    "Referer" to "https://www.youtube.com/",
+                )
                 YoutubeParsingHelper.isVisionOsStreamingUrl(url) -> mapOf("User-Agent" to YoutubeParsingHelper.getVisionOsUserAgent(loc))
                 else -> emptyMap()
             }
@@ -710,6 +652,19 @@ internal fun ytmProviderMap(
     }
     return AudioAlign.TimeMap(out, 1.0)
 }
+
+/**
+ * Result for an audio-only (ATV) YTM row whose panel carries no linked clip: `null` when the panel
+ * is missing, timed out, empty, malformed, or does not contain a row for [videoId] (transient failure
+ * worth a retry); [ClipState.Unavailable] only when the response actually contains [videoId]'s row
+ * with no counterpart link.
+ */
+internal fun ytmMissingPairResult(videoId: String, panel: JsonElement?): ClipState? =
+    if (panel is JsonObject && YtmParse.hasPanelRowForVideo(videoId, panel)) {
+        ClipState.Unavailable
+    } else {
+        null
+    }
 
 /** The fully mapped YTM clip state, available before either audio file is fetched. */
 internal fun ytmProviderReady(

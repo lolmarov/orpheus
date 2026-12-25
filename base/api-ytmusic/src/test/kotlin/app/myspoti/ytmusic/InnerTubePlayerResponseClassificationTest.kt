@@ -134,6 +134,26 @@ class InnerTubePlayerResponseClassificationTest {
     }
 
     @Test
+    fun `playability reasons are matched as whole words so age, bot and reload never mix`() {
+        val classify = InnerTube.Companion::classifyPlayabilityReason
+        assertEquals("other", classify("This video is not appropriate on this page"))
+        assertEquals("other", classify("This content isn't available — message for the viewer"))
+        assertEquals("other", classify("Both versions of this page are gone"))
+        assertEquals("private_or_unavailable", classify("This video is unavailable"))
+        // A real bot check and a real age restriction are told apart.
+        assertEquals("bot_check", classify("Sign in to confirm you're not a bot"))
+        assertEquals("bot_check", classify("Login required: unusual traffic from your network"))
+        assertEquals("bot_check", classify("Please complete the CAPTCHA"))
+        assertEquals("age_restricted", classify("Sign in to confirm your age"))
+        assertEquals("age_restricted", classify("This video may be inappropriate for some users"))
+        // A bot wording that mentions age stays a bot check.
+        assertEquals("bot_check", classify("Sign in to confirm your age. Are you a bot?"))
+        assertEquals("reload_required", classify("The page needs to be reloaded"))
+        assertEquals("reload_required", classify("Page needs to be reloaded"))
+        assertEquals("", classify("  "))
+    }
+
+    @Test
     fun `player request carries cpn validated video id and web remix playback context`() = runBlocking {
         var body: JsonObject? = null
         var authHeader: String? = null

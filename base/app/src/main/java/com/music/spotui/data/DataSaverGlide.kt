@@ -115,10 +115,18 @@ object DataSaverGlide {
 
     fun install(context: Context) {
         // Before the first Glide.get: no annotation processor here, so the default builder is replaced by hand.
+        val appCtx = context.applicationContext
+        val glideCacheDir = java.io.File(appCtx.cacheDir, com.bumptech.glide.load.engine.cache.DiskCache.Factory.DEFAULT_DISK_CACHE_DIR)
+        val resizable = ResizableGlideDiskCache(
+            directory = glideCacheDir,
+            initialMaxBytes = AppStorage.glideQuotaBytes(appCtx),
+            writeAllowed = { AppStorage.canWriteBackgroundCache(appCtx) },
+        )
+        AppStorage.glideDiskCache = resizable
         Glide.init(
             context,
             GlideBuilder()
-                .setDiskCache(InternalCacheDiskCacheFactory(context, DISK_CACHE_BYTES))
+                .setDiskCache { resizable }
                 .addGlobalRequestListener(diagnosticsListener),
         )
         Glide.get(context).registry.replace(GlideUrl::class.java, InputStream::class.java, Factory())
@@ -283,7 +291,11 @@ object DataSaverGlide {
                             callback.onDataReady(null)
                             return
                         }
-                        callback.onDataReady(runCatching { YtLetterboxTrim.trimStreamIfBaked(url, data) }.getOrNull())
+                        try {
+                            callback.onDataReady(YtLetterboxTrim.trimStreamIfBaked(url, data))
+                        } catch (e: Exception) {
+                            callback.onLoadFailed(e)
+                        }
                     }
 
                     override fun onLoadFailed(e: Exception) = callback.onLoadFailed(e)

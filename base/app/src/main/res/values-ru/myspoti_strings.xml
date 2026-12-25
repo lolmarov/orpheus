@@ -596,7 +596,7 @@
     <string name="settings_download_sync_title">Скачанные треки Spotify (только локально)</string>
     <string name="settings_download_sync_detail">Скачанные файлы Spotify играют локально и учитываются только в истории Orpheus. Приложение не запускает скрытый фоновый веб-плеер для скачанных файлов, не отправляет офлайн-прослушивания в Spotify и не гарантирует попадание в Wrapped.</string>
     <string name="settings_ytm_history_sync_title">Отправлять прослушивания в историю YouTube Music</string>
-    <string name="settings_ytm_history_sync_detail">Передаёт авторизованные отметки просмотра (playback/watchtime) в YouTube Music для реальных прослушиваний и скачанных треков YTM при наличии интернета. Учитывает приватную сессию и экономию трафика. Приложение не знает, поставлена ли история просмотра на паузу на стороне YouTube, не копит офлайн-очередь и не гарантирует попадание в Recap.</string>
+    <string name="settings_ytm_history_sync_detail">При наличии интернета отправляет отметки о прослушиваниях YouTube Music, включая скачанные треки. Без сети очередь не создаётся.</string>
     <string name="recovery_waiting_network">Ждём сеть…</string>
     <string name="recovery_paused_reason">Нет сети · воспроизведение на паузе</string>
     <string name="recovery_resume_action">Продолжить</string>
@@ -782,12 +782,12 @@
     <string name="settings_download_lyrics_detail">Скачанный трек сохраняет свой текст, который виден без подключения</string>
     <string name="settings_section_storage">Хранилище</string>
     <string name="settings_storage_media_cache">Медиакэш</string>
-    <string name="settings_storage_media_cache_detail">Видео Canvas, сохранённые на этом телефоне, чтобы не скачивать их заново.</string>
-    <string name="settings_storage_media_cache_restart">Видео Canvas, сохранённые на этом телефоне. Новый размер применится при следующем запуске приложения.</string>
+    <string name="settings_storage_media_cache_detail">Потоковые аудио, видео/клипы и Canvas, сохранённые на устройстве для быстрого повторного воспроизведения.</string>
+    <string name="settings_storage_media_cache_restart">Потоковые аудио, видео/клипы и Canvas. Новый размер применится безопасно в фоне или при следующем запуске.</string>
     <string name="settings_storage_mb">%1$d МБ</string>
     <string name="settings_storage_gb">%1$d ГБ</string>
     <string name="settings_storage_clear_cache">Очистить кэш</string>
-    <string name="settings_storage_clear_cache_detail">%1$s: видео Canvas, обложки и анализы AutoMix. Загрузки сохраняются.</string>
+    <string name="settings_storage_clear_cache_detail">%1$s: потоковые аудио, видео/клипы, Canvas, обложки и анализы AutoMix. Загрузки сохраняются.</string>
     <string name="settings_storage_cleared">Кэш очищен</string>
     <string name="settings_automix_cache">Анализы AutoMix</string>
     <string name="settings_automix_cache_detail">%1$s на этом телефоне. После очистки треки анализируются заново при воспроизведении.</string>
@@ -1019,6 +1019,6 @@
     <string name="download_network_wifi_only_detail">Не тратить мобильный трафик — загрузки ждут подключения к Wi-Fi</string>
     <string name="download_waiting_wifi_toast">Загрузка ждёт Wi-Fi (включено «Только по Wi-Fi»).</string>
     <string name="settings_ytm_account_playback_title">Воспроизводить YouTube через аккаунт</string>
-    <string name="settings_ytm_account_playback_detail">Использовать вашу сессию YouTube Music внутри WebView для треков и клипов — обходит проверку «не бот» и возрастные ограничения.</string>
+    <string name="settings_ytm_account_playback_detail">Orpheus использует ваш вход в YouTube Music для треков и клипов. YouTube может запросить подтверждение.</string>
     <string name="settings_ytm_account_playback_signed_out">Войдите в YouTube Music в разделе «Аккаунты», чтобы воспроизводить через свой аккаунт.</string>
 </resources>

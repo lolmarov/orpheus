@@ -744,12 +744,12 @@
     <string name="settings_download_lyrics_detail">Ein heruntergeladener Song behält seinen Songtext, auch ohne Verbindung</string>
     <string name="settings_section_storage">Speicher</string>
     <string name="settings_storage_media_cache">Mediencache</string>
-    <string name="settings_storage_media_cache_detail">Canvas-Videos, die auf diesem Telefon bleiben, damit sie nicht erneut geladen werden.</string>
-    <string name="settings_storage_media_cache_restart">Canvas-Videos, die auf diesem Telefon bleiben. Die neue Größe gilt ab dem nächsten Start der App.</string>
+    <string name="settings_storage_media_cache_detail">Streaming-Audio, Videoclips und Canvas auf diesem Telefon für schnelles erneutes Abspielen.</string>
+    <string name="settings_storage_media_cache_restart">Streaming-Audio, Videoclips und Canvas. Die neue Größe gilt sicher im Hintergrund oder beim nächsten Start.</string>
     <string name="settings_storage_mb">%1$d MB</string>
     <string name="settings_storage_gb">%1$d GB</string>
     <string name="settings_storage_clear_cache">Cache leeren</string>
-    <string name="settings_storage_clear_cache_detail">%1$s: Canvas-Videos, Cover und AutoMix-Analysen. Downloads bleiben erhalten.</string>
+    <string name="settings_storage_clear_cache_detail">%1$s: Streaming-Audio, Videoclips, Canvas, Cover und AutoMix-Analysen. Downloads bleiben erhalten.</string>
     <string name="settings_storage_cleared">Cache geleert</string>
     <string name="settings_automix_cache">AutoMix-Analysen</string>
     <string name="settings_automix_cache_detail">%1$s auf diesem Telefon. Nach dem Leeren werden Songs beim Abspielen erneut analysiert.</string>

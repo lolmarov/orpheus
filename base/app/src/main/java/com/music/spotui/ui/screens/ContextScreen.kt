@@ -394,10 +394,15 @@ class ContextViewModel(
                             else -> null
                         }
                         if (_page.value !is Response.Success && offlineUri != null)
-                            com.music.spotui.data.offline.OfflineCollections.offlinePage(offlineUri)?.let {
+                            com.music.spotui.data.offline.OfflineCollections.offlinePage(offlineUri)?.let { rawPage ->
                                 fromDisk = true
-                                _page.value = Response.Success(it)
-                                com.music.spotui.di.OfflineSwitchController.registerContextTracks(it.uri, it.tracks)
+                                val initialPage = if (!rawPage.complete && rawPage.metaLine.contains("только скачанные", ignoreCase = true)) {
+                                    rawPage.copy(metaLine = "обновляем список")
+                                } else rawPage
+                                _page.value = Response.Success(initialPage)
+                                if (initialPage.complete) {
+                                    com.music.spotui.di.OfflineSwitchController.registerContextTracks(initialPage.uri, initialPage.tracks)
+                                }
                             }
                         fresh = false
                         val ytmResult = runCatching {
@@ -412,7 +417,14 @@ class ContextViewModel(
                             },
                             onFailure = { err ->
                                 if (err is kotlinx.coroutines.CancellationException) throw err
-                                if (!fromDisk) _page.value = Response.Error(err.message ?: "error")
+                                if (!fromDisk) {
+                                    _page.value = Response.Error(err.message ?: "error")
+                                } else {
+                                    val cur = (_page.value as? Response.Success)?.data
+                                    if (cur != null && !cur.complete && cur.metaLine.contains("обновляем список", ignoreCase = true)) {
+                                        _page.value = Response.Success(cur.copy(metaLine = "Показаны только скачанные"))
+                                    }
+                                }
                             },
                         )
                     },
@@ -913,7 +925,7 @@ class ContextViewModel(
         }
         if (order != null) state.updateQueue(sort.apply(p.tracks))
         // The audio-source extensions were asked already (or the phone is offline): Spotify plays.
-        SongPlayer.playSong(song.url, contextUri = p.uri, order = order, askExtensions = false)
+        SongPlayer.playSong(song.url, contextUri = p.uri, order = order, songs = p.tracks, askExtensions = false)
         state.updateSongState(song.coverUri, song.title, song.singer, true, song.id, 0, song.album)
     }
 }
@@ -1071,6 +1083,10 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
         confirmButton = {
             androidx.compose.material3.TextButton(onClick = {
                 askRemoveDownloads = false
+                if (!p.complete && (p.metaLine.contains("обновляем список", ignoreCase = true) || p.metaLine.contains("только скачанные", ignoreCase = true))) {
+                    android.widget.Toast.makeText(context, "Подождите обновления списка", android.widget.Toast.LENGTH_SHORT).show()
+                    return@TextButton
+                }
                 removeDownloadsScope.launch {
                     val outcome = com.music.spotui.data.offline.OfflineCollections.removePageVerified(
                         p.uri,
@@ -1317,6 +1333,10 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                     }
                 },
                 onDownloadClick = {
+                    if (!p.complete && (p.metaLine.contains("обновляем список", ignoreCase = true) || p.metaLine.contains("только скачанные", ignoreCase = true))) {
+                        android.widget.Toast.makeText(context, "Подождите обновления списка", android.widget.Toast.LENGTH_SHORT).show()
+                        return@ContextHeaderActions
+                    }
                     if (headerState.downloadBusy) {
                         com.music.spotui.data.offline.OfflineDownloader.cancelMany(headerState.downloadKeys)
                         android.widget.Toast.makeText(context, context.getString(R.string.download_cancelled), android.widget.Toast.LENGTH_SHORT).show()
@@ -1745,10 +1765,11 @@ internal fun resolveTrackRowCoverUri(
     songCoverUri: String,
     songUrl: String,
     contextCoverUri: String,
+    minPx: Int = 600,
 ): String {
     val raw = songCoverUri.trim().ifBlank { contextCoverUri.trim() }
     val spotifyResolved = com.music.spotui.ui.components.spotifyImageUrl(raw).orEmpty()
-    return app.myspoti.api.resolveYtmCoverUri(spotifyResolved, songUrl)
+    return app.myspoti.api.resolveYtmCoverUri(spotifyResolved, songUrl, minPx = minPx)
 }
 
 @OptIn(ExperimentalGlideComposeApi::class)
@@ -1803,17 +1824,82 @@ private fun TrackRow(
     ) {
         if (showCover) {
             val rowCoverSizePx = with(androidx.compose.ui.platform.LocalDensity.current) { TRACK_ROW_COVER_SIZE.roundToPx() }
-            val rowCoverUrl = resolveTrackRowCoverUri(song.coverUri, song.url, fallbackCoverUri)
-            GlideImage(
-                transition = CrossFade,
-                model = rowCoverUrl,
-                contentDescription = "",
-                contentScale = ContentScale.Crop,
-                failure = placeholder(R.drawable.placeholder),
-                loading = placeholder(R.drawable.placeholder),
-                modifier = Modifier.size(TRACK_ROW_COVER_SIZE),
-                requestBuilderTransform = { it.applyCoverCropSpec(rowCoverSizePx) },
+            val rowCoverUrl = resolveTrackRowCoverUri(
+                song.coverUri,
+                song.url,
+                fallbackCoverUri,
+                minPx = com.music.spotui.ui.components.COVER_TILE_MIN_PX,
             )
+            val online by com.music.spotui.data.offline.NetworkMonitor.online
+            val saverActive = com.music.spotui.data.DataSaver.active
+            val retryPolicy = androidx.compose.runtime.remember { com.music.spotui.ui.components.CoverRetryPolicy(maxAutoRetries = 1) }
+            var retryNonce by androidx.compose.runtime.remember(song.id, rowCoverUrl) { androidx.compose.runtime.mutableIntStateOf(0) }
+            var pendingRetry by androidx.compose.runtime.remember(song.id, rowCoverUrl) { androidx.compose.runtime.mutableStateOf(false) }
+            var lastFailed by androidx.compose.runtime.remember(song.id, rowCoverUrl) { androidx.compose.runtime.mutableStateOf(false) }
+            val attachAtMs = androidx.compose.runtime.remember(song.id, rowCoverUrl, retryNonce) { android.os.SystemClock.elapsedRealtime() }
+            androidx.compose.runtime.LaunchedEffect(pendingRetry, song.id, rowCoverUrl) {
+                if (pendingRetry) {
+                    kotlinx.coroutines.delay(900L)
+                    pendingRetry = false
+                    lastFailed = false
+                    retryNonce++
+                }
+            }
+            androidx.compose.runtime.LaunchedEffect(online, saverActive) {
+                if (lastFailed && online && !saverActive && retryPolicy.shouldRetry("${song.id}|$rowCoverUrl", transient = true)) {
+                    lastFailed = false
+                    retryNonce++
+                }
+            }
+            androidx.compose.runtime.key(song.id, rowCoverUrl, retryNonce) {
+                GlideImage(
+                    transition = CrossFade,
+                    model = rowCoverUrl,
+                    contentDescription = "",
+                    contentScale = ContentScale.Crop,
+                    failure = placeholder(R.drawable.placeholder),
+                    loading = placeholder(R.drawable.placeholder),
+                    modifier = Modifier.size(TRACK_ROW_COVER_SIZE),
+                    requestBuilderTransform = { req ->
+                        req.applyCoverCropSpec(rowCoverSizePx)
+                            .listener(object : com.bumptech.glide.request.RequestListener<android.graphics.drawable.Drawable> {
+                                override fun onLoadFailed(
+                                    e: com.bumptech.glide.load.engine.GlideException?,
+                                    model: Any?,
+                                    target: com.bumptech.glide.request.target.Target<android.graphics.drawable.Drawable>,
+                                    isFirstResource: Boolean,
+                                ): Boolean {
+                                    lastFailed = true
+                                    if (com.music.spotui.ui.components.CoverTelemetry.isTransientFailure(e) &&
+                                        retryPolicy.shouldRetry("${song.id}|$rowCoverUrl", transient = true)
+                                    ) {
+                                        pendingRetry = true
+                                    }
+                                    return false
+                                }
+
+                                override fun onResourceReady(
+                                    resource: android.graphics.drawable.Drawable,
+                                    model: Any,
+                                    target: com.bumptech.glide.request.target.Target<android.graphics.drawable.Drawable>?,
+                                    dataSource: com.bumptech.glide.load.DataSource,
+                                    isFirstResource: Boolean,
+                                ): Boolean {
+                                    lastFailed = false
+                                    pendingRetry = false
+                                    com.music.spotui.ui.components.CoverTelemetry.onRowDrawn(
+                                        screen = "context",
+                                        url = rowCoverUrl,
+                                        sizePx = rowCoverSizePx,
+                                        source = dataSource.name,
+                                        dtFromAttachMs = (android.os.SystemClock.elapsedRealtime() - attachAtMs).coerceAtLeast(0L),
+                                    )
+                                    return false
+                                }
+                            })
+                    },
+                )
+            }
             Spacer(Modifier.width(12.dp))
         }
         Column(modifier = Modifier.weight(1f)) {

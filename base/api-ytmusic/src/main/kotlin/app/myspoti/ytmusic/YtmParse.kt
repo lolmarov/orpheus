@@ -1170,20 +1170,45 @@ object YtmParse {
         return LinkedClip(pair.id, counterpartSegments(pair.entry, songDurationMs))
     }
 
+    /** True only when [answer] contains a playlist panel row referencing [videoId]. */
+    fun hasPanelRowForVideo(videoId: String, answer: JsonElement): Boolean {
+        if (videoId.isBlank()) return false
+        for (row in deep(answer, "playlistPanelVideoRenderer")) {
+            val id = row.s("videoId") ?: watchOf(row)?.s("videoId")
+            if (id == videoId) return true
+        }
+        return false
+    }
+
     private fun linkedCounterpart(videoId: String, answer: JsonElement): CounterpartPair? {
         if (videoId.isBlank()) return null
         for (wrapper in deep(answer, "playlistPanelVideoWrapperRenderer")) {
             val main = wrapper.o("primaryRenderer")?.o("playlistPanelVideoRenderer")
-            if (main?.s("videoId") != videoId) continue
-            for (entry in wrapper.a("counterpart").orEmpty()) {
-                val obj = entry.o() ?: continue
-                val row = obj.o("counterpartRenderer")?.o("playlistPanelVideoRenderer") ?: continue
-                val id = row.s("videoId") ?: continue
-                if (id == videoId || !id.matches(COUNTERPART_VIDEO_ID)) continue
-                val watch = watchOf(row)
-                if (watch?.s("videoId")?.let { it != id } == true) continue
-                if (videoType(watch) == "MUSIC_VIDEO_TYPE_ATV") continue
-                return CounterpartPair(id, obj)
+            val mainId = main?.s("videoId") ?: main?.let { watchOf(it)?.s("videoId") }
+            if (mainId == videoId) {
+                for (entry in wrapper.a("counterpart").orEmpty()) {
+                    val obj = entry.o() ?: continue
+                    val row = obj.o("counterpartRenderer")?.o("playlistPanelVideoRenderer") ?: continue
+                    val id = row.s("videoId") ?: watchOf(row)?.s("videoId") ?: continue
+                    if (id == videoId || !id.matches(COUNTERPART_VIDEO_ID)) continue
+                    val watch = watchOf(row)
+                    if (watch?.s("videoId")?.let { it != id } == true) continue
+                    if (videoType(watch) == "MUSIC_VIDEO_TYPE_ATV") continue
+                    return CounterpartPair(id, obj)
+                }
+            } else if (main != null && mainId != null && mainId.matches(COUNTERPART_VIDEO_ID)) {
+                val mainType = videoType(watchOf(main))
+                if (mainType == "MUSIC_VIDEO_TYPE_OMV" || mainType == "MUSIC_VIDEO_TYPE_UGC") {
+                    val matchedCounterpart = wrapper.a("counterpart").orEmpty().any { entry ->
+                        val row = entry.o()?.o("counterpartRenderer")?.o("playlistPanelVideoRenderer")
+                        val cId = row?.s("videoId") ?: row?.let { watchOf(it)?.s("videoId") }
+                        cId == videoId
+                    }
+                    if (matchedCounterpart) {
+                        // Reverse wrapper orientation (explicit OMV/UGC primary, ATV counterpart): let pairwise align map timestamps.
+                        return CounterpartPair(mainId, JsonObject(emptyMap()))
+                    }
+                }
             }
         }
         return null

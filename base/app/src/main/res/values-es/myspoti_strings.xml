@@ -744,12 +744,12 @@
     <string name="settings_download_lyrics_detail">Una canción descargada guarda su letra, que se muestra sin conexión</string>
     <string name="settings_section_storage">Almacenamiento</string>
     <string name="settings_storage_media_cache">Caché multimedia</string>
-    <string name="settings_storage_media_cache_detail">Vídeos Canvas guardados en este teléfono para no descargarlos de nuevo.</string>
-    <string name="settings_storage_media_cache_restart">Vídeos Canvas guardados en este teléfono. El nuevo tamaño se aplica la próxima vez que se inicie la app.</string>
+    <string name="settings_storage_media_cache_detail">Audio en streaming, vídeos/clips y Canvas guardados en este teléfono para reproducirlos antes.</string>
+    <string name="settings_storage_media_cache_restart">Audio en streaming, vídeos/clips y Canvas. El nuevo tamaño se aplica en segundo plano o al reiniciar.</string>
     <string name="settings_storage_mb">%1$d MB</string>
     <string name="settings_storage_gb">%1$d GB</string>
     <string name="settings_storage_clear_cache">Borrar caché</string>
-    <string name="settings_storage_clear_cache_detail">%1$s: vídeos Canvas, portadas y análisis de AutoMix. Las descargas se conservan.</string>
+    <string name="settings_storage_clear_cache_detail">%1$s: audio en streaming, vídeos/clips, Canvas, portadas y análisis de AutoMix. Las descargas se conservan.</string>
     <string name="settings_storage_cleared">Caché borrada</string>
     <string name="settings_automix_cache">Análisis de AutoMix</string>
     <string name="settings_automix_cache_detail">%1$s en este teléfono. Si se borran, las canciones se analizan de nuevo al sonar.</string>

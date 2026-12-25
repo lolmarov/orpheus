@@ -569,8 +569,13 @@ private fun GroupedDualSearchScreen(
             failed = failed,
             isQueryStale = loading && !dual.query.equals(query.trim(), ignoreCase = true) && dual.query.isNotBlank(),
         )
-        val preloadEntries = remember(activeViewState.spRows, activeViewState.ytRows, query) {
-            if (query.isBlank()) emptyList() else activeViewState.spRows + activeViewState.ytRows
+        val preloadEntries = remember(activeViewState.spRows, activeViewState.ytRows, activeViewState.showSpotifyQuietFooter, ytmOnlyNative, preferredService, query) {
+            if (query.isBlank()) emptyList()
+            else if (activeViewState.showSpotifyQuietFooter || (!ytmOnlyNative && preferredService == ServiceSource.YTM)) {
+                activeViewState.ytRows + activeViewState.spRows
+            } else {
+                activeViewState.spRows + activeViewState.ytRows
+            }
         }
         WarmSearchCovers(
             list = listState,

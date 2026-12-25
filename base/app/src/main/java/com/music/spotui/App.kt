@@ -251,7 +251,7 @@ fun App() {
         var autoHiddenBannerKey by androidx.compose.runtime.remember { mutableStateOf<String?>(null) }
         LaunchedEffect(showUpdateBannerBase, autoHideKey) {
             if (showUpdateBannerBase && autoHideKey != null && autoHiddenBannerKey != autoHideKey) {
-                kotlinx.coroutines.delay(7_000L)
+                kotlinx.coroutines.delay(15_000L)
                 autoHiddenBannerKey = autoHideKey
                 if (justUpdatedRelease != null) {
                     com.music.spotui.update.AppUpdateManager.dismissJustUpdatedBanner(context)

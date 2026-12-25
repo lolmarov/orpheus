@@ -31,10 +31,12 @@ object CanvasPlayer {
      * song comes (the player still loads it then, but from the phone, not the network).
      */
     suspend fun warm(context: android.content.Context, url: String) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        if (!com.music.spotui.data.AppStorage.canWriteBackgroundCache(context.applicationContext)) return@withContext Result.success(Unit)
         runCatching {
             val source = androidx.media3.datasource.cache.CacheDataSource.Factory()
                 .setCache(SongPlayer.mediaCache(context.applicationContext))
                 .setUpstreamDataSourceFactory(androidx.media3.datasource.DefaultHttpDataSource.Factory())
+                .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
                 .createDataSource()
             androidx.media3.datasource.cache.CacheWriter(source, androidx.media3.datasource.DataSpec(android.net.Uri.parse(url)), null, null).cache()
         }
@@ -83,6 +85,7 @@ object CanvasPlayer {
             val cachedHttp = androidx.media3.datasource.cache.CacheDataSource.Factory()
                 .setCache(SongPlayer.mediaCache(context.applicationContext))
                 .setUpstreamDataSourceFactory(httpFactory)
+                .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
             val dataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(
                 context.applicationContext,
                 cachedHttp,

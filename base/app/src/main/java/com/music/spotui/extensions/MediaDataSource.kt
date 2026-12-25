@@ -22,9 +22,9 @@ import java.io.InputStream
  * read as an empty rest. The headers are the data spec's (the extension's included).
  */
 internal object MediaRangePolicy {
-    /** Bounds open-ended native audio requests into 512 KiB Range chunks so CDNs don't throttle HTTP 200 GETs. */
+    /** Use explicit ranges when the native audio length is known. */
     @Volatile var splitAudioFirstPart: Boolean = true
-    /** Keeps bounding audio continuation chunks (and tails) at 512 KiB unless toggled for A/B tests. */
+    /** Keep a bounded final byte on continuations, including short tails. */
     @Volatile var splitAudioContinuations: Boolean = true
     /** Keeps 2 MiB video chunks unless toggled for controlled A/B measurements. */
     @Volatile var splitVideoParts: Boolean = true
@@ -61,6 +61,9 @@ internal class MediaDataSource(
     // keeps the same headers and stream timing. Initialized from the constructor; a caller may
     // still set it explicitly, as the video probe does.
     var nativeYtm = nativeVideo
+    // Stream typical songs over one bounded request. A new connection every 512 KiB
+    // caused long waits and repeat HTTP 403 responses during uninterrupted playback.
+    internal var audioPartBytes = 8L * 1024 * 1024
     var splitAudioFirstPart: Boolean = MediaRangePolicy.splitAudioFirstPart
     var splitAudioContinuations: Boolean = MediaRangePolicy.splitAudioContinuations
     var trackAlias: String = ""
@@ -101,7 +104,7 @@ internal class MediaDataSource(
             nativeVideo && MediaRangePolicy.splitVideoParts ->
                 boundedRangeEnd(dataSpec.position, dataSpec.length, total, 2L * 1024 * 1024)
             !nativeVideo && splitAudioFirstPart && splitAudioContinuations ->
-                boundedRangeEnd(dataSpec.position, dataSpec.length, total, 512L * 1024)
+                boundedRangeEnd(dataSpec.position, dataSpec.length, total, audioPartBytes)
             !nativeVideo && splitAudioFirstPart && !splitAudioContinuations ->
                 nativeRangeEnd(dataSpec.position, dataSpec.length, total)
             else -> null

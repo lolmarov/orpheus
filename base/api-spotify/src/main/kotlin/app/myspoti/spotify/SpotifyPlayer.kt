@@ -2245,13 +2245,26 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
      */
     private suspend fun command(method: String, args: JsonObject = JsonObject(emptyMap()), timeoutMs: Long = 20_000, label: String? = null): kotlinx.serialization.json.JsonElement {
         var attempt = 0
+        var reloadedForJsError = false
         while (true) {
             try {
                 return bridge.call(method, args, timeoutMs, label = label)
             } catch (e: app.myspoti.spotify.bridge.BridgeException) {
-                val transient = e.message.orEmpty().let { m -> TRANSIENT.any { it in m } }
+                val msg = e.message.orEmpty()
+                val isJsRuntimeCrash = method == "player.play" &&
+                    !reloadedForJsError &&
+                    (msg.contains("Cannot read properties", ignoreCase = true) ||
+                        msg.contains("TypeError", ignoreCase = true) ||
+                        msg.contains("'Domain'", ignoreCase = true))
+                if (isJsRuntimeCrash) {
+                    reloadedForJsError = true
+                    bridge.logger?.invoke("$method JS runtime error ($msg): reloading page once")
+                    if (!reloadPage()) throw e
+                    continue
+                }
+                val transient = TRANSIENT.any { it in msg }
                 if (!transient || ++attempt > COMMAND_RETRIES) throw e
-                bridge.logger?.invoke("$method not taken (${e.message}): sent again")
+                bridge.logger?.invoke("$method not taken ($msg): sent again")
                 delay(COMMAND_RETRY_MS * attempt)
                 if (!bridge.ready.value) withTimeoutOrNull(READY_WAIT_MS) { bridge.ready.first { it } }
             }

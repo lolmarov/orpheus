@@ -366,17 +366,50 @@ object AutoMix {
 
     // ── Cache ──
 
+    private val activeTempFiles = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
     private fun dir() = File(Graph.app.cacheDir, "automix4").apply { mkdirs() }
 
     private fun load(key: String): TrackAnalysis? =
-        runCatching { File(dir(), key).takeIf { it.exists() }?.inputStream()?.buffered()?.use { TrackAnalysis.read(it) } }.getOrNull()
-
-    private fun save(key: String, a: TrackAnalysis) {
         runCatching {
             val f = File(dir(), key)
-            val tmp = File(dir(), "$key.tmp")
-            tmp.outputStream().buffered().use { a.write(it) }
-            tmp.renameTo(f)
+            f.takeIf { it.exists() }?.let { file ->
+                file.setLastModified(System.currentTimeMillis())
+                file.inputStream().buffered().use { TrackAnalysis.read(it) }
+            }
+        }.getOrNull()
+
+    private fun save(key: String, a: TrackAnalysis) {
+        val quota = runCatching { com.music.spotui.data.AppStorage.automixQuotaBytes(Graph.app) }.getOrDefault(Long.MAX_VALUE)
+        if (quota == 0L || !runCatching { com.music.spotui.data.AppStorage.canWriteBackgroundCache(Graph.app) }.getOrDefault(true)) {
+            return
+        }
+        val tmpName = "$key.tmp"
+        activeTempFiles.add(tmpName)
+        try {
+            runCatching {
+                val f = File(dir(), key)
+                val tmp = File(dir(), tmpName)
+                tmp.outputStream().buffered().use { a.write(it) }
+                tmp.renameTo(f)
+                pruneToLimit(quota)
+            }
+        } finally {
+            activeTempFiles.remove(tmpName)
+        }
+    }
+
+    /** LRU-prunes completed AutoMix analysis files without touching active temp writes. */
+    fun pruneToLimit(maxBytes: Long) {
+        if (maxBytes == Long.MAX_VALUE) return
+        val limit = maxBytes.coerceAtLeast(0L)
+        val files = dir().listFiles()?.filter { it.isFile && it.name !in activeTempFiles } ?: return
+        var total = files.sumOf { it.length() }
+        if (total <= limit) return
+        for (f in files.sortedBy { it.lastModified() }) {
+            if (total <= limit) break
+            val len = f.length()
+            if (f.delete()) total -= len
         }
     }
 
@@ -437,7 +470,13 @@ object AutoMix {
         cacheEpoch++
         synchronized(memory) { memory.clear(); retry.clear(); refused.clear() }
         fileVersions.clear()
-        dir().listFiles()?.forEach { it.delete() }
+        val files = dir().listFiles() ?: return
+        for (f in files) {
+            if (f.name in activeTempFiles) continue
+            if (!f.delete() && f.exists()) {
+                throw java.io.IOException("Failed to delete AutoMix cache entry: ${f.name}")
+            }
+        }
     }
 
     /** The space the analyses take on disk, in bytes (off the main thread). */

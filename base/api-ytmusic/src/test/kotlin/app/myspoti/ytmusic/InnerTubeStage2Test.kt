@@ -111,6 +111,40 @@ class InnerTubeStage2Test {
     }
 
     @Test
+    fun `fetchAuthenticatedPlayer with requireDirectUrl keeps every WEB_REMIX field yet returns it when both clients fail`() = runBlocking {
+        val http = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                val body = if (url.startsWith("https://www.youtube.com/")) {
+                    """{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"This video is unavailable"}}"""
+                } else {
+                    // WEB_REMIX has tracking, but only cipher-only formats.
+                    """{"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":"dQw4w9WgXcQ"},"playbackTracking":{"videostatsPlaybackUrl":{"baseUrl":"https://s.youtube.com/api/stats/playback?cl=1"},"videostatsWatchtimeUrl":{"baseUrl":"https://s.youtube.com/api/stats/watchtime?cl=1"}},"streamingData":{"adaptiveFormats":[{"itag":251,"mimeType":"audio/webm; codecs=\"opus\"","signatureCipher":"s=XYZ&url=https%3A%2F%2Frr1.googlevideo.com%2Fvideoplayback"}]}}"""
+                }
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+        val api = InnerTube(
+            http = http,
+            cookies = { "SAPISID=abc123; __Secure-1PAPISID=p1" },
+            youtubeCookies = { "SAPISID=abc123; __Secure-1PAPISID=p1" },
+            nowSeconds = { 1_700_000_000L },
+        )
+
+        val res = api.fetchAuthenticatedPlayer("dQw4w9WgXcQ", "cpn-1", poToken = "pot123", requireDirectUrl = true)
+        assertNotNull(res)
+        assertEquals("WEB_REMIX", (res!!["client"] as? JsonPrimitive)?.contentOrNull)
+        assertNotNull(res["playbackTracking"])
+        assertNotNull(res["streamingData"])
+    }
+
+    @Test
     fun `resolvePlaybackTracking falls back to TVHTML5 on WEB_REMIX UNPLAYABLE and preserves original error when TVHTML5 also fails`() = runBlocking {
         var tvOk = true
         val http = OkHttpClient.Builder()

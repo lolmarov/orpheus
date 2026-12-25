@@ -48,6 +48,7 @@ internal object YtmPlaybackInfo {
 
     private const val VISITOR_TTL_MS = 20 * 60_000L
     private const val GAPIS_V1_URL = "https://youtubei.googleapis.com/youtubei/v1/"
+    private const val YOUTUBEI_V1_URL = "https://www.youtube.com/youtubei/v1/"
     private data class CachedVisitor(val value: String, val atMs: Long)
     private val visitorCache = java.util.concurrent.ConcurrentHashMap<String, CachedVisitor>()
 
@@ -105,7 +106,7 @@ internal object YtmPlaybackInfo {
             if (strict) parse(videoId, raw) else parseDirect(videoId, raw, requireVideo = requireVideo)
         val visitor = cachedVisitorData(localeKey) {
             YoutubeParsingHelper.getVisitorDataFromInnertube(
-                clientInfo, localization, country, headers, GAPIS_V1_URL, null, false,
+                clientInfo, localization, country, headers, YOUTUBEI_V1_URL, null, false,
             )
         }
         val text = requestWithVisitor(visitor)
@@ -116,7 +117,7 @@ internal object YtmPlaybackInfo {
             visitorCache.remove(localeKey)
             val refreshedVisitor = cachedVisitorData(localeKey) {
                 YoutubeParsingHelper.getVisitorDataFromInnertube(
-                    clientInfo, localization, country, headers, GAPIS_V1_URL, null, false,
+                    clientInfo, localization, country, headers, YOUTUBEI_V1_URL, null, false,
                 )
             }
             parseResponse(requestWithVisitor(refreshedVisitor))
@@ -252,9 +253,18 @@ internal object YtmPlaybackInfo {
         allowSignatureCipher: Boolean = true,
         onSigError: ((String) -> Unit)? = null,
     ): String? {
+        fun unthrottleOrNull(targetUrl: String): String? {
+            val hasNParam = Regex("""[?&]n=""").containsMatchIn(targetUrl)
+            return try {
+                deobfuscateThrottle(videoId, targetUrl)
+            } catch (t: Throwable) {
+                onSigError?.invoke("n_${t.javaClass.simpleName}")
+                if (hasNParam) null else targetUrl
+            }
+        }
         val rawUrl = format.str("url")?.takeIf { it.isNotBlank() }
         if (rawUrl != null) {
-            val unthrottled = runCatching { deobfuscateThrottle(videoId, rawUrl) }.getOrDefault(rawUrl)
+            val unthrottled = unthrottleOrNull(rawUrl) ?: return null
             return directHttpsUrl(unthrottled)
         }
         if (!allowSignatureCipher) return null
@@ -278,7 +288,7 @@ internal object YtmPlaybackInfo {
         } else {
             baseUrl
         }
-        val unthrottled = runCatching { deobfuscateThrottle(videoId, signedUrl) }.getOrDefault(signedUrl)
+        val unthrottled = unthrottleOrNull(signedUrl) ?: return null
         return directHttpsUrl(unthrottled)
     }
 
@@ -361,7 +371,10 @@ internal object YtmPlaybackInfo {
                         "urlNull=$urlNull itagMiss=$itagMiss mimeMiss=$mimeMiss",
                 )
             }
-            if (resolveFormatUrl == null && firstSigErr == "ParsingException" && rawUrl == 0 && cipher > 0) {
+            if (resolveFormatUrl == null &&
+                (firstSigErr == "ParsingException" || firstSigErr.startsWith("n_")) &&
+                (rawUrl == 0 && cipher > 0 || firstSigErr.startsWith("n_"))
+            ) {
                 throw FastUnavailable("sig_cipher_parse")
             }
             throw FastUnavailable("noAudio")
@@ -540,6 +553,7 @@ internal object YtmPlaybackInfo {
         cache: SingleFlightCache<String, StreamInfo>,
         fast: (String) -> StreamInfo,
         full: (Boolean) -> StreamInfo,
+        account: ((String) -> StreamInfo?)? = null,
         emit: (String) -> Unit = YtMetadataTrace::emit,
     ): StreamInfo {
         val startNs = System.nanoTime()
@@ -553,6 +567,11 @@ internal object YtmPlaybackInfo {
         var route = "shared"
         val info = cache.get(cacheKey, fresh = fresh, retryAbandoned = true) {
             owner = true
+            // An explicit account challenge must propagate, even on forced refresh.
+            account?.invoke(videoId)?.let {
+                route = "account"
+                return@get it
+            }
             if (fresh) {
                 route = "refresh"
                 full(true)

@@ -759,12 +759,12 @@
     <string name="settings_download_lyrics_detail">Pobrany utwór zachowuje swój tekst, widoczny bez połączenia</string>
     <string name="settings_section_storage">Pamięć</string>
     <string name="settings_storage_media_cache">Pamięć podręczna multimediów</string>
-    <string name="settings_storage_media_cache_detail">Filmy Canvas przechowywane na tym telefonie, żeby nie pobierać ich ponownie.</string>
-    <string name="settings_storage_media_cache_restart">Filmy Canvas przechowywane na tym telefonie. Nowy rozmiar zadziała po ponownym uruchomieniu aplikacji.</string>
+    <string name="settings_storage_media_cache_detail">Audio w streamingu, klipy wideo i Canvas przechowywane na tym telefonie dla szybszego odtwarzania.</string>
+    <string name="settings_storage_media_cache_restart">Audio w streamingu, klipy wideo i Canvas. Nowy rozmiar zadziała bezpiecznie w tle lub po ponownym uruchomieniu.</string>
     <string name="settings_storage_mb">%1$d MB</string>
     <string name="settings_storage_gb">%1$d GB</string>
     <string name="settings_storage_clear_cache">Wyczyść pamięć podręczną</string>
-    <string name="settings_storage_clear_cache_detail">%1$s: filmy Canvas, okładki i analizy AutoMix. Pobrane utwory zostają.</string>
+    <string name="settings_storage_clear_cache_detail">%1$s: audio w streamingu, klipy wideo, Canvas, okładki i analizy AutoMix. Pobrane utwory zostają.</string>
     <string name="settings_storage_cleared">Pamięć podręczna wyczyszczona</string>
     <string name="settings_automix_cache">Analizy AutoMix</string>
     <string name="settings_automix_cache_detail">%1$s na tym telefonie. Po wyczyszczeniu utwory są analizowane ponownie podczas odtwarzania.</string>

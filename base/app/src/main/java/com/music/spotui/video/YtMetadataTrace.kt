@@ -106,7 +106,14 @@ internal object YtMetadataTrace {
     }
 
     // ---- Scoped ThreadLocal correlation for the synchronous StreamInfo.getInfo -----------
-    private class HttpScope(val ref: String, val op: Long) {
+    private class HttpScope(
+        val ref: String,
+        val op: Long,
+        val attemptId: Long = 0L,
+        val qGen: Long = 0L,
+        val role: String = "audio",
+        val startedAtMs: Long = 0L,
+    ) {
         val index = AtomicInteger(0)
     }
 
@@ -117,9 +124,17 @@ internal object YtMetadataTrace {
      * installed on this thread, so [OkDownloader][YouTubeSource]'s HTTP calls made inside
      * it can read the same ref/op. Always removed in `finally`.
      */
-    fun <T> scopedHttp(ref: String, op: Long, block: () -> T): T {
+    fun <T> scopedHttp(
+        ref: String,
+        op: Long,
+        attemptId: Long = 0L,
+        qGen: Long = 0L,
+        role: String = "audio",
+        startedAtMs: Long = 0L,
+        block: () -> T,
+    ): T {
         val previous = scope.get()
-        scope.set(HttpScope(ref, op))
+        scope.set(HttpScope(ref, op, attemptId, qGen, role, startedAtMs))
         try {
             return block()
         } finally {
@@ -129,6 +144,17 @@ internal object YtMetadataTrace {
 
     fun currentRef(): String? = scope.get()?.ref
     fun currentOp(): Long? = scope.get()?.op
+    fun currentAttempt(): app.myspoti.host.android.PlaybackAttempt? = scope.get()?.let {
+        if (it.attemptId > 0L) {
+            app.myspoti.host.android.PlaybackAttempt(
+                attemptId = it.attemptId,
+                qGen = it.qGen,
+                trackAlias = it.ref,
+                role = it.role,
+                startedAtMs = it.startedAtMs,
+            )
+        } else null
+    }
 
     /** Per-call HTTP request index (0-based), or null when no info call is in scope. */
     fun nextHttpIndex(): Int? = scope.get()?.let { it.index.getAndIncrement() }

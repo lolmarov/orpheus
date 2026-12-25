@@ -792,6 +792,7 @@ class StatsAndTransferUiTest {
         com.music.spotui.extensions.Extensions.update { com.music.spotui.extensions.Registry() }
         val bundledZip = ctx.assets.open("extensions/dev.mark.lossless.zip").use { it.readBytes() }
         com.music.spotui.extensions.Extensions.ensureBundledExtension(bundledZip, startImmediately = false)
+        com.music.spotui.extensions.GatewayAuthManager.ensureReadyForCheckOverride = { }
 
         try {
             com.music.spotui.data.preferences.setDownloadQuality(ctx, com.music.spotui.data.preferences.DownloadQuality.LOSSY)
@@ -864,6 +865,7 @@ class StatsAndTransferUiTest {
             rule.onNodeWithText("Офлайн и кэш").assertIsDisplayed()
             rule.onNodeWithText("Загрузки").assertIsDisplayed()
         } finally {
+            com.music.spotui.extensions.GatewayAuthManager.ensureReadyForCheckOverride = null
             com.music.spotui.extensions.Extensions.clearLog(
                 com.music.spotui.extensions.Extensions.BUNDLED_LOSSLESS_ID,
             )
@@ -1033,6 +1035,7 @@ class StatsAndTransferUiTest {
 
         // Fill ExtensionLog to its 300-line ring-buffer cap with a prior sources result at index 299.
         val id = com.music.spotui.extensions.Extensions.BUNDLED_LOSSLESS_ID
+        com.music.spotui.extensions.GatewayAuthManager.ensureReadyForCheckOverride = { }
         repeat(299) { i -> com.music.spotui.extensions.Extensions.log(id, "filler line $i") }
         com.music.spotui.extensions.Extensions.log(id, "sources: Qobuz: ok | YouTube: ok")
         assertEquals(300, com.music.spotui.extensions.Extensions.logLines(id).size)
@@ -1065,6 +1068,7 @@ class StatsAndTransferUiTest {
 
             rule.onAllNodesWithText("Проверяем источники…").assertCountEquals(0)
         } finally {
+            com.music.spotui.extensions.GatewayAuthManager.ensureReadyForCheckOverride = null
             com.music.spotui.extensions.Extensions.clearLog(id)
             com.music.spotui.extensions.Extensions.packages.clear()
             com.music.spotui.extensions.Extensions.update { com.music.spotui.extensions.Registry() }

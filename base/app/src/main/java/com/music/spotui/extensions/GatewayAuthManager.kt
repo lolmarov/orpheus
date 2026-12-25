@@ -931,6 +931,14 @@ object GatewayAuthManager {
         }
     }
 
+    /** Clears test overrides and cached client state. */
+    internal fun resetForTests() {
+        ensureReadyForCheckOverride = null
+        synchronized(initLock) {
+            client = null
+        }
+    }
+
     /** Explicit retry triggered by Settings UI («Переподключить»). */
     fun retryNow(context: Context) {
         val c = ensureClient(context)
@@ -952,8 +960,14 @@ object GatewayAuthManager {
         return res
     }
 
+    @Volatile internal var ensureReadyForCheckOverride: (suspend (Context) -> Unit)? = null
+
     /** Ensures auto-registration / token sync has settled before running an explicit source check. */
     suspend fun ensureReadyForCheck(context: Context) {
+        ensureReadyForCheckOverride?.let {
+            it(context)
+            return
+        }
         val c = ensureClient(context)
         val res = runCatching { c.ensureRegistered(forceRefresh = false) }.getOrNull()
         val gwUrl = GatewayAuthClient.validatePublicGatewayUrl(BuildConfig.SOURCES_GATEWAY_URL)

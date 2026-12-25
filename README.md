@@ -6,7 +6,7 @@
 
 Spotify и YouTube Music в одном Android-приложении
 
-[Скачать последнюю версию](https://github.com/lolmarov/orpheus/releases/latest) · Android 10+ · `v0.8.0`
+[Скачать последнюю версию](https://github.com/lolmarov/orpheus/releases/latest) · Android 10+ · `v0.8.1`
 
 </div>
 

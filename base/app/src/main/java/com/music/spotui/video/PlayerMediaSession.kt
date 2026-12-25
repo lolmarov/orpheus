@@ -1596,7 +1596,8 @@ class PlayerMediaSession(
                     nextPrepareAt = elapsedMs() + failureCooldownMs
                     markFailed(trackId)
                     clearRetryInFlight()
-                    val showResolveErr = _state.value.preferredMode == PreferredMediaMode.CLIP || _state.value.wantVideo
+                    val showResolveErr = forceRetry || (!trackId.startsWith("ytm:") &&
+                        (_state.value.preferredMode == PreferredMediaMode.CLIP || _state.value.wantVideo))
                     _state.update {
                         it.copy(
                             clipState = ClipState.Idle,
@@ -1604,10 +1605,10 @@ class PlayerMediaSession(
                             clipFailed = if (showResolveErr && forceRetry) true else it.clipFailed,
                             clipRetrying = false,
                             clipErrorKind = if (showResolveErr) ClipErrorKind.RESOLVE_FAILED else it.clipErrorKind,
-                            clipErrorReason = if (showResolveErr) "Не удалось найти клип" else it.clipErrorReason,
+                            clipErrorReason = if (showResolveErr) "Не удалось получить данные клипа" else it.clipErrorReason,
                         )
                     }
-                    disarmBarrier(reason = "resolve_failed", releaseHold = true, forceRelease = showResolveErr)
+                    disarmBarrier(reason = "resolve_failed", releaseHold = true, forceRelease = true)
                     return@launch
                 }
                 clearRetryInFlight()
@@ -1636,7 +1637,8 @@ class PlayerMediaSession(
                     nextPrepareAt = elapsedMs() + failureCooldownMs
                     markFailed(trackId)
                     clearRetryInFlight()
-                    val showResolveErr = _state.value.preferredMode == PreferredMediaMode.CLIP || _state.value.wantVideo
+                    val showResolveErr = forceRetry || (!trackId.startsWith("ytm:") &&
+                        (_state.value.preferredMode == PreferredMediaMode.CLIP || _state.value.wantVideo))
                     _state.update {
                         it.copy(
                             clipState = ClipState.Idle,
@@ -1644,10 +1646,10 @@ class PlayerMediaSession(
                             clipFailed = if (showResolveErr && forceRetry) true else it.clipFailed,
                             clipRetrying = false,
                             clipErrorKind = if (showResolveErr) ClipErrorKind.RESOLVE_FAILED else it.clipErrorKind,
-                            clipErrorReason = if (showResolveErr) (t.message ?: "Ошибка поиска клипа") else it.clipErrorReason,
+                            clipErrorReason = if (showResolveErr) "Не удалось получить данные клипа" else it.clipErrorReason,
                         )
                     }
-                    disarmBarrier(reason = "resolve_error", releaseHold = true, forceRelease = showResolveErr)
+                    disarmBarrier(reason = "resolve_error", releaseHold = true, forceRelease = true)
                 }
                 onLogWarning("Video preparation failed: ${t.javaClass.simpleName}", t)
             } finally {

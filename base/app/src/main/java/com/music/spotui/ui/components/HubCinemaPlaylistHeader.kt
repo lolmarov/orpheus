@@ -717,7 +717,6 @@ private fun HubDownloadCircleButton(
     onClick: () -> Unit,
 ) {
     val visual = hubDownloadVisualState(busy, downloadedCount, totalDownloadable, listKeptOffline, completeSnapshot)
-    val showCounter = totalDownloadable > 0 && downloadedCount in 1 until totalDownloadable
     val bgColor = when (visual) {
         HubDownloadVisualState.DOWNLOADED -> HUB_DOWNLOADED_BG
         HubDownloadVisualState.BUSY, HubDownloadVisualState.IDLE -> HUB_TOOL_BG
@@ -728,18 +727,16 @@ private fun HubDownloadCircleButton(
         HubDownloadVisualState.IDLE -> HUB_TOOL_BORDER
     }
 
-    val shape = if (showCounter) RoundedCornerShape(size * 0.5f) else CircleShape
+    // Keep a fixed circular footprint so Delete and Search buttons never shift horizontally when totals load.
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+        horizontalArrangement = Arrangement.Center,
         modifier = Modifier
             .widePressable(horizontal = touchExpand, vertical = touchExpand, pressedScale = 0.92f, onClick = onClick)
-            .height(size)
-            .then(if (showCounter) Modifier else Modifier.size(size))
-            .clip(shape)
+            .size(size)
+            .clip(CircleShape)
             .background(bgColor)
-            .border(1.dp, borderColor, shape)
-            .padding(horizontal = if (showCounter) 9.dp else 0.dp),
+            .border(1.dp, borderColor, CircleShape),
     ) {
         when (visual) {
             HubDownloadVisualState.BUSY -> {
@@ -775,16 +772,6 @@ private fun HubDownloadCircleButton(
                     modifier = Modifier.size(iconSize),
                 )
             }
-        }
-        if (showCounter) {
-            Text(
-                text = "$downloadedCount/$totalDownloadable",
-                color = OrpheusColors.TextPrimary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false,
-            )
         }
     }
 }
@@ -919,12 +906,28 @@ internal fun buildHubMetaLine(
         parts += page.ownerName
     }
     if (trackCount > 0) {
+        val isLocalOnlyFallback = !page.complete &&
+            page.metaLine.contains("только скачанные", ignoreCase = true)
+        val isLocalRefreshing = !page.complete &&
+            page.metaLine.contains("обновляем список", ignoreCase = true)
         val useCustomYtmLikedMeta = page.uri == "ytmusic:collection:liked" &&
             !page.complete &&
             page.metaLine.isNotBlank()
-        parts += if (useCustomYtmLikedMeta) page.metaLine else formatRuTrackCount(trackCount)
-        if (downloadedCount > 0 && page.type != "downloads") {
-            parts += "скачано $downloadedCount"
+        when {
+            isLocalRefreshing && downloadedCount > 0 -> {
+                parts += "Скачано $downloadedCount"
+                parts += "обновляем список"
+            }
+            isLocalOnlyFallback && downloadedCount > 0 -> {
+                parts += "Скачано $downloadedCount"
+                parts += "показаны только скачанные"
+            }
+            else -> {
+                parts += if (useCustomYtmLikedMeta) page.metaLine else formatRuTrackCount(trackCount)
+                if (downloadedCount > 0 && page.type != "downloads") {
+                    parts += "скачано $downloadedCount"
+                }
+            }
         }
         if (page.type == "album" &&
             page.metaLine.isNotBlank() &&

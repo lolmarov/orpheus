@@ -204,7 +204,15 @@ class InnerTube(
 
     /** The watch-next list of a song: its own row first (title, artists, album, length). */
     suspend fun next(videoId: String): JsonObject =
-        post("next", body { put("videoId", videoId); put("isAudioOnly", true) }, requireAuth = false)
+        post(
+            "next",
+            body {
+                put("videoId", videoId)
+                put("isAudioOnly", true)
+                put("enablePersistentPlaylistPanel", true)
+            },
+            requireAuth = false,
+        )
 
     /** YouTube Music playback tracking URLs (`videostatsPlaybackUrl` and `videostatsWatchtimeUrl`). */
     data class PlaybackTracking(val playbackUrl: String, val watchtimeUrl: String)
@@ -440,8 +448,15 @@ class InnerTube(
 
     /**
      * Fetches an authenticated `/youtubei/v1/player` payload directly via OkHttp using the user's
-     * signed-in cookies and `SAPISIDHASH` (no WebView ready wait required). When [requireDirectUrl]
-     * is true, tries `TVHTML5` first and prefers responses with direct non-cipher `url` streams.
+     * signed-in cookies and `SAPISIDHASH` (no WebView ready wait required).
+     *
+     * When [requireDirectUrl] is true, tries `TVHTML5` first and only accepts direct non-cipher
+     * `url` streams (a `WEB_REMIX` cipher-only answer never qualifies). Otherwise asks the
+     * authenticated `WEB_REMIX` first — [poToken] is attached only when given — and only falls back
+     * to `TVHTML5` when the signed-in `WEB_REMIX` answer carries no supported format. On a
+     * `WEB_REMIX` bot check (read from `playabilityStatus.reason`, whatever the tracking block)
+     * the `WEB_REMIX` answer is handed to the caller at once, without asking `TVHTML5` again.
+     * If both clients fail, the `WEB_REMIX` answer wins when present, so its reason is kept.
      */
     suspend fun fetchAuthenticatedPlayer(
         videoId: String,
@@ -449,6 +464,7 @@ class InnerTube(
         sts: Long? = null,
         poToken: String? = null,
         requireDirectUrl: Boolean = false,
+        requireVideo: Boolean = false,
     ): JsonObject? {
         if (!Ytm.isVideoId(videoId) || cpn.isBlank()) return null
         val effectiveSts = sts?.takeIf { it > 0L } ?: signatureTimestamp()?.takeIf { it > 0L }
@@ -518,6 +534,16 @@ class InnerTube(
             return withContext(Dispatchers.IO) {
                 try {
                     http.newCall(req).execute().use { r ->
+                        if (r.code == 401 || r.code == 403) {
+                            return@use buildJsonObject {
+                                put("client", clientName)
+                                put("httpStatus", r.code.toString())
+                                putJsonObject("playabilityStatus") {
+                                    put("status", "LOGIN_REQUIRED")
+                                    put("reason", "Sign in required")
+                                }
+                            }
+                        }
                         if (!r.isSuccessful) return@use null
                         val parsed = runCatching { json.parseToJsonElement(r.body.string()).jsonObject }.getOrNull()
                             ?: return@use null
@@ -559,19 +585,39 @@ class InnerTube(
             attachPoToken = true,
         )
 
-        return if (requireDirectUrl || cleanPo == null) {
+        if (requireDirectUrl) {
+            // Prefer a direct stream. Preserve explicit bot checks from either client immediately.
             val tv = requestTv()
-            if (tv != null && hasPlayableStreams(tv, requireDirectUrl)) return tv
+            if (tv != null) {
+                if (hasPlayableStreams(tv, requireDirectUrl = true, requireVideo = requireVideo)) return tv
+                if (isBotCheck(tv)) return tv
+            }
             val remix = requestWebRemix()
-            if (remix != null && hasPlayableStreams(remix, requireDirectUrl)) return remix
-            tv ?: remix
-        } else {
-            val remix = requestWebRemix()
-            if (remix != null && hasPlayableStreams(remix, requireDirectUrl = false)) return remix
-            val tv = requestTv()
-            if (tv != null && hasPlayableStreams(tv, requireDirectUrl = false)) return tv
-            remix ?: tv
+            if (remix != null) {
+                if (hasPlayableStreams(remix, requireDirectUrl = true, requireVideo = requireVideo)) return remix
+                if (isBotCheck(remix)) return remix
+            }
+            return remix ?: tv
         }
+        val remix = requestWebRemix()
+        if (remix != null) {
+            if (hasPlayableStreams(remix, requireDirectUrl = false, requireVideo = requireVideo)) return remix
+            // A bot check is the reason whatever the tracking block says, not something TV may paper over.
+            if (isBotCheck(remix)) return remix
+        }
+        val tv = requestTv()
+        if (tv != null) {
+            if (hasPlayableStreams(tv, requireDirectUrl = false, requireVideo = requireVideo)) return tv
+            if (isBotCheck(tv)) return tv
+        }
+        return remix ?: tv
+    }
+
+    /** Bot check by `playabilityStatus.reason` alone, independent of the tracking block. */
+    private fun isBotCheck(root: JsonObject): Boolean {
+        val statusObj = root["playabilityStatus"] as? JsonObject ?: return false
+        val reason = (statusObj["reason"] as? JsonPrimitive)?.contentOrNull
+        return classifyPlayabilityReason(reason) == "bot_check"
     }
 
     /**
@@ -819,7 +865,11 @@ class InnerTube(
             }
         }
 
-        private fun hasPlayableStreams(root: JsonObject, requireDirectUrl: Boolean = false): Boolean {
+        private fun hasPlayableStreams(
+            root: JsonObject,
+            requireDirectUrl: Boolean = false,
+            requireVideo: Boolean = false,
+        ): Boolean {
             val status = ((root["playabilityStatus"] as? JsonObject)?.get("status") as? JsonPrimitive)?.contentOrNull
             if (status != "OK") return false
             val sd = root["streamingData"] as? JsonObject ?: return false
@@ -830,6 +880,10 @@ class InnerTube(
                     val hasDrm = (o["drmFamilies"] as? kotlinx.serialization.json.JsonArray)?.isNotEmpty() == true
                     val isDrc = (o["isDrc"] as? JsonPrimitive)?.contentOrNull == "true"
                     if (hasDrm || isDrc) return@any false
+                    if (requireVideo) {
+                        val mime = (o["mimeType"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                        if (!mime.startsWith("video/", ignoreCase = true)) return@any false
+                    }
                     val hasDirect = !((o["url"] as? JsonPrimitive)?.contentOrNull.isNullOrBlank())
                     if (requireDirectUrl) {
                         hasDirect
@@ -929,16 +983,30 @@ class InnerTube(
         private fun trackingBaseUrl(tracking: JsonObject, key: String): String? =
             ((tracking[key] as? JsonObject)?.get("baseUrl") as? JsonPrimitive)?.contentOrNull
 
-        /** Buckets server playability reason text into safe allowlisted tokens; never logs raw text. */
+        /**
+         * Buckets server playability reason text into safe allowlisted tokens; never logs raw text.
+         *
+         * Matched as whole words: "age" is in "page", "page" is in "inappropriate", and "bot" is
+         * in "both" — a substring match would call a real bot check an age restriction.
+         */
         fun classifyPlayabilityReason(raw: String?): String {
             val t = raw?.trim()?.lowercase(Locale.US).orEmpty()
             if (t.isEmpty()) return ""
+            fun has(word: String) = Regex("(?<![a-z0-9])${Regex.escape(word)}(?![a-z0-9])").containsMatchIn(t)
+            fun hasAny(vararg words: String) = words.any(::has)
+            val isBot = hasAny("bot", "robots", "captcha") ||
+                hasAny("unusual traffic", "automated queries", "automated requests")
+            val isAge = hasAny("age", "aged", "ages") ||
+                hasAny("inappropriate", "mature", "explicit content") ||
+                hasAny("confirm your age", "age verification", "age-restricted")
             return when {
-                t.contains("age") || t.contains("inappropriate") || t.contains("confirm your age") -> "age_restricted"
-                t.contains("bot") || t.contains("not a bot") || t.contains("captcha") -> "bot_check"
-                t.contains("sign in") || t.contains("log in") || t.contains("login") -> "login_required"
-                t.contains("country") || t.contains("geo") || t.contains("region") || t.contains("not available in your") -> "geo_blocked"
-                t.contains("private") || t.contains("unavailable") || t.contains("removed") || t.contains("deleted") -> "private_or_unavailable"
+                // A real bot check wording may mention age; the bot answer wins over an age guess.
+                isBot -> "bot_check"
+                isAge -> "age_restricted"
+                hasAny("page needs to be reloaded", "needs to be reloaded", "reload the page") -> "reload_required"
+                hasAny("sign in", "log in", "login", "logged out", "signed out") -> "login_required"
+                hasAny("country", "geo", "region", "not available in your") -> "geo_blocked"
+                hasAny("private", "unavailable", "removed", "deleted") -> "private_or_unavailable"
                 else -> "other"
             }
         }

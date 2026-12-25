@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -35,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -57,6 +59,7 @@ import com.music.spotui.data.repository.DualTrackItem
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.data.repository.ShelfLayoutKind
 import com.music.spotui.data.repository.VideoClipItem
+import com.music.spotui.ui.screens.WarmRowCovers
 import com.music.spotui.ui.theme.OrpheusColors
 
 /**
@@ -374,6 +377,20 @@ internal fun ShelfHeaderActionText(
     )
 }
 
+/** Item key of a card tile in the shelf carousels; shared with their cover preloader. */
+internal fun shelfCardItemKey(idx: Int, card: DualRecCard): String =
+    "$idx:${card.service}:${card.kind}:${card.uri.ifBlank { card.id }}"
+
+/**
+ * Cover URLs of card tiles exactly as `DualCoverBox` resolves them for [SHELF_CARD_COVER_SIZE]
+ * (shelf carousels and "New releases"), a `null` slot for a card without a cover.
+ */
+internal fun shelfCardCoverUrls(cards: List<DualRecCard>): List<String?> =
+    cards.map { card -> resolveCoverCardUrl(card.coverUri).takeIf { it.isNotBlank() } }
+
+/** Item key of a "New releases" tile; shared with its cover preloader. */
+internal fun releaseCardItemKey(card: DualRecCard): String = "${card.service}:${card.uri.ifBlank { card.id }}"
+
 @Composable
 internal fun ShelfCardsRow(
     cards: List<DualRecCard>,
@@ -381,13 +398,19 @@ internal fun ShelfCardsRow(
     showCornerBadge: Boolean = style.config.showCornerBadge && hasMixedServices(cards.map { it.service }),
     onCardClick: (DualRecCard) -> Unit,
 ) {
+    val rowState = rememberLazyListState()
+    val keys = remember(cards) { cards.mapIndexed { idx, card -> shelfCardItemKey(idx, card) } }
+    val coverUrls = remember(cards) { shelfCardCoverUrls(cards) }
+    val coverSizePx = with(LocalDensity.current) { SHELF_CARD_COVER_SIZE.roundToPx() }
+    WarmRowCovers(rowState, keys, coverUrls, coverSizePx)
     LazyRow(
+        state = rowState,
         contentPadding = PaddingValues(horizontal = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         itemsIndexed(
             items = cards,
-            key = { idx, it -> "$idx:${it.service}:${it.kind}:${it.uri.ifBlank { it.id }}" },
+            key = { idx, it -> shelfCardItemKey(idx, it) },
         ) { _, card ->
             ShelfCardTile(
                 card = card,

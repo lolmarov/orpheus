@@ -182,4 +182,17 @@ class SettingsSearchTest {
             ),
         )
     }
+
+    @Test fun youtubeYtmAndCacheAliasesFindAccountPlaybackAndStorageEntries() {
+        val lookup: (Int) -> String = { id -> "str_$id" }
+        for (q in listOf("youtube", "ytm", "ютуб")) {
+            val hits = SettingsSearch.search(SettingsSearch.classic, q, lookup)
+            assertTrue("expected ytm_account_playback for '$q'", hits.any { it.id == "ytm_account_playback" })
+            assertTrue("expected ytm_history_sync for '$q'", hits.any { it.id == "ytm_history_sync" })
+        }
+        for (q in listOf("кеш", "кэш")) {
+            val hits = SettingsSearch.search(SettingsSearch.classic, q, lookup)
+            assertTrue("expected media_cache for '$q'", hits.any { it.id == "media_cache" })
+        }
+    }
 }

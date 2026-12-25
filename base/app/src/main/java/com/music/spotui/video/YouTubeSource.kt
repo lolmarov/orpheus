@@ -40,12 +40,14 @@ object YouTubeSource {
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    private const val SIG_CIPHER_COOLDOWN_MS = 10 * 60_000L
+    private const val SIG_CIPHER_COOLDOWN_MS = 2 * 60_000L
+    private const val ACCOUNT_CHALLENGE_COOLDOWN_MS = 90_000L
 
     @Volatile private var ready = false
     @Volatile private var extractorLocale = ""
     @Volatile private var androidVrBlockedUntilMs = 0L
     @Volatile internal var sigCipherBrokenUntilMs = 0L
+    @Volatile internal var accountChallengeUntilMs = 0L
 
     internal fun shouldAllowSignatureCipher(nowMs: Long, brokenUntilMs: Long): Boolean = nowMs >= brokenUntilMs
 
@@ -63,6 +65,8 @@ object YouTubeSource {
                 probe.run()
             } catch (c: CancellationException) {
                 throw c
+            } catch (e: InterruptedException) {
+                throw e
             } catch (t: Throwable) {
                 val reason = (t as? YtmPlaybackInfo.FastUnavailable)?.reason ?: t.javaClass.simpleName
                 onFallback?.invoke(probe.name, reason)
@@ -92,6 +96,7 @@ object YouTubeSource {
         videoId: String,
         waitReadyMs: Long = 0L,
         requireVideo: Boolean = false,
+        fresh: Boolean = false,
     ): StreamInfo? {
         val t0 = elapsedClockMs()
         val ref = runCatching { Logbook.aliasFor(videoId) }.getOrDefault("anon")
@@ -102,6 +107,13 @@ object YouTubeSource {
         if (isMainThreadCheck()) {
             runCatching { Logbook.log("ytm-auth: fallback ref=$ref reason=main_thread ms=${elapsedClockMs() - t0}") }
             return null
+        }
+        if (!fresh && t0 < accountChallengeUntilMs) {
+            runCatching { Logbook.log("ytm-auth: challenge_cooldown ref=$ref") }
+            throw org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException("Account verification required")
+        }
+        if (fresh) {
+            accountChallengeUntilMs = 0L
         }
         val allowCipher = shouldAllowSignatureCipher(t0, sigCipherBrokenUntilMs)
         val sts = runCatching {
@@ -148,6 +160,11 @@ object YouTubeSource {
                 throw c
             } catch (t: Throwable) {
                 val reason = (t as? YtmPlaybackInfo.FastUnavailable)?.reason ?: t.javaClass.simpleName
+                if ("_bot_check_" in reason) {
+                    accountChallengeUntilMs = elapsedClockMs() + ACCOUNT_CHALLENGE_COOLDOWN_MS
+                    Logbook.log("ytm-auth: verification_required ref=$ref")
+                    throw org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException("Account verification required")
+                }
                 if (reason == "sig_cipher_parse") {
                     sigCipherBrokenUntilMs = elapsedClockMs() + SIG_CIPHER_COOLDOWN_MS
                 }
@@ -165,6 +182,7 @@ object YouTubeSource {
                     sts = reqSts,
                     poToken = po,
                     requireDirectUrl = requireDirect,
+                    requireVideo = requireVideo,
                 )
             }
         }
@@ -186,6 +204,11 @@ object YouTubeSource {
                 throw c
             } catch (t: Throwable) {
                 val reason = (t as? YtmPlaybackInfo.FastUnavailable)?.reason ?: t.javaClass.simpleName
+                if ("_bot_check_" in reason) {
+                    accountChallengeUntilMs = elapsedClockMs() + ACCOUNT_CHALLENGE_COOLDOWN_MS
+                    Logbook.log("ytm-auth: verification_required ref=$ref")
+                    throw org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException("Account verification required")
+                }
                 if (reason == "sig_cipher_parse") {
                     sigCipherBrokenUntilMs = elapsedClockMs() + SIG_CIPHER_COOLDOWN_MS
                 }
@@ -203,6 +226,21 @@ object YouTubeSource {
         }
         val (firstParsed, firstReason) = tryParse(if (allowCipher) "direct" else "direct_tv", firstJson, permitCipher = allowCipher)
         if (firstParsed != null) return firstParsed
+
+        if ("_reload_required_" in firstReason) {
+            runCatching { com.music.spotui.di.YtmSessionManager.invalidateBootstrap() }
+            val reloadJson = try {
+                directFetcher(videoId, sts, if (allowCipher) authPo?.playerPoToken else null, !allowCipher)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                null
+            }
+            val (reloadParsed, reloadReason) = tryParse("direct_reload_retry", reloadJson, permitCipher = allowCipher)
+            if (reloadParsed != null) return reloadParsed
+            runCatching { Logbook.log("ytm-auth: fallback ref=$ref direct=$firstReason reload=$reloadReason pot=$hasPot ms=${elapsedClockMs() - t0}") }
+            return null
+        }
 
         if (allowCipher && firstReason == "sig_cipher_parse") {
             val tvJson = try {
@@ -238,6 +276,7 @@ object YouTubeSource {
         staticCache.clear()
         androidVrBlockedUntilMs = 0L
         sigCipherBrokenUntilMs = 0L
+        accountChallengeUntilMs = 0L
         YtmPlaybackInfo.clearVisitorCache()
     }
     private class Undecidable : IOException("Video classification unavailable")
@@ -342,10 +381,15 @@ object YouTubeSource {
         return searchCache.get(key) {
             // Extractors are mutable and never shared; only a completed list of immutable Hits is cached.
             val ext = ServiceList.YouTube.getSearchExtractor(query, listOf(filter), "")
-            ext.fetchPage()
-            checkInterrupted()
-            ext.initialPage.items.filterIsInstance<StreamInfoItem>().map {
-                Hit(it.url.replace("://music.youtube.com/", "://www.youtube.com/"), it.name, it.uploaderName.orEmpty(), it.duration)
+            try {
+                ext.fetchPage()
+                checkInterrupted()
+                ext.initialPage.items.filterIsInstance<StreamInfoItem>().map {
+                    Hit(it.url.replace("://music.youtube.com/", "://www.youtube.com/"), it.name, it.uploaderName.orEmpty(), it.duration)
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (e.javaClass.simpleName == "NothingFoundException") emptyList() else throw e
             }
         }
     }
@@ -417,7 +461,8 @@ object YouTubeSource {
         val startNs = System.nanoTime()
         var owner = false
         try {
-            val info = infoCache.get(accountKey(url, extractorLocale), fresh) {
+            val infoCacheKey = accountKey(url, extractorLocale) + if (accountPlaybackEnabledProvider()) "|account" else "|guest"
+            val info = infoCache.get(infoCacheKey, fresh) {
                 owner = true
                 // Scope the trace to the synchronous extraction so its HTTP calls log too.
                 try {
@@ -448,26 +493,52 @@ object YouTubeSource {
 
     fun videoId(url: String): String? = YouTubeUrlKey.videoId(url)
 
-    /**
-     * Fast playback metadata: tries direct URL clients (`VisionOS` then `ANDROID_VR`) first on the
-     * shared TLS pool, then authenticated direct fallback (skipping broken `signatureCipher` during
-     * cooldown), and finally full [infoInternal] once without recursive auth retries.
-     */
+    /** A player response normally contains both tracks. Share that request, including in-flight
+     * work, and only request a video-specific fallback if the first response was audio-only. */
     fun playbackInfo(url: String, fresh: Boolean = false, requireVideo: Boolean = false): StreamInfo {
         checkInterrupted()
         init()
+        val account = accountPlaybackEnabledProvider()
+        val attempt = runCatching {
+            Logbook.newAttempt(videoId(url), role = if (requireVideo) "video" else "audio")
+        }.getOrNull()
+        val key = accountKey(url, extractorLocale) + if (account) "|account" else "|guest"
+        val common = loadPlayback(url, fresh, key, account, videoOnly = false)
+        val result = if (!requireVideo || common.videoOnlyStreams.isNotEmpty()) {
+            common
+        } else {
+            loadPlayback(url, fresh, "$key|video", account, videoOnly = true)
+        }
+        if (attempt != null) {
+            runCatching {
+                Logbook.milestone(
+                    attempt = attempt,
+                    category = "ytm",
+                    stage = "format_fetch",
+                    decision = if (account) "account" else "guest",
+                    metrics = mapOf(
+                        "audio" to result.audioStreams.size.toString(),
+                        "video" to result.videoOnlyStreams.size.toString(),
+                        "fresh" to fresh.toString(),
+                    ),
+                )
+            }
+        }
+        return result
+    }
+
+    private fun loadPlayback(url: String, fresh: Boolean, cacheKey: String, account: Boolean, videoOnly: Boolean): StreamInfo {
         val id = videoId(url)
         val loc = Locale.getDefault()
-        val cacheKey = accountKey(url, extractorLocale) + if (requireVideo) "|v" else ""
         fun tryVisionOs(targetId: String): StreamInfo? {
             val fn = visionOsFetcher ?: YtmPlaybackInfo::fetchVisionOs
-            return fn(targetId, loc, requireVideo)
+            return fn(targetId, loc, videoOnly)
         }
         fun tryVr(targetId: String): StreamInfo? {
             if (elapsedClockMs() < androidVrBlockedUntilMs) return null
             val fn = androidVrFetcher ?: YtmPlaybackInfo::fetchAndroidVr
             return try {
-                fn(targetId, loc, requireVideo)
+                fn(targetId, loc, videoOnly)
             } catch (c: CancellationException) {
                 throw c
             } catch (t: Throwable) {
@@ -479,6 +550,25 @@ object YouTubeSource {
                 null
             }
         }
+        fun direct(targetId: String): StreamInfo? = runFastClientLadder(
+            listOf(
+                FastClientProbe("visionos") { tryVisionOs(targetId) },
+                FastClientProbe("android_vr") { tryVr(targetId) },
+            ),
+        ) { name, reason ->
+            runCatching { Logbook.log("ytm-fast: skip ref=${Logbook.aliasFor(targetId)} client=$name reason=$reason") }
+        }
+        fun full(forced: Boolean): StreamInfo {
+            if (forced && id != null) direct(id)?.let { return it }
+            try {
+                return infoInternal(url, forced, allowAuthRescue = false)
+            } catch (e: org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException) {
+                if (!account) throw e
+                // The guest extractor cannot diagnose the signed-in session.
+                Logbook.log("ytm-auth: guest_refused ref=${Logbook.aliasFor(id)}")
+                throw IOException("YouTube guest stream unavailable")
+            }
+        }
         return YtmPlaybackInfo.playback(
             videoId = id,
             cacheKey = cacheKey,
@@ -486,33 +576,11 @@ object YouTubeSource {
             ref = runCatching { Logbook.aliasFor(id) }.getOrDefault("anon"),
             op = YtMetadataTrace.nextOp(),
             cache = playbackCache,
-            fast = { videoId ->
-                val probes = buildList {
-                    add(FastClientProbe("visionos") { tryVisionOs(videoId) })
-                    add(FastClientProbe("android_vr") { tryVr(videoId) })
-                    if (accountPlaybackEnabledProvider()) {
-                        add(FastClientProbe("auth") { fetchAuthenticatedViaAccount(videoId, requireVideo = requireVideo) })
-                    }
-                }
-                runFastClientLadder(probes) { name, reason ->
-                    runCatching { Logbook.log("ytm-fast: skip ref=${Logbook.aliasFor(videoId)} client=$name reason=$reason") }
-                } ?: throw YtmPlaybackInfo.FastUnavailable("all_fast_clients_failed")
-            },
-            full = { forced ->
-                if (forced && id != null) {
-                    val probes = buildList {
-                        add(FastClientProbe("visionos") { tryVisionOs(id) })
-                        add(FastClientProbe("android_vr") { tryVr(id) })
-                        if (accountPlaybackEnabledProvider()) {
-                            add(FastClientProbe("auth") { fetchAuthenticatedViaAccount(id, requireVideo = requireVideo) })
-                        }
-                    }
-                    runFastClientLadder(probes)
-                        ?: infoInternal(url, true, allowAuthRescue = false)
-                } else {
-                    infoInternal(url, false, allowAuthRescue = false)
-                }
-            },
+            account = if (account) {
+                { target -> fetchAuthenticatedViaAccount(target, requireVideo = videoOnly, fresh = fresh) }
+            } else null,
+            fast = { target -> direct(target) ?: throw YtmPlaybackInfo.FastUnavailable("all_fast_clients_failed") },
+            full = ::full,
         )
     }
 

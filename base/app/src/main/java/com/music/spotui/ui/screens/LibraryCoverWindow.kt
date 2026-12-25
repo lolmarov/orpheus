@@ -140,13 +140,17 @@ internal fun WarmLibraryCovers(
                     }.filter { it.startsWith("https://") || it.startsWith("http://") }.toSet()
                     val dropped = targets.keys - urls
                     if (dropped.isNotEmpty()) CoverTelemetry.onPreloadCancelled("library", dropped.size, "out_of_window")
-                    for (url in dropped) targets.remove(url)?.let { requests.clear(it) }
+                    for (url in dropped) {
+                        targets.remove(url)?.let { requests.clear(it) }
+                    }
                     for (url in urls) {
                         targets.getOrPut(url) {
                             CoverTelemetry.onPreloadQueued("library", url, sizePx, "scroll")
                             requests.buildCoverCropRequest(url, sizePx)
                                 .priority(Priority.LOW)
-                                .listener(CoverTelemetry.preloadListener("library", url, sizePx))
+                                .listener(CoverTelemetry.preloadListener("library", url, sizePx) {
+                                    targets.remove(url)
+                                })
                                 .preload(sizePx, sizePx)
                         }
                     }
@@ -219,7 +223,9 @@ internal fun WarmShelfCovers(list: LazyListState, rows: List<Pair<String, List<S
                             CoverTelemetry.onPreloadQueued(screen, resolved, sizePx, "scroll")
                             requests.buildCoverCropRequest(resolved, sizePx)
                                 .priority(Priority.LOW)
-                                .listener(CoverTelemetry.preloadListener(screen, resolved, sizePx))
+                                .listener(CoverTelemetry.preloadListener(screen, resolved, sizePx) {
+                                    targets.remove(url)
+                                })
                                 .preload(sizePx, sizePx)
                         }
                     }
@@ -232,29 +238,54 @@ internal fun WarmShelfCovers(list: LazyListState, rows: List<Pair<String, List<S
     }
 }
 
-/** Preloads covers ahead/behind for a horizontal `LazyRow` shelf with matching crop `EngineKey`. */
+internal fun rowCoverTargets(
+    keys: List<String>, urls: List<String?>, visible: List<Any?>,
+    heading: ContextCoverWindow.Direction, metered: Boolean,
+): Set<String> = keyedCoverWindow(keys, visible, heading, metered, ahead = 4, behind = 1, meteredLimit = 1)
+    .filterNot { keys[it] in visible }
+    .mapNotNull { urls.getOrNull(it)?.takeIf { url -> url.startsWith("http") } }
+    .toSet()
+
+/**
+ * Preloads covers ahead/behind for a horizontal `LazyRow` shelf with matching crop `EngineKey`.
+ * [keys] are the very item keys the row passes to `items`, [urls] the very URLs its `DualCoverBox`
+ * displays; a key whose cover is blank keeps its `null` slot so windows stay aligned with the row.
+ */
 @Composable
 internal fun WarmRowCovers(
     rowState: LazyListState,
     keys: List<String>,
-    urls: List<String>,
+    urls: List<String?>,
     sizePx: Int,
     screen: String = "shelf_row",
 ) {
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(rowState, keys, urls, sizePx, lifecycle, context) {
-        if (keys.isEmpty() || urls.isEmpty()) return@LaunchedEffect
+        if (keys.isEmpty() || urls.none { !it.isNullOrBlank() }) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             val requests = Glide.with(context)
             val targets = mutableMapOf<String, Target<*>>()
             var anchor = -1
             var heading = ContextCoverWindow.Direction.DOWN
             val indexOf = keys.withIndex().associate { it.value to it.index }
+            fun clearTargets(reason: String) {
+                if (targets.isNotEmpty()) {
+                    CoverTelemetry.onPreloadCancelled(screen, targets.size, reason)
+                    targets.values.forEach { requests.clear(it) }
+                    targets.clear()
+                }
+            }
+            fun skipReason(): String = when {
+                SongPlayer.isBuffering -> "buffering"
+                DataSaver.active -> "data_saver"
+                !NetworkMonitor.online.value -> "offline"
+                else -> "out_of_window"
+            }
             try {
                 snapshotFlow {
                     if (!canPreloadCoversNow(DataSaver.active, SongPlayer.isBuffering, NetworkMonitor.online.value)) {
-                        IntRange.EMPTY
+                        emptySet<String>()
                     } else {
                         val visible = rowState.layoutInfo.visibleItemsInfo.map { it.key }
                         val seen = ContextCoverWindow.visibleIndices(indexOf, visible)
@@ -262,29 +293,37 @@ internal fun WarmRowCovers(
                             ContextCoverWindow.direction(anchor, seen.first)?.let { heading = it }
                             anchor = seen.first
                         }
-                        keyedCoverWindow(keys, visible, heading, DataSaver.metered, ahead = 4, behind = 1, meteredLimit = 1)
+                        rowCoverTargets(keys, urls, visible, heading, DataSaver.metered)
                     }
-                }.collectLatest { range ->
-                    if (range.isEmpty()) {
-                        targets.values.forEach { requests.clear(it) }
-                        targets.clear()
+                }.collectLatest { wanted ->
+                    if (wanted.isEmpty()) {
+                        clearTargets(skipReason())
                         return@collectLatest
                     }
-                    delay(120)
-                    val wanted = range.mapNotNull { urls.getOrNull(it)?.takeIf { u -> u.startsWith("http") } }.toSet()
-                    for (url in targets.keys - wanted) targets.remove(url)?.let { requests.clear(it) }
+                    delay(80)
+                    // Keep already-visible URLs alive in targets so scrolling an item into view never aborts its in-flight Glide job.
+                    val visibleSet = rowState.layoutInfo.visibleItemsInfo.map { it.key }.toSet()
+                    val visibleUrls = keys.indices
+                        .filter { keys[it] in visibleSet }
+                        .mapNotNull { urls.getOrNull(it)?.takeIf { u -> u.startsWith("http") } }
+                        .toSet()
+                    val dropped = targets.keys - (wanted + visibleUrls)
+                    if (dropped.isNotEmpty()) CoverTelemetry.onPreloadCancelled(screen, dropped.size, "out_of_window")
+                    for (url in dropped) targets.remove(url)?.let { requests.clear(it) }
                     for (url in wanted) {
                         targets.getOrPut(url) {
+                            CoverTelemetry.onPreloadQueued(screen, url, sizePx, "scroll")
                             requests.buildCoverCropRequest(url, sizePx)
                                 .priority(Priority.LOW)
-                                .listener(CoverTelemetry.preloadListener(screen, url, sizePx))
+                                .listener(CoverTelemetry.preloadListener(screen, url, sizePx) {
+                                    targets.remove(url)
+                                })
                                 .preload(sizePx, sizePx)
                         }
                     }
                 }
             } finally {
-                targets.values.forEach { requests.clear(it) }
-                targets.clear()
+                clearTargets("dispose")
             }
         }
     }
@@ -332,7 +371,7 @@ internal fun WarmSearchCovers(
                         }
                         return@collectLatest
                     }
-                    delay(120)
+                    delay(80)
                     val wanted = range.mapNotNull { entryUrls.getOrNull(it)?.takeIf { u -> u.startsWith("http") } }.toSet()
                     val dropped = targets.keys - wanted
                     if (dropped.isNotEmpty()) CoverTelemetry.onPreloadCancelled("search", dropped.size, "out_of_window")
@@ -342,7 +381,9 @@ internal fun WarmSearchCovers(
                             CoverTelemetry.onPreloadQueued("search", url, sizePx, "scroll")
                             requests.buildCoverCropRequest(url, sizePx)
                                 .priority(Priority.LOW)
-                                .listener(CoverTelemetry.preloadListener("search", url, sizePx))
+                                .listener(CoverTelemetry.preloadListener("search", url, sizePx) {
+                                    targets.remove(url)
+                                })
                                 .preload(sizePx, sizePx)
                         }
                     }

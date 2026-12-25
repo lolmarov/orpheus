@@ -2,12 +2,13 @@ package com.music.spotui.ui.screens
 
 import app.myspoti.engine.R
 
-/** One row Settings' search finds: its title, its description (0: none), where it is ([place]), and legacy search aliases. */
+/** One row Settings' search finds: its title, its description (0: none), where it is ([place]), legacy search aliases, and optional scroll anchor [id]. */
 internal class SettingsEntry(
     val title: Int,
     val detail: Int,
     val place: String,
     val aliases: List<String> = emptyList(),
+    val id: String = "",
 )
 
 /**
@@ -60,10 +61,15 @@ internal object SettingsSearch {
             R.string.settings_group_accounts,
             0,
             GROUP_ACCOUNTS,
-            aliases = listOf("аккаунты", "подключения", "spotify", "youtube music", "ytm", "вход"),
+            aliases = listOf("аккаунты", "подключения", "spotify", "youtube", "youtube music", "ytm", "ютуб", "вход"),
         ),
         SettingsEntry(R.string.spotify_account, 0, GROUP_ACCOUNTS),
-        SettingsEntry(R.string.ytm_account_title, 0, GROUP_ACCOUNTS),
+        SettingsEntry(
+            R.string.ytm_account_title,
+            0,
+            GROUP_ACCOUNTS,
+            aliases = listOf("youtube", "ytm", "ютуб", "youtube music"),
+        ),
         SettingsEntry(R.string.settings_double_like_title, R.string.settings_double_like_detail, GROUP_ACCOUNTS),
 
         // 2: AI Selection
@@ -93,6 +99,13 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_loudness_norm_title, R.string.settings_loudness_norm_detail, GROUP_PLAYBACK),
         SettingsEntry(R.string.settings_autoplay_title, R.string.settings_autoplay_detail, GROUP_PLAYBACK),
         SettingsEntry(R.string.settings_keep_playing_title, R.string.settings_keep_playing_detail, GROUP_PLAYBACK),
+        SettingsEntry(
+            R.string.settings_ytm_account_playback_title,
+            R.string.settings_ytm_account_playback_detail,
+            GROUP_PLAYBACK,
+            aliases = listOf("youtube", "ytm", "ютуб", "youtube music", "аккаунт", "клипы"),
+            id = "ytm_account_playback",
+        ),
         SettingsEntry(R.string.settings_transitions_title, R.string.settings_transitions_detail, PLACE_TRANSITIONS),
         SettingsEntry(R.string.settings_automix_segue, R.string.settings_automix_segue_detail, PLACE_TRANSITIONS),
         SettingsEntry(R.string.settings_automix_session, R.string.settings_automix_session_detail, PLACE_TRANSITIONS),
@@ -145,7 +158,15 @@ internal object SettingsSearch {
             R.string.settings_offline_cache_title,
             R.string.settings_storage_clear_cache,
             PLACE_STORAGE,
-            aliases = listOf("память", "хранилище", "кэш", "очистить кэш", "офлайн"),
+            aliases = listOf("память", "хранилище", "кеш", "кэш", "очистить кеш", "очистить кэш", "офлайн"),
+            id = "storage_clear_cache",
+        ),
+        SettingsEntry(
+            R.string.settings_storage_media_cache,
+            R.string.settings_storage_media_cache_detail,
+            PLACE_STORAGE,
+            aliases = listOf("кеш", "кэш", "медиакеш", "медиакэш", "лимит", "хранилище", "память"),
+            id = "media_cache",
         ),
         SettingsEntry(R.string.settings_download_lyrics_title, R.string.settings_download_lyrics_detail, PLACE_STORAGE),
         SettingsEntry(
@@ -168,10 +189,15 @@ internal object SettingsSearch {
                 "отправлять прослушивания в историю youtube music",
                 "история ytm",
                 "история youtube",
+                "youtube",
+                "ytm",
+                "ютуб",
                 "recap",
                 "watchtime",
                 "синхронизация ytm",
+                "синхронизация истории",
             ),
+            id = "ytm_history_sync",
         ),
 
         // 6: Lyrics

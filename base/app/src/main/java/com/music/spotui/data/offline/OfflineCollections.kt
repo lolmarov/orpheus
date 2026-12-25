@@ -1253,7 +1253,15 @@ object OfflineCollections {
         val songs = c.trackIds.mapNotNull { id -> OfflineStore.tracks[id]?.takeIf { OfflineStore.isExactDownloaded(id) }?.let(OfflineStore::toSong) }
         if (songs.isEmpty()) return null
         return normalizeOfflinePageCovers(
-            ContextPageModel(uri = canonical, type = c.type, name = c.name, coverUri = songs.first().coverUri, tracks = songs),
+            ContextPageModel(
+                uri = canonical,
+                type = c.type,
+                name = c.name,
+                coverUri = songs.first().coverUri,
+                tracks = songs,
+                metaLine = "Показаны только скачанные",
+                complete = false,
+            ),
         )
     }
 

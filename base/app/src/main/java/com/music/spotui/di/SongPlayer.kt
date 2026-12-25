@@ -1874,6 +1874,10 @@ object SongPlayer {
             Log.w(TAG, "play of $itemUri failed: ${t.message}")
         }
         if (!isLatest()) return
+        playing = false
+        bufferingState.value = false
+        boundState?.updatePlayingState(false)
+        pushNotification(null, library[itemUri] ?: false)
         OfflineSwitchController.onOnlinePlayFailed(trackIdOf(itemUri))
     }
 
@@ -2038,14 +2042,19 @@ object SongPlayer {
             currentContextUri = effectiveCtxUri
             if (effectiveCtxName.isNotBlank()) registerContextName(effectiveCtxUri, effectiveCtxName)
         }
+        // Always switch identity away from any prior local/YTM session immediately, even when pickedSong is null.
+        currentTrackId = if (episodeId != null) "" else trackId
+        durationMs = pickedSong?.durationMs?.takeIf { it > 0 }?.toLong() ?: 0L
+        savedSource = com.music.spotui.data.preferences.LastSession.SOURCE_SPOTIFY
+        savedAtMs = 0L
+        restoredLocal = false
+        _nowPlaying.value = _nowPlaying.value.copy(
+            contextUri = effectiveCtxUri,
+            contextName = effectiveCtxName,
+            uri = itemUri,
+            provider = "",
+        )
         if (pickedSong != null) {
-            currentTrackId = if (episodeId != null) "" else trackId
-            _nowPlaying.value = _nowPlaying.value.copy(
-                contextUri = effectiveCtxUri.ifBlank { _nowPlaying.value.contextUri },
-                contextName = effectiveCtxName.ifBlank { _nowPlaying.value.contextName },
-                uri = itemUri,
-                provider = "",
-            )
             boundState?.updateSongState(
                 coverUri = pickedSong.coverUri,
                 title = pickedSong.title,
@@ -2644,7 +2653,13 @@ object SongPlayer {
     private fun pauseSilently(send: Boolean = true, by: String = "user") {
         if (LocalPlayer.active.value) { LocalPlayer.pause(by); return }
         intendPaused()
-        positionMs = getCurrentPosition(); positionAt = SystemClock.elapsedRealtime(); playing = false
+        positionMs = getCurrentPosition(); positionAt = SystemClock.elapsedRealtime()
+        playing = false
+        bufferingState.value = false
+        pendingTrackId = ""
+        pendingItemUri = null
+        boundState?.updatePlayingState(false)
+        pushNotification(null, _nowPlaying.value.uri.takeIf { it.isNotBlank() }?.let { library[it] } ?: false)
         if (send) { transport(pullBack = false) { api.player.pause() }; jamFollowUp(wantPaused = true) }
     }
 
@@ -4875,12 +4890,22 @@ object SongPlayer {
     }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    internal fun existingMediaCacheOrNull(): androidx.media3.datasource.cache.SimpleCache? = MediaCacheHolder.cache
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     internal fun mediaCache(context: Context): androidx.media3.datasource.cache.SimpleCache =
         MediaCacheHolder.cache ?: synchronized(this) {
-            MediaCacheHolder.cache ?: androidx.media3.datasource.cache.SimpleCache(
-                java.io.File(context.cacheDir, "media"),
-                androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor(com.music.spotui.data.AppStorage.mediaCacheLimit()),
-                androidx.media3.database.StandaloneDatabaseProvider(context),
-            ).also { MediaCacheHolder.cache = it }
+            MediaCacheHolder.cache ?: run {
+                val evictor = com.music.spotui.data.DynamicLruCacheEvictor(
+                    initialMaxBytes = com.music.spotui.data.AppStorage.mediaCacheLimit(),
+                    writeAllowed = { com.music.spotui.data.AppStorage.canWriteBackgroundCache(context.applicationContext) },
+                )
+                com.music.spotui.data.AppStorage.mediaEvictor = evictor
+                androidx.media3.datasource.cache.SimpleCache(
+                    java.io.File(context.cacheDir, "media"),
+                    evictor,
+                    androidx.media3.database.StandaloneDatabaseProvider(context),
+                ).also { MediaCacheHolder.cache = it }
+            }
         }
 }

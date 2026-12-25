@@ -268,7 +268,9 @@ fun DualCoverBox(
     coverSize: Dp = SHELF_CARD_COVER_SIZE,
     badge: (@Composable () -> Unit)? = null,
 ) {
-    val resolvedCover = remember(coverUri) { resolveCoverCardUrl(coverUri) }
+    val resolvedCover = remember(coverUri, coverSize) {
+        if (coverSize <= 64.dp) resolveCoverTileUrl(coverUri) else resolveCoverCardUrl(coverUri)
+    }
     val coverPx = with(LocalDensity.current) { coverSize.roundToPx() }
     Box(
         modifier = modifier

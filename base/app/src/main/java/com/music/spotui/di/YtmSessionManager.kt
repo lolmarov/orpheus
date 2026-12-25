@@ -448,12 +448,17 @@ object YtmSessionManager {
      * Fetches `/youtubei/v1/player` directly using the signed-in session cookies without spawning
      * or waiting on a persistent hidden WebView.
      */
+    fun invalidateBootstrap() {
+        if (accountLazy.isInitialized()) account.invalidateBootstrap()
+    }
+
     suspend fun fetchAuthenticatedPlayerDirect(
         videoId: String,
         cpn: String,
         sts: Long? = null,
         poToken: String? = null,
         requireDirectUrl: Boolean = false,
+        requireVideo: Boolean = false,
     ): kotlinx.serialization.json.JsonObject? {
         if (!_signedIn.value) return null
         return try {
@@ -463,6 +468,7 @@ object YtmSessionManager {
                 sts = sts,
                 poToken = poToken,
                 requireDirectUrl = requireDirectUrl,
+                requireVideo = requireVideo,
             )
         } catch (c: kotlinx.coroutines.CancellationException) {
             throw c

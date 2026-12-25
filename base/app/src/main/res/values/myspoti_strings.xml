@@ -612,7 +612,7 @@
     <string name="settings_download_sync_title">Downloaded Spotify tracks (local only)</string>
     <string name="settings_download_sync_detail">Downloaded Spotify files play locally and are counted only in Orpheus listening history. Orpheus does not launch a hidden background Web Player for downloaded files and does not send offline listens to Spotify or guarantee Wrapped inclusion.</string>
     <string name="settings_ytm_history_sync_title">Send plays to YouTube Music history</string>
-    <string name="settings_ytm_history_sync_detail">Sends authenticated YouTube playback and watchtime pings for real YouTube Music plays (and downloaded YTM tracks while online). Respects private session and Data Saver. Orpheus cannot detect whether YouTube Watch History is paused on your account, does not replay offline backlogs, and cannot guarantee Recap inclusion.</string>
+    <string name="settings_ytm_history_sync_detail">When online, sends YouTube Music playback pings, including downloaded tracks. No offline queue is created.</string>
     <string name="recovery_waiting_network">Waiting for network…</string>
     <string name="recovery_paused_reason">No network · playback paused</string>
     <string name="recovery_resume_action">Resume</string>
@@ -774,12 +774,12 @@
     <string name="settings_download_lyrics_detail">A downloaded song keeps its lyrics, shown without a connection</string>
     <string name="settings_section_storage">Storage</string>
     <string name="settings_storage_media_cache">Media cache</string>
-    <string name="settings_storage_media_cache_detail">Canvas videos kept on this phone, so they are not downloaded again.</string>
-    <string name="settings_storage_media_cache_restart">Canvas videos kept on this phone. The new size applies when the app starts again.</string>
+    <string name="settings_storage_media_cache_detail">Streaming audio, video clips, and Canvas kept on this phone for faster replay.</string>
+    <string name="settings_storage_media_cache_restart">Streaming audio, video clips, and Canvas. The new limit applies safely in the background or on next launch.</string>
     <string name="settings_storage_mb">%1$d MB</string>
     <string name="settings_storage_gb">%1$d GB</string>
     <string name="settings_storage_clear_cache">Clear cache</string>
-    <string name="settings_storage_clear_cache_detail">%1$s: Canvas videos, covers and AutoMix analyses. Downloads are kept.</string>
+    <string name="settings_storage_clear_cache_detail">%1$s: streaming audio, video clips, Canvas, covers and AutoMix analyses. Downloads are kept.</string>
     <string name="settings_storage_cleared">Cache cleared</string>
     <string name="settings_automix_cache">AutoMix analyses</string>
     <string name="settings_automix_cache_detail">%1$s on this phone. Cleared, songs are analysed again when they play.</string>
@@ -1011,6 +1011,6 @@
     <string name="download_network_wifi_only_detail">Save mobile data — downloads wait until Wi-Fi is connected</string>
     <string name="download_waiting_wifi_toast">Download waiting for Wi-Fi («Wi-Fi only» is enabled).</string>
     <string name="settings_ytm_account_playback_title">Play YouTube via account</string>
-    <string name="settings_ytm_account_playback_detail">Use your signed-in YouTube Music WebView session for songs and clips — avoids bot checks and age gates.</string>
+    <string name="settings_ytm_account_playback_detail">Orpheus uses your YouTube Music sign-in for tracks and clips. YouTube may still ask for verification.</string>
     <string name="settings_ytm_account_playback_signed_out">Sign in to YouTube Music in Accounts to play through your account.</string>
 </resources>

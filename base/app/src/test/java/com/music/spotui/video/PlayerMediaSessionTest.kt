@@ -1502,6 +1502,19 @@ class PlayerMediaSessionTest {
     }
 
     @Test
+    fun `automatic YTM metadata failure leaves audio usable without a missing clip error`() = withSession(
+        initialPreferredMode = PreferredMediaMode.CLIP
+    ) { session, resolver, _, _, _, _, _, _ ->
+        resolver.resolveHandler = { null }
+        session.setTrack("ytm:nbuCy7jS61Y")
+        session.dispatch(MediaIntent.Prepare("ytm:nbuCy7jS61Y", "Track", "Artist", 180_000L))
+        assertEquals(ClipState.Idle, session.state.value.clipState)
+        assertFalse(session.state.value.clipResolveFailed)
+        assertFalse(session.state.value.clipFailed)
+        assertFalse(session.state.value.displayPhase == ClipDisplayPhase.ERROR)
+    }
+
+    @Test
     fun `retry works when Ready is absent, recreates player on decoder error, and double tap is single-flight`() = withSession(
         initialPreferredMode = PreferredMediaMode.CLIP
     ) { session, resolver, playback, _, _, _, _, _ ->

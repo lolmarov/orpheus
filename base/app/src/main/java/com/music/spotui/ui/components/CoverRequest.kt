@@ -159,12 +159,18 @@ internal object CoverTelemetry {
         }
     }
 
-    fun preloadListener(screen: String, url: String, sizePx: Int): RequestListener<Drawable> =
+    fun preloadListener(
+        screen: String,
+        url: String,
+        sizePx: Int,
+        onFailed: (() -> Unit)? = null,
+    ): RequestListener<Drawable> =
         object : RequestListener<Drawable> {
             override fun onLoadFailed(
                 e: GlideException?, model: Any?, target: Target<Drawable>, isFirstResource: Boolean,
             ): Boolean {
                 onPreloadDone(screen, url, sizePx, "FAILED", ok = false)
+                onFailed?.invoke()
                 return false
             }
 
@@ -175,4 +181,42 @@ internal object CoverTelemetry {
                 return false
             }
         }
+
+    /** Classifies a GlideException into a bounded retryable/terminal bucket (never logs raw URLs). */
+    fun isTransientFailure(e: GlideException?): Boolean {
+        if (e == null) return true
+        val rootCauses = e.rootCauses
+        if (rootCauses.any { it is com.music.spotui.data.DataSaver.Blocked }) return false
+        val msg = (listOfNotNull(e.message) + rootCauses.mapNotNull { it.message }).joinToString(" ").lowercase()
+        if ("404" in msg || "410" in msg || "decode" in msg || "invalid image" in msg || "malformed" in msg) return false
+        return true
+    }
+}
+
+/**
+ * Tracks bounded retry state for visible cover composables (1 automatic retry on transient failure
+ * while the row remains mounted, cancelled automatically on key/URL change).
+ */
+internal class CoverRetryPolicy(private val maxAutoRetries: Int = 1) {
+    private val attempts = mutableMapOf<String, Int>()
+
+    fun shouldRetry(key: String, transient: Boolean): Boolean {
+        if (!transient) return false
+        val count = attempts[key] ?: 0
+        if (count >= maxAutoRetries) return false
+        attempts[key] = count + 1
+        return true
+    }
+
+    fun clear(key: String) {
+        attempts.remove(key)
+    }
+
+    fun retainOnly(keys: Set<String>) {
+        attempts.keys.retainAll(keys)
+    }
+
+    fun clearAll() {
+        attempts.clear()
+    }
 }

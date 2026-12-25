@@ -744,12 +744,12 @@
     <string name="settings_download_lyrics_detail">已下载的歌曲会保留歌词，无网络时也能显示</string>
     <string name="settings_section_storage">存储空间</string>
     <string name="settings_storage_media_cache">媒体缓存</string>
-    <string name="settings_storage_media_cache_detail">保存在此手机上的 Canvas 视频，避免重复下载。</string>
-    <string name="settings_storage_media_cache_restart">保存在此手机上的 Canvas 视频。新大小将在应用下次启动时生效。</string>
+    <string name="settings_storage_media_cache_detail">保存在此手机上的流媒体音频、视频剪辑和 Canvas，以便更快重播。</string>
+    <string name="settings_storage_media_cache_restart">流媒体音频、视频剪辑和 Canvas。新大小将在后台或下次启动时安全生效。</string>
     <string name="settings_storage_mb">%1$d MB</string>
     <string name="settings_storage_gb">%1$d GB</string>
     <string name="settings_storage_clear_cache">清除缓存</string>
-    <string name="settings_storage_clear_cache_detail">%1$s：Canvas 视频、封面和 AutoMix 分析。下载内容会保留。</string>
+    <string name="settings_storage_clear_cache_detail">%1$s：流媒体音频、视频剪辑、Canvas、封面和 AutoMix 分析。下载内容会保留。</string>
     <string name="settings_storage_cleared">缓存已清除</string>
     <string name="settings_automix_cache">AutoMix 分析</string>
     <string name="settings_automix_cache_detail">此手机上占用 %1$s。清除后，歌曲播放时会重新分析。</string>

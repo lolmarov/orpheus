@@ -312,6 +312,60 @@ class YtmLibrary(
         return songs(LIKED_MUSIC, 2000, firstAnswer = first).tracks.size
     }
 
+    /**
+     * Streams paged browse results page-by-page so cold-start UI can render page 1 immediately
+     * without waiting for all continuation pages. Merges items stably by [keyOf].
+     */
+    private suspend fun <T> pagedBrowseProgressive(
+        browseId: String,
+        keyOf: (T) -> String,
+        extract: (JsonObject) -> List<T>,
+        onPage: suspend (items: List<T>, isComplete: Boolean) -> Unit,
+    ): List<T> {
+        val merged = LinkedHashMap<String, T>()
+        var answer: JsonObject = api.browse(browseId)
+        var pages = 1
+        while (true) {
+            for (item in extract(answer)) {
+                val key = keyOf(item)
+                if (key.isNotBlank() && !merged.containsKey(key)) merged[key] = item
+            }
+            val token = YtmParse.continuation(answer)
+            val complete = token == null || pages >= maxPages
+            onPage(merged.values.toList(), complete)
+            if (complete) return merged.values.toList()
+            answer = api.browseMore(token)
+            pages++
+        }
+    }
+
+    suspend fun playlistsProgressive(
+        onPage: suspend (items: List<Playlist>, isComplete: Boolean) -> Unit,
+    ): List<Playlist> = pagedBrowseProgressive(
+        browseId = LIKED_PLAYLISTS,
+        keyOf = { it.uri },
+        extract = { answer -> YtmParse.cards(answer).filterIsInstance<Item.PlaylistItem>().map { it.playlist } },
+        onPage = onPage,
+    )
+
+    suspend fun albumsProgressive(
+        onPage: suspend (items: List<Album>, isComplete: Boolean) -> Unit,
+    ): List<Album> = pagedBrowseProgressive(
+        browseId = LIKED_ALBUMS,
+        keyOf = { it.uri },
+        extract = { answer -> YtmParse.libraryAlbums(answer) },
+        onPage = onPage,
+    )
+
+    suspend fun subscribedArtistsProgressive(
+        onPage: suspend (items: List<Artist>, isComplete: Boolean) -> Unit,
+    ): List<Artist> = pagedBrowseProgressive(
+        browseId = SUBSCRIBED_ARTISTS,
+        keyOf = { it.uri },
+        extract = { answer -> YtmParse.libraryArtists(answer) },
+        onPage = onPage,
+    )
+
     private suspend fun <T> pagedBrowse(browseId: String, extract: (JsonObject) -> List<T>): List<T> {
         val out = ArrayList<T>()
         var answer: JsonObject = api.browse(browseId)

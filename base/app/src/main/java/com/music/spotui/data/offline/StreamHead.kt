@@ -120,8 +120,10 @@ private const val MAX_UA_CHARS = 512
 private val NATIVE_UA_PREFIXES = listOf(
     "com.google.android.youtube/",
     "com.google.android.apps.youtube.music/",
+    "com.google.android.apps.youtube.vr.oculus/",
     "com.google.ios.youtube/",
     "com.google.visionos.youtube/",
+    "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/",
 )
 
 /**

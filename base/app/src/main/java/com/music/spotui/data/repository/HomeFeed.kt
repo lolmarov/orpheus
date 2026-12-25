@@ -2597,8 +2597,9 @@ class HomeFeed(
 
     private fun spotifyProfileKey(status: AccountStatus): String {
         if (!status.spotifyConnected) return ""
-        val user = status.spotifyUser?.trim().orEmpty()
-        return if (user.isNotBlank()) "sp:$user" else "sp:connected-unknown"
+        val stableId = status.spotifyAccountId?.trim().orEmpty()
+        val key = stableId.ifBlank { status.spotifyUser?.trim().orEmpty() }
+        return if (key.isNotBlank()) "sp:$key" else "sp:connected-unknown"
     }
 
     private fun ytmProfileKey(status: AccountStatus): String {

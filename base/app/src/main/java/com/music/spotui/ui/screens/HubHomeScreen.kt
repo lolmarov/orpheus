@@ -196,6 +196,25 @@ fun HubHomeScreen(navController: NavController) {
     }
 
     val listState = rememberLazyListState()
+    // Keep the user's scrolled viewport anchored when History inserts above recommendations.
+    var hadHistory by remember { mutableStateOf(state.recentlyPlayed.isNotEmpty()) }
+    val hasHistoryNow = state.recentlyPlayed.isNotEmpty()
+    LaunchedEffect(hasHistoryNow) {
+        if (!hadHistory && hasHistoryNow && listState.firstVisibleItemIndex > 0) {
+            val anchorIndex = listState.firstVisibleItemIndex
+            val anchorOffset = listState.firstVisibleItemScrollOffset
+            val anchorKey = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == anchorIndex }?.key
+            if (anchorKey != null) {
+                androidx.compose.runtime.withFrameNanos { }
+                val newIdx = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == anchorKey }?.index
+                    ?: (anchorIndex + 2)
+                if (newIdx != listState.firstVisibleItemIndex) {
+                    listState.scrollToItem(newIdx, anchorOffset)
+                }
+            }
+        }
+        hadHistory = hasHistoryNow
+    }
     val coverRows = remember(pinnedSections, dailyTodayShelves, state) {
         buildList {
             val activeMood = state.hubActiveMood
@@ -207,7 +226,7 @@ fun HubHomeScreen(navController: NavController) {
             }
             val realMainRecs = state.mainRecommendations.filterNot { it.isMissingSpotifyMix() }
             realMainRecs.chunked(2).forEach { chunk ->
-                val rowKey = "main-row-${chunk.joinToString("-") { "${it.service}:${it.uri.ifBlank { it.id }}" }}"
+                val rowKey = "main-row-${chunk.joinToString("-") { "${it.service}-${it.id}" }}"
                 add(rowKey to chunk.map { it.coverUri }.filter { it.isNotBlank() })
             }
             add("sp-shelf" to state.spotifyShelf.take(4).map { it.coverUri })

@@ -72,7 +72,14 @@ class ExtensionMediaHttp(
             if (hops >= MAX_REDIRECTS) throw refuse(current, "more than $MAX_REDIRECTS redirects")
             val next = current.resolve(location) ?: throw refuse(current, "bad redirect")
             if (current.isHttps && !next.isHttps) throw refuse(next, "redirect from https to http")
-            if (!sameOrigin(current, next)) sent = emptyMap()
+            if (!sameOrigin(current, next)) {
+                sent = if (current.isHttps && next.isHttps && isGooglevideoHost(current.host) && isGooglevideoHost(next.host)) {
+                    // Keep non-credential playback headers across googlevideo CDN host hops (rr1 -> rr3).
+                    sent.filterKeys { it.equals("User-Agent", true) || it.equals("Origin", true) || it.equals("Referer", true) }
+                } else {
+                    emptyMap()
+                }
+            }
             hops++
             current = next
         }
@@ -94,6 +101,11 @@ class ExtensionMediaHttp(
 
         /** The same host and port: where the extension's headers may follow. */
         fun sameOrigin(a: HttpUrl, b: HttpUrl): Boolean = a.host.equals(b.host, ignoreCase = true) && a.port == b.port
+
+        private fun isGooglevideoHost(host: String): Boolean {
+            val h = host.lowercase()
+            return h == "googlevideo.com" || h.endsWith(".googlevideo.com")
+        }
 
         /** The extension's [headers] under the app's [fixed] ones; `Accept-Encoding: identity` unless either set it (media is never compressed). */
         internal fun build(headers: Map<String, String>, fixed: Map<String, String>): Headers {

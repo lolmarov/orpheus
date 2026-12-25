@@ -300,6 +300,8 @@ object OrpheusPoTokenProvider : PoTokenProvider {
         synchronized(lock) {
             potCache.clear()
             sessionPotCache.clear()
+            badWebView = false
+            disabledUntilMs = 0L
         }
     }
 
@@ -332,9 +334,6 @@ object OrpheusPoTokenProvider : PoTokenProvider {
         }
     }
 
-    override fun getWebEmbedClientPoToken(videoId: String): PoTokenResult? = null
-    override fun getAndroidClientPoToken(videoId: String): PoTokenResult? = null
-    override fun getIosClientPoToken(videoId: String): PoTokenResult? = null
 
     private fun mintPair(
         sessionId: String,

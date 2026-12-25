@@ -37,7 +37,7 @@ android {
     // signed with the first key, as "Orpheus Beta"; releases are "app.myspoti.stable",
     // signed with their own key, as "Orpheus".
     // Local builds (no version given) are on the beta side, like the phone test builds.
-    val version = (findProperty("appVersionName") as String?) ?: "0.8.0"
+    val version = (findProperty("appVersionName") as String?) ?: "0.8.1"
     // "-beta" / "-alpha" predicate for the app id, the label and the log stripping.
     val beta = findProperty("appVersionName") == null || version.contains("-beta") || version.contains("-alpha")
     defaultConfig {
@@ -49,7 +49,7 @@ android {
         minSdk = 29
         targetSdk = 36
         // CI release builds pass the tag's version (-PappVersionName / -PappVersionCode).
-        versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 800
+        versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 801
         versionName = version
         // Public origin only. Never put credentials or a user-specific endpoint in the APK.
         val djOrigin = providers.gradleProperty("djGatewayUrl").orNull.orEmpty().trim().trimEnd('/')
@@ -254,7 +254,7 @@ dependencies {
     // (faster start, less jank; Play does this itself for store installs).
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     // YouTube music videos (search + streams), as in Spotui / NewPipe.
-    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.5")
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
     // The extractor exposes this type in its public API but declares it runtime-only.
     compileOnly("com.github.TeamNewPipe:nanojson:e9d656ddb49a412a5a0a5d5ef20ca7ef09549996")
     testCompileOnly("com.github.TeamNewPipe:nanojson:e9d656ddb49a412a5a0a5d5ef20ca7ef09549996")
@@ -287,7 +287,7 @@ dependencies {
  */
 tasks.register("collectApks") {
     mustRunAfter("assembleRelease")
-    val version = (findProperty("appVersionName") as String?) ?: "0.8.0"
+    val version = (findProperty("appVersionName") as String?) ?: "0.8.1"
     val beta = findProperty("appVersionName") == null || version.contains("-beta") || version.contains("-alpha")
     val app = when { findProperty("overDev") != null -> "Orpheus-dev"; else -> "Orpheus" }
     // Copies: the configuration cache cannot keep a reference to the script's own values.
