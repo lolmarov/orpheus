@@ -326,23 +326,23 @@ object MusicVideoController {
             val ytmVid = LocalPlayer.ytmVideoIdOf(LocalPlayer.current())
             val unifiedOffsetMs = UnifiedClipPolicy.constantOffsetMsOrNull(LocalPlayer.active.value, ytmVid, ready)
             if (unifiedOffsetMs != null) {
-                syncJob?.cancel()
-                followerPlayer?.let { fp ->
-                    if (fp.playWhenReady) fp.playWhenReady = false
-                    if (fp.playbackState != Player.STATE_IDLE) fp.stop()
-                    boundTextureView?.let { runCatching { fp.clearVideoTextureView(it) } }
-                }
-                val streamUri = vs.videoItem.localConfiguration?.uri?.toString().orEmpty()
-                val spec = LocalPlayer.UnifiedClipSpec(
-                    trackKey = ready.trackId,
-                    videoUrl = ready.videoUrl,
-                    videoStreamUrl = streamUri,
-                    offsetMs = unifiedOffsetMs,
-                    attemptTag = attempt,
-                    videoSourceFactory = { vs.createTaggedSource(attempt, withSound = false) },
-                )
-                val up = LocalPlayer.exoPlayerForUnifiedVideo()
+                val up = LocalPlayer.exoPlayerForUnifiedAttach(ready.trackId)
                 if (up != null) {
+                    syncJob?.cancel()
+                    followerPlayer?.let { fp ->
+                        if (fp.playWhenReady) fp.playWhenReady = false
+                        if (fp.playbackState != Player.STATE_IDLE) fp.stop()
+                        boundTextureView?.let { runCatching { fp.clearVideoTextureView(it) } }
+                    }
+                    val streamUri = vs.videoItem.localConfiguration?.uri?.toString().orEmpty()
+                    val spec = LocalPlayer.UnifiedClipSpec(
+                        trackKey = ready.trackId,
+                        videoUrl = ready.videoUrl,
+                        videoStreamUrl = streamUri,
+                        offsetMs = unifiedOffsetMs,
+                        attemptTag = attempt,
+                        videoSourceFactory = { vs.createTaggedSource(attempt, withSound = false) },
+                    )
                     // Switch TextureView owner BEFORE attaching unified clip so DisposableEffect
                     // does not tear down the surface and drop onRenderedFirstFrame mid-prepare.
                     if (playerState.value !== up) {
@@ -383,6 +383,9 @@ object MusicVideoController {
 
             val p = ensureFollowerPlayer()
             playerState.value = p
+            boundTextureView?.let { tv ->
+                if (tv.isAvailable) p.setVideoTextureView(tv)
+            }
             val withSound = clipSound && vs.hasAudio && !LocalPlayer.active.value
             val key = WarmKey(sourceKey(ready.videoUrl, quality), withSound)
             val target = ready.map.toVideo((SongPlayer.getCurrentPosition() - outputLagMs()).coerceAtLeast(0)).coerceAtLeast(0L)

@@ -488,6 +488,20 @@ object LocalPlayer {
     internal fun exoPlayerForUnifiedVideo(): ExoPlayer? =
         if (activeUnifiedClip != null && active.value) exo else null
 
+    /**
+     * Returns the local [ExoPlayer] eligible to attach a unified clip for [trackKey] even before
+     * `activeUnifiedClip` is set (cold attach), without exposing the player for a mismatched track.
+     */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    internal fun exoPlayerForUnifiedAttach(trackKey: String): ExoPlayer? {
+        if (!active.value) return null
+        val p = exo ?: return null
+        val idx = p.currentMediaItemIndex
+        if (idx !in tracks.indices) return null
+        if ("ytm:${ytmVideoIdOf(tracks[idx])}" != trackKey) return null
+        return p
+    }
+
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     internal fun setUnifiedVideoTrackEnabled(enabled: Boolean) {
         unifiedVideoDisabled = !enabled
