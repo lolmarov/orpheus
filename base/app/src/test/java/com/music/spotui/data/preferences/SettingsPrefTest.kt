@@ -69,9 +69,8 @@ class SettingsPrefTest {
     }
 
     @Test
-    fun collageAndScrubberDefaultsMatchTicket06Spec() {
+    fun collageDefaultMatchesSpec() {
         assertEquals(CollageStyle.MOSAIC_5, CollageStyle.parse(null))
-        assertEquals(ScrubberStyle.WAVE_96, ScrubberStyle.parse(null))
     }
 
     @Test
@@ -117,5 +116,51 @@ class SettingsPrefTest {
         setLyricsAiTranslate(ctx, true)
         assertTrue(isLyricsHumanTranslate(ctx))
         assertTrue(isLyricsAiTranslate(ctx))
+    }
+
+    @Test
+    fun flacDownloadSourceSurvivesFlacToAacToFlacAndRestart() {
+        val prefs = MemoryPrefs()
+        fun ctxForSameDisk(): Context = object : ContextWrapper(null) {
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs
+        }
+
+        val ctx1 = ctxForSameDisk()
+        setDownloadQuality(ctx1, DownloadQuality.FLAC)
+        assertEquals(FlacDownloadSource.AUTO, getFlacDownloadSource(ctx1))
+
+        setFlacDownloadSource(ctx1, FlacDownloadSource.SERVER_ONLY)
+        assertEquals(FlacDownloadSource.SERVER_ONLY, getFlacDownloadSource(ctx1))
+
+        // Switch FLAC -> AAC (LOSSY) -> OFF -> FLAC; stored FLAC source must be preserved untouched.
+        setDownloadQuality(ctx1, DownloadQuality.LOSSY)
+        assertEquals(DownloadQuality.LOSSY, getDownloadQuality(ctx1))
+        assertEquals(FlacDownloadSource.SERVER_ONLY, getFlacDownloadSource(ctx1))
+
+        setDownloadQuality(ctx1, DownloadQuality.OFF)
+        assertEquals(DownloadQuality.OFF, getDownloadQuality(ctx1))
+        assertEquals(FlacDownloadSource.SERVER_ONLY, getFlacDownloadSource(ctx1))
+
+        // Simulate app restart with a fresh ContextWrapper backed by the same SharedPreferences.
+        val ctxAfterRestart = ctxForSameDisk()
+        assertEquals(FlacDownloadSource.SERVER_ONLY, getFlacDownloadSource(ctxAfterRestart))
+        setDownloadQuality(ctxAfterRestart, DownloadQuality.FLAC)
+        assertEquals(DownloadQuality.FLAC, getDownloadQuality(ctxAfterRestart))
+        assertEquals(FlacDownloadSource.SERVER_ONLY, getFlacDownloadSource(ctxAfterRestart))
+
+        // Verify PHONE_ONLY also persists across FLAC -> AAC -> FLAC.
+        setFlacDownloadSource(ctxAfterRestart, FlacDownloadSource.PHONE_ONLY)
+        setDownloadQuality(ctxAfterRestart, DownloadQuality.LOSSY)
+        setDownloadQuality(ctxAfterRestart, DownloadQuality.FLAC)
+        assertEquals(FlacDownloadSource.PHONE_ONLY, getFlacDownloadSource(ctxForSameDisk()))
+    }
+
+    @Test
+    fun flacDownloadSourceParsingDefaultsInvalidKeysToAuto() {
+        assertEquals(FlacDownloadSource.AUTO, FlacDownloadSource.of(null))
+        assertEquals(FlacDownloadSource.AUTO, FlacDownloadSource.of(""))
+        assertEquals(FlacDownloadSource.AUTO, FlacDownloadSource.of("unknown_mode"))
+        assertEquals(FlacDownloadSource.SERVER_ONLY, FlacDownloadSource.of("SERVER_ONLY"))
+        assertEquals(FlacDownloadSource.PHONE_ONLY, FlacDownloadSource.of("  phone_only  "))
     }
 }

@@ -16,6 +16,7 @@ import com.music.spotui.data.repository.DualTrackItem
 import com.music.spotui.data.repository.ServiceSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -233,5 +234,54 @@ class YtmNativeLogicTest {
         val bare = withDirectImg.copy(images = emptyList())
         val modelFallback = YtmNativeLogic.trackToSongsModel(bare)
         assertEquals("https://i.ytimg.com/vi/abcDEF12345/hqdefault.jpg", modelFallback.coverUri)
+    }
+
+    @Test
+    fun samplePreviewClipUsesAutoWindowForLongUnboundedVideo() {
+        val sample = YtmParse.YtmSampleItem(videoId = "v", title = "t", artist = "a", durationText = "3:20")
+        val clip = YtmNativeLogic.samplePreviewClip(sample, durationMs = 200_000L)
+        assertEquals(70_000L, clip?.startMs)
+        assertEquals(100_000L, clip?.endMs)
+        assertTrue(clip?.autoSelected == true)
+    }
+
+    @Test
+    fun samplePreviewClipHonorsExplicitStartZeroAndClampsEndToDuration() {
+        val zero = YtmParse.YtmSampleItem(videoId = "v0", title = "t", artist = "a", startTimeMs = 0L)
+        val fromZero = YtmNativeLogic.samplePreviewClip(zero, durationMs = 200_000L)
+        assertEquals(0L, fromZero?.startMs)
+        assertEquals(30_000L, fromZero?.endMs)
+        assertFalse(fromZero?.autoSelected == true)
+
+        val clamped = YtmParse.YtmSampleItem(videoId = "v1", title = "t", artist = "a", startTimeMs = 40_000L, endTimeMs = 999_000L)
+        val bounded = YtmNativeLogic.samplePreviewClip(clamped, durationMs = 100_000L)
+        assertEquals(40_000L, bounded?.startMs)
+        assertEquals(100_000L, bounded?.endMs)
+        assertFalse(bounded?.autoSelected == true)
+    }
+
+    @Test
+    fun samplePreviewClipHandlesOutOfRangeStartShortAndUnknownDurations() {
+        val beyond = YtmParse.YtmSampleItem(videoId = "v2", title = "t", artist = "a", startTimeMs = 150_000L)
+        val fallback = YtmNativeLogic.samplePreviewClip(beyond, durationMs = 100_000L)
+        assertEquals(35_000L, fallback?.startMs)
+        assertEquals(65_000L, fallback?.endMs)
+        assertTrue(fallback?.autoSelected == true)
+
+        val short = YtmParse.YtmSampleItem(videoId = "v3", title = "t", artist = "a")
+        assertNull(YtmNativeLogic.samplePreviewClip(short, durationMs = 60_000L))
+        assertNull(YtmNativeLogic.samplePreviewClip(short, durationMs = null))
+
+        val unknownExplicit = YtmParse.YtmSampleItem(videoId = "v4", title = "t", artist = "a", startTimeMs = 10_000L)
+        val unknownClip = YtmNativeLogic.samplePreviewClip(unknownExplicit, durationMs = null)
+        assertEquals(10_000L, unknownClip?.startMs)
+        assertEquals(40_000L, unknownClip?.endMs)
+        assertFalse(unknownClip?.autoSelected == true)
+
+        val endOnly = YtmParse.YtmSampleItem(videoId = "v5", title = "t", artist = "a", endTimeMs = 15_000L)
+        val fromStart = YtmNativeLogic.samplePreviewClip(endOnly, durationMs = 200_000L)
+        assertEquals(0L, fromStart?.startMs)
+        assertEquals(15_000L, fromStart?.endMs)
+        assertFalse(fromStart?.autoSelected == true)
     }
 }

@@ -191,6 +191,13 @@ data class DualRecSection(
     val isDeep: Boolean = false,
 )
 
+enum class SpotifyMixLoadState {
+    IDLE,
+    LOADING,
+    READY,
+    UNAVAILABLE,
+}
+
 data class DualHomeState(
     val loading: Boolean = false,
     val spotifyConnected: Boolean = false,
@@ -221,6 +228,8 @@ data class DualHomeState(
     val hubActiveMood: HubHomeMood = HubHomeMood.ALL,
     val hubMoodLoading: Boolean = false,
     val hubMoodShelves: List<DualRecSection> = emptyList(),
+    val spotifyMixLoadState: SpotifyMixLoadState = SpotifyMixLoadState.IDLE,
+    val spotifySectionError: String? = null,
 )
 
 data class DualExploreState(
@@ -342,6 +351,434 @@ internal object PrefsDailyCategoryCache : DailyCategoryCachePort {
             selectedIds = selectedIds,
             yesterdayIds = yesterdayIds,
             cachedCatalog = cachedCatalog,
+        )
+    }
+}
+
+/**
+ * Profile-scoped snapshot of the last verified Spotify Home recommendations/cards.
+ * Synthetic fallback cards (`sp-discover-fallback`, `sp-release-fallback`) are strictly excluded
+ * on both save and load so a transient failure never poisons the cache.
+ */
+data class PersistedSpotifyHomeCache(
+    val profileId: String,
+    val mainRecommendations: List<DualRecCard>,
+    val spotifyShelf: List<DualRecCard>,
+    val spotifySections: List<DualRecSection>,
+    val savedAtMs: Long,
+)
+
+interface SpotifyHomeCachePort {
+    fun load(profileId: String): PersistedSpotifyHomeCache?
+    fun save(record: PersistedSpotifyHomeCache)
+    fun clear(profileId: String)
+}
+
+class InMemorySpotifyHomeCache : SpotifyHomeCachePort {
+    private val map = ConcurrentHashMap<String, PersistedSpotifyHomeCache>()
+
+    override fun load(profileId: String): PersistedSpotifyHomeCache? {
+        if (profileId.isBlank()) return null
+        val rec = map[profileId] ?: return null
+        if (rec.profileId != profileId) return null
+        return rec.copy(
+            mainRecommendations = rec.mainRecommendations.filterNot(DualHomeMerge::isSyntheticSpotifyFallback),
+        )
+    }
+
+    override fun save(record: PersistedSpotifyHomeCache) {
+        if (record.profileId.isBlank()) return
+        val sanitizedRecs = record.mainRecommendations.filter {
+            it.service == ServiceSource.SPOTIFY && !DualHomeMerge.isSyntheticSpotifyFallback(it)
+        }
+        if (sanitizedRecs.isEmpty() && record.spotifyShelf.isEmpty() && record.spotifySections.isEmpty()) return
+        map[record.profileId] = record.copy(mainRecommendations = sanitizedRecs)
+    }
+
+    override fun clear(profileId: String) {
+        if (profileId.isNotBlank()) map.remove(profileId)
+    }
+}
+
+internal object PrefsSpotifyHomeCache : SpotifyHomeCachePort {
+    private const val PREFS = "hub_spotify_home_cache"
+    private const val KEY_PREFIX = "sp_home_v1:"
+    private const val UNKNOWN_PROFILE_SUFFIX = ":connected-unknown"
+    private val fallback = InMemorySpotifyHomeCache()
+
+    private fun canPersistToDisk(profileId: String): Boolean =
+        profileId.isNotBlank() && !profileId.endsWith(UNKNOWN_PROFILE_SUFFIX) && com.music.spotui.di.Graph.isInitialized
+
+    override fun load(profileId: String): PersistedSpotifyHomeCache? {
+        if (profileId.isBlank()) return null
+        fallback.load(profileId)?.let { return it }
+        if (!canPersistToDisk(profileId)) return null
+        val raw = runCatching {
+            com.music.spotui.di.Graph.app
+                .getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+                .getString(KEY_PREFIX + profileId, null)
+        }.getOrNull() ?: return null
+        return runCatching { decodeRecord(raw, profileId) }.getOrNull()
+    }
+
+    override fun save(record: PersistedSpotifyHomeCache) {
+        val sanitizedRecs = record.mainRecommendations.filter {
+            it.service == ServiceSource.SPOTIFY && !DualHomeMerge.isSyntheticSpotifyFallback(it)
+        }
+        if (sanitizedRecs.isEmpty() && record.spotifyShelf.isEmpty() && record.spotifySections.isEmpty()) return
+        val clean = record.copy(mainRecommendations = sanitizedRecs)
+        fallback.save(clean)
+        if (!canPersistToDisk(clean.profileId)) return
+        runCatching {
+            com.music.spotui.di.Graph.app
+                .getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_PREFIX + clean.profileId, encodeRecord(clean))
+                .apply()
+        }
+    }
+
+    override fun clear(profileId: String) {
+        fallback.clear(profileId)
+        if (!canPersistToDisk(profileId)) return
+        runCatching {
+            com.music.spotui.di.Graph.app
+                .getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_PREFIX + profileId)
+                .apply()
+        }
+    }
+
+    private fun encodeCard(c: DualRecCard): JSONObject = JSONObject()
+        .put("id", c.id)
+        .put("uri", c.uri)
+        .put("title", c.title)
+        .put("subtitle", c.subtitle)
+        .put("coverUri", c.coverUri)
+        .put("service", c.service.name)
+        .put("kind", c.kind.name)
+        .put("artist", c.artist)
+        .put("fallbackColorArgb", c.fallbackColorArgb)
+
+    private fun decodeCard(o: JSONObject): DualRecCard? {
+        val id = o.optString("id").trim()
+        val uri = o.optString("uri").trim()
+        val title = o.optString("title").trim()
+        if (id.isBlank() || uri.isBlank() || title.isBlank()) return null
+        val svc = runCatching { ServiceSource.valueOf(o.optString("service")) }.getOrNull() ?: return null
+        if (svc != ServiceSource.SPOTIFY) return null
+        val kind = runCatching { MediaKind.valueOf(o.optString("kind")) }.getOrDefault(MediaKind.PLAYLIST)
+        val card = DualRecCard(
+            id = id,
+            uri = uri,
+            title = title,
+            subtitle = o.optString("subtitle"),
+            coverUri = o.optString("coverUri"),
+            service = svc,
+            kind = kind,
+            artist = o.optString("artist"),
+            fallbackColorArgb = o.optLong("fallbackColorArgb", 0xFF122620L),
+        )
+        return card.takeUnless(DualHomeMerge::isSyntheticSpotifyFallback)
+    }
+
+    private fun encodeRecord(record: PersistedSpotifyHomeCache): String {
+        val recsArr = JSONArray()
+        record.mainRecommendations.forEach { recsArr.put(encodeCard(it)) }
+        val shelfArr = JSONArray()
+        record.spotifyShelf.forEach { shelfArr.put(encodeCard(it)) }
+        val secArr = JSONArray()
+        record.spotifySections.forEach { sec ->
+            val cardsArr = JSONArray()
+            sec.cards.forEach { cardsArr.put(encodeCard(it)) }
+            secArr.put(
+                JSONObject()
+                    .put("id", sec.id)
+                    .put("title", sec.title)
+                    .put("cards", cardsArr)
+                    .put("layoutKind", sec.layoutKind.name)
+                    .put("stableKey", sec.stableKey)
+                    .put("isDeep", sec.isDeep),
+            )
+        }
+        return JSONObject()
+            .put("profileId", record.profileId)
+            .put("savedAtMs", record.savedAtMs)
+            .put("mainRecommendations", recsArr)
+            .put("spotifyShelf", shelfArr)
+            .put("spotifySections", secArr)
+            .toString()
+    }
+
+    private fun decodeRecord(raw: String, expectedProfileId: String): PersistedSpotifyHomeCache? {
+        val obj = JSONObject(raw)
+        val storedProfile = obj.optString("profileId")
+        if (storedProfile != expectedProfileId) return null
+        val recsArr = obj.optJSONArray("mainRecommendations") ?: JSONArray()
+        val mainRecs = (0 until recsArr.length()).mapNotNull { recsArr.optJSONObject(it)?.let(::decodeCard) }
+        val shelfArr = obj.optJSONArray("spotifyShelf") ?: JSONArray()
+        val shelf = (0 until shelfArr.length()).mapNotNull { shelfArr.optJSONObject(it)?.let(::decodeCard) }
+        val secArr = obj.optJSONArray("spotifySections") ?: JSONArray()
+        val sections = (0 until secArr.length()).mapNotNull { idx ->
+            val s = secArr.optJSONObject(idx) ?: return@mapNotNull null
+            val cardsArr = s.optJSONArray("cards") ?: JSONArray()
+            val cards = (0 until cardsArr.length()).mapNotNull { cardsArr.optJSONObject(it)?.let(::decodeCard) }
+            val title = s.optString("title").trim()
+            val id = s.optString("id").trim()
+            if (id.isBlank() || title.isBlank() || cards.isEmpty()) return@mapNotNull null
+            DualRecSection(
+                id = id,
+                title = title,
+                service = ServiceSource.SPOTIFY,
+                cards = cards,
+                layoutKind = runCatching { ShelfLayoutKind.valueOf(s.optString("layoutKind")) }.getOrDefault(ShelfLayoutKind.CARDS),
+                stableKey = s.optString("stableKey").ifBlank { DualHomeMerge.sectionStableKey(ServiceSource.SPOTIFY, id, title) },
+                isDeep = s.optBoolean("isDeep", false),
+            )
+        }
+        if (mainRecs.isEmpty() && shelf.isEmpty() && sections.isEmpty()) return null
+        return PersistedSpotifyHomeCache(
+            profileId = storedProfile,
+            mainRecommendations = mainRecs,
+            spotifyShelf = shelf,
+            spotifySections = sections,
+            savedAtMs = obj.optLong("savedAtMs", 0L),
+        )
+    }
+}
+
+/**
+ * Profile-scoped snapshot of the last verified YouTube Music Home page so cold starts render
+ * YTM shelves/cards immediately before network refresh completes.
+ */
+data class PersistedYtmHomeCache(
+    val profileId: String,
+    val mainRecommendations: List<DualRecCard>,
+    val ytmShelf: List<DualRecCard>,
+    val ytmShelves: List<DualRecSection>,
+    val ytmListenAgain: List<DualRecCard>,
+    val ytmQuickPicks: List<DualTrackItem>,
+    val ytmVideos: List<VideoClipItem>,
+    val ytmChips: List<YtmParse.YtmChip>,
+    val savedAtMs: Long,
+)
+
+interface YtmHomeCachePort {
+    fun load(profileId: String): PersistedYtmHomeCache?
+    fun save(record: PersistedYtmHomeCache)
+    fun clear(profileId: String)
+}
+
+class InMemoryYtmHomeCache : YtmHomeCachePort {
+    private val map = ConcurrentHashMap<String, PersistedYtmHomeCache>()
+
+    override fun load(profileId: String): PersistedYtmHomeCache? =
+        if (profileId.isBlank()) null else map[profileId]?.takeIf { it.profileId == profileId }
+
+    override fun save(record: PersistedYtmHomeCache) {
+        if (record.profileId.isBlank()) return
+        if (record.ytmShelves.isEmpty() && record.ytmShelf.isEmpty() && record.mainRecommendations.isEmpty()) return
+        map[record.profileId] = record
+    }
+
+    override fun clear(profileId: String) {
+        if (profileId.isNotBlank()) map.remove(profileId)
+    }
+}
+
+internal object PrefsYtmHomeCache : YtmHomeCachePort {
+    private const val PREFS = "hub_ytm_home_cache"
+    private const val KEY_PREFIX = "yt_home_v1:"
+    private const val UNKNOWN_PROFILE_SUFFIX = ":connected-unknown"
+    private val fallback = InMemoryYtmHomeCache()
+
+    private fun canPersistToDisk(profileId: String): Boolean =
+        profileId.isNotBlank() && !profileId.endsWith(UNKNOWN_PROFILE_SUFFIX) && com.music.spotui.di.Graph.isInitialized
+
+    override fun load(profileId: String): PersistedYtmHomeCache? {
+        if (profileId.isBlank()) return null
+        fallback.load(profileId)?.let { return it }
+        if (!canPersistToDisk(profileId)) return null
+        val raw = runCatching {
+            com.music.spotui.di.Graph.app
+                .getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+                .getString(KEY_PREFIX + profileId, null)
+        }.getOrNull() ?: return null
+        return runCatching { decodeRecord(raw, profileId) }.getOrNull()
+    }
+
+    override fun save(record: PersistedYtmHomeCache) {
+        if (record.profileId.isBlank()) return
+        if (record.ytmShelves.isEmpty() && record.ytmShelf.isEmpty() && record.mainRecommendations.isEmpty()) return
+        fallback.save(record)
+        if (!canPersistToDisk(record.profileId)) return
+        runCatching {
+            com.music.spotui.di.Graph.app
+                .getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_PREFIX + record.profileId, encodeRecord(record))
+                .apply()
+        }
+    }
+
+    override fun clear(profileId: String) {
+        fallback.clear(profileId)
+        if (!canPersistToDisk(profileId)) return
+        runCatching {
+            com.music.spotui.di.Graph.app
+                .getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_PREFIX + profileId)
+                .apply()
+        }
+    }
+
+    private fun encodeCard(c: DualRecCard): JSONObject = JSONObject()
+        .put("id", c.id).put("uri", c.uri).put("title", c.title)
+        .put("subtitle", c.subtitle).put("coverUri", c.coverUri)
+        .put("kind", c.kind.name).put("artist", c.artist)
+        .put("fallbackColorArgb", c.fallbackColorArgb).put("playUrl", c.playUrl)
+
+    private fun decodeCard(o: JSONObject): DualRecCard? {
+        val id = o.optString("id").trim()
+        val uri = o.optString("uri").trim()
+        val title = o.optString("title").trim()
+        if (id.isBlank() || uri.isBlank() || title.isBlank()) return null
+        return DualRecCard(
+            id = id, uri = uri, title = title,
+            subtitle = o.optString("subtitle"),
+            coverUri = o.optString("coverUri"),
+            service = ServiceSource.YTM,
+            kind = runCatching { MediaKind.valueOf(o.optString("kind")) }.getOrDefault(MediaKind.PLAYLIST),
+            artist = o.optString("artist"),
+            fallbackColorArgb = o.optLong("fallbackColorArgb", 0xFF2B1C24L),
+            playUrl = o.optString("playUrl"),
+        )
+    }
+
+    private fun encodeTrack(t: DualTrackItem): JSONObject = JSONObject()
+        .put("id", t.id).put("uri", t.uri).put("title", t.title)
+        .put("artist", t.artist).put("album", t.album).put("coverUri", t.coverUri)
+        .put("durationMs", t.durationMs).put("playUrl", t.playUrl).put("explicit", t.explicit)
+
+    private fun decodeTrack(o: JSONObject): DualTrackItem? {
+        val id = o.optString("id").trim()
+        val uri = o.optString("uri").trim()
+        val title = o.optString("title").trim()
+        if (id.isBlank() || uri.isBlank() || title.isBlank()) return null
+        return DualTrackItem(
+            id = id, uri = uri, title = title,
+            artist = o.optString("artist"), album = o.optString("album"),
+            coverUri = o.optString("coverUri"), durationMs = o.optLong("durationMs", 0L),
+            service = ServiceSource.YTM, playUrl = o.optString("playUrl"),
+            explicit = o.optBoolean("explicit", false),
+        )
+    }
+
+    private fun encodeVideo(v: VideoClipItem): JSONObject = JSONObject()
+        .put("videoId", v.videoId).put("title", v.title).put("subtitle", v.subtitle)
+        .put("thumbnailUrl", v.thumbnailUrl).put("durationText", v.durationText)
+
+    private fun decodeVideo(o: JSONObject): VideoClipItem? {
+        val id = o.optString("videoId").trim()
+        val title = o.optString("title").trim()
+        if (id.isBlank() || title.isBlank()) return null
+        return VideoClipItem(
+            videoId = id, title = title, subtitle = o.optString("subtitle"),
+            thumbnailUrl = o.optString("thumbnailUrl"), durationText = o.optString("durationText"),
+            service = ServiceSource.YTM,
+        )
+    }
+
+    private fun encodeRecord(record: PersistedYtmHomeCache): String {
+        fun cardsArr(list: List<DualRecCard>) = JSONArray().apply { list.forEach { put(encodeCard(it)) } }
+        fun tracksArr(list: List<DualTrackItem>) = JSONArray().apply { list.forEach { put(encodeTrack(it)) } }
+        fun videosArr(list: List<VideoClipItem>) = JSONArray().apply { list.forEach { put(encodeVideo(it)) } }
+        val secArr = JSONArray().apply {
+            record.ytmShelves.forEach { sec ->
+                put(
+                    JSONObject()
+                        .put("id", sec.id).put("title", sec.title)
+                        .put("cards", cardsArr(sec.cards))
+                        .put("tracks", tracksArr(sec.tracks))
+                        .put("videos", videosArr(sec.videos))
+                        .put("isListenAgain", sec.isListenAgain)
+                        .put("isQuickPicks", sec.isQuickPicks)
+                        .put("layoutKind", sec.layoutKind.name)
+                        .put("stableKey", sec.stableKey)
+                        .put("isDeep", sec.isDeep),
+                )
+            }
+        }
+        val chipsArr = JSONArray().apply {
+            record.ytmChips.forEach { c ->
+                put(JSONObject().put("title", c.title).put("browseId", c.browseId).put("params", c.params ?: JSONObject.NULL).put("selected", c.selected))
+            }
+        }
+        return JSONObject()
+            .put("profileId", record.profileId)
+            .put("savedAtMs", record.savedAtMs)
+            .put("mainRecommendations", cardsArr(record.mainRecommendations))
+            .put("ytmShelf", cardsArr(record.ytmShelf))
+            .put("ytmShelves", secArr)
+            .put("ytmListenAgain", cardsArr(record.ytmListenAgain))
+            .put("ytmQuickPicks", tracksArr(record.ytmQuickPicks))
+            .put("ytmVideos", videosArr(record.ytmVideos))
+            .put("ytmChips", chipsArr)
+            .toString()
+    }
+
+    private fun decodeRecord(raw: String, expectedProfileId: String): PersistedYtmHomeCache? {
+        val obj = JSONObject(raw)
+        if (obj.optString("profileId") != expectedProfileId) return null
+        fun decodeCards(arr: JSONArray?) = if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::decodeCard) }
+        fun decodeTracks(arr: JSONArray?) = if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::decodeTrack) }
+        fun decodeVideos(arr: JSONArray?) = if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::decodeVideo) }
+        val secArr = obj.optJSONArray("ytmShelves") ?: JSONArray()
+        val shelves = (0 until secArr.length()).mapNotNull { idx ->
+            val s = secArr.optJSONObject(idx) ?: return@mapNotNull null
+            val id = s.optString("id").trim()
+            val title = s.optString("title").trim()
+            val cards = decodeCards(s.optJSONArray("cards"))
+            val tracks = decodeTracks(s.optJSONArray("tracks"))
+            val videos = decodeVideos(s.optJSONArray("videos"))
+            if (id.isBlank() || title.isBlank() || (cards.isEmpty() && tracks.isEmpty() && videos.isEmpty())) return@mapNotNull null
+            DualRecSection(
+                id = id, title = title, service = ServiceSource.YTM,
+                cards = cards, tracks = tracks, videos = videos,
+                isListenAgain = s.optBoolean("isListenAgain", false),
+                isQuickPicks = s.optBoolean("isQuickPicks", false),
+                layoutKind = runCatching { ShelfLayoutKind.valueOf(s.optString("layoutKind")) }.getOrDefault(ShelfLayoutKind.CARDS),
+                stableKey = s.optString("stableKey").ifBlank { DualHomeMerge.sectionStableKey(ServiceSource.YTM, id, title) },
+                isDeep = s.optBoolean("isDeep", false),
+            )
+        }
+        val chipsArr = obj.optJSONArray("ytmChips") ?: JSONArray()
+        val chips = (0 until chipsArr.length()).mapNotNull { idx ->
+            val c = chipsArr.optJSONObject(idx) ?: return@mapNotNull null
+            val title = c.optString("title").trim()
+            val browseId = c.optString("browseId").trim()
+            if (title.isBlank() || browseId.isBlank()) return@mapNotNull null
+            YtmParse.YtmChip(
+                title = title, browseId = browseId,
+                params = c.optString("params").takeIf { it.isNotBlank() && !c.isNull("params") },
+                selected = c.optBoolean("selected", false),
+            )
+        }
+        val mainRecs = decodeCards(obj.optJSONArray("mainRecommendations"))
+        val shelf = decodeCards(obj.optJSONArray("ytmShelf"))
+        if (shelves.isEmpty() && shelf.isEmpty() && mainRecs.isEmpty()) return null
+        return PersistedYtmHomeCache(
+            profileId = expectedProfileId,
+            mainRecommendations = mainRecs,
+            ytmShelf = shelf,
+            ytmShelves = shelves,
+            ytmListenAgain = decodeCards(obj.optJSONArray("ytmListenAgain")),
+            ytmQuickPicks = decodeTracks(obj.optJSONArray("ytmQuickPicks")),
+            ytmVideos = decodeVideos(obj.optJSONArray("ytmVideos")),
+            ytmChips = chips,
+            savedAtMs = obj.optLong("savedAtMs", 0L),
         )
     }
 }
@@ -630,6 +1067,75 @@ object DualHomeMerge {
             c.title.contains("discover mix", ignoreCase = true) ||
             c.title.contains("микс открытий", ignoreCase = true) ||
             c.title.contains("для вас", ignoreCase = true)
+
+    fun isSyntheticSpotifyFallback(card: DualRecCard): Boolean =
+        card.service == ServiceSource.SPOTIFY && (
+            card.id == "sp-discover-fallback" ||
+                card.id == "sp-release-fallback" ||
+                card.uri.startsWith("spotify:fallback:")
+            )
+
+    fun isReleaseRadarSlotCard(card: DualRecCard): Boolean =
+        card.service == ServiceSource.SPOTIFY && (
+            card.id == "sp-release-fallback" ||
+                card.uri == "spotify:fallback:release-radar" ||
+                isReleaseRadarCandidate(card)
+            )
+
+    fun isDiscoverWeeklySlotCard(card: DualRecCard): Boolean =
+        card.service == ServiceSource.SPOTIFY && (
+            card.id == "sp-discover-fallback" ||
+                card.uri == "spotify:fallback:discover-weekly" ||
+                (!isReleaseRadarSlotCard(card) && (isDiscoverWeeklyCard(card) || isOfficialMixCard(card)))
+            )
+
+    fun hasRealSpotifyMixCards(cards: List<DualRecCard>): Boolean =
+        cards.any { it.service == ServiceSource.SPOTIFY && !isSyntheticSpotifyFallback(it) }
+
+    /**
+     * Merges [freshMainRecs] with [previousGoodMainRecs] from the SAME profile so a partial
+     * response or transient Spotify error never replaces real Discover Weekly / Release Radar
+     * cards with synthetic fallback placeholders.
+     */
+    fun preserveLastGoodSpotifyCards(
+        freshMainRecs: List<DualRecCard>,
+        previousGoodMainRecs: List<DualRecCard>,
+    ): List<DualRecCard> {
+        val goodSp = previousGoodMainRecs.filter {
+            it.service == ServiceSource.SPOTIFY && !isSyntheticSpotifyFallback(it)
+        }
+        if (goodSp.isEmpty()) return freshMainRecs
+        val usedUris = freshMainRecs
+            .filterNot(::isSyntheticSpotifyFallback)
+            .mapTo(HashSet()) { it.uri }
+        val prevDiscover = goodSp.firstOrNull { isDiscoverWeeklySlotCard(it) }
+        val prevRelease = goodSp.firstOrNull { isReleaseRadarSlotCard(it) }
+
+        val merged = freshMainRecs.map { card ->
+            if (!isSyntheticSpotifyFallback(card)) return@map card
+            val replacement = when (card.id) {
+                "sp-discover-fallback" -> prevDiscover?.takeIf { it.uri !in usedUris }
+                    ?: goodSp.firstOrNull { !isReleaseRadarSlotCard(it) && it.uri !in usedUris }
+                "sp-release-fallback" -> prevRelease?.takeIf { it.uri !in usedUris }
+                    ?: goodSp.firstOrNull { it.uri !in usedUris }
+                else -> null
+            }
+            if (replacement != null) {
+                usedUris += replacement.uri
+                replacement
+            } else {
+                card
+            }
+        }.toMutableList()
+
+        // Ensure real Spotify cards aren't silently dropped if fresh omitted Spotify slots entirely.
+        if (merged.none { it.service == ServiceSource.SPOTIFY }) {
+            listOfNotNull(prevDiscover, prevRelease).forEach { card ->
+                if (usedUris.add(card.uri)) merged += card
+            }
+        }
+        return merged
+    }
 
     fun buildMainRecommendations(
         spotifyConnected: Boolean,
@@ -2043,6 +2549,11 @@ class HomeFeed(
     private val dailyCategoryCache: DailyCategoryCachePort =
         if (com.music.spotui.di.Graph.isInitialized) PrefsDailyCategoryCache else InMemoryDailyCategoryCache(),
     private val ytmSessionEpoch: () -> Long = { 0L },
+    private val spotifyHomeCache: SpotifyHomeCachePort =
+        if (com.music.spotui.di.Graph.isInitialized) PrefsSpotifyHomeCache else InMemorySpotifyHomeCache(),
+    private val ytmHomeCache: YtmHomeCachePort =
+        if (com.music.spotui.di.Graph.isInitialized) PrefsYtmHomeCache else InMemoryYtmHomeCache(),
+    private val ytmAccountKeyProvider: () -> String? = { null },
 ) {
     private val _homeState = MutableStateFlow(DualHomeState())
     val homeState: StateFlow<DualHomeState> = _homeState
@@ -2069,6 +2580,7 @@ class HomeFeed(
 
     private val ytmContinuationMutex = Mutex()
     private val samplesMutex = Mutex()
+    private val spotifyRefreshMutex = Mutex()
     private val homeLoadGate = LatestGenerationGate()
     private val exploreLoadGate = LatestGenerationGate()
     private val ytmChipLoadGate = LatestGenerationGate()
@@ -2079,6 +2591,101 @@ class HomeFeed(
     private val invalidateEpoch = AtomicLong(0L)
     private val exploreWriteLock = Any()
     private val hubMoodCache = ConcurrentHashMap<HubHomeMood, Pair<Long, List<DualRecSection>>>()
+
+    @Volatile private var lastSpotifyProfileId: String? = null
+    @Volatile private var lastYtmProfileId: String? = null
+
+    private fun spotifyProfileKey(status: AccountStatus): String {
+        if (!status.spotifyConnected) return ""
+        val user = status.spotifyUser?.trim().orEmpty()
+        return if (user.isNotBlank()) "sp:$user" else "sp:connected-unknown"
+    }
+
+    private fun ytmProfileKey(status: AccountStatus): String {
+        if (!status.ytmConnected) return ""
+        val stable = ytmAccountKeyProvider()?.trim().orEmpty()
+        val key = stable.ifBlank { status.ytmUser?.trim().orEmpty() }
+        return if (key.isNotBlank()) "yt:$key" else "yt:connected-unknown"
+    }
+
+    /**
+     * Clears service-specific state when the active profile changes so cached cards from account A
+     * are never shown under account B. Hydrates account B's own last-good Spotify cache when present.
+     */
+    private fun syncProfilesAndHydrateSpotify(status: AccountStatus): String {
+        val spKey = spotifyProfileKey(status)
+        val ytKey = ytmProfileKey(status)
+        val prevSp = lastSpotifyProfileId
+        val prevYt = lastYtmProfileId
+        if (prevSp != null && prevSp != spKey) {
+            clearSpotifyState()
+            homeLoadedAt = -1L
+        }
+        if (prevYt != null && prevYt != ytKey) {
+            localYtmEpoch.incrementAndGet()
+            clearYtmState()
+            homeLoadedAt = -1L
+        }
+        lastSpotifyProfileId = spKey
+        lastYtmProfileId = ytKey
+
+        if (spKey.isNotBlank()) {
+            val cur = _homeState.value
+            val hasReal = DualHomeMerge.hasRealSpotifyMixCards(cur.mainRecommendations)
+            if (!hasReal && cur.spotifySections.isEmpty()) {
+                spotifyHomeCache.load(spKey)?.let { cached ->
+                    _homeState.update { latest ->
+                        val keepYtm = latest.mainRecommendations.filter { it.service != ServiceSource.SPOTIFY }
+                        val mergedMain = keepYtm + cached.mainRecommendations
+                        latest.copy(
+                            spotifyConnected = true,
+                            mainRecommendations = mergedMain,
+                            spotifyShelf = cached.spotifyShelf.ifEmpty { latest.spotifyShelf },
+                            spotifySections = cached.spotifySections.ifEmpty { latest.spotifySections },
+                            spotifyMixLoadState = if (DualHomeMerge.hasRealSpotifyMixCards(cached.mainRecommendations)) {
+                                SpotifyMixLoadState.READY
+                            } else {
+                                latest.spotifyMixLoadState
+                            },
+                            spotifySectionError = null,
+                        )
+                    }
+                }
+            }
+        }
+        if (ytKey.isNotBlank()) {
+            val cur = _homeState.value
+            if (cur.ytmShelves.isEmpty() && cur.ytmShelf.isEmpty()) {
+                ytmHomeCache.load(ytKey)?.let { cached ->
+                    _homeState.update { latest ->
+                        val keepSp = latest.mainRecommendations.filter { it.service != ServiceSource.YTM }
+                        val mergedMain = (cached.mainRecommendations + keepSp).distinctBy { it.uri }
+                        val mergedShelves = cached.ytmShelves.ifEmpty { latest.ytmShelves }
+                        latest.copy(
+                            ytmConnected = true,
+                            mainRecommendations = mergedMain,
+                            ytmShelf = cached.ytmShelf.ifEmpty { latest.ytmShelf },
+                            ytmShelves = mergedShelves,
+                            ytmListenAgain = cached.ytmListenAgain.ifEmpty { latest.ytmListenAgain },
+                            ytmQuickPicks = cached.ytmQuickPicks.ifEmpty { latest.ytmQuickPicks },
+                            ytmVideos = cached.ytmVideos.ifEmpty { latest.ytmVideos },
+                            ytmChips = cached.ytmChips.ifEmpty { latest.ytmChips },
+                            dailyTodayShelves = DualHomeMerge.selectDailyTodayShelves(
+                                spotifySections = latest.spotifySections,
+                                ytmSections = mergedShelves,
+                                pinnedKeys = pinnedKeys(),
+                                epochDay = epochDay(),
+                                maxRows = 10,
+                                pinnedRefs = pinnedRefs(),
+                                mainRecommendations = mergedMain,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        return spKey
+    }
 
     private fun currentYtmEpoch(): Pair<Long, Long> = localYtmEpoch.get() to ytmSessionEpoch()
 
@@ -2200,21 +2807,27 @@ class HomeFeed(
         val status = accounts()
         val spConnected = status.spotifyConnected
         val ytConnected = status.ytmConnected
-        val current = _homeState.value
-        val cachedSpCount = loadCachedLikedCount(ServiceSource.SPOTIFY)
-        val cachedYtCount = loadCachedLikedCount(ServiceSource.YTM)
-        if ((spConnected && current.spotifyLikedCount == null && cachedSpCount != null) ||
-            (ytConnected && current.ytmLikedCount == null && cachedYtCount != null)
-        ) {
-            _homeState.update { cur ->
-                cur.copy(
-                    spotifyLikedCount = if (spConnected) (cur.spotifyLikedCount ?: cachedSpCount) else null,
-                    ytmLikedCount = if (ytConnected) (cur.ytmLikedCount ?: cachedYtCount) else null,
-                )
+        val (spProfileKey, ytProfileKey) = withContext(ioDispatcher) {
+            val spKey = syncProfilesAndHydrateSpotify(status)
+            val ytKey = ytmProfileKey(status)
+            val cachedSpCount = loadCachedLikedCount(ServiceSource.SPOTIFY)
+            val cachedYtCount = loadCachedLikedCount(ServiceSource.YTM)
+            val cur = _homeState.value
+            if ((spConnected && cur.spotifyLikedCount == null && cachedSpCount != null) ||
+                (ytConnected && cur.ytmLikedCount == null && cachedYtCount != null)
+            ) {
+                _homeState.update { c ->
+                    c.copy(
+                        spotifyLikedCount = if (spConnected) (c.spotifyLikedCount ?: cachedSpCount) else null,
+                        ytmLikedCount = if (ytConnected) (c.ytmLikedCount ?: cachedYtCount) else null,
+                    )
+                }
             }
+            spKey to ytKey
         }
+        val current = _homeState.value
         val stale = homeLoadedAt < 0L || clockMs() - homeLoadedAt > FRESH_MS
-        val connectedReady = (!spConnected || current.spotifySections.isNotEmpty()) &&
+        val connectedReady = (!spConnected || (current.spotifySections.isNotEmpty() && DualHomeMerge.hasRealSpotifyMixCards(current.mainRecommendations))) &&
             (!ytConnected || current.ytmShelves.isNotEmpty())
         if (!force && !stale && connectedReady && current.mainRecommendations.isNotEmpty() &&
             current.spotifyConnected == spConnected && current.ytmConnected == ytConnected
@@ -2226,264 +2839,396 @@ class HomeFeed(
         ytmHomeMoreGate.next()
         val startInvalidateEpoch = invalidateEpoch.get()
         val startYtmEpoch = currentYtmEpoch()
+        val startYtmMoreToken = ytmHomeMoreGate.current()
+        val cachedGoodSpForProfile = withContext(ioDispatcher) {
+            if (spConnected) spotifyHomeCache.load(spProfileKey) else null
+        }
+        val prevGoodSpRecs = (current.mainRecommendations + cachedGoodSpForProfile?.mainRecommendations.orEmpty())
+            .filter { it.service == ServiceSource.SPOTIFY && !DualHomeMerge.isSyntheticSpotifyFallback(it) }
+        val prevHasRealSp = prevGoodSpRecs.isNotEmpty()
         _homeState.update {
             it.copy(
                 loading = true,
                 spotifyConnected = spConnected,
                 ytmConnected = ytConnected,
+                spotifyMixLoadState = when {
+                    !spConnected -> SpotifyMixLoadState.IDLE
+                    prevHasRealSp -> SpotifyMixLoadState.READY
+                    else -> SpotifyMixLoadState.LOADING
+                },
+                spotifySectionError = null,
             )
         }
 
         try {
             withContext(ioDispatcher) {
+                var ytmDoneReady = !ytConnected
+                var spDoneReady = !spConnected
                 coroutineScope {
-                    val spFetchDef = if (spConnected) {
-                        async {
-                            val spReady = spotify.isReady || spotify.awaitReady(8_000L)
-                            if (!spReady) return@async null
-                            coroutineScope {
-                                val feedDef = async { runCatching { spotify.homeFeed("", 20) }.getOrNull() }
-                                val mfyDef = async { runCatching { spotify.madeForYouShelves() }.getOrDefault(emptyList()) }
-                                val likedDef = async { runCatching { spotify.likedCount() }.getOrNull() }
-                                val recentsDef = async { runCatching { spotify.recentEntries(20) }.getOrDefault(emptyList()) }
-                                SpotifyFetchBundle(feedDef.await(), mfyDef.await(), likedDef.await(), recentsDef.await())
-                            }
-                        }
-                    } else null
+                    // Task A: Independent YTM home (Page-1 + continuations + likedCount + cache save).
+                    if (ytConnected) {
+                        launch {
+                            val ytmFirstDef = async { runCatching { ytm.home(null) }.getOrNull() }
+                            val ytmMixedForYouDef = async { runCatching { ytm.mixedForYou() }.getOrNull() }
+                            val ytmLikedCountDef = async { runCatching { ytm.likedCount() }.getOrNull() }
 
-                    val ytmHomeDef = if (ytConnected) {
-                        async {
-                            runCatching {
-                                val first = ytm.home(null)
-                                val contShelves = ArrayList<YtmParse.YtmShelf>()
-                                var videos = first.videos
-                                var nextToken = first.continuation
-                                var pagesFetched = 0
-                                while (pagesFetched < 2) {
-                                    val token = nextToken?.takeIf { it.isNotBlank() } ?: break
-                                    val more = runCatching { ytm.homeMore(token) }.getOrNull() ?: break
-                                    contShelves += more.shelves
-                                    videos = (videos + more.videos).distinctBy { it.videoId }
-                                    nextToken = more.continuation
-                                    pagesFetched++
-                                }
-                                YtmHomeFetchBundle(
-                                    firstPage = first,
-                                    continuationShelves = contShelves,
-                                    allVideos = videos,
-                                    nextContinuation = nextToken,
+                            val ytmFirstPage = ytmFirstDef.await()
+                            val ytmMixedShelf = ytmMixedForYouDef.await()
+                            if (ytmFirstPage != null && homeLoadGate.isLatest(requestToken) &&
+                                currentYtmEpoch() == startYtmEpoch && lastYtmProfileId == ytProfileKey
+                            ) {
+                                val p1Raw = mergeYtmMixedShelf(ytmFirstPage.shelves, ytmMixedShelf)
+                                val p1Sections = DualHomeMerge.mergeYtmShelves(
+                                    DualHomeMerge.buildYtmSections(p1Raw).mapIndexed { idx, sec ->
+                                        if (idx >= DualHomeMerge.TOP_HOME_SHELF_LIMIT) sec.copy(isDeep = true) else sec
+                                    },
+                                    emptyList(),
                                 )
-                            }.getOrNull()
-                        }
-                    } else null
-
-                    val ytmMixedForYouDef = if (ytConnected) {
-                        async { runCatching { ytm.mixedForYou() }.getOrNull() }
-                    } else null
-
-                    val ytmLikedCountDef = if (ytConnected) {
-                        async { runCatching { ytm.likedCount() }.getOrNull() }
-                    } else null
-
-                    val ytmHistoryDef = if (ytConnected) {
-                        async { runCatching { ytm.history(20) }.getOrDefault(emptyList()) }
-                    } else null
-
-                    val spBundle = spFetchDef?.await()
-                    val spFeed: SpotifyHomeFeed? = spBundle?.feed
-                    val spMadeForYouShelves = spBundle?.madeForYouShelves.orEmpty()
-                    val spLikedCount = spBundle?.likedCount
-                    val spRecents: List<RecentEntry> = spBundle?.recents.orEmpty()
-                    val ytmBundle = ytmHomeDef?.await()
-                    val ytmHome = ytmBundle?.firstPage
-                    val ytmMixedShelf = ytmMixedForYouDef?.await()
-                    val ytmLikedCount = ytmLikedCountDef?.await()
-                    val ytmHistory = ytmHistoryDef?.await().orEmpty()
-
-                    if (!homeLoadGate.isLatest(requestToken) || (ytConnected && currentYtmEpoch() != startYtmEpoch)) return@coroutineScope
-                    val latest = _homeState.value
-
-                    val spMfySections = if (spBundle != null) {
-                        DualHomeMerge.buildSpotifySections(spMadeForYouShelves, excludePersonalHistory = true)
-                            .map { it.copy(isDeep = true) }
-                    } else {
-                        emptyList()
-                    }
-                    val freshSpSections = if (spBundle != null) {
-                        val spHomeSections = DualHomeMerge.buildSpotifySections(spFeed?.shelves.orEmpty(), excludePersonalHistory = true)
-                            .mapIndexed { idx, sec ->
-                                if (idx >= DualHomeMerge.TOP_HOME_SHELF_LIMIT) sec.copy(isDeep = true) else sec
-                            }
-                        DualHomeMerge.mergeSpotifySectionLists(spHomeSections, spMfySections)
-                    } else {
-                        emptyList()
-                    }
-                    val preserveSp = spConnected && freshSpSections.isEmpty() && latest.spotifySections.isNotEmpty()
-                    val spSections = if (preserveSp) latest.spotifySections else freshSpSections
-                    val spCards = DualHomeMerge.mergeDualCardsPreferringCover(
-                        spSections.flatMap { it.cards },
-                    )
-
-                    val ytmFirstRaw = mergeYtmMixedShelf(ytmHome?.shelves.orEmpty(), ytmMixedShelf)
-                    val ytmContRaw = ytmBundle?.continuationShelves.orEmpty()
-                    val ytmRawShelves = ytmFirstRaw + ytmContRaw
-                    val ytmFirstSections = DualHomeMerge.buildYtmSections(ytmFirstRaw)
-                        .mapIndexed { idx, sec ->
-                            if (idx >= DualHomeMerge.TOP_HOME_SHELF_LIMIT) sec.copy(isDeep = true) else sec
-                        }
-                    val ytmContSections = DualHomeMerge.buildYtmSections(ytmContRaw)
-                        .map { it.copy(isDeep = true) }
-                    val freshYtmSections = DualHomeMerge.mergeYtmShelves(ytmFirstSections, ytmContSections)
-                    val preserveYtm = ytConnected && freshYtmSections.isEmpty() && latest.ytmShelves.isNotEmpty()
-                    val ytmSections = if (preserveYtm) latest.ytmShelves else freshYtmSections
-                    val ytmListenAgain = if (preserveYtm) latest.ytmListenAgain else DualHomeMerge.buildListenAgainCards(ytmRawShelves)
-                    val quickPicks = if (preserveYtm) latest.ytmQuickPicks else ytmHome?.quickPicks.orEmpty().map(DualHomeMerge::ytmTrackToDual)
-                    val ytmVideos = if (preserveYtm) {
-                        latest.ytmVideos
-                    } else {
-                        ytmBundle?.allVideos.orEmpty().map { v ->
-                            VideoClipItem(v.videoId, v.title, v.subtitle, v.thumbnailUrl, v.durationText.orEmpty(), ServiceSource.YTM)
-                        }
-                    }
-                    val ytCards = if (preserveYtm) {
-                        latest.ytmShelf
-                    } else {
-                        ytmRawShelves.flatMapIndexed { sIdx, s ->
-                            s.items.mapIndexedNotNull { i, item ->
-                                val color = DualHomeMerge.ytPalette[(sIdx + i) % DualHomeMerge.ytPalette.size]
-                                when (item) {
-                                    is YtmParse.Item.PlaylistItem -> DualHomeMerge.ytmPlaylistToDual(item.playlist, color)
-                                    is YtmParse.Item.AlbumItem -> DualHomeMerge.ytmAlbumToDual(item.album, color)
-                                    else -> null
+                                if (p1Sections.isNotEmpty()) {
+                                    val p1ListenAgain = DualHomeMerge.buildListenAgainCards(p1Raw)
+                                    val p1QuickPicks = ytmFirstPage.quickPicks.map(DualHomeMerge::ytmTrackToDual)
+                                    val p1Videos = ytmFirstPage.videos.map { v ->
+                                        VideoClipItem(v.videoId, v.title, v.subtitle, v.thumbnailUrl, v.durationText.orEmpty(), ServiceSource.YTM)
+                                    }
+                                    val p1Cards = p1Raw.flatMapIndexed { sIdx, s ->
+                                        s.items.mapIndexedNotNull { i, item ->
+                                            val color = DualHomeMerge.ytPalette[(sIdx + i) % DualHomeMerge.ytPalette.size]
+                                            when (item) {
+                                                is YtmParse.Item.PlaylistItem -> DualHomeMerge.ytmPlaylistToDual(item.playlist, color)
+                                                is YtmParse.Item.AlbumItem -> DualHomeMerge.ytmAlbumToDual(item.album, color)
+                                                else -> null
+                                            }
+                                        }
+                                    }.distinctBy { it.uri }
+                                    val p1YtmOnlyMain = DualHomeMerge.buildMainRecommendations(false, true, emptyList(), p1Cards)
+                                    val p1MainUris = p1YtmOnlyMain.mapTo(HashSet()) { it.uri }
+                                    val p1Shelf = p1Cards.filter { it.uri !in p1MainUris }.ifEmpty { p1Cards }
+                                    _homeState.update { latestCur ->
+                                        if (currentYtmEpoch() != startYtmEpoch || lastYtmProfileId != ytProfileKey) return@update latestCur
+                                        val keepSpMain = latestCur.mainRecommendations.filter { it.service == ServiceSource.SPOTIFY }
+                                        val mergedMain = p1YtmOnlyMain + keepSpMain
+                                        val mergedShelves = if (latestCur.ytmShelves.size > p1Sections.size) {
+                                            DualHomeMerge.mergeYtmShelves(p1Sections, latestCur.ytmShelves)
+                                        } else {
+                                            p1Sections
+                                        }
+                                        val dailyToday = DualHomeMerge.selectDailyTodayShelves(
+                                            spotifySections = latestCur.spotifySections,
+                                            ytmSections = mergedShelves,
+                                            pinnedKeys = pinnedKeys(),
+                                            epochDay = epochDay(),
+                                            maxRows = 10,
+                                            pinnedRefs = pinnedRefs(),
+                                            mainRecommendations = mergedMain,
+                                        )
+                                        latestCur.copy(
+                                            loading = false,
+                                            ytmConnected = true,
+                                            mainRecommendations = mergedMain,
+                                            ytmShelf = p1Shelf,
+                                            ytmShelves = mergedShelves,
+                                            ytmListenAgain = p1ListenAgain,
+                                            ytmContinuation = if (ytmHomeMoreGate.current() == startYtmMoreToken) ytmFirstPage.continuation else latestCur.ytmContinuation,
+                                            ytmChips = ytmFirstPage.chips.ifEmpty { latestCur.ytmChips },
+                                            ytmQuickPicks = p1QuickPicks,
+                                            ytmVideos = p1Videos,
+                                            dailyTodayShelves = dailyToday,
+                                        )
+                                    }
+                                    if (ytProfileKey.isNotBlank()) {
+                                        ytmHomeCache.save(
+                                            PersistedYtmHomeCache(
+                                                profileId = ytProfileKey,
+                                                mainRecommendations = p1YtmOnlyMain,
+                                                ytmShelf = p1Shelf,
+                                                ytmShelves = p1Sections,
+                                                ytmListenAgain = p1ListenAgain,
+                                                ytmQuickPicks = p1QuickPicks,
+                                                ytmVideos = p1Videos,
+                                                ytmChips = ytmFirstPage.chips,
+                                                savedAtMs = clockMs(),
+                                            ),
+                                        )
+                                    }
                                 }
                             }
-                        }.distinctBy { it.uri }
-                    }
 
-                    val initialMainRecs = DualHomeMerge.buildMainRecommendations(spConnected, ytConnected, spCards, ytCards)
-                    val mainRecs = resolveReleaseRadarCard(
-                        mainRecs = initialMainRecs,
-                        spCards = spCards,
-                        previousMainRecs = latest.mainRecommendations,
-                        canQuerySpotify = spConnected && spBundle != null,
-                    )
-                    if (!homeLoadGate.isLatest(requestToken) || (ytConnected && currentYtmEpoch() != startYtmEpoch)) return@coroutineScope
-                    val resolvedSpReleaseCover = mainRecs.firstOrNull(::isReleaseRadarCard)
-                        ?.takeIf { !DualHomeMerge.isPlaceholderReleaseRadarCover(it.coverUri) }
-                    val enrichedSpSections = if (resolvedSpReleaseCover != null) {
-                        spSections.map { sec ->
-                            val updatedCards = sec.cards.withResolvedCover(resolvedSpReleaseCover)
-                            if (updatedCards == sec.cards) sec else sec.copy(cards = updatedCards)
-                        }
-                    } else {
-                        spSections
-                    }
-                    val enrichedSpCards = if (resolvedSpReleaseCover != null) {
-                        DualHomeMerge.mergeDualCardsPreferringCover(spCards + resolvedSpReleaseCover)
-                    } else {
-                        spCards
-                    }
-                    val mainUris = mainRecs.mapTo(HashSet()) { it.uri }
-                    val spotifyShelf = if (preserveSp) {
-                        latest.spotifyShelf.withResolvedCover(resolvedSpReleaseCover)
-                    } else {
-                        DualHomeMerge.prioritizeSpotifyPersonalMixCards(
-                            mfySections = spMfySections,
-                            allSpCards = enrichedSpCards,
-                            excludedUris = mainUris,
-                        )
-                    }
-                    val ytmShelf = if (preserveYtm && ytCards.isEmpty()) {
-                        latest.ytmShelf
-                    } else {
-                        ytCards.filter { it.uri !in mainUris }.ifEmpty { ytCards }
-                    }
+                            val ytmBundle = if (ytmFirstPage != null) {
+                                runCatching {
+                                    val contShelves = ArrayList<YtmParse.YtmShelf>()
+                                    var videos = ytmFirstPage.videos
+                                    var nextToken = ytmFirstPage.continuation
+                                    var pagesFetched = 0
+                                    while (pagesFetched < 2) {
+                                        val token = nextToken?.takeIf { it.isNotBlank() } ?: break
+                                        val more = runCatching { ytm.homeMore(token) }.getOrNull() ?: break
+                                        contShelves += more.shelves
+                                        videos = (videos + more.videos).distinctBy { it.videoId }
+                                        nextToken = more.continuation
+                                        pagesFetched++
+                                    }
+                                    YtmHomeFetchBundle(
+                                        firstPage = ytmFirstPage,
+                                        continuationShelves = contShelves,
+                                        allVideos = videos,
+                                        nextContinuation = nextToken,
+                                    )
+                                }.getOrNull()
+                            } else null
+                            val ytmLikedCount = ytmLikedCountDef.await()
+                            if (!homeLoadGate.isLatest(requestToken) || currentYtmEpoch() != startYtmEpoch || lastYtmProfileId != ytProfileKey) {
+                                return@launch
+                            }
+                            val ytmPartialLiked = ytmLikedCount?.also { saveCachedLikedCount(ServiceSource.YTM, it) }
+                            val ytmFirstRaw = mergeYtmMixedShelf(ytmBundle?.firstPage?.shelves ?: ytmFirstPage?.shelves.orEmpty(), ytmMixedShelf)
+                            val ytmContRaw = ytmBundle?.continuationShelves.orEmpty()
+                            val ytmRawShelves = ytmFirstRaw + ytmContRaw
+                            val ytmFirstSections = DualHomeMerge.buildYtmSections(ytmFirstRaw)
+                                .mapIndexed { idx, sec -> if (idx >= DualHomeMerge.TOP_HOME_SHELF_LIMIT) sec.copy(isDeep = true) else sec }
+                            val ytmContSections = DualHomeMerge.buildYtmSections(ytmContRaw).map { it.copy(isDeep = true) }
+                            val freshYtmSections = DualHomeMerge.mergeYtmShelves(ytmFirstSections, ytmContSections)
+                            val ytmListenAgain = DualHomeMerge.buildListenAgainCards(ytmRawShelves)
+                            val quickPicks = (ytmBundle?.firstPage ?: ytmFirstPage)?.quickPicks.orEmpty().map(DualHomeMerge::ytmTrackToDual)
+                            val ytmVideos = (ytmBundle?.allVideos ?: ytmFirstPage?.videos.orEmpty()).map { v ->
+                                VideoClipItem(v.videoId, v.title, v.subtitle, v.thumbnailUrl, v.durationText.orEmpty(), ServiceSource.YTM)
+                            }
+                            val ytCards = ytmRawShelves.flatMapIndexed { sIdx, s ->
+                                s.items.mapIndexedNotNull { i, item ->
+                                    val color = DualHomeMerge.ytPalette[(sIdx + i) % DualHomeMerge.ytPalette.size]
+                                    when (item) {
+                                        is YtmParse.Item.PlaylistItem -> DualHomeMerge.ytmPlaylistToDual(item.playlist, color)
+                                        is YtmParse.Item.AlbumItem -> DualHomeMerge.ytmAlbumToDual(item.album, color)
+                                        else -> null
+                                    }
+                                }
+                            }.distinctBy { it.uri }
 
-                    val (freshRecents, freshLastTrack) = mergeRecents(spRecents, ytmHistory)
-                    val mergedRecents = if ((preserveSp || preserveYtm) && freshRecents.isEmpty() && latest.recentlyPlayed.isNotEmpty()) {
-                        latest.recentlyPlayed
-                    } else if (preserveSp && latest.recentlyPlayed.isNotEmpty() && freshRecents.none { it.service == ServiceSource.SPOTIFY }) {
-                        val spOld = latest.recentlyPlayed.filter { it.service == ServiceSource.SPOTIFY }
-                        (freshRecents + spOld).distinctBy { it.uri }.take(24)
-                    } else if (preserveYtm && latest.recentlyPlayed.isNotEmpty() && freshRecents.none { it.service == ServiceSource.YTM }) {
-                        val ytOld = latest.recentlyPlayed.filter { it.service == ServiceSource.YTM }
-                        (freshRecents + ytOld).distinctBy { it.uri }.take(24)
-                    } else {
-                        freshRecents
-                    }
-                    val lastTrack = freshLastTrack ?: latest.lastHistoryTrack?.takeIf {
-                        (it.service == ServiceSource.SPOTIFY && spConnected) ||
-                            (it.service == ServiceSource.YTM && ytConnected)
-                    }
-
-                    val dailyToday = DualHomeMerge.selectDailyTodayShelves(
-                        spotifySections = enrichedSpSections,
-                        ytmSections = ytmSections,
-                        pinnedKeys = pinnedKeys(),
-                        epochDay = epochDay(),
-                        maxRows = 10,
-                        pinnedRefs = pinnedRefs(),
-                        mainRecommendations = mainRecs,
-                    )
-
-                    if (!homeLoadGate.isLatest(requestToken) || (ytConnected && currentYtmEpoch() != startYtmEpoch)) return@coroutineScope
-                    val allConnectedReady = (!spConnected || enrichedSpSections.isNotEmpty()) &&
-                        (!ytConnected || ytmSections.isNotEmpty())
-                    if (allConnectedReady) {
-                        homeLoadedAt = clockMs()
-                    }
-                    val resolvedSpLikedCount = if (spConnected) {
-                        val fallbackLiked = runCatching { com.music.spotui.data.api.Api.LikedCache.tracks?.size?.takeIf { it > 0 } }.getOrNull()
-                        val liveOrFallback = spLikedCount ?: _homeState.value.spotifyLikedCount ?: loadCachedLikedCount(ServiceSource.SPOTIFY) ?: fallbackLiked
-                        if (spLikedCount != null) saveCachedLikedCount(ServiceSource.SPOTIFY, spLikedCount)
-                        liveOrFallback
-                    } else null
-                    val resolvedYtLikedCount = if (ytConnected) {
-                        val liveOrFallback = ytmLikedCount ?: _homeState.value.ytmLikedCount ?: loadCachedLikedCount(ServiceSource.YTM)
-                        if (ytmLikedCount != null) saveCachedLikedCount(ServiceSource.YTM, ytmLikedCount)
-                        liveOrFallback
-                    } else null
-                    _homeState.update { latestCur ->
-                        latestCur.copy(
-                            loading = false,
-                            spotifyConnected = spConnected,
-                            ytmConnected = ytConnected,
-                            spotifyLikedCount = resolvedSpLikedCount,
-                            ytmLikedCount = resolvedYtLikedCount,
-                            lastHistoryTrack = lastTrack,
-                            mainRecommendations = mainRecs,
-                            spotifyShelf = spotifyShelf,
-                            ytmShelf = ytmShelf,
-                            spotifySections = enrichedSpSections,
-                            ytmShelves = ytmSections,
-                            ytmListenAgain = ytmListenAgain,
-                            ytmContinuation = if (preserveYtm) latestCur.ytmContinuation else ytmBundle?.nextContinuation,
-                            ytmLoadingMore = false,
-                            recentlyPlayed = mergedRecents,
-                            ytmChips = if (preserveYtm) latestCur.ytmChips else ytmHome?.chips.orEmpty(),
-                            ytmQuickPicks = quickPicks,
-                            ytmVideos = ytmVideos,
-                            dailyTodayShelves = dailyToday,
-                        )
-                    }
-                    synchronized(exploreWriteLock) {
-                        if (homeLoadGate.isLatest(requestToken) &&
-                            invalidateEpoch.get() == startInvalidateEpoch &&
-                            exploreLoadedAt >= 0L &&
-                            (_exploreState.value.spotifyExploreShelves.isNotEmpty() || _exploreState.value.ytmExploreSections.isNotEmpty())
-                        ) {
-                            _exploreState.update { exp ->
-                                exp.copy(
-                                    exploreShelves = DualHomeMerge.selectExploreShelves(
-                                        spotifyShelves = exp.spotifyExploreShelves,
-                                        ytmShelves = exp.ytmExploreSections,
-                                        maxRows = EXPLORE_MAX_ROWS,
-                                        excludedShelves = dailyToday,
+                            val ytmFinalShelves = freshYtmSections.ifEmpty { _homeState.value.ytmShelves }
+                            ytmDoneReady = ytmFinalShelves.isNotEmpty()
+                            val ytmMoreChanged = ytmHomeMoreGate.current() != startYtmMoreToken
+                            var dailyForExplore: List<DualRecSection> = emptyList()
+                            _homeState.update { latestCur ->
+                                if (currentYtmEpoch() != startYtmEpoch || lastYtmProfileId != ytProfileKey) return@update latestCur
+                                val keepSpMain = latestCur.mainRecommendations.filter { it.service == ServiceSource.SPOTIFY }
+                                val ytmMainOnly = if (ytCards.isNotEmpty()) {
+                                    DualHomeMerge.buildMainRecommendations(false, true, emptyList(), ytCards)
+                                } else {
+                                    latestCur.mainRecommendations.filter { it.service == ServiceSource.YTM }
+                                }
+                                val mergedMain = ytmMainOnly + keepSpMain
+                                val mainUris = mergedMain.mapTo(HashSet()) { it.uri }
+                                val ytmShelfNext = if (ytCards.isNotEmpty()) ytCards.filter { it.uri !in mainUris }.ifEmpty { ytCards } else latestCur.ytmShelf
+                                val mergedShelves = if (ytmMoreChanged && latestCur.ytmShelves.size > freshYtmSections.size) {
+                                    DualHomeMerge.mergeYtmShelves(freshYtmSections, latestCur.ytmShelves)
+                                } else {
+                                    freshYtmSections.ifEmpty { latestCur.ytmShelves }
+                                }
+                                val dailyToday = DualHomeMerge.selectDailyTodayShelves(
+                                    spotifySections = latestCur.spotifySections,
+                                    ytmSections = mergedShelves,
+                                    pinnedKeys = pinnedKeys(),
+                                    epochDay = epochDay(),
+                                    maxRows = 10,
+                                    pinnedRefs = pinnedRefs(),
+                                    mainRecommendations = mergedMain,
+                                )
+                                dailyForExplore = dailyToday
+                                latestCur.copy(
+                                    loading = false,
+                                    ytmConnected = true,
+                                    ytmLikedCount = ytmPartialLiked ?: latestCur.ytmLikedCount ?: loadCachedLikedCount(ServiceSource.YTM),
+                                    mainRecommendations = mergedMain,
+                                    ytmShelf = ytmShelfNext,
+                                    ytmShelves = mergedShelves,
+                                    ytmListenAgain = ytmListenAgain.ifEmpty { latestCur.ytmListenAgain },
+                                    ytmQuickPicks = quickPicks.ifEmpty { latestCur.ytmQuickPicks },
+                                    ytmVideos = ytmVideos.ifEmpty { latestCur.ytmVideos },
+                                    ytmChips = (ytmBundle?.firstPage ?: ytmFirstPage)?.chips?.ifEmpty { latestCur.ytmChips } ?: latestCur.ytmChips,
+                                    ytmContinuation = if (!ytmMoreChanged && freshYtmSections.isNotEmpty()) ytmBundle?.nextContinuation else latestCur.ytmContinuation,
+                                    ytmLoadingMore = if (ytmMoreChanged) latestCur.ytmLoadingMore else false,
+                                    dailyTodayShelves = dailyToday,
+                                )
+                            }
+                            if (ytProfileKey.isNotBlank() && freshYtmSections.isNotEmpty()) {
+                                val snapshot = _homeState.value
+                                ytmHomeCache.save(
+                                    PersistedYtmHomeCache(
+                                        profileId = ytProfileKey,
+                                        mainRecommendations = snapshot.mainRecommendations.filter { it.service == ServiceSource.YTM },
+                                        ytmShelf = snapshot.ytmShelf,
+                                        ytmShelves = freshYtmSections,
+                                        ytmListenAgain = ytmListenAgain,
+                                        ytmQuickPicks = quickPicks,
+                                        ytmVideos = ytmVideos,
+                                        ytmChips = (ytmBundle?.firstPage ?: ytmFirstPage)?.chips.orEmpty(),
+                                        savedAtMs = clockMs(),
                                     ),
                                 )
                             }
+                            updateExploreExcludedShelves(requestToken, startInvalidateEpoch, dailyForExplore)
                         }
                     }
+
+                    // Task B: Independent YTM history slice.
+                    if (ytConnected) {
+                        launch {
+                            val ytmHistory = runCatching { ytm.history(20) }.getOrDefault(emptyList())
+                            if (ytmHistory.isEmpty() || !homeLoadGate.isLatest(requestToken) ||
+                                currentYtmEpoch() != startYtmEpoch || lastYtmProfileId != ytProfileKey
+                            ) {
+                                return@launch
+                            }
+                            val (partialRecents, partialLast) = mergeRecents(emptyList(), ytmHistory)
+                            if (partialRecents.isEmpty() && partialLast == null) return@launch
+                            _homeState.update { latestCur ->
+                                if (currentYtmEpoch() != startYtmEpoch || lastYtmProfileId != ytProfileKey) return@update latestCur
+                                val keepSpRecents = latestCur.recentlyPlayed.filter { it.service != ServiceSource.YTM }
+                                val nextLast = if (latestCur.lastHistoryTrack?.service == ServiceSource.SPOTIFY) {
+                                    latestCur.lastHistoryTrack
+                                } else {
+                                    partialLast ?: latestCur.lastHistoryTrack
+                                }
+                                latestCur.copy(
+                                    recentlyPlayed = interleaveRecents(keepSpRecents, partialRecents),
+                                    lastHistoryTrack = nextLast,
+                                )
+                            }
+                        }
+                    }
+
+                    // Task C: Independent Spotify home slice (never blocks or overwrites YTM state).
+                    if (spConnected) {
+                        launch {
+                            val spReady = spotify.isReady || spotify.awaitReady(8_000L)
+                            val spBundle = if (spReady) {
+                                coroutineScope {
+                                    val feedDef = async { runCatching { spotify.homeFeed("", 20) }.getOrNull() }
+                                    val mfyDef = async { runCatching { spotify.madeForYouShelves() }.getOrDefault(emptyList()) }
+                                    val likedDef = async { runCatching { spotify.likedCount() }.getOrNull() }
+                                    val recentsDef = async { runCatching { spotify.recentEntries(20) }.getOrDefault(emptyList()) }
+                                    SpotifyFetchBundle(feedDef.await(), mfyDef.await(), likedDef.await(), recentsDef.await())
+                                }
+                            } else null
+                            if (!homeLoadGate.isLatest(requestToken) || lastSpotifyProfileId != spProfileKey) {
+                                return@launch
+                            }
+                            val latest = _homeState.value
+                            val spMfySections = if (spBundle != null) {
+                                DualHomeMerge.buildSpotifySections(spBundle.madeForYouShelves, excludePersonalHistory = true)
+                                    .map { it.copy(isDeep = true) }
+                            } else emptyList()
+                            val freshSpSections = if (spBundle != null) {
+                                val spHomeSections = DualHomeMerge.buildSpotifySections(spBundle.feed?.shelves.orEmpty(), excludePersonalHistory = true)
+                                    .mapIndexed { idx, sec ->
+                                        if (idx >= DualHomeMerge.TOP_HOME_SHELF_LIMIT) sec.copy(isDeep = true) else sec
+                                    }
+                                DualHomeMerge.mergeSpotifySectionLists(spHomeSections, spMfySections)
+                            } else emptyList()
+                            val fallbackSpSections = latest.spotifySections.ifEmpty { cachedGoodSpForProfile?.spotifySections.orEmpty() }
+                            val preserveSp = freshSpSections.isEmpty() && fallbackSpSections.isNotEmpty()
+                            val spSections = if (preserveSp) fallbackSpSections else freshSpSections
+                            val spCards = DualHomeMerge.mergeDualCardsPreferringCover(spSections.flatMap { it.cards })
+                            val freshSpMainOnly = DualHomeMerge.buildMainRecommendations(true, false, spCards, emptyList())
+                            val resolvedSpMain = resolveReleaseRadarCard(
+                                mainRecs = freshSpMainOnly,
+                                spCards = spCards,
+                                previousMainRecs = latest.mainRecommendations + prevGoodSpRecs,
+                                canQuerySpotify = spBundle != null,
+                            )
+                            val safeSpMain = DualHomeMerge.preserveLastGoodSpotifyCards(
+                                freshMainRecs = resolvedSpMain,
+                                previousGoodMainRecs = latest.mainRecommendations + prevGoodSpRecs,
+                            )
+                            if (!homeLoadGate.isLatest(requestToken) || lastSpotifyProfileId != spProfileKey) return@launch
+                            val resolvedSpReleaseCover = safeSpMain.firstOrNull(::isReleaseRadarCard)
+                                ?.takeIf { !DualHomeMerge.isPlaceholderReleaseRadarCover(it.coverUri) }
+                            val enrichedSpSections = if (resolvedSpReleaseCover != null) {
+                                spSections.map { sec ->
+                                    val updatedCards = sec.cards.withResolvedCover(resolvedSpReleaseCover)
+                                    if (updatedCards == sec.cards) sec else sec.copy(cards = updatedCards)
+                                }
+                            } else spSections
+                            val enrichedSpCards = if (resolvedSpReleaseCover != null) {
+                                DualHomeMerge.mergeDualCardsPreferringCover(spCards + resolvedSpReleaseCover)
+                            } else spCards
+                            val (freshSpRecents, freshSpLast) = mergeRecents(spBundle?.recents.orEmpty(), emptyList())
+                            val hasRealSpMixes = DualHomeMerge.hasRealSpotifyMixCards(safeSpMain)
+                            spDoneReady = enrichedSpSections.isNotEmpty() && hasRealSpMixes
+                            val resolvedSpLikedCount = run {
+                                val fallbackLiked = if (lastSpotifyProfileId == spProfileKey && spProfileKey != "sp:connected-unknown") {
+                                    runCatching { com.music.spotui.data.api.Api.LikedCache.tracks?.size?.takeIf { it > 0 } }.getOrNull()
+                                } else null
+                                val liveOrFallback = spBundle?.likedCount ?: _homeState.value.spotifyLikedCount ?: loadCachedLikedCount(ServiceSource.SPOTIFY) ?: fallbackLiked
+                                if (spBundle?.likedCount != null) saveCachedLikedCount(ServiceSource.SPOTIFY, spBundle.likedCount)
+                                liveOrFallback
+                            }
+                            var spotifyShelfSaved: List<DualRecCard> = emptyList()
+                            var dailyForExplore: List<DualRecSection> = emptyList()
+                            _homeState.update { latestCur ->
+                                if (lastSpotifyProfileId != spProfileKey) return@update latestCur
+                                val keepYtmMain = latestCur.mainRecommendations.filter { it.service == ServiceSource.YTM }
+                                val mergedMain = keepYtmMain + safeSpMain
+                                val mainUris = mergedMain.mapTo(HashSet()) { it.uri }
+                                val spotifyShelfNext = if (preserveSp) {
+                                    latestCur.spotifyShelf.withResolvedCover(resolvedSpReleaseCover)
+                                } else {
+                                    DualHomeMerge.prioritizeSpotifyPersonalMixCards(
+                                        mfySections = spMfySections,
+                                        allSpCards = enrichedSpCards,
+                                        excludedUris = mainUris,
+                                    )
+                                }
+                                spotifyShelfSaved = spotifyShelfNext
+                                val keepYtmRecents = latestCur.recentlyPlayed.filter { it.service != ServiceSource.SPOTIFY }
+                                val spRecentsToUse = freshSpRecents.ifEmpty {
+                                    latestCur.recentlyPlayed.filter { it.service == ServiceSource.SPOTIFY }
+                                }
+                                val mergedRecents = interleaveRecents(spRecentsToUse, keepYtmRecents)
+                                val dailyToday = DualHomeMerge.selectDailyTodayShelves(
+                                    spotifySections = enrichedSpSections,
+                                    ytmSections = latestCur.ytmShelves,
+                                    pinnedKeys = pinnedKeys(),
+                                    epochDay = epochDay(),
+                                    maxRows = 10,
+                                    pinnedRefs = pinnedRefs(),
+                                    mainRecommendations = mergedMain,
+                                )
+                                dailyForExplore = dailyToday
+                                latestCur.copy(
+                                    loading = false,
+                                    spotifyConnected = true,
+                                    spotifyLikedCount = resolvedSpLikedCount,
+                                    lastHistoryTrack = freshSpLast ?: latestCur.lastHistoryTrack,
+                                    mainRecommendations = mergedMain,
+                                    spotifyShelf = spotifyShelfNext,
+                                    spotifySections = enrichedSpSections,
+                                    recentlyPlayed = mergedRecents,
+                                    dailyTodayShelves = dailyToday,
+                                    spotifyMixLoadState = if (hasRealSpMixes) SpotifyMixLoadState.READY else SpotifyMixLoadState.UNAVAILABLE,
+                                    spotifySectionError = when {
+                                        hasRealSpMixes -> null
+                                        spBundle == null -> "Spotify ещё не готов. Повторите попытку."
+                                        else -> "Подборки Spotify временно недоступны."
+                                    },
+                                )
+                            }
+                            if (spProfileKey.isNotBlank() && (hasRealSpMixes || enrichedSpSections.isNotEmpty())) {
+                                spotifyHomeCache.save(
+                                    PersistedSpotifyHomeCache(
+                                        profileId = spProfileKey,
+                                        mainRecommendations = safeSpMain.filterNot(DualHomeMerge::isSyntheticSpotifyFallback),
+                                        spotifyShelf = spotifyShelfSaved,
+                                        spotifySections = enrichedSpSections,
+                                        savedAtMs = clockMs(),
+                                    ),
+                                )
+                            }
+                            updateExploreExcludedShelves(requestToken, startInvalidateEpoch, dailyForExplore)
+                        }
+                    }
+                }
+                if (homeLoadGate.isLatest(requestToken) && ytmDoneReady && spDoneReady) {
+                    homeLoadedAt = clockMs()
                 }
             }
         } finally {
@@ -2491,6 +3236,203 @@ class HomeFeed(
                 _homeState.update { it.copy(loading = false) }
             }
         }
+    }
+
+    private fun updateExploreExcludedShelves(
+        requestToken: Long,
+        startInvalidateEpoch: Long,
+        dailyToday: List<DualRecSection>,
+    ) {
+        if (dailyToday.isEmpty()) return
+        synchronized(exploreWriteLock) {
+            if (homeLoadGate.isLatest(requestToken) &&
+                invalidateEpoch.get() == startInvalidateEpoch &&
+                exploreLoadedAt >= 0L &&
+                (_exploreState.value.spotifyExploreShelves.isNotEmpty() || _exploreState.value.ytmExploreSections.isNotEmpty())
+            ) {
+                _exploreState.update { exp ->
+                    exp.copy(
+                        exploreShelves = DualHomeMerge.selectExploreShelves(
+                            spotifyShelves = exp.spotifyExploreShelves,
+                            ytmShelves = exp.ytmExploreSections,
+                            maxRows = EXPLORE_MAX_ROWS,
+                            excludedShelves = dailyToday,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Single-flight targeted refresh for the Spotify section when Spotify's session becomes ready
+     * after YTM has already rendered (or when Discover Weekly / Release Radar fell back).
+     * Never resets YTM shelves, chips, continuations, or scroll state.
+     */
+    suspend fun refreshSpotifySectionIfMissing(force: Boolean = false): Boolean = spotifyRefreshMutex.withLock {
+        val status = accounts()
+        if (!status.spotifyConnected) return@withLock false
+        val (spProfileKey, cachedForProfileInitial) = withContext(ioDispatcher) {
+            val spKey = syncProfilesAndHydrateSpotify(status)
+            spKey to spotifyHomeCache.load(spKey)
+        }
+        val before = _homeState.value
+        val alreadyComplete = DualHomeMerge.hasRealSpotifyMixCards(before.mainRecommendations) &&
+            before.spotifySections.isNotEmpty() &&
+            before.spotifyMixLoadState == SpotifyMixLoadState.READY
+        if (!force && alreadyComplete) return@withLock false
+
+        val startInvalidateEpoch = invalidateEpoch.get()
+        val prevGoodSp = (before.mainRecommendations + cachedForProfileInitial?.mainRecommendations.orEmpty())
+            .filter { it.service == ServiceSource.SPOTIFY && !DualHomeMerge.isSyntheticSpotifyFallback(it) }
+        val prevHasRealSp = prevGoodSp.isNotEmpty()
+        _homeState.update { cur ->
+            if (!cur.spotifyConnected) cur
+            else cur.copy(
+                spotifyMixLoadState = if (prevHasRealSp) SpotifyMixLoadState.READY else SpotifyMixLoadState.LOADING,
+                spotifySectionError = null,
+            )
+        }
+
+        val spBundle = withContext(ioDispatcher) {
+            val spReady = spotify.isReady || spotify.awaitReady(8_000L)
+            if (!spReady) return@withContext null
+            coroutineScope {
+                val feedDef = async { runCatching { spotify.homeFeed("", 20) }.getOrNull() }
+                val mfyDef = async { runCatching { spotify.madeForYouShelves() }.getOrDefault(emptyList()) }
+                val likedDef = async { runCatching { spotify.likedCount() }.getOrNull() }
+                val recentsDef = async { runCatching { spotify.recentEntries(20) }.getOrDefault(emptyList()) }
+                SpotifyFetchBundle(feedDef.await(), mfyDef.await(), likedDef.await(), recentsDef.await())
+            }
+        }
+
+        if (invalidateEpoch.get() != startInvalidateEpoch || lastSpotifyProfileId != spProfileKey) {
+            return@withLock false
+        }
+
+        val latest = _homeState.value
+        val cachedForProfile = withContext(ioDispatcher) { spotifyHomeCache.load(spProfileKey) }
+        if (spBundle == null) {
+            val keepReal = DualHomeMerge.hasRealSpotifyMixCards(latest.mainRecommendations) ||
+                DualHomeMerge.hasRealSpotifyMixCards(cachedForProfile?.mainRecommendations.orEmpty())
+            _homeState.update { cur ->
+                if (lastSpotifyProfileId != spProfileKey) cur
+                else cur.copy(
+                    spotifyMixLoadState = if (keepReal) SpotifyMixLoadState.READY else SpotifyMixLoadState.UNAVAILABLE,
+                    spotifySectionError = if (keepReal) null else "Spotify ещё не готов. Повторите попытку.",
+                )
+            }
+            return@withLock false
+        }
+
+        val spMfySections = DualHomeMerge.buildSpotifySections(spBundle.madeForYouShelves, excludePersonalHistory = true)
+            .map { it.copy(isDeep = true) }
+        val spHomeSections = DualHomeMerge.buildSpotifySections(spBundle.feed?.shelves.orEmpty(), excludePersonalHistory = true)
+            .mapIndexed { idx, sec ->
+                if (idx >= DualHomeMerge.TOP_HOME_SHELF_LIMIT) sec.copy(isDeep = true) else sec
+            }
+        val freshSpSections = DualHomeMerge.mergeSpotifySectionLists(spHomeSections, spMfySections)
+        val fallbackSpSections = latest.spotifySections.ifEmpty { cachedForProfile?.spotifySections.orEmpty() }
+        val preserveSp = freshSpSections.isEmpty() && fallbackSpSections.isNotEmpty()
+        val spSections = if (preserveSp) fallbackSpSections else freshSpSections
+        val spCards = DualHomeMerge.mergeDualCardsPreferringCover(spSections.flatMap { it.cards })
+
+        val existingYtmMain = latest.mainRecommendations.filter { it.service == ServiceSource.YTM }
+        val freshSpMainOnly = DualHomeMerge.buildMainRecommendations(
+            spotifyConnected = true,
+            ytmConnected = false,
+            spotifyCards = spCards,
+            ytmCards = emptyList(),
+        )
+        val resolvedSpMain = resolveReleaseRadarCard(
+            mainRecs = freshSpMainOnly,
+            spCards = spCards,
+            previousMainRecs = latest.mainRecommendations + prevGoodSp,
+            canQuerySpotify = true,
+        )
+        val safeSpMain = DualHomeMerge.preserveLastGoodSpotifyCards(
+            freshMainRecs = resolvedSpMain,
+            previousGoodMainRecs = latest.mainRecommendations + prevGoodSp,
+        )
+        val mergedMainRecs = existingYtmMain + safeSpMain
+        val resolvedSpReleaseCover = safeSpMain.firstOrNull(::isReleaseRadarCard)
+            ?.takeIf { !DualHomeMerge.isPlaceholderReleaseRadarCover(it.coverUri) }
+        val enrichedSpSections = if (resolvedSpReleaseCover != null) {
+            spSections.map { sec ->
+                val updated = sec.cards.withResolvedCover(resolvedSpReleaseCover)
+                if (updated == sec.cards) sec else sec.copy(cards = updated)
+            }
+        } else {
+            spSections
+        }
+        val enrichedSpCards = if (resolvedSpReleaseCover != null) {
+            DualHomeMerge.mergeDualCardsPreferringCover(spCards + resolvedSpReleaseCover)
+        } else {
+            spCards
+        }
+        val mainUris = mergedMainRecs.mapTo(HashSet()) { it.uri }
+        val spotifyShelf = if (preserveSp) {
+            latest.spotifyShelf.withResolvedCover(resolvedSpReleaseCover)
+        } else {
+            DualHomeMerge.prioritizeSpotifyPersonalMixCards(
+                mfySections = spMfySections,
+                allSpCards = enrichedSpCards,
+                excludedUris = mainUris,
+            )
+        }
+        val (freshSpRecents, freshSpLast) = mergeRecents(spBundle.recents, emptyList())
+        val hasRealSpMixes = DualHomeMerge.hasRealSpotifyMixCards(safeSpMain)
+        val resolvedSpLikedCount = withContext(ioDispatcher) {
+            if (hasRealSpMixes || enrichedSpSections.isNotEmpty()) {
+                spotifyHomeCache.save(
+                    PersistedSpotifyHomeCache(
+                        profileId = spProfileKey,
+                        mainRecommendations = safeSpMain.filterNot(DualHomeMerge::isSyntheticSpotifyFallback),
+                        spotifyShelf = spotifyShelf,
+                        spotifySections = enrichedSpSections,
+                        savedAtMs = clockMs(),
+                    ),
+                )
+            }
+            val liked = spBundle.likedCount ?: latest.spotifyLikedCount ?: loadCachedLikedCount(ServiceSource.SPOTIFY)
+            if (spBundle.likedCount != null) saveCachedLikedCount(ServiceSource.SPOTIFY, spBundle.likedCount)
+            liked
+        }
+
+        if (invalidateEpoch.get() != startInvalidateEpoch || lastSpotifyProfileId != spProfileKey) {
+            return@withLock false
+        }
+
+        _homeState.update { cur ->
+            if (lastSpotifyProfileId != spProfileKey) return@update cur
+            val keepYtmRecents = cur.recentlyPlayed.filter { it.service != ServiceSource.SPOTIFY }
+            val spRecentsToUse = freshSpRecents.ifEmpty {
+                cur.recentlyPlayed.filter { it.service == ServiceSource.SPOTIFY }
+            }
+            val mergedRecents = (spRecentsToUse + keepYtmRecents).distinctBy { it.uri }.take(24)
+            val dailyToday = DualHomeMerge.selectDailyTodayShelves(
+                spotifySections = enrichedSpSections,
+                ytmSections = cur.ytmShelves,
+                pinnedKeys = pinnedKeys(),
+                epochDay = epochDay(),
+                maxRows = 10,
+                pinnedRefs = pinnedRefs(),
+                mainRecommendations = cur.mainRecommendations.filter { it.service == ServiceSource.YTM } + safeSpMain,
+            )
+            cur.copy(
+                spotifyConnected = true,
+                spotifyLikedCount = resolvedSpLikedCount,
+                lastHistoryTrack = cur.lastHistoryTrack ?: freshSpLast,
+                mainRecommendations = cur.mainRecommendations.filter { it.service == ServiceSource.YTM } + safeSpMain,
+                spotifyShelf = spotifyShelf,
+                spotifySections = enrichedSpSections,
+                recentlyPlayed = mergedRecents,
+                dailyTodayShelves = dailyToday,
+                spotifyMixLoadState = if (hasRealSpMixes) SpotifyMixLoadState.READY else SpotifyMixLoadState.UNAVAILABLE,
+                spotifySectionError = if (hasRealSpMixes) null else "Подборки Spotify временно недоступны.",
+            )
+        }
+        hasRealSpMixes
     }
 
     suspend fun loadMoreYtmHome(forChip: Boolean = false) {
@@ -3327,6 +4269,8 @@ class HomeFeed(
                 dailyTodayShelves = cur.dailyTodayShelves.filter { it.service != ServiceSource.SPOTIFY },
                 hubMoodLoading = false,
                 hubMoodShelves = cur.hubMoodShelves.filter { it.service != ServiceSource.SPOTIFY },
+                spotifyMixLoadState = SpotifyMixLoadState.IDLE,
+                spotifySectionError = null,
             )
         }
         _exploreState.update { cur ->
@@ -3364,6 +4308,7 @@ class HomeFeed(
             ytmHomeMoreGate.next()
             samplesLoadGate.next()
             hubMoodLoadGate.next()
+            lastYtmProfileId?.takeIf { it.isNotBlank() }?.let { ytmHomeCache.clear(it) }
             clearYtmState()
         }
     }
@@ -3382,13 +4327,17 @@ class HomeFeed(
             samplesLoadGate.next()
             hubMoodLoadGate.next()
             val status = accounts()
-            if (!status.ytmConnected) {
+            val nextSpKey = spotifyProfileKey(status)
+            val nextYtKey = ytmProfileKey(status)
+            if (!status.ytmConnected || (lastYtmProfileId != null && lastYtmProfileId != nextYtKey)) {
                 localYtmEpoch.incrementAndGet()
                 clearYtmState()
             }
-            if (!status.spotifyConnected) {
+            if (!status.spotifyConnected || (lastSpotifyProfileId != null && lastSpotifyProfileId != nextSpKey)) {
                 clearSpotifyState()
             }
+            lastSpotifyProfileId = nextSpKey
+            lastYtmProfileId = nextYtKey
         }
     }
 
@@ -3478,6 +4427,19 @@ class HomeFeed(
         } ?: ytmHistory.firstOrNull()?.let(DualHomeMerge::ytmTrackToDual)
 
         return mergedRecents.distinctBy { it.uri }.take(24) to lastTrack
+    }
+
+    private fun interleaveRecents(
+        spRecents: List<DualRecentItem>,
+        ytRecents: List<DualRecentItem>,
+    ): List<DualRecentItem> {
+        val merged = ArrayList<DualRecentItem>(spRecents.size + ytRecents.size)
+        val maxSize = maxOf(spRecents.size, ytRecents.size)
+        for (i in 0 until maxSize) {
+            if (i < spRecents.size) merged += spRecents[i]
+            if (i < ytRecents.size) merged += ytRecents[i]
+        }
+        return merged.distinctBy { it.uri }.take(24)
     }
 
     private fun buildSpotifyReleaseCards(

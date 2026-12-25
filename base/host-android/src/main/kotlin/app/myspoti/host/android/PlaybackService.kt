@@ -398,22 +398,40 @@ class PlaybackService : MediaBrowserServiceCompat() {
     }
 
     /** Runs a system command on the app's player; a command with nobody to take it is logged, not lost silently. */
-    private inline fun command(name: String, wake: Boolean = true, run: PlaybackControls.() -> Unit) {
-        Logbook.log("media session: $name")
+    private inline fun command(name: String, wake: Boolean = true, source: String = "media_session", run: PlaybackControls.() -> Unit) {
+        Logbook.log("media session: $name (source=$source)")
         if (wake) ensureStarted()
         val c = controls
-        if (c == null) android.util.Log.w("Orpheus", "media session: $name dropped, the player is not attached yet") else c.run()
+        if (c == null) {
+            Logbook.event(
+                category = "ownership",
+                stage = "decision",
+                commandSource = source,
+                decision = "rejected",
+                reason = "player_not_attached_$name",
+            )
+            android.util.Log.w("Orpheus", "media session: $name dropped, the player is not attached yet")
+        } else {
+            Logbook.event(
+                category = "ownership",
+                stage = "decision",
+                commandSource = source,
+                decision = "accepted",
+                reason = "media_cmd_$name",
+            )
+            c.run()
+        }
     }
 
     /** A transport command from the system: on a podcast episode the earbuds skip 15 s (see [HeadsetButtons]). */
-    private fun headset(cmd: HeadsetButtons.Command) {
+    private fun headset(cmd: HeadsetButtons.Command, source: String = "headset") {
         val episode = controls?.isEpisode == true
         when (val action = HeadsetButtons.map(episode, skipsOnEpisodes(this), cmd)) {
-            HeadsetButtons.Action.NEXT -> command("next") { next() }
-            HeadsetButtons.Action.PREVIOUS -> command("previous") { previous() }
+            HeadsetButtons.Action.NEXT -> command("next", source = source) { next() }
+            HeadsetButtons.Action.PREVIOUS -> command("previous", source = source) { previous() }
             HeadsetButtons.Action.SEEK_FORWARD, HeadsetButtons.Action.SEEK_BACK -> {
                 val delta = if (action == HeadsetButtons.Action.SEEK_FORWARD) HeadsetButtons.SKIP_MS else -HeadsetButtons.SKIP_MS
-                command(HeadsetButtons.logLine(cmd, episode, action)) { skipBy(delta) }
+                command(HeadsetButtons.logLine(cmd, episode, action), source = source) { skipBy(delta) }
             }
             HeadsetButtons.Action.NONE -> Logbook.log("media session: " + HeadsetButtons.logLine(cmd, episode, action))
         }
@@ -432,7 +450,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
             val event = androidx.core.content.IntentCompat.getParcelableExtra(mediaButtonEvent, Intent.EXTRA_KEY_EVENT, android.view.KeyEvent::class.java)
             val mapped = event?.let { HeadsetButtons.commandOf(it.keyCode) }
             if (event != null && mapped != null) {
-                if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) headset(mapped)
+                if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) headset(mapped, source = "bluetooth")
                 return true
             }
             return super.onMediaButtonEvent(mediaButtonEvent)
@@ -490,6 +508,21 @@ class PlaybackService : MediaBrowserServiceCompat() {
             android.util.Log.w("Orpheus", "session art rejected, metadata without it: $it")
             session.setMetadata(metadata(false))
         }
+        Logbook.event(
+            category = "ownership",
+            stage = "decision",
+            catalog = if (info.id.startsWith("ytm") || info.coverUrl?.contains("googleusercontent") == true || info.coverUrl?.contains("ytimg") == true) "ytm" else "spotify",
+            engine = if (playingRemote) "connect" else "local",
+            mode = if (info.playing) "playing" else "paused",
+            trackIdOrAlias = info.id,
+            decision = "accepted",
+            reason = "media_session_card",
+            metrics = mapOf(
+                "buffering" to info.buffering.toString(),
+                "remote" to playingRemote.toString(),
+                "posMs" to info.positionMs.toString(),
+            ),
+        )
         val state = when {
             info.buffering && info.playing -> PlaybackStateCompat.STATE_BUFFERING
             info.playing -> PlaybackStateCompat.STATE_PLAYING
@@ -877,7 +910,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
             PlaybackStateCompat.ACTION_SET_SHUFFLE_MODE
         /** Added while an episode plays: the notification's 15 s buttons and the keys of the same name. */
         private val SKIP_ACTIONS = PlaybackStateCompat.ACTION_FAST_FORWARD or PlaybackStateCompat.ACTION_REWIND
-        private val http = OkHttpClient()
+        private val http = app.myspoti.extensions.SharedHttp.baseClient.newBuilder().build()
         /** The largest side kept for artwork: what Android's media controls expect (640 is Spotify's biggest cover). */
         private const val COVER_MAX_PX = 640
         /** About four 640 px covers. */

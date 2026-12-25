@@ -146,11 +146,18 @@ object OfflineCrypto {
         /** The song's first bytes read ahead ([StreamHead]), served before [other] goes on from their end. */
         private var head: ByteArray? = null
         private var headAt = 0
+        /** Deferred continuation request opened lazily after [head] is drained (§ 3.1). */
+        private var pendingRestSpec: DataSpec? = null
+        private var currentTrackId: String = ""
+        private var currentCatalog: String = "unknown"
+        private var currentExpectedTotal: Long? = null
+        private var currentRefusalHandler: ((pos: Long, httpCode: Int) -> DataSpec?)? = null
         private var transformed: java.io.InputStream? = null
         private var transformedLeft = C.LENGTH_UNSET.toLong()
 
         override fun open(dataSpec: DataSpec): Long {
             uri = dataSpec.uri
+            net.nativeYtm = dataSpec.uri.scheme == com.music.spotui.di.YtmAudioResolver.SCHEME
             // A song an extension gives the audio of (audio-source hook): asked here, on the
             // player's loading thread, then read from where it says with its headers. An address
             // the server refuses (expired or gone: 401, 403, 404, 410) is asked for once more.
@@ -192,17 +199,99 @@ object OfflineCrypto {
             }
             if (dataSpec.uri.scheme == com.music.spotui.di.YtmAudioResolver.SCHEME) {
                 val status = { t: Throwable -> (t as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode }
+                val vid = dataSpec.uri.lastPathSegment.orEmpty()
+                val expectedGen = com.music.spotui.di.YtmAudioResolver.currentGeneration(vid)
+                currentTrackId = vid
+                currentCatalog = "ytm"
+                currentExpectedTotal = null
+                net.trackAlias = app.myspoti.host.android.Logbook.aliasFor(vid)
+                net.attemptId = expectedGen
+                net.streamRole = "playback"
+                val refreshContinuation: (Long, Int) -> DataSpec? = { pos, code ->
+                    app.myspoti.host.android.Logbook.log(
+                        "yt_trace: ref=${app.myspoti.host.android.Logbook.aliasFor(vid)}" +
+                            " stage=audio_refused http=$code pos=$pos role=playback continuation=true",
+                    )
+                    val outcome = com.music.spotui.di.YtmAudioResolver.handlePlaybackHttpError(
+                        uri = dataSpec.uri,
+                        httpCode = code,
+                        expectedGen = expectedGen,
+                    )
+                    if (outcome.staleDiscarded) null else {
+                        val refreshed = com.music.spotui.extensions.AudioRoute.streamOrYtmSignIn(outcome)
+                        if (refreshed == null) null else {
+                            val expectedKey = dataSpec.key?.takeIf { it.startsWith("ytm:native:$vid:") }
+                            if (expectedKey != null && expectedKey != ExtStreamCache.youtubeKey(vid, outcome.formatKey)) {
+                                throw IOException("YT Music format changed during continuation refresh")
+                            }
+                            val newUri = Uri.parse(refreshed.url)
+                            val newTotal = if (newUri.isHierarchical) newUri.getQueryParameter("clen")?.toLongOrNull() else null
+                            val oldTotal = currentExpectedTotal
+                            if (oldTotal != null && newTotal != null && oldTotal != newTotal) {
+                                throw IOException("YT Music content length changed during continuation refresh")
+                            }
+                            val remainingLength = if (dataSpec.length == C.LENGTH_UNSET.toLong()) {
+                                C.LENGTH_UNSET.toLong()
+                            } else {
+                                (dataSpec.position + dataSpec.length - pos).coerceAtLeast(0L)
+                            }
+                            dataSpec.buildUpon()
+                                .setUri(newUri)
+                                .setPosition(pos)
+                                .setLength(remainingLength)
+                                .setHttpRequestHeaders(dataSpec.httpRequestHeaders + refreshed.headers)
+                                .build()
+                        }
+                    }
+                }
+                currentRefusalHandler = refreshContinuation
+                net.onContinuationRefused = refreshContinuation
+                val t0 = android.os.SystemClock.elapsedRealtime()
+                var resolveMs = -1L
+                var openMs = -1L
                 val length = com.music.spotui.extensions.AudioRoute.openStream(
                     ask = { again ->
-                        com.music.spotui.di.YtmAudioResolver.resolveStreamBlocking(
+                        val r0 = android.os.SystemClock.elapsedRealtime()
+                        val outcome = com.music.spotui.di.YtmAudioResolver.resolveOutcomeBlocking(
                             uri = dataSpec.uri,
                             forceRefresh = again,
                         )
+                        resolveMs = android.os.SystemClock.elapsedRealtime() - r0
+                        com.music.spotui.extensions.AudioRoute.streamOrYtmSignIn(outcome)
+                    },
+                    onRefused = { code ->
+                        // A refused range of the song that is actually playing, told apart from the
+                        // read-ahead's (stage=audio_prefetch in [StreamHead]).
+                        app.myspoti.host.android.Logbook.log(
+                            "yt_trace: ref=${app.myspoti.host.android.Logbook.aliasFor(vid)}" +
+                                " stage=audio_refused http=$code pos=${dataSpec.position}",
+                        )
+                        val r0 = android.os.SystemClock.elapsedRealtime()
+                        val outcome = com.music.spotui.di.YtmAudioResolver.handlePlaybackHttpError(
+                            uri = dataSpec.uri,
+                            httpCode = code,
+                            expectedGen = expectedGen,
+                        )
+                        resolveMs = android.os.SystemClock.elapsedRealtime() - r0
+                        if (outcome.staleDiscarded) null else com.music.spotui.extensions.AudioRoute.streamOrYtmSignIn(outcome)
                     },
                     open = { stream ->
+                        val o0 = android.os.SystemClock.elapsedRealtime()
                         try {
-                            if (stream.manifest != null) openDash(dataSpec, stream) else openUrl(dataSpec, stream)
+                            val expected = dataSpec.key?.takeIf { it.startsWith("ytm:native:$vid:") }
+                            if (expected != null) {
+                                val actual = com.music.spotui.di.YtmAudioResolver.requestFormat(dataSpec.uri)
+                                if (actual == null || expected != ExtStreamCache.youtubeKey(vid, actual)) {
+                                    throw IOException("YT Music format changed during a range request")
+                                }
+                            }
+                            val sUri = Uri.parse(stream.url)
+                            currentExpectedTotal = if (sUri.isHierarchical) sUri.getQueryParameter("clen")?.toLongOrNull() else null
+                            val n = if (stream.manifest != null) openDash(dataSpec, stream) else openUrl(dataSpec, stream)
+                            openMs = android.os.SystemClock.elapsedRealtime() - o0
+                            n
                         } catch (e: IOException) {
+                            openMs = android.os.SystemClock.elapsedRealtime() - o0
                             runCatching { net.close() }
                             throw e
                         }
@@ -211,6 +300,23 @@ object OfflineCrypto {
                     sourceLabel = "YT Music",
                 )
                 usingOther = dash == null
+                val timing = if (head == null) net.lastTiming else null
+                app.myspoti.host.android.Logbook.event(
+                    category = "audio",
+                    stage = "open",
+                    catalog = "ytm",
+                    engine = "local",
+                    trackIdOrAlias = vid,
+                    metrics = mapOf(
+                        "resolveMs" to if (resolveMs >= 0L) resolveMs.toString() else "unknown",
+                        "openMs" to if (openMs >= 0L) openMs.toString() else "unknown",
+                        "ttfbMs" to (timing?.ttfbMs?.takeIf { it >= 0L }?.toString() ?: "unknown"),
+                        "httpCode" to (timing?.httpCode?.takeIf { it > 0 }?.toString() ?: "unknown"),
+                        "headHit" to (head != null).toString(),
+                        "totalMs" to (android.os.SystemClock.elapsedRealtime() - t0).toString(),
+                        "pos" to dataSpec.position.toString(),
+                    ),
+                )
                 return length
             }
             val file = dataSpec.uri.takeIf { it.scheme == "file" }?.path?.let(::File)
@@ -260,18 +366,17 @@ object OfflineCrypto {
             }
             val ahead = if (dataSpec.position == 0L && dataSpec.length == C.LENGTH_UNSET.toLong())
                 StreamHead.take(dataSpec.uri.lastPathSegment.orEmpty(), stream.url) else null
-            if (ahead != null) {
-                try {
-                    val rest = net.open(spec.buildUpon().setPosition(ahead.bytes.size.toLong()).build())
-                    head = ahead.bytes
-                    headAt = 0
-                    android.util.Log.d(LOG, "stream: opened from its read-ahead start (${ahead.bytes.size} bytes), ${if (rest == C.LENGTH_UNSET.toLong()) "length unknown" else "${ahead.bytes.size + rest} bytes"}")
-                    return if (rest == C.LENGTH_UNSET.toLong()) rest else ahead.bytes.size + rest
-                } catch (e: IOException) {
-                    // The rest could not be had from there: the whole file, as without a head.
-                    runCatching { net.close() }
-                }
+            if (ahead != null && ahead.total > ahead.bytes.size) {
+                // Serve the pre-read head immediately without blocking on the continuation HTTP open (§ 3.1).
+                // The continuation range request is opened lazily in read() once head bytes are drained.
+                head = ahead.bytes
+                headAt = 0
+                pendingRestSpec = spec.buildUpon().setPosition(ahead.bytes.size.toLong()).build()
+                currentTrackId = dataSpec.uri.lastPathSegment.orEmpty()
+                android.util.Log.d(LOG, "stream: queued read-ahead start (${ahead.bytes.size} bytes of ${ahead.total} bytes, lazy rest)")
+                return ahead.total
             }
+            pendingRestSpec = null
             return net.open(spec).also { n ->
                 android.util.Log.d(LOG, "stream: opened at ${dataSpec.position}, ${if (n == C.LENGTH_UNSET.toLong()) "length unknown" else "$n bytes"}")
             }
@@ -307,6 +412,33 @@ object OfflineCrypto {
                     return n
                 }
                 head = null
+                pendingRestSpec?.let { restSpec ->
+                    pendingRestSpec = null
+                    val r0 = android.os.SystemClock.elapsedRealtime()
+                    try {
+                        net.open(restSpec)
+                    } catch (e: androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+                        val hook = currentRefusalHandler
+                        if (hook == null || e.responseCode !in setOf(401, 403, 404, 410)) throw e
+                        val replacement = hook(restSpec.position, e.responseCode) ?: throw e
+                        net.open(replacement)
+                    }
+                    val timing = net.lastTiming
+                    app.myspoti.host.android.Logbook.event(
+                        category = "audio",
+                        stage = "range",
+                        catalog = currentCatalog,
+                        engine = "local",
+                        trackIdOrAlias = currentTrackId,
+                        reason = "lazy_head_rest",
+                        metrics = mapOf(
+                            "openMs" to (android.os.SystemClock.elapsedRealtime() - r0).toString(),
+                            "ttfbMs" to (timing?.ttfbMs?.takeIf { it >= 0L }?.toString() ?: "unknown"),
+                            "httpCode" to (timing?.httpCode?.takeIf { it > 0 }?.toString() ?: "unknown"),
+                            "pos" to restSpec.position.toString(),
+                        ),
+                    )
+                }
             }
             if (usingOther) return active.read(buffer, offset, length)
             dash?.let { live ->
@@ -329,7 +461,8 @@ object OfflineCrypto {
             return n
         }
 
-        override fun getUri(): Uri? = if (usingOther) active.uri else uri
+        // Keep signed CDN redirects out of the persistent Media3 cache metadata.
+        override fun getUri(): Uri? = if (usingOther && !net.nativeYtm) active.uri else uri
 
         // Without this, a station's "icy-metaint" response header never reaches the extractor
         // (BaseDataSource's default is an empty map): it can't tell the audio apart from the
@@ -340,6 +473,13 @@ object OfflineCrypto {
 
         override fun close() {
             head = null
+            headAt = 0
+            pendingRestSpec = null
+            currentTrackId = ""
+            currentCatalog = "unknown"
+            currentExpectedTotal = null
+            currentRefusalHandler = null
+            net.onContinuationRefused = null
             transformed?.close(); transformed = null
             if (usingOther) { usingOther = false; active.close(); return }
             if (dash != null) { dash = null; if (uri != null) { uri = null; transferEnded() }; return }

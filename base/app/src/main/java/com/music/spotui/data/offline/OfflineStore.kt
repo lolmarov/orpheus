@@ -438,16 +438,19 @@ object OfflineStore {
         val names = kept.map { it.file }.toSet()
         val covers = kept.map { it.cover }.toSet()
         val lyrics = kept.map { lyricsName(it.trackId) }.toSet()
+        val canvases = kept.map { canvasName(it.trackId) }.toSet()
         if (read != null && read.complete && read.file == indexFile) {
             indexKnownValid = true
             if (kept.size != list.size) writeIndex()
             audioDir.listFiles()?.forEach { if (it.name !in names) it.delete() }
             coverDir.listFiles()?.forEach { if (it.name !in covers) it.delete() }
             lyricsDir.listFiles()?.forEach { if (it.name !in lyrics) it.delete() }
+            canvasDir.listFiles()?.forEach { if (it.name !in canvases) it.delete() }
         } else {
             val aside = keepAside(audioDir, names, File(recoveredDir, "audio")) +
                 keepAside(coverDir, covers, File(recoveredDir, "covers")) +
-                keepAside(lyricsDir, lyrics, File(recoveredDir, "lyrics"))
+                keepAside(lyricsDir, lyrics, File(recoveredDir, "lyrics")) +
+                keepAside(canvasDir, canvases, File(recoveredDir, "canvas"))
             if (aside > 0) runCatching { app.myspoti.host.android.Logbook.log("offline: download index not read in full; $aside files the index does not list kept in ${recoveredDir.name}/") }
             if (read != null && read.complete) writeIndex()
         }
@@ -479,6 +482,15 @@ object OfflineStore {
         val valid = trackId.matches(SAFE_ID) ||
             (isYtmKey(trackId) && trackId.removePrefix(YTM_PREFIX).matches(SAFE_YTM_ID))
         return if (!valid) null else File(lyricsDir, lyricsName(trackId))
+    }
+
+    /** Permanent Canvas MP4 clips saved alongside downloaded Spotify tracks (immune to LRU cache eviction). */
+    val canvasDir: File get() = File(root, "canvas")
+    private fun canvasName(trackId: String) = "${PodcastDownloader.safeName(trackId)}.mp4"
+
+    fun canvasFile(trackId: String): File? {
+        if (!::root.isInitialized || isYtmKey(trackId)) return null
+        return if (!trackId.matches(SAFE_ID)) null else File(canvasDir, canvasName(trackId))
     }
 
     private val SAFE_ID = Regex("[A-Za-z0-9]{1,64}")
@@ -985,6 +997,9 @@ object OfflineStore {
                 lyricsFile(trackId)?.let { lf ->
                     if (lf.exists()) deleteFileHook?.invoke(lf) ?: lf.delete()
                 }
+                canvasFile(trackId)?.let { cf ->
+                    if (cf.exists()) deleteFileHook?.invoke(cf) ?: cf.delete()
+                }
                 writeIndex()
                 bumpTracksVersion()
                 deleted(listOf(t))
@@ -1030,6 +1045,7 @@ object OfflineStore {
                     deleteDirContents(audioDir)
                     deleteDirContents(coverDir)
                     deleteDirContents(lyricsDir)
+                    deleteDirContents(canvasDir)
                     deleteDirContents(tmpDir)
                 }
 
@@ -1194,7 +1210,13 @@ object OfflineStore {
         android.os.Handler(looper).post { com.music.spotui.di.LocalPlayer.downloadsDeleted(songs) }
     }
 
-    fun totalBytes(): Long = tracks.values.sumOf { it.bytes }
+    fun totalBytes(): Long {
+        val audioBytes = tracks.values.sumOf { it.bytes }
+        val canvasBytes = if (::root.isInitialized) {
+            runCatching { canvasDir.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L }.getOrDefault(0L)
+        } else 0L
+        return audioBytes + canvasBytes
+    }
 
     /** Raw network availability without checking Data Saver (for Wi-Fi wait loops). */
     fun hasNetwork(context: Context): Boolean {

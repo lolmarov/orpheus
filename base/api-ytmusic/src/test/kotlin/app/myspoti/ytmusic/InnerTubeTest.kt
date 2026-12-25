@@ -405,7 +405,8 @@ class InnerTubeTest {
               }
             }
         """.trimIndent()
-        val artistsJson = """
+        // Subscribed artists (FEmusic_library_corpus_artists) — the only source the snapshot may use.
+        val subscribedArtistsJson = """
             {
               "contents": {
                 "musicShelfRenderer": {
@@ -413,10 +414,29 @@ class InnerTubeTest {
                     "musicResponsiveListItemRenderer": {
                       "flexColumns": [
                         { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Lib Artist" }] } } },
+                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Subscribed" }] } } }
+                      ],
+                      "navigationEndpoint": { "browseEndpoint": { "browseId": "UCartistLib1", "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_LIBRARY_ARTIST" } } } },
+                      "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://img/lar.jpg", "width": 120, "height": 120 }] } } }
+                    }
+                  }]
+                }
+              }
+            }
+        """.trimIndent()
+        // Artists inferred from liked tracks (FEmusic_library_corpus_track_artists) must not leak into the snapshot.
+        val trackArtistsJson = """
+            {
+              "contents": {
+                "musicShelfRenderer": {
+                  "contents": [{
+                    "musicResponsiveListItemRenderer": {
+                      "flexColumns": [
+                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Liked Track Artist" }] } } },
                         { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "3 songs" }] } } }
                       ],
-                      "navigationEndpoint": { "browseEndpoint": { "browseId": "MPLAUCartistLib1", "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_LIBRARY_ARTIST" } } } },
-                      "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://img/lar.jpg", "width": 120, "height": 120 }] } } }
+                      "navigationEndpoint": { "browseEndpoint": { "browseId": "MPLAUCartistTrack1", "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_LIBRARY_ARTIST" } } } },
+                      "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://img/lat.jpg", "width": 120, "height": 120 }] } } }
                     }
                   }]
                 }
@@ -428,7 +448,8 @@ class InnerTubeTest {
                 "FEmusic_liked_playlists" in body -> fixtureText("playlists")
                 "VLLM" in body -> fixtureText("liked")
                 "FEmusic_liked_albums" in body -> albumsJson
-                "FEmusic_library_corpus_track_artists" in body -> artistsJson
+                "FEmusic_library_corpus_artists" in body -> subscribedArtistsJson
+                "FEmusic_library_corpus_track_artists" in body -> trackArtistsJson
                 else -> "{}"
             }
         }
@@ -436,6 +457,7 @@ class InnerTubeTest {
         assertEquals(2, snap.playlists.size)
         assertEquals(2, snap.tracks.size)
         assertEquals(listOf("ytmusic:album:MPREb_lib1"), snap.albums.map { it.uri })
+        // The track-corpus artist (UCartistTrack1) is only liked-track residue, not a subscription.
         assertEquals(listOf("ytmusic:artist:UCartistLib1"), snap.artists.map { it.uri })
     }
 

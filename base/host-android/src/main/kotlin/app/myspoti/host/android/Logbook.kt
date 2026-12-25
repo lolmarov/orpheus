@@ -17,6 +17,223 @@ import java.util.Locale
  * ([log]) and kept in a bounded ring buffer that [export] writes to a shareable file, so
  * the report a tester sends is the app's own log and nothing else has to change.
  */
+/**
+ * Strict redaction helper for structured diagnostic events (§ 3).
+ * Guarantees that URLs, tokens, signature parameters, personal playlist names,
+ * and stable track/video/device IDs never appear in exported structured events.
+ */
+internal object LogbookRedaction {
+    private val URL_RE = Regex("""(?i)\b(?:https?|ytmusic|spotify|file|content|ext)://\S+""")
+    private val SIG_QUERY_RE = Regex("""(?i)([?&;](?:sig|signature|lsig|n|po_?token|pot|sp|sparams|lsparams|expire|exp|key|token|access_?token|refresh_?token|id_?token|auth|authorization|cookie|sp_dc|sp_key|code|verifier|secret)=)[^&\s"'\]\)]+""")
+    private val SIG_KV_RE = Regex("""(?i)\b(sig|signature|lsig|po_?token|access_?token|refresh_?token|id_?token|token|sp_dc|sp_key|cookie|authorization|password|secret)\s*[:=]\s*[^\s,;\]\)]+""")
+    private val SPOTIFY_URI_RE = Regex("""(?i)\bspotify:(?:track|album|playlist|artist|episode|show|user):[A-Za-z0-9]+""")
+    private val YTM_URI_RE = Regex("""(?i)\bytm(?:usic)?:(?:track|native|playlist|album|artist):[A-Za-z0-9_:-]+""")
+    private val UUID_RE = Regex("""(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b""")
+    private val BASE62_ID_RE = Regex("""\b(?=[A-Za-z0-9]{22}\b)(?=.*\d)(?=.*[A-Za-z])[A-Za-z0-9]{22}\b""")
+    private val LONG_HEX_RE = Regex("""(?i)\b[0-9a-f]{16,}\b""")
+    private val EMAIL_RE = Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}""")
+    private val ALLOWED_SHORT_TOKENS = setOf("unknown", "accepted", "rejected", "true", "false")
+
+    fun sanitizeText(raw: String, maxLen: Int = 240): String {
+        if (raw.isEmpty()) return raw
+        var out = LogMask.redact(raw)
+        out = URL_RE.replace(out, "[url]")
+        out = SIG_QUERY_RE.replace(out) { "${it.groupValues[1]}(redacted)" }
+        out = SIG_KV_RE.replace(out) { "${it.groupValues[1]}=(redacted)" }
+        out = SPOTIFY_URI_RE.replace(out, "[spotify-ref]")
+        out = YTM_URI_RE.replace(out, "[ytm-ref]")
+        out = UUID_RE.replace(out, "[uuid]")
+        out = BASE62_ID_RE.replace(out, "[id]")
+        out = LONG_HEX_RE.replace(out, "[hex]")
+        out = EMAIL_RE.replace(out, "[email]")
+        return if (out.length <= maxLen) out else out.take(maxLen) + "…"
+    }
+
+    fun sanitizeMetricValue(key: String, value: String): String {
+        val k = key.lowercase(Locale.US)
+        if (k in setOf("url", "uri", "token", "sig", "signature", "cookie", "auth", "playlist", "playlistname", "contextname", "title", "artist", "videoid", "trackid", "userid", "accountid", "deviceid")) {
+            return "(redacted)"
+        }
+        val clean = value.trim()
+        if (clean.isEmpty()) return "unknown"
+        if (clean.lowercase(Locale.US) in ALLOWED_SHORT_TOKENS) return clean
+        return sanitizeText(clean, maxLen = 80)
+    }
+
+    fun sanitizeAlias(alias: String): String {
+        val clean = alias.trim()
+        if (clean.isEmpty()) return "none"
+        return if (Regex("""^(?:t|pl|ctx|d)\d{1,6}$""").matches(clean)) clean else "redacted"
+    }
+}
+
+/** Ephemeral session-scoped alias generator (t1, t2, ...; pl1, pl2, ...) with zero persistence. */
+internal class EphemeralAliasMap(private val prefix: String = "t", private val maxEntries: Int = 512) {
+    private val map = LinkedHashMap<String, String>(64, 0.75f, true)
+    private var nextId = 1L
+
+    @Synchronized
+    fun aliasFor(rawId: String?): String {
+        val key = rawId?.trim().orEmpty()
+        if (key.isEmpty()) return "none"
+        map[key]?.let { return it }
+        val alias = "$prefix${nextId++}"
+        map[key] = alias
+        while (map.size > maxEntries) {
+            val first = map.entries.iterator()
+            if (first.hasNext()) { first.next(); first.remove() }
+        }
+        return alias
+    }
+
+    @Synchronized
+    fun clear() {
+        map.clear()
+        nextId = 1L
+    }
+}
+
+/** Structured diagnostic event kept inside the bounded 2m pre-fault + 30s post-fault ring buffer. */
+internal data class DiagnosticEvent(
+    val monotonicMs: Long,
+    val sessionId: Long,
+    val queueGen: Long,
+    val transitionId: Long,
+    val itemIndex: Int,
+    val catalog: String,
+    val engine: String,
+    val mode: String,
+    val commandSource: String,
+    val clipAttempt: Long,
+    val surfaceGen: Long,
+    val category: String,
+    val stage: String,
+    val trackAlias: String,
+    val decision: String,
+    val reason: String,
+    val metrics: Map<String, String>,
+    val postFault: Boolean = false,
+) {
+    fun format(): String = buildString {
+        append("t=").append(monotonicMs)
+        append(" sess=").append(sessionId)
+        append(" qGen=").append(queueGen)
+        append(" tr=").append(transitionId)
+        append(" item=").append(itemIndex)
+        append(" cat=").append(catalog.ifBlank { "unknown" })
+        append(" eng=").append(engine.ifBlank { "unknown" })
+        append(" mode=").append(mode.ifBlank { "unknown" })
+        append(" src=").append(commandSource.ifBlank { "unknown" })
+        if (clipAttempt > 0L) append(" clip=").append(clipAttempt)
+        if (surfaceGen > 0L) append(" surf=").append(surfaceGen)
+        append(" kind=").append(category.ifBlank { "unknown" })
+        append(" stage=").append(stage.ifBlank { "unknown" })
+        append(" ref=").append(LogbookRedaction.sanitizeAlias(trackAlias))
+        if (decision.isNotBlank()) append(" dec=").append(decision)
+        if (reason.isNotBlank()) append(" reason=").append(reason)
+        if (postFault) append(" postFault=true")
+        for ((k, v) in metrics) {
+            append(' ').append(k).append('=').append(v.ifBlank { "unknown" })
+        }
+    }
+}
+
+/**
+ * Pure JVM-testable bounded ring buffer keeping the last 2 minutes pre-fault
+ * and capturing an extra 30 seconds post-fault with monotonic timestamps.
+ */
+internal class DiagnosticEventBuffer(
+    private val preFaultWindowMs: Long = 120_000L,
+    private val postFaultWindowMs: Long = 30_000L,
+    private val maxEvents: Int = 2500,
+    private val maxFaultSnapshotEvents: Int = 1200,
+) {
+    private val events = ArrayDeque<DiagnosticEvent>(256)
+    private val faultSnapshot = ArrayDeque<DiagnosticEvent>(256)
+    private var faultAtMs: Long? = null
+    private var faultReason: String = ""
+
+    @Synchronized
+    fun record(raw: DiagnosticEvent): DiagnosticEvent {
+        val fAt = faultAtMs
+        val inPostFault = fAt != null && raw.monotonicMs >= fAt && (raw.monotonicMs - fAt) <= postFaultWindowMs
+        val safe = raw.copy(
+            catalog = LogbookRedaction.sanitizeText(raw.catalog, 24),
+            engine = LogbookRedaction.sanitizeText(raw.engine, 24),
+            mode = LogbookRedaction.sanitizeText(raw.mode, 24),
+            commandSource = LogbookRedaction.sanitizeText(raw.commandSource, 32),
+            category = LogbookRedaction.sanitizeText(raw.category, 24),
+            stage = LogbookRedaction.sanitizeText(raw.stage, 24),
+            trackAlias = LogbookRedaction.sanitizeAlias(raw.trackAlias),
+            decision = LogbookRedaction.sanitizeText(raw.decision, 24),
+            reason = LogbookRedaction.sanitizeText(raw.reason, 120),
+            metrics = raw.metrics.entries.associate { (k, v) ->
+                LogbookRedaction.sanitizeText(k, 24) to LogbookRedaction.sanitizeMetricValue(k, v)
+            },
+            postFault = inPostFault,
+        )
+        events.addLast(safe)
+        pruneLocked(safe.monotonicMs)
+        if (fAt != null) {
+            if (inPostFault) {
+                faultSnapshot.addLast(safe)
+                while (faultSnapshot.size > maxFaultSnapshotEvents) faultSnapshot.removeFirst()
+            } else if (raw.monotonicMs - fAt > postFaultWindowMs) {
+                faultAtMs = null
+            }
+        }
+        return safe
+    }
+
+    @Synchronized
+    fun markFault(monotonicMs: Long, reason: String) {
+        val safeReason = LogbookRedaction.sanitizeText(reason, 120)
+        faultAtMs = monotonicMs
+        faultReason = safeReason
+        faultSnapshot.clear()
+        val cutoff = monotonicMs - preFaultWindowMs
+        for (ev in events) {
+            if (ev.monotonicMs in cutoff..monotonicMs) {
+                faultSnapshot.addLast(ev)
+                while (faultSnapshot.size > maxFaultSnapshotEvents) faultSnapshot.removeFirst()
+            }
+        }
+    }
+
+    @Synchronized
+    fun snapshotLines(): List<String> {
+        val src = if (faultSnapshot.isNotEmpty()) faultSnapshot else events
+        return buildList {
+            if (faultReason.isNotBlank() && faultSnapshot.isNotEmpty()) {
+                add("fault_reason=$faultReason")
+            }
+            for (ev in src) add(ev.format())
+        }
+    }
+
+    @Synchronized
+    fun snapshotEvents(): List<DiagnosticEvent> = (if (faultSnapshot.isNotEmpty()) faultSnapshot else events).toList()
+
+    @Synchronized
+    fun recentEvents(): List<DiagnosticEvent> = events.toList()
+
+    @Synchronized
+    fun clear() {
+        events.clear()
+        faultSnapshot.clear()
+        faultAtMs = null
+        faultReason = ""
+    }
+
+    private fun pruneLocked(nowMs: Long) {
+        val retentionCutoff = nowMs - (preFaultWindowMs + postFaultWindowMs)
+        while (events.size > maxEvents) events.removeFirst()
+        while (events.isNotEmpty() && events.first().monotonicMs < retentionCutoff) {
+            events.removeFirst()
+        }
+    }
+}
+
 object Logbook {
     /**
      * Only the tail is kept: a report is read from the end, and an unbounded buffer would
@@ -31,6 +248,71 @@ object Logbook {
     private val lines = ArrayDeque<String>(MAX_LINES)
     private val stamp = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
     private val fileStamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
+    private val sessionSeq = java.util.concurrent.atomic.AtomicLong(1L)
+    @Volatile private var currentSessionId: Long = 1L
+    private val trackAliases = EphemeralAliasMap("t")
+    private val contextAliases = EphemeralAliasMap("pl")
+    private val eventBuffer = DiagnosticEventBuffer()
+
+    fun newSessionId(): Long = sessionSeq.incrementAndGet().also { currentSessionId = it }
+    fun sessionId(): Long = currentSessionId
+    fun aliasFor(rawId: String?): String = trackAliases.aliasFor(rawId)
+    fun contextAliasFor(rawNameOrId: String?): String = contextAliases.aliasFor(rawNameOrId)
+
+    /** Marks a fault point: preserves 2 min pre-fault and captures 30s post-fault with a marker. */
+    fun markFault(reason: String) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        eventBuffer.markFault(now, reason)
+        log("fault: ${LogbookRedaction.sanitizeText(reason, 120)}")
+    }
+
+    /** Records a redacted structured playback diagnostic event with monotonic timestamp. */
+    fun event(
+        category: String,
+        stage: String,
+        sessionId: Long = currentSessionId,
+        queueGen: Long = 0L,
+        transitionId: Long = 0L,
+        itemIndex: Int = -1,
+        catalog: String = "unknown",
+        engine: String = "unknown",
+        mode: String = "unknown",
+        commandSource: String = "unknown",
+        clipAttempt: Long = 0L,
+        surfaceGen: Long = 0L,
+        trackIdOrAlias: String? = null,
+        decision: String = "",
+        reason: String = "",
+        metrics: Map<String, String> = emptyMap(),
+    ) {
+        val alias = if (trackIdOrAlias != null && Regex("""^(?:t|pl|ctx|d)\d{1,6}$""").matches(trackIdOrAlias)) {
+            trackIdOrAlias
+        } else {
+            aliasFor(trackIdOrAlias)
+        }
+        val ev = eventBuffer.record(
+            DiagnosticEvent(
+                monotonicMs = android.os.SystemClock.elapsedRealtime(),
+                sessionId = sessionId,
+                queueGen = queueGen,
+                transitionId = transitionId,
+                itemIndex = itemIndex,
+                catalog = catalog,
+                engine = engine,
+                mode = mode,
+                commandSource = commandSource,
+                clipAttempt = clipAttempt,
+                surfaceGen = surfaceGen,
+                category = category,
+                stage = stage,
+                trackAlias = alias,
+                decision = decision,
+                reason = reason,
+                metrics = metrics,
+            ),
+        )
+        log("ev ${ev.format()}")
+    }
 
     /**
      * Records [line] and mirrors it to Logcat with the same message, so the exported report
@@ -235,6 +517,21 @@ object Logbook {
                 appendLine()
                 appendLine("--- 402 lines (last $RELEVANT_LINES) ---")
                 relevant.forEach { appendLine(app.myspoti.spotify.report.DiagnosticDigest.mask(it).take(400)) }
+            }
+            // Keep individual requests visible even if the general digest samples them out.
+            val ytTrace = tail.filter { " yt_trace: " in it || " clip_start: " in it ||
+                " stage=open " in it || " stage=cache " in it || " clip: metadata=" in it ||
+                " clip: -" in it || " clip: +" in it }.takeLast(180)
+            if (ytTrace.isNotEmpty()) {
+                appendLine()
+                appendLine("--- YT Music audio + video (ref = track alias, tr = transition, gen = clip attempt) ---")
+                ytTrace.forEach { appendLine(app.myspoti.spotify.report.DiagnosticDigest.mask(it).take(400)) }
+            }
+            val timeline = eventBuffer.snapshotLines()
+            if (timeline.isNotEmpty()) {
+                appendLine()
+                appendLine("--- playback timeline (2m pre + 30s post fault) ---")
+                timeline.forEach { appendLine(app.myspoti.spotify.report.DiagnosticDigest.mask(it).take(400)) }
             }
             appendLine()
             appendLine("--- log ---")

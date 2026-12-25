@@ -148,7 +148,8 @@ class OfflineDownloadService : Service() {
         private var startRequested = false
 
         private fun activeSummary(): OfflineDownloader.ActiveSummary {
-            val music = OfflineDownloader.activeSummary()
+            val music = if (OfflineDownloader.isPaused) OfflineDownloader.ActiveSummary(0, null)
+                else OfflineDownloader.activeSummary()
             val podcast = PodcastDownloader.activeSummary()
             return OfflineDownloader.ActiveSummary(
                 remaining = music.remaining + podcast.remaining,

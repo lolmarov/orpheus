@@ -110,7 +110,7 @@ class Api constructor(
 
         /** Drop YouTube Music-specific cached pages while keeping Spotify caches intact. */
         fun clearYtm() {
-            ArtistCache.map.keys.filter { it.startsWith("ytmusic:") }.forEach { ArtistCache.map.remove(it) }
+            synchronized(ArtistCache.map) { ArtistCache.map.keys.removeAll { it.startsWith("ytmusic:") } }
         }
 
         private val MUSIC_CATEGORY_KINDS = setOf(MediaKind.PLAYLIST, MediaKind.ALBUM)
@@ -907,7 +907,11 @@ class Api constructor(
     /** Artist pages shown lately, by artist uri, with when they were loaded. */
     private object ArtistCache {
         const val FRESH_MS = 5 * 60_000L
-        val map = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, ArtistOverviewModel>>()
+        val map = java.util.Collections.synchronizedMap(
+            object : LinkedHashMap<String, Pair<Long, ArtistOverviewModel>>(16, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, ArtistOverviewModel>>) = size > 16
+            }
+        )
     }
 
     // ── Albums and playlists ──

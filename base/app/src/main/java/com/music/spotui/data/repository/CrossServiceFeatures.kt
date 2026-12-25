@@ -13,10 +13,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.random.Random
 
@@ -28,29 +31,59 @@ object CrossServiceSearchBridge {
     data class CrossSearchRequest(
         val query: String,
         val preferredService: ServiceSource,
+        val id: Long = 0L,
     )
 
+    private val nextId = AtomicLong(0L)
     private val pending = AtomicReference<CrossSearchRequest?>(null)
     /** Preferred service of the request just consumed, waiting for its one search. */
     private val consumedPreferred = AtomicReference<ServiceSource?>(null)
+    private val _pendingRevision = MutableStateFlow(0L)
+    val pendingRevision: StateFlow<Long> = _pendingRevision
+
+    @Volatile
+    var lastConsumedRequestId: Long = 0L
+        private set
 
     @Volatile
     var preferredServiceForSession: ServiceSource? = null
         private set
 
-    fun requestSearch(query: String, preferredService: ServiceSource) {
+    fun requestSearch(query: String, preferredService: ServiceSource): Long? {
         val clean = query.trim()
-        if (clean.isBlank()) return
+        if (clean.isBlank()) return null
+        val id = nextId.incrementAndGet()
         consumedPreferred.set(null)
         preferredServiceForSession = preferredService
-        pending.set(CrossSearchRequest(clean, preferredService))
+        pending.set(CrossSearchRequest(clean, preferredService, id = id))
+        _pendingRevision.value = id
+        return id
     }
+
+    fun hasPendingSearch(): Boolean = pending.get() != null
+
+    fun peekPendingSearchId(): Long? = pending.get()?.id
 
     fun consumePendingSearch(): CrossSearchRequest? {
         val request = pending.getAndSet(null) ?: return null
+        lastConsumedRequestId = request.id
         preferredServiceForSession = null
         consumedPreferred.set(request.preferredService)
         return request
+    }
+
+    /** Consumes the pending request only if its ID matches [expectedId]. */
+    fun consumePendingSearchIf(expectedId: Long): CrossSearchRequest? {
+        while (true) {
+            val cur = pending.get() ?: return null
+            if (cur.id != expectedId) return null
+            if (pending.compareAndSet(cur, null)) {
+                lastConsumedRequestId = cur.id
+                preferredServiceForSession = null
+                consumedPreferred.set(cur.preferredService)
+                return cur
+            }
+        }
     }
 
     /** The cross-service preference applies to one search only, then it is forgotten. */
@@ -62,6 +95,14 @@ object CrossServiceSearchBridge {
     fun clearPreference() {
         preferredServiceForSession = null
         consumedPreferred.set(null)
+    }
+
+    internal fun resetForTests() {
+        pending.set(null)
+        consumedPreferred.set(null)
+        preferredServiceForSession = null
+        lastConsumedRequestId = 0L
+        _pendingRevision.value = 0L
     }
 }
 

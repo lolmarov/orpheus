@@ -19,7 +19,11 @@ internal class SingleFlightCache<K : Any, V : Any>(
     internal val cachedSize: Int get() = synchronized(lock) { values.size }
     internal val inFlightCount: Int get() = synchronized(lock) { flights.size }
 
-    fun get(key: K, fresh: Boolean = false, load: () -> V): V {
+    fun clear() {
+        synchronized(lock) { values.clear() }
+    }
+
+    fun get(key: K, fresh: Boolean = false, retryAbandoned: Boolean = false, load: () -> V): V {
         checkInterrupted()
         val future: CompletableFuture<V>
         val owner: Boolean
@@ -46,7 +50,15 @@ internal class SingleFlightCache<K : Any, V : Any>(
                 Thread.currentThread().interrupt()
                 throw t
             } catch (t: ExecutionException) {
+                // A cancelled prefetch owner already removed its flight. A live playback
+                // waiter can take ownership once, without retrying its own cancellation.
+                if (retryAbandoned && t.cause is InterruptedException) {
+                    return get(key, fresh, retryAbandoned = false, load)
+                }
                 throw t.cause ?: t
+            } catch (t: java.util.concurrent.CancellationException) {
+                if (retryAbandoned) return get(key, fresh, retryAbandoned = false, load)
+                throw t
             }
         }
         try {

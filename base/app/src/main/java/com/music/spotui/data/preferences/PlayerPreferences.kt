@@ -40,20 +40,52 @@ enum class ClipQuality(val maxHeight: Int?, val label: String) {
 }
 
 /**
- * Sound-bar / progress scrubber visual style in the Orpheus Hub player (`Настройки → Оформление`):
- * - [WAVE_96]: 96 adaptive loudness bars driven by [com.music.spotui.audio.WaveformEnvelopeStore]
- * - [CLEAN_RAIL]: smooth gradient rail with a white vertical needle and zero top tick marks
+ * Pure layout & math for the approved "C · Шкала" player scrubber
+ * (`docs/design/player-options/index.html#player`).
  */
-enum class ScrubberStyle {
-    WAVE_96,
-    CLEAN_RAIL;
+data class ScaleTick(val fraction: Float, val major: Boolean)
 
-    companion object {
-        fun parse(name: String?): ScrubberStyle = when (name?.trim()?.uppercase()) {
-            "CLEAN_RAIL" -> CLEAN_RAIL
-            "WAVE_96", "WAVE_64" -> WAVE_96
-            else -> WAVE_96
-        }
+object ScaleScrubberGeometry {
+    // All songs use the same divisions. Only unusually narrow windows need fewer.
+    fun buildLayout(trackWidthDp: Float): List<ScaleTick> {
+        val width = trackWidthDp.takeIf { it.isFinite() && it > 0f } ?: 320f
+        val intervals = (width / 4.5f).toInt().coerceIn(1, 52)
+        return List(intervals + 1) { i -> ScaleTick(i.toFloat() / intervals, i % 6 == 0) }
+    }
+
+    fun isTickPassed(tickFraction: Float, positionFraction: Float): Boolean {
+        val pos = if (positionFraction.isFinite()) positionFraction.coerceIn(0f, 1f) else 0f
+        return tickFraction <= pos + 1e-6f
+    }
+
+    fun sanitizeBufferFraction(raw: Float?): Float? {
+        if (raw == null || !raw.isFinite() || raw <= 0f) return null
+        return raw.coerceIn(0f, 1f)
+    }
+
+    fun isTickBuffered(tickFraction: Float, bufferedFraction: Float?): Boolean {
+        val buf = sanitizeBufferFraction(bufferedFraction) ?: return false
+        return tickFraction <= buf + 1e-6f
+    }
+
+    fun seekTargetMs(fraction: Float, durationMs: Long): Long {
+        if (durationMs <= 0L || !fraction.isFinite()) return 0L
+        return (fraction.coerceIn(0f, 1f).toDouble() * durationMs.toDouble()).toLong().coerceIn(0L, durationMs)
+    }
+
+    fun formatFloorTime(ms: Long): String {
+        val totalSec = (ms.coerceAtLeast(0L)) / 1000L
+        val h = totalSec / 3600L
+        val m = (totalSec % 3600L) / 60L
+        val s = totalSec % 60L
+        return if (h > 0L) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+    }
+
+    fun bubbleCenterX(fraction: Float, trackWidth: Float, bubbleWidth: Float): Float {
+        if (trackWidth <= 0f) return 0f
+        val f = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else 0f
+        val half = (bubbleWidth * 0.5f).coerceAtMost(trackWidth * 0.5f)
+        return (f * trackWidth).coerceIn(half, (trackWidth - half).coerceAtLeast(half))
     }
 }
 
@@ -105,99 +137,6 @@ enum class SingleCoverStyle {
 }
 
 /**
- * Pure continuous geometry and subpixel interpolation math for [WAVE_96] and [CLEAN_RAIL].
- * Keeps scrubber rendering free of discrete bar-index snapping during 60fps playback and dragging.
- */
-object ScrubberGeometry {
-    const val WAVE_96_BAR_COUNT = 96
-    const val WAVE_64_BAR_COUNT = 64
-    const val MIN_BAR_HEIGHT_DP = 5f
-    const val MAX_BAR_HEIGHT_DP = 28f
-
-    val WAVE_64_HEIGHTS_DP = intArrayOf(
-        10, 15, 19, 22, 18, 13, 9, 7,
-        6, 8, 11, 13, 10, 8, 7, 8,
-        10, 14, 17, 16, 12, 16, 21, 24,
-        21, 15, 11, 14, 20, 26, 28, 24,
-        17, 12, 16, 22, 25, 20, 14, 9,
-        7, 10, 16, 22, 24, 19, 13, 8,
-        11, 18, 24, 27, 23, 17, 12, 15,
-        20, 22, 17, 11, 8, 10, 14, 12,
-    )
-
-    fun barHeightDp(index: Int, count: Int = WAVE_96_BAR_COUNT): Int {
-        if (count <= 0) return WAVE_64_HEIGHTS_DP[0]
-        val mapped = if (count == WAVE_64_HEIGHTS_DP.size) index
-        else ((index.toFloat() / count) * WAVE_64_HEIGHTS_DP.size).toInt()
-        return WAVE_64_HEIGHTS_DP[mapped.coerceIn(0, WAVE_64_HEIGHTS_DP.lastIndex)]
-    }
-
-    /**
-     * Returns bar height in dp for adaptive 96-bar loudness envelopes (`0f..1f`), falling back
-     * smoothly to [barHeightDp] when [envelope] is null/empty.
-     */
-    fun adaptiveBarHeightDp(
-        index: Int,
-        count: Int = WAVE_96_BAR_COUNT,
-        envelope: FloatArray? = null,
-    ): Float {
-        if (envelope == null || envelope.isEmpty() || count <= 0) {
-            return barHeightDp(index, count).toFloat()
-        }
-        val pos = if (count == 1 || envelope.size == 1) 0f
-        else (index.coerceIn(0, count - 1).toFloat() / (count - 1).toFloat()) * (envelope.size - 1)
-        val i0 = pos.toInt().coerceIn(0, envelope.lastIndex)
-        val i1 = (i0 + 1).coerceIn(0, envelope.lastIndex)
-        val frac = pos - i0
-        val amp = (envelope[i0] + (envelope[i1] - envelope[i0]) * frac)
-            .let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0.14f }
-        return MIN_BAR_HEIGHT_DP + amp * (MAX_BAR_HEIGHT_DP - MIN_BAR_HEIGHT_DP)
-    }
-
-    /** Continuous horizontal center of the playhead/needle in pixels. */
-    fun playheadCenterX(fraction: Float, widthPx: Float, headWidthPx: Float): Float {
-        if (widthPx <= 0f) return 0f
-        val f = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else 0f
-        val safeHead = headWidthPx.coerceIn(0f, widthPx)
-        val travel = (widthPx - safeHead).coerceAtLeast(0f)
-        return safeHead * 0.5f + f * travel
-    }
-
-    /** Continuous horizontal center of bar [index] across [widthPx]. */
-    fun barCenterX(index: Int, count: Int, widthPx: Float, headWidthPx: Float): Float {
-        if (count <= 1 || widthPx <= 0f) return widthPx * 0.5f
-        val safeHead = headWidthPx.coerceIn(0f, widthPx)
-        val travel = (widthPx - safeHead).coerceAtLeast(0f)
-        val step = travel / (count - 1).toFloat()
-        return safeHead * 0.5f + index.coerceIn(0, count - 1) * step
-    }
-
-    /**
-     * Subpixel [0f..1f] fill ratio for a single bar as [playheadX] sweeps across it.
-     * Avoids abrupt jumps when playback or scrubbing crosses bar centers.
-     */
-    fun barFillFraction(
-        barCenterX: Float,
-        barWidthPx: Float,
-        playheadX: Float,
-        transitionWidthPx: Float = barWidthPx.coerceAtLeast(1f),
-    ): Float {
-        val span = transitionWidthPx.coerceAtLeast(1f)
-        val start = barCenterX - span * 0.5f
-        return ((playheadX - start) / span).coerceIn(0f, 1f)
-    }
-
-    /** Continuous filled rail width in pixels for [CLEAN_RAIL], aligned with [playheadCenterX]. */
-    fun railFillWidth(fraction: Float, widthPx: Float, headWidthPx: Float): Float {
-        if (widthPx <= 0f) return 0f
-        val f = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else 0f
-        if (f <= 0f) return 0f
-        if (f >= 1f) return widthPx
-        return playheadCenterX(f, widthPx, headWidthPx).coerceIn(0f, widthPx)
-    }
-}
-
-/**
  * Persistent global storage for [PreferredMediaMode] and [ClipQuality] across tracks and app restarts.
  * Pure preference store + [StateFlow] without cyclic callbacks into video/session controllers.
  */
@@ -238,28 +177,6 @@ object PlayerPreferences {
         clipQuality = quality
         _clipQualityFlow.value = quality
         prefs(context).edit().putString(KEY_CLIP_QUALITY, quality.name).apply()
-    }
-}
-
-/**
- * Persistent user choice for the player's progress scrubber style ([ScrubberStyle.WAVE_96] or [ScrubberStyle.CLEAN_RAIL]).
- */
-object ScrubberStylePref {
-    private const val PREF = "settings_prefs"
-    private const val KEY_SCRUBBER_STYLE = "player_scrubber_style"
-
-    private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
-
-    var style by mutableStateOf(
-        ScrubberStyle.parse(
-            prefs(com.music.spotui.di.Graph.app).getString(KEY_SCRUBBER_STYLE, ScrubberStyle.WAVE_96.name)
-        )
-    )
-        private set
-
-    fun set(context: Context, value: ScrubberStyle) {
-        style = value
-        prefs(context).edit().putString(KEY_SCRUBBER_STYLE, value.name).apply()
     }
 }
 

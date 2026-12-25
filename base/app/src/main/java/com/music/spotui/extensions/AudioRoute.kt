@@ -2,6 +2,8 @@ package com.music.spotui.extensions
 
 import app.myspoti.extensions.AudioStream
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.di.ResolveFailureKind
+import com.music.spotui.di.YtmResolveOutcome
 import java.io.IOException
 
 /**
@@ -76,6 +78,7 @@ object AudioRoute {
         open: (AudioStream) -> T,
         status: (Throwable) -> Int?,
         sourceLabel: String? = null,
+        onRefused: ((code: Int) -> AudioStream?)? = null,
     ): T {
         val label = sourceLabel?.takeIf { it.isNotBlank() }
         val first = ask(false) ?: throw NoAudioException(
@@ -86,7 +89,7 @@ object AudioRoute {
             open(first)
         } catch (e: IOException) {
             val code = refusal(e, status) ?: throw e
-            val again = ask(true) ?: throw NoAudioException(
+            val again = (if (onRefused != null) onRefused(code) else ask(true)) ?: throw NoAudioException(
                 if (label == null) "the extension's address was refused (HTTP $code), and it gave no other"
                 else "$label stream address was refused (HTTP $code), and no replacement succeeded",
                 e,
@@ -104,6 +107,19 @@ object AudioRoute {
         }
     }
 
+    /**
+     * The stream [outcome] resolved, else null as before. A YouTube sign-in requirement becomes
+     * a [YtmSignInRequiredException] (a [NoAudioException]) so the caller can ask to sign in
+     * instead of losing the reason to a generic "no audio" and skipping the song.
+     */
+    internal fun streamOrYtmSignIn(outcome: YtmResolveOutcome): AudioStream? {
+        outcome.stream?.let { return it }
+        if (outcome.failureKind == ResolveFailureKind.SIGN_IN_REQUIRED) {
+            throw YtmSignInRequiredException("YouTube Music asks to sign in to confirm this request")
+        }
+        return null
+    }
+
     /** The statuses of an address that expired or is gone: the extension is asked once more. */
     private val REFUSED = setOf(401, 403, 404, 410)
 
@@ -117,10 +133,17 @@ object AudioRoute {
 
     /** True when [e] or one of its causes says no extension gave usable audio ([NoAudioException]). */
     fun isNoAudio(e: Throwable?): Boolean = generateSequence(e) { it.cause }.take(8).any { it is NoAudioException }
+
+    /** True when [e] or one of its causes says YouTube Music needs a sign-in to confirm the request. */
+    fun isYtmSignInRequired(e: Throwable?): Boolean =
+        generateSequence(e) { it.cause }.take(8).any { it is YtmSignInRequiredException }
 }
 
 /** No extension gave audio for the song, or the address it gave was refused twice: Spotify plays it. */
-class NoAudioException(message: String, cause: Throwable? = null) : IOException(message, cause)
+open class NoAudioException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
+/** YouTube Music asked to sign in to confirm the request: the player asks, it does not skip the song. */
+class YtmSignInRequiredException(message: String, cause: Throwable? = null) : NoAudioException(message, cause)
 
 /**
  * The songs no extension had audio for, so they are not asked again for [keepMs] (a queue that

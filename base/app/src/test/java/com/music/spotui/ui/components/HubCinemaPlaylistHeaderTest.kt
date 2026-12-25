@@ -199,6 +199,24 @@ class HubCinemaPlaylistHeaderTest {
         )
         assertEquals("100 треков", buildHubMetaLine(liked, trackCount = 100, downloadedCount = 0))
 
+        val incompleteLiked = ContextPageModel(
+            uri = "ytmusic:collection:liked",
+            type = "liked",
+            name = "Любимые треки · YT Music",
+            coverUri = "",
+            ownerName = "@User",
+            metaLine = "407 / 490",
+            complete = false,
+        )
+        assertEquals(
+            "@User · 407 / 490",
+            buildHubMetaLine(incompleteLiked, trackCount = 407, downloadedCount = 0),
+        )
+        assertEquals(
+            "407 / 490 · скачано 12",
+            buildHubMetaLine(incompleteLiked.copy(ownerName = ""), trackCount = 407, downloadedCount = 12),
+        )
+
         val album = ContextPageModel(
             uri = "spotify:album:a1",
             type = "album",

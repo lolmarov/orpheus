@@ -49,9 +49,13 @@ data class CollectionOfflineSnapshot(
         isCompleteSnapshot && uniquePlayableCount > 0 && downloadedUniqueCount >= uniquePlayableCount,
 )
 
+const val DOWNLOADS_COLLECTION_ID = "orpheus-downloads"
+const val DOWNLOADS_COLLECTION_URI = "orpheus:collection:downloads"
+
 internal fun canonicalLibraryCollectionUri(rawUri: String): String {
     val trimmed = rawUri.trim()
     return when {
+        trimmed == DOWNLOADS_COLLECTION_URI || trimmed == DOWNLOADS_COLLECTION_ID || trimmed == "downloads" -> DOWNLOADS_COLLECTION_URI
         trimmed == "spotify:collection" || (trimmed.startsWith("spotify:") && trimmed.contains(":collection")) -> "spotify:collection:tracks"
         trimmed.startsWith("spotify:playlist:") -> "spotify:playlist:" + trimmed.removePrefix("spotify:playlist:").substringBefore('?')
         trimmed.startsWith("spotify:album:") -> "spotify:album:" + trimmed.removePrefix("spotify:album:").substringBefore('?')
@@ -278,6 +282,9 @@ data class HubLibraryItem(
     val hasOfflineFiles: Boolean
         get() = offlineSnapshot?.hasAnyFiles ?: (isDownloaded || downloadedCount > 0)
 
+    val isSystemDownloads: Boolean
+        get() = canonicalLibraryCollectionUri(uri) == DOWNLOADS_COLLECTION_URI
+
     val isFullyDownloaded: Boolean
         get() = offlineSnapshot?.isFullyDownloaded ?: (totalCount > 0 && downloadedCount >= totalCount)
 
@@ -328,13 +335,12 @@ object HubLibrarySortEngine {
         val clean = items.filterNot {
             it.id.startsWith("local-playlist:") ||
                 it.id == "local-files" ||
-                it.id == "live-radio" ||
-                it.id == "downloads"
+                it.id == "live-radio"
         }
 
         val filteredByFacets = clean.filter { item ->
             (!facets.downloadedOnly || item.hasOfflineFiles) &&
-                (facets.service == null || item.service == facets.service) &&
+                (facets.service == null || (!item.isSystemDownloads && item.service == facets.service)) &&
                 (facets.kind == null || item.kind == facets.kind)
         }
 
@@ -343,8 +349,14 @@ object HubLibrarySortEngine {
             it.name.contains(q, ignoreCase = true) || it.subtitle.contains(q, ignoreCase = true)
         }
 
-        val pinnedLiked = matching.filter { it.isPinnedLiked }.sortedBy { it.service.ordinal }
-        val rest = matching.filterNot { it.isPinnedLiked }
+        fun systemTopRank(item: HubLibraryItem): Int = when {
+            item.isPinnedLiked && item.service == ServiceSource.SPOTIFY -> 0
+            item.isPinnedLiked && item.service == ServiceSource.YTM -> 1
+            item.isSystemDownloads -> 2
+            else -> 3
+        }
+        val pinnedLiked = matching.filter { systemTopRank(it) < 3 }.sortedBy(::systemTopRank)
+        val rest = matching.filter { systemTopRank(it) == 3 }
 
         // Native order when viewing a specific service tab with no type/offline narrowing.
         if (facets.preservesServiceNativeOrder) {
@@ -386,6 +398,57 @@ object HubLibrarySortEngine {
             if (i < yt.size) interleaved += yt[i]
         }
         return opened + interleaved
+    }
+}
+
+enum class PinPickerFilter { ALL, PLAYLISTS, ALBUMS, ARTISTS }
+
+/**
+ * Result of [PinPickerEngine.filter]: pinned candidates first (source order preserved), then the rest.
+ * [pinned] is empty while a search query is active, so search results keep their original order.
+ */
+data class PinPickerResult(
+    val pinned: List<HubLibraryItem>,
+    val others: List<HubLibraryItem>,
+    val hasQueryOrFilter: Boolean,
+) {
+    val all: List<HubLibraryItem> get() = pinned + others
+    val isEmpty: Boolean get() = pinned.isEmpty() && others.isEmpty()
+}
+
+/**
+ * Pure filtering for the "Закреплённые подборки" sheet.
+ * Pins never change here: the sheet only offers existing candidates and existing pin state.
+ */
+object PinPickerEngine {
+    fun matchesFilter(item: HubLibraryItem, filter: PinPickerFilter): Boolean = when (filter) {
+        PinPickerFilter.ALL -> true
+        PinPickerFilter.PLAYLISTS -> item.kind == HubLibraryKind.PLAYLIST
+        PinPickerFilter.ALBUMS -> item.kind == HubLibraryKind.ALBUM
+        PinPickerFilter.ARTISTS -> item.kind == HubLibraryKind.ARTIST
+    }
+
+    fun filter(
+        items: List<HubLibraryItem>,
+        pinnedUris: Set<String>,
+        filter: PinPickerFilter = PinPickerFilter.ALL,
+        query: String = "",
+    ): PinPickerResult {
+        val q = query.trim()
+        val matched = items.filter { item ->
+            matchesFilter(item, filter) && (q.isEmpty() ||
+                item.name.contains(q, ignoreCase = true) ||
+                item.subtitle.contains(q, ignoreCase = true) ||
+                item.artists.contains(q, ignoreCase = true))
+        }
+        val hasQueryOrFilter = q.isNotEmpty() || filter != PinPickerFilter.ALL
+        if (q.isNotEmpty()) {
+            return PinPickerResult(pinned = emptyList(), others = matched, hasQueryOrFilter = true)
+        }
+        val canonicalPins = pinnedUris.mapTo(HashSet(pinnedUris.size)) { canonicalLibraryCollectionUri(it) }
+        val pinned = matched.filter { canonicalLibraryCollectionUri(it.uri) in canonicalPins }
+        val others = matched.filterNot { canonicalLibraryCollectionUri(it.uri) in canonicalPins }
+        return PinPickerResult(pinned = pinned, others = others, hasQueryOrFilter = hasQueryOrFilter)
     }
 }
 
@@ -542,14 +605,13 @@ object HubDownloadedFilterEngine {
             }
         }
         val showEmpty = arrangedCollections.isEmpty() &&
-            sortedTracks.isEmpty() &&
             active.isEmpty() &&
             failed.isEmpty()
 
         return HubDownloadedFilterResult(
             accountKey = accountKey,
             collections = arrangedCollections,
-            tracks = sortedTracks,
+            tracks = emptyList(),
             activeRequests = active,
             failedRequests = failed,
             stoppableCount = active.size,

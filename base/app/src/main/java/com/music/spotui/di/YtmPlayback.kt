@@ -210,6 +210,7 @@ object YtmPlayback {
             contextUri = contextUri,
             startMs = startMs,
             paused = paused,
+            allowSpotifyQueue = false,
         )
     }
 

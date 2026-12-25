@@ -432,4 +432,18 @@ class SettingsBackupTest {
         assertEquals(origShelves, failingTarget.pinnedShelves)
         assertEquals(origHidden, failingTarget.hiddenSongs)
     }
+
+    @Test
+    fun legacyScrubberStyleValuesAndMissingKeyImportCleanly() {
+        for (legacy in listOf("WAVE_64", "WAVE_96", "CLEAN_RAIL", null)) {
+            val raw = if (legacy == null) {
+                """{"app":"Orpheus","schemaVersion":1,"doubleLike":true,"canvasAndClips":true,"downloadQuality":"FLAC","downloadSource":"AUTO"}"""
+            } else {
+                """{"app":"Orpheus","schemaVersion":1,"doubleLike":true,"canvasAndClips":true,"downloadQuality":"FLAC","downloadSource":"AUTO","scrubberStyle":"$legacy"}"""
+            }
+            val parsed = SettingsBackup.fromJson(raw)
+            assertTrue("Legacy scrubberStyle=$legacy must parse without error", parsed != null)
+            assertEquals("FLAC", parsed!!.downloadQuality)
+        }
+    }
 }

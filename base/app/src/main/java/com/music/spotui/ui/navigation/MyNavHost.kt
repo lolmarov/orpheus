@@ -109,15 +109,8 @@ fun MyNavHost(
             com.music.spotui.radio.ui.LiveRadioScreen(navHostController)
         }
 
-        page(Routes.Downloads.route){
-            androidx.compose.runtime.LaunchedEffect(Unit) {
-                com.music.spotui.data.local.HubLibraryNavigation.requestDownloadedFilter()
-                navHostController.navigate(Routes.Library.route) {
-                    popUpTo(Routes.Downloads.route) { inclusive = true }
-                    launchSingleTop = true
-                }
-            }
-            Box(Modifier.fillMaxSize().background(com.music.spotui.ui.theme.AppBackground))
+        page(Routes.Downloads.route) {
+            ContextScreen(navHostController, type = "downloads", id = com.music.spotui.data.local.DOWNLOADS_COLLECTION_ID)
         }
 
         page(Routes.HiddenSongs.route) {

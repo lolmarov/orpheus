@@ -25,3 +25,12 @@ tools/qa-results/
 # Local archive: old builds, source snapshots and git bundles kept next to the project for
 # reference. They are 50 MB of material nobody builds from, so they stay out of the history.
 _archive/
+
+# Secrets, signing keys, and environment files
+*.jks
+*.keystore
+keystore.properties
+.env
+.env.*
+*.pem
+*.key

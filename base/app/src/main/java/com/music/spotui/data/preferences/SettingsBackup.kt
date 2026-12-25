@@ -52,7 +52,8 @@ data class SettingsBackupSnapshot(
     val lyricsLargeFont: Boolean,
     val lyricsWordSync: Boolean,
     val lyricsExtraSources: Boolean,
-    val scrubberStyle: String,
+    /** Legacy backup field retained for tolerant import of older archives (Scale C is always used). */
+    val scrubberStyle: String = "SCALE_C",
     val collageStyle: String,
     val appLanguage: String,
     val aiProvider: String,
@@ -63,6 +64,7 @@ data class SettingsBackupSnapshot(
     val lyricsHumanTranslate: Boolean = true,
     val lyricsAiTranslate: Boolean = true,
     val schemaVersion: Int = SettingsBackup.CURRENT_SCHEMA_VERSION,
+    val flacDownloadSource: String = FlacDownloadSource.AUTO.key,
 )
 
 /** Full portable v2 backup archive (strictly non-secret; excludes cache & downloaded audio files). */
@@ -166,7 +168,6 @@ class AndroidBackupStorageAdapter(private val context: Context) : BackupStorageA
     }
 
     private fun writeSettingsInternal(snapshot: SettingsBackupSnapshot, rollbackAiConfig: AiConfig?) {
-        val scrubberStyle = ScrubberStyle.parse(snapshot.scrubberStyle)
         val collageStyle = CollageStyle.parse(snapshot.collageStyle)
         val miniPlayerStyle = MiniPlayerStyle.parse(snapshot.miniPlayerStyle)
         val singleCoverStyle = SingleCoverStyle.parse(snapshot.singleCoverStyle)
@@ -175,6 +176,7 @@ class AndroidBackupStorageAdapter(private val context: Context) : BackupStorageA
         EnergySettings.setCanvasEnabled(snapshot.canvasAndClips)
         runCatching { DownloadQuality.valueOf(snapshot.downloadQuality) }.getOrNull()?.let { setDownloadQuality(app, it) }
         runCatching { DownloadSource.valueOf(snapshot.downloadSource) }.getOrNull()?.let { setDownloadSource(app, it) }
+        setFlacDownloadSource(app, FlacDownloadSource.of(snapshot.flacDownloadSource))
         setLyricTranslateLang(app, snapshot.lyricTranslateLang)
         setLyricsWordSync(app, snapshot.lyricsWordSync)
         setLyricsExtraSources(app, snapshot.lyricsExtraSources)
@@ -184,7 +186,6 @@ class AndroidBackupStorageAdapter(private val context: Context) : BackupStorageA
             .putBoolean("double_like_enabled", snapshot.doubleLike)
             .putBoolean("music_video_enabled", snapshot.canvasAndClips)
             .putBoolean("lyrics_large_font", snapshot.lyricsLargeFont)
-            .putString("player_scrubber_style", scrubberStyle.name)
             .putString("hub_collage_style", collageStyle.name)
             .putString("hub_mini_player_style", miniPlayerStyle.name)
             .putString("hub_single_cover_style", singleCoverStyle.name)
@@ -197,7 +198,6 @@ class AndroidBackupStorageAdapter(private val context: Context) : BackupStorageA
             DoubleLikePref.set(app, snapshot.doubleLike)
             MusicVideoPref.set(app, snapshot.canvasAndClips)
             LyricsLargeFontPref.set(app, snapshot.lyricsLargeFont)
-            ScrubberStylePref.set(app, scrubberStyle)
             CollageStylePref.set(app, collageStyle)
             MiniPlayerStylePref.set(app, miniPlayerStyle)
             SingleCoverStylePref.set(app, singleCoverStyle)
@@ -324,7 +324,7 @@ object SettingsBackup {
             lyricsLargeFont = LyricsLargeFontPref.on,
             lyricsWordSync = isLyricsWordSync(context),
             lyricsExtraSources = isLyricsExtraSources(context),
-            scrubberStyle = ScrubberStylePref.style.name,
+            scrubberStyle = "SCALE_C",
             collageStyle = CollageStylePref.style.name,
             appLanguage = AppLanguage.current(context),
             aiProvider = ai.provider.id,
@@ -334,6 +334,7 @@ object SettingsBackup {
             singleCoverStyle = SingleCoverStylePref.style.name,
             lyricsHumanTranslate = isLyricsHumanTranslate(context),
             lyricsAiTranslate = isLyricsAiTranslate(context),
+            flacDownloadSource = getFlacDownloadSource(context).key,
         )
     }
 
@@ -404,6 +405,7 @@ object SettingsBackup {
             put("canvasAndClips", snapshot.canvasAndClips)
             put("downloadQuality", snapshot.downloadQuality)
             put("downloadSource", snapshot.downloadSource)
+            put("flacDownloadSource", FlacDownloadSource.of(snapshot.flacDownloadSource).key)
             put("lyricTranslateLang", snapshot.lyricTranslateLang)
             put("lyricsLargeFont", snapshot.lyricsLargeFont)
             put("lyricsWordSync", snapshot.lyricsWordSync)
@@ -450,7 +452,7 @@ object SettingsBackup {
             lyricsLargeFont = settingsNode["lyricsLargeFont"]?.jsonPrimitive?.booleanOrNull ?: false,
             lyricsWordSync = settingsNode["lyricsWordSync"]?.jsonPrimitive?.booleanOrNull ?: true,
             lyricsExtraSources = settingsNode["lyricsExtraSources"]?.jsonPrimitive?.booleanOrNull ?: true,
-            scrubberStyle = ScrubberStyle.parse(settingsNode["scrubberStyle"]?.jsonPrimitive?.content).name,
+            scrubberStyle = settingsNode["scrubberStyle"]?.jsonPrimitive?.content ?: "SCALE_C",
             collageStyle = CollageStyle.parse(settingsNode["collageStyle"]?.jsonPrimitive?.content).name,
             appLanguage = settingsNode["appLanguage"]?.jsonPrimitive?.content ?: AppLanguage.SYSTEM,
             aiProvider = ai?.get("provider")?.jsonPrimitive?.content ?: "",
@@ -460,6 +462,7 @@ object SettingsBackup {
             singleCoverStyle = SingleCoverStyle.parse(settingsNode["singleCoverStyle"]?.jsonPrimitive?.content).name,
             lyricsHumanTranslate = settingsNode["lyricsHumanTranslate"]?.jsonPrimitive?.booleanOrNull ?: true,
             lyricsAiTranslate = settingsNode["lyricsAiTranslate"]?.jsonPrimitive?.booleanOrNull ?: true,
+            flacDownloadSource = FlacDownloadSource.of(settingsNode["flacDownloadSource"]?.jsonPrimitive?.content).key,
         )
     }.getOrNull()
 

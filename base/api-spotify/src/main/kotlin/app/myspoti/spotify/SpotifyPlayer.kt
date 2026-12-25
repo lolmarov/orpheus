@@ -237,6 +237,10 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         scope.launch { runCatching { pause() } }
     }
 
+    /** Monotonic user play/pause intent token guarding delayed DEVICE_NOT_FOUND replays. */
+    private val playToken = java.util.concurrent.atomic.AtomicLong(0L)
+    /** Single active watcher for a DEVICE_NOT_FOUND following the latest play command. */
+    @Volatile private var commandLostJob: Job? = null
     /** Reloads for a stale token in a row (see [onAuthStale]), and when the last one began. */
     @Volatile private var authReloads = 0
     @Volatile private var authReloadAt = 0L
@@ -437,7 +441,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         pickAfterReload = null
         if (liveIntent() != null) return false
         bridge.logger?.invoke("playing the song picked before the ad or the reload, on the new page: ${pick.track ?: pick.context}")
-        playOnNewPage { runCatching { playNow(pick.context, trackUri = pick.track, index = pick.index, positionMs = pick.positionMs, order = pick.order, refusable = true, origin = "pick after reload") } }
+        playOnNewPage { runCatching { playNow(pick.context, trackUri = pick.track, index = pick.index, positionMs = pick.positionMs, order = pick.order, refusable = true, origin = "pick after reload", awaitJoin = false) } }
         return true
     }
 
@@ -484,20 +488,35 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
      * unless something else was played or skipped meanwhile.
      */
     private suspend fun playOnNewPage(play: suspend () -> Unit) {
+        val token = playToken.get()
         val joined = awaitDeviceJoined()
+        if (playToken.get() != token || pausedByUser) return
         val sent = System.currentTimeMillis()
         val movedAt = userMoveAt
         play()
         val p = lastPlay?.takeIf { it.third >= sent } ?: return
-        if (!joined) scope.launch { playWhenJoined(p, movedAt) }
+        if (!joined) scope.launch { playWhenJoined(p, movedAt, token) }
         else unjoinedReloads = 0
-        scope.launch {
+    }
+
+    private fun watchCommandLost(
+        p: Triple<Uri, Uri?, Long>,
+        sent: Long,
+        movedAt: Long,
+        token: Long,
+    ) {
+        commandLostJob?.cancel()
+        commandLostJob = scope.launch {
             val device = app.myspoti.spotify.bridge.PageDevice
             withTimeoutOrNull(DEVICE_LOST_WAIT_MS) { while (device.commandLostAt < sent) delay(100) } ?: return@launch
-            if (userMoveAt != movedAt || lastPlay?.third != p.third) return@launch
-            bridge.logger?.invoke("play on the new page answered DEVICE_NOT_FOUND: sent again once the device has joined")
+            if (playToken.get() != token || pausedByUser || userMoveAt != movedAt || lastPlay?.third != p.third) return@launch
+            bridge.logger?.invoke("play answered DEVICE_NOT_FOUND: waiting for join (reloading once if needed) and replaying")
+            if (reloadHost != null && !device.joined.value) {
+                if (!reloadPage()) return@launch
+            }
+            if (playToken.get() != token || pausedByUser || userMoveAt != movedAt || lastPlay?.third != p.third) return@launch
             awaitDeviceJoined()
-            if (userMoveAt != movedAt || lastPlay?.third != p.third) return@launch
+            if (playToken.get() != token || pausedByUser || userMoveAt != movedAt || lastPlay?.third != p.third) return@launch
             runCatching {
                 playNow(p.first, trackUri = p.second, index = lastIndex, order = lastOrder?.takeIf { it.first == p.first }?.second,
                     refusable = lastPlayRefusable, origin = "sent again after DEVICE_NOT_FOUND")
@@ -516,9 +535,9 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
      * within [UNJOINED_WAIT_MS], the page is loaded again ([UNJOINED_RELOADS] times at most).
      * Never once the user played, picked or paused something else.
      */
-    private suspend fun playWhenJoined(p: Triple<Uri, Uri?, Long>, movedAt: Long) {
+    private suspend fun playWhenJoined(p: Triple<Uri, Uri?, Long>, movedAt: Long, token: Long = playToken.get()) {
         val device = app.myspoti.spotify.bridge.PageDevice
-        fun ours() = userMoveAt == movedAt && lastPlay?.third == p.third && !pausedByUser
+        fun ours() = playToken.get() == token && userMoveAt == movedAt && lastPlay?.third == p.third && !pausedByUser
         fun heard() = _state.value?.let { it.item != null && !it.isPaused } == true && lastMedia?.paused == false
         var joined = withTimeoutOrNull(UNJOINED_WAIT_MS) { device.joined.first { it } } != null
         if (!ours() || heard()) return
@@ -2095,6 +2114,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     /** [play], from the user or from a pick of theirs played again here; [origin] for the log. */
     private suspend fun playAsked(contextUri: Uri, trackUri: Uri?, index: Int?, positionMs: Long?, order: List<Uri>?, origin: String) {
+        val token = playToken.incrementAndGet()
         userMoveAt = System.currentTimeMillis()
         onwardAfterPausedAd = null
         pickAfterPause = null
@@ -2136,6 +2156,25 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             return
         }
         pickAfterReload = null
+        if (!mirroring && reloadHost != null) {
+            if (authStalePending) {
+                authStalePending = false
+                pageSuspect = false
+                bridge.logger?.invoke("play: the page's token went stale meanwhile: loading it again")
+                if (reloadPage() && playToken.get() == token) {
+                    playOnNewPage { playNow(contextUri, trackUri, index, positionMs, order, refusable = true, origin = origin, awaitJoin = false) }
+                    return
+                }
+            } else if (pageSuspect && !bridge.ping(RESUME_PING_MS)) {
+                pageSuspect = false
+                bridge.logger?.invoke("play: the page stopped answering while paused: loading it again")
+                if (reloadPage() && playToken.get() == token) {
+                    playOnNewPage { playNow(contextUri, trackUri, index, positionMs, order, refusable = true, origin = origin, awaitJoin = false) }
+                    return
+                }
+            }
+            pageSuspect = false
+        }
         playNow(contextUri, trackUri, index, positionMs, order, refusable = true, origin = origin)
     }
 
@@ -2143,18 +2182,26 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
      * A play sent to the page; [refusable]: the user's own, whose refusal walks [onRefused]'s steps.
      * [keepsOrder] false: [order] is for this play only, later plays of the list go without it.
      */
-    private suspend fun playNow(contextUri: Uri, trackUri: Uri? = null, index: Int? = null, positionMs: Long? = null, order: List<Uri>? = null, refusable: Boolean = false, keepsOrder: Boolean = true, origin: String) {
+    private suspend fun playNow(contextUri: Uri, trackUri: Uri? = null, index: Int? = null, positionMs: Long? = null, order: List<Uri>? = null, refusable: Boolean = false, keepsOrder: Boolean = true, origin: String, awaitJoin: Boolean = true) {
         // A Jam's own list (spotify:list:jam-list:<session>) kept from a Jam this account has left:
         // Spotify refuses every play of it (403 command_not_allowed), and a fallback, a mirror or a
         // resume then stood still on it (reported). The song plays alone instead.
         if (contextUri.startsWith(JAM_LIST_PREFIX) && trackUri != null && !inJamSession()) {
             bridge.logger?.invoke("play: the Jam's list $contextUri is over (no Jam now): the song plays alone")
-            return playNow(trackUri, positionMs = positionMs, refusable = refusable, origin = origin)
+            return playNow(trackUri, positionMs = positionMs, refusable = refusable, origin = origin, awaitJoin = awaitJoin)
         }
         // A new song picked (or the intent itself played): any earlier skip is over.
+        val token = playToken.get()
+        val movedAt = userMoveAt
+        val sentAt = System.currentTimeMillis()
+        if (awaitJoin && origin != "sent again after DEVICE_NOT_FOUND") {
+            awaitDeviceJoined()
+            if (playToken.get() != token || pausedByUser) return
+        }
         if (trackUri == null || trackUri != liveIntent()?.item?.uri) intent = null
         lastOrder = order?.takeIf { keepsOrder }?.let { contextUri to it }
-        lastPlay = Triple(contextUri, trackUri, System.currentTimeMillis())
+        val playRecord = Triple(contextUri, trackUri, System.currentTimeMillis())
+        lastPlay = playRecord
         lastIndex = index
         lastPlayRefusable = refusable
         refusalStep = 0
@@ -2176,6 +2223,9 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                 probeDrm()
                 throw e
             }
+        }
+        if (origin != "sent again after DEVICE_NOT_FOUND" && !pausedByUser && playToken.get() == token) {
+            watchCommandLost(playRecord, sentAt, movedAt, token)
         }
     }
 
@@ -2234,7 +2284,12 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     private suspend fun pauseOver(fadeMs: Long) {
         // A long fade is still playing: the song is only marked paused once it is.
-        if (fadeMs <= PAUSE_MS) pausedByUser = true
+        if (fadeMs <= PAUSE_MS) {
+            playToken.incrementAndGet()
+            commandLostJob?.cancel()
+            commandLostJob = null
+            pausedByUser = true
+        }
         endCrossfade(restore = true)
         // Nothing playing (no state yet, or already paused): nothing to send. A pause on the
         // orphan session a fresh page finds makes the page claim it with a transfer first —

@@ -1,6 +1,7 @@
 package com.music.spotui.video
 
 import android.util.Log
+import app.myspoti.host.android.Logbook
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.schabi.newpipe.extractor.NewPipe
@@ -32,18 +33,213 @@ object YouTubeSource {
     private const val TAG = "MusicVideo"
     private const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
 
-    val http: OkHttpClient = OkHttpClient.Builder()
+    val http: OkHttpClient = app.myspoti.extensions.SharedHttp.baseClient.newBuilder()
+        .proxySelector(app.myspoti.host.android.ProxyGate.selector())
         .addInterceptor(com.music.spotui.data.DataSaver.interceptor)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 
+    private const val SIG_CIPHER_COOLDOWN_MS = 10 * 60_000L
+
     @Volatile private var ready = false
     @Volatile private var extractorLocale = ""
+    @Volatile private var androidVrBlockedUntilMs = 0L
+    @Volatile internal var sigCipherBrokenUntilMs = 0L
+
+    internal fun shouldAllowSignatureCipher(nowMs: Long, brokenUntilMs: Long): Boolean = nowMs >= brokenUntilMs
+
+    internal data class FastClientProbe(
+        val name: String,
+        val run: () -> StreamInfo?,
+    )
+
+    internal fun runFastClientLadder(
+        probes: List<FastClientProbe>,
+        onFallback: ((String, String) -> Unit)? = null,
+    ): StreamInfo? {
+        for (probe in probes) {
+            val hit = try {
+                probe.run()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                val reason = (t as? YtmPlaybackInfo.FastUnavailable)?.reason ?: t.javaClass.simpleName
+                onFallback?.invoke(probe.name, reason)
+                null
+            }
+            if (hit != null) return hit
+        }
+        return null
+    }
+    @Volatile internal var accountPartitionProvider: () -> Long = {
+        runCatching { com.music.spotui.di.YtmSessionManager.sessionEpoch }.getOrDefault(0L)
+    }
+    @Volatile internal var accountPlaybackEnabledProvider: () -> Boolean = {
+        runCatching {
+            com.music.spotui.di.YtmSessionManager.signedIn.value &&
+                com.music.spotui.data.preferences.isYtmAccountPlaybackEnabled(com.music.spotui.di.Graph.app)
+        }.getOrDefault(false)
+    }
+    @Volatile internal var authenticatedPlayerFetcher: ((videoId: String, sts: Long?, waitReadyMs: Long) -> kotlinx.serialization.json.JsonObject?)? = null
+    @Volatile internal var authenticatedDirectFetcher: ((videoId: String, sts: Long?, poToken: String?, requireDirectUrl: Boolean) -> kotlinx.serialization.json.JsonObject?)? = null
+    @Volatile internal var visionOsFetcher: ((videoId: String, locale: Locale, requireVideo: Boolean) -> StreamInfo)? = null
+    @Volatile internal var androidVrFetcher: ((videoId: String, locale: Locale, requireVideo: Boolean) -> StreamInfo)? = null
+    @Volatile internal var elapsedClockMs: () -> Long = { runCatching { android.os.SystemClock.elapsedRealtime() }.getOrDefault(System.currentTimeMillis()) }
+    @Volatile internal var isMainThreadCheck: () -> Boolean = { runCatching { android.os.Looper.myLooper() == android.os.Looper.getMainLooper() }.getOrDefault(false) }
+
+    internal fun fetchAuthenticatedViaAccount(
+        videoId: String,
+        waitReadyMs: Long = 0L,
+        requireVideo: Boolean = false,
+    ): StreamInfo? {
+        val t0 = elapsedClockMs()
+        val ref = runCatching { Logbook.aliasFor(videoId) }.getOrDefault("anon")
+        if (!accountPlaybackEnabledProvider()) {
+            runCatching { Logbook.log("ytm-auth: fallback ref=$ref reason=disabled ms=${elapsedClockMs() - t0}") }
+            return null
+        }
+        if (isMainThreadCheck()) {
+            runCatching { Logbook.log("ytm-auth: fallback ref=$ref reason=main_thread ms=${elapsedClockMs() - t0}") }
+            return null
+        }
+        val allowCipher = shouldAllowSignatureCipher(t0, sigCipherBrokenUntilMs)
+        val sts = runCatching {
+            com.music.spotui.di.YtmSessionManager.pageSignatureTimestamp()
+                ?: if (allowCipher) {
+                    org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager
+                        .getSignatureTimestamp(videoId)?.toLong()
+                } else null
+        }.getOrNull()
+        val authPo = if (allowCipher) {
+            val sessionId = runCatching {
+                kotlinx.coroutines.runBlocking {
+                    com.music.spotui.di.YtmSessionManager.poTokenSessionIdentifier(waitReadyMs = waitReadyMs)
+                }
+            }.getOrNull()
+            if (sessionId != null) OrpheusPoTokenProvider.getAuthenticatedPoTokens(sessionId, videoId) else null
+        } else null
+        val hasPot = authPo != null
+        val fetcher = authenticatedPlayerFetcher
+        if (fetcher != null) {
+            val json = try {
+                fetcher(videoId, sts, waitReadyMs)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                runCatching { Logbook.log("ytm-auth: fallback ref=$ref reason=hook_${t.javaClass.simpleName} pot=$hasPot ms=${elapsedClockMs() - t0}") }
+                return null
+            } ?: run {
+                runCatching { Logbook.log("ytm-auth: fallback ref=$ref reason=hook_null pot=$hasPot ms=${elapsedClockMs() - t0}") }
+                return null
+            }
+            return try {
+                val info = YtmPlaybackInfo.parseAuthenticated(
+                    videoId = videoId,
+                    root = json,
+                    requireVideo = requireVideo,
+                    streamingPoToken = authPo?.streamingPoToken,
+                    allowSignatureCipher = allowCipher,
+                )
+                val client = (json["client"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "unknown"
+                runCatching { Logbook.log("ytm-auth: resolved ref=$ref via=hook client=$client pot=$hasPot audio=${info.audioStreams.size} video=${info.videoOnlyStreams.size} ms=${elapsedClockMs() - t0}") }
+                info
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                val reason = (t as? YtmPlaybackInfo.FastUnavailable)?.reason ?: t.javaClass.simpleName
+                if (reason == "sig_cipher_parse") {
+                    sigCipherBrokenUntilMs = elapsedClockMs() + SIG_CIPHER_COOLDOWN_MS
+                }
+                runCatching { Logbook.log("ytm-auth: fallback ref=$ref reason=$reason pot=$hasPot ms=${elapsedClockMs() - t0}") }
+                null
+            }
+        }
+
+        val cpn = org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.generateContentPlaybackNonce()
+        val directFetcher = authenticatedDirectFetcher ?: { id, reqSts, po, requireDirect ->
+            kotlinx.coroutines.runBlocking {
+                com.music.spotui.di.YtmSessionManager.fetchAuthenticatedPlayerDirect(
+                    videoId = id,
+                    cpn = cpn,
+                    sts = reqSts,
+                    poToken = po,
+                    requireDirectUrl = requireDirect,
+                )
+            }
+        }
+
+        fun tryParse(via: String, json: kotlinx.serialization.json.JsonObject?, permitCipher: Boolean): Pair<StreamInfo?, String> {
+            if (json == null) return null to "null"
+            return try {
+                val info = YtmPlaybackInfo.parseAuthenticated(
+                    videoId = videoId,
+                    root = json,
+                    requireVideo = requireVideo,
+                    streamingPoToken = if (permitCipher) authPo?.streamingPoToken else null,
+                    allowSignatureCipher = permitCipher,
+                )
+                val client = (json["client"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "unknown"
+                runCatching { Logbook.log("ytm-auth: resolved ref=$ref via=$via client=$client pot=${permitCipher && hasPot} audio=${info.audioStreams.size} video=${info.videoOnlyStreams.size} ms=${elapsedClockMs() - t0}") }
+                info to "ok"
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                val reason = (t as? YtmPlaybackInfo.FastUnavailable)?.reason ?: t.javaClass.simpleName
+                if (reason == "sig_cipher_parse") {
+                    sigCipherBrokenUntilMs = elapsedClockMs() + SIG_CIPHER_COOLDOWN_MS
+                }
+                null to reason
+            }
+        }
+
+        val firstJson = try {
+            directFetcher(videoId, sts, if (allowCipher) authPo?.playerPoToken else null, !allowCipher)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            runCatching { Logbook.log("ytm-auth: fallback ref=$ref direct=${t.javaClass.simpleName} pot=$hasPot ms=${elapsedClockMs() - t0}") }
+            return null
+        }
+        val (firstParsed, firstReason) = tryParse(if (allowCipher) "direct" else "direct_tv", firstJson, permitCipher = allowCipher)
+        if (firstParsed != null) return firstParsed
+
+        if (allowCipher && firstReason == "sig_cipher_parse") {
+            val tvJson = try {
+                directFetcher(videoId, sts, null, true)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                null
+            }
+            val (tvParsed, tvReason) = tryParse("direct_tv_retry", tvJson, permitCipher = false)
+            if (tvParsed != null) return tvParsed
+            runCatching { Logbook.log("ytm-auth: fallback ref=$ref direct=$firstReason tv=$tvReason pot=$hasPot ms=${elapsedClockMs() - t0}") }
+            return null
+        }
+
+        runCatching { Logbook.log("ytm-auth: fallback ref=$ref direct=$firstReason cipherAllowed=$allowCipher pot=$hasPot ms=${elapsedClockMs() - t0}") }
+        return null
+    }
     private val infoCache = SingleFlightCache<String, StreamInfo>(24, 30 * 60_000L)
+    // Direct playback answers, shared per canonical id + locale + account epoch.
+    private val playbackCache = SingleFlightCache<String, StreamInfo>(48, 20 * 60_000L)
     private val typeCache = SingleFlightCache<String, String>(128, 6 * 3_600_000L)
     private val staticCache = SingleFlightCache<String, Boolean>(64, 6 * 3_600_000L)
     private val searchCache = SingleFlightCache<String, List<Hit>>(24, 2 * 60_000L)
+
+    private fun accountKey(url: String, locale: String): String =
+        "${YouTubeUrlKey.cacheKey(url, locale)}|ep:${accountPartitionProvider()}"
+
+    internal fun clearAccountCaches() {
+        playbackCache.clear()
+        infoCache.clear()
+        typeCache.clear()
+        staticCache.clear()
+        androidVrBlockedUntilMs = 0L
+        sigCipherBrokenUntilMs = 0L
+        YtmPlaybackInfo.clearVisitorCache()
+    }
     private class Undecidable : IOException("Video classification unavailable")
 
     private fun <T> optionalExtraction(name: String, block: () -> T): T? = try {
@@ -67,9 +263,21 @@ object YouTubeSource {
             val loc = Locale.getDefault()
             extractorLocale = loc.toLanguageTag()
             NewPipe.init(OkDownloader, Localization(loc.language, loc.country.ifBlank { null }), ContentCountry(loc.country.ifBlank { "US" }))
+            org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeStreamExtractor
+                .setPoTokenProvider(OrpheusPoTokenProvider)
             ready = true
         }
     }
+
+    // Bound a stalled metadata call separately from streams and artwork.
+    private val metadataHttp = http.newBuilder()
+        .connectTimeout(3500, TimeUnit.MILLISECONDS)
+        .retryOnConnectionFailure(true)
+        .readTimeout(7, TimeUnit.SECONDS)
+        .callTimeout(10, TimeUnit.SECONDS)
+        // Timing only: reports DNS/connect/TLS/first-headers durations, alters nothing.
+        .eventListenerFactory(YtMetadataTrace.eventListenerFactory)
+        .build()
 
     private object OkDownloader : Downloader() {
         override fun execute(request: Request): Response {
@@ -82,11 +290,36 @@ object YouTubeSource {
                 b.removeHeader(k)
                 values.forEach { b.addHeader(k, it) }
             }
-            return InterruptibleHttp.read(http.newCall(b.build())) { r ->
-                Response(
-                    r.code, r.message, r.headers.toMultimap(),
-                    r.body?.string(), r.request.url.toString(),
-                )
+            // Inside an info() call the current trace ref/op is on this thread; tag the request
+            // so the EventListener can attribute its phase timings, and log one compact line.
+            val ref = YtMetadataTrace.currentRef()
+            val op = YtMetadataTrace.currentOp()
+            val index = YtMetadataTrace.nextHttpIndex()
+            val endpoint = YtMetadataTrace.endpointLabel(request.url())
+            if (ref != null && op != null) {
+                b.tag(YtMetadataTrace.RequestTag::class.java, YtMetadataTrace.RequestTag(ref, op, index ?: 0))
+            }
+            val startNs = System.nanoTime()
+            var status = 0
+            try {
+                val response = InterruptibleHttp.read(metadataHttp.newCall(b.build())) { r ->
+                    status = r.code
+                    Response(
+                        r.code, r.message, r.headers.toMultimap(),
+                        r.body?.string(), r.request.url.toString(),
+                    )
+                }
+                if (ref != null && op != null) YtMetadataTrace.emit(YtMetadataTrace.httpLine(
+                    ref, op, index ?: 0, endpoint, status,
+                    YtMetadataTrace.elapsedMs(startNs, System.nanoTime()), null,
+                ))
+                return response
+            } catch (t: Throwable) {
+                if (ref != null && op != null) YtMetadataTrace.emit(YtMetadataTrace.httpLine(
+                    ref, op, index ?: 0, endpoint, status,
+                    YtMetadataTrace.elapsedMs(startNs, System.nanoTime()), t.javaClass.simpleName,
+                ))
+                throw t
             }
         }
     }
@@ -173,16 +406,115 @@ object YouTubeSource {
     }
 
     /** Completed metadata is shared read-only; never mutate its streams or the returned StreamInfo. */
-    fun info(url: String, fresh: Boolean = false): StreamInfo {
+    fun info(url: String, fresh: Boolean = false): StreamInfo = infoInternal(url, fresh, allowAuthRescue = true)
+
+    private fun infoInternal(url: String, fresh: Boolean, allowAuthRescue: Boolean): StreamInfo {
         checkInterrupted()
         init()
         val canonical = YouTubeUrlKey.canonicalUrl(url)
-        return infoCache.get(YouTubeUrlKey.cacheKey(url, extractorLocale), fresh) {
-            StreamInfo.getInfo(ServiceList.YouTube, canonical)
+        val ref = Logbook.aliasFor(videoId(url))
+        val op = YtMetadataTrace.nextOp()
+        val startNs = System.nanoTime()
+        var owner = false
+        try {
+            val info = infoCache.get(accountKey(url, extractorLocale), fresh) {
+                owner = true
+                // Scope the trace to the synchronous extraction so its HTTP calls log too.
+                try {
+                    YtMetadataTrace.scopedHttp(ref, op) {
+                        StreamInfo.getInfo(ServiceList.YouTube, canonical)
+                    }
+                } catch (failure: Exception) {
+                    if (failure is CancellationException) throw failure
+                    val rescued = if (allowAuthRescue) {
+                        videoId(url)?.let { fetchAuthenticatedViaAccount(it, waitReadyMs = 1_500L) }
+                    } else null
+                    rescued ?: throw failure
+                }
+            }
+            YtMetadataTrace.emit(YtMetadataTrace.infoLine(
+                ref, op, YtMetadataTrace.elapsedMs(startNs, System.nanoTime()), "ok",
+                fresh, owner, info.audioStreams.size, info.videoStreams.size, info.videoOnlyStreams.size,
+            ))
+            return info
+        } catch (t: Throwable) {
+            YtMetadataTrace.emit(YtMetadataTrace.infoLine(
+                ref, op, YtMetadataTrace.elapsedMs(startNs, System.nanoTime()), t.javaClass.simpleName,
+                fresh, owner, 0, 0, 0,
+            ))
+            throw t
         }
     }
 
     fun videoId(url: String): String? = YouTubeUrlKey.videoId(url)
+
+    /**
+     * Fast playback metadata: tries direct URL clients (`VisionOS` then `ANDROID_VR`) first on the
+     * shared TLS pool, then authenticated direct fallback (skipping broken `signatureCipher` during
+     * cooldown), and finally full [infoInternal] once without recursive auth retries.
+     */
+    fun playbackInfo(url: String, fresh: Boolean = false, requireVideo: Boolean = false): StreamInfo {
+        checkInterrupted()
+        init()
+        val id = videoId(url)
+        val loc = Locale.getDefault()
+        val cacheKey = accountKey(url, extractorLocale) + if (requireVideo) "|v" else ""
+        fun tryVisionOs(targetId: String): StreamInfo? {
+            val fn = visionOsFetcher ?: YtmPlaybackInfo::fetchVisionOs
+            return fn(targetId, loc, requireVideo)
+        }
+        fun tryVr(targetId: String): StreamInfo? {
+            if (elapsedClockMs() < androidVrBlockedUntilMs) return null
+            val fn = androidVrFetcher ?: YtmPlaybackInfo::fetchAndroidVr
+            return try {
+                fn(targetId, loc, requireVideo)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                val reason = (t as? YtmPlaybackInfo.FastUnavailable)?.reason ?: t.javaClass.simpleName
+                if (reason == "playability_login_required") {
+                    androidVrBlockedUntilMs = elapsedClockMs() + 5 * 60_000L
+                }
+                runCatching { Logbook.log("ytm-vr: fallback ref=${Logbook.aliasFor(targetId)} reason=$reason") }
+                null
+            }
+        }
+        return YtmPlaybackInfo.playback(
+            videoId = id,
+            cacheKey = cacheKey,
+            fresh = fresh,
+            ref = runCatching { Logbook.aliasFor(id) }.getOrDefault("anon"),
+            op = YtMetadataTrace.nextOp(),
+            cache = playbackCache,
+            fast = { videoId ->
+                val probes = buildList {
+                    add(FastClientProbe("visionos") { tryVisionOs(videoId) })
+                    add(FastClientProbe("android_vr") { tryVr(videoId) })
+                    if (accountPlaybackEnabledProvider()) {
+                        add(FastClientProbe("auth") { fetchAuthenticatedViaAccount(videoId, requireVideo = requireVideo) })
+                    }
+                }
+                runFastClientLadder(probes) { name, reason ->
+                    runCatching { Logbook.log("ytm-fast: skip ref=${Logbook.aliasFor(videoId)} client=$name reason=$reason") }
+                } ?: throw YtmPlaybackInfo.FastUnavailable("all_fast_clients_failed")
+            },
+            full = { forced ->
+                if (forced && id != null) {
+                    val probes = buildList {
+                        add(FastClientProbe("visionos") { tryVisionOs(id) })
+                        add(FastClientProbe("android_vr") { tryVr(id) })
+                        if (accountPlaybackEnabledProvider()) {
+                            add(FastClientProbe("auth") { fetchAuthenticatedViaAccount(id, requireVideo = requireVideo) })
+                        }
+                    }
+                    runFastClientLadder(probes)
+                        ?: infoInternal(url, true, allowAuthRescue = false)
+                } else {
+                    infoInternal(url, false, allowAuthRescue = false)
+                }
+            },
+        )
+    }
 
     /**
      * YouTube Music's own classification of a video: MUSIC_VIDEO_TYPE_OMV (official
@@ -190,11 +522,13 @@ object YouTubeSource {
      */
     fun musicVideoType(url: String): String? = optionalExtraction("video type") {
         val id = videoId(url) ?: throw Undecidable()
+        // A mark already learned from a parsed answer saves the HTTP round trip.
+        app.myspoti.ytmusic.YtmParse.knownVideoType(id)?.let { return@optionalExtraction it }
         val loc = Locale.getDefault()
         typeCache.get(YouTubeUrlKey.cacheKey(url, loc.toLanguageTag())) {
             val body = JSONObject().put("context", JSONObject().put("client", JSONObject()
                 .put("clientName", "WEB_REMIX").put("clientVersion", "1.20250929.01.00")
-                .put("hl", loc.language).put("gl", loc.country.ifBlank { "US" })))
+                .put("hl", loc.language).put("gl", app.myspoti.ytmusic.InnerTube.sanitizeCountry(loc.country))))
                 .put("videoId", id).toString()
             val req = okhttp3.Request.Builder().url("https://music.youtube.com/youtubei/v1/next?prettyPrint=false")
                 .post(body.toRequestBody())

@@ -474,10 +474,16 @@ object NetworkMonitor {
         ytmOnlineState.value = nowYtmOnline
 
         if (deviceChanged || spotifyChanged || ytmChanged) {
-            app.myspoti.host.android.Logbook.log(
-                "connectivity: device=${if (nowDeviceOnline) "ONLINE" else "OFFLINE"} " +
-                    "spotify=${if (nowSpotifyOnline) "ONLINE" else "OFFLINE"} " +
-                    "ytm=${if (nowYtmOnline) "ONLINE" else "OFFLINE"} ($reason)",
+            app.myspoti.host.android.Logbook.event(
+                category = "connectivity",
+                stage = "decision",
+                commandSource = "network_monitor",
+                reason = reason,
+                metrics = mapOf(
+                    "device" to if (nowDeviceOnline) "ONLINE" else "OFFLINE",
+                    "spotify" to if (nowSpotifyOnline) "ONLINE" else "OFFLINE",
+                    "ytm" to if (nowYtmOnline) "ONLINE" else "OFFLINE",
+                ),
             )
         }
         if ((deviceChanged && nowDeviceOnline) || (spotifyChanged && nowSpotifyOnline)) {

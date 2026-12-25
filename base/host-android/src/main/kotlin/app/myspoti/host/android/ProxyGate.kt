@@ -91,11 +91,7 @@ object ProxyGate {
             .also { app } // keep the reference explicit: the override is process-wide
     }
 
-    /**
-     * For the app's own HTTP clients. A selector, not a fixed proxy: it reads the settings as each
-     * connection is made, so turning the proxy on or off needs no new client.
-     */
-    fun selector(): ProxySelector = object : ProxySelector() {
+    private val sharedSelector: ProxySelector = object : ProxySelector() {
         override fun select(uri: URI): List<Proxy> {
             val cfg = settings
             val p = bridge?.port ?: 0
@@ -113,4 +109,11 @@ object ProxyGate {
             Logbook.log("proxy: could not reach the bridge for ${uri.host}: ${ioe.message}")
         }
     }
+
+    /**
+     * For the app's own HTTP clients. Returns a single shared selector instance so clients
+     * sharing [app.myspoti.extensions.SharedHttp.connectionPool] also share equal OkHttp
+     * addresses and reuse warm TLS connections.
+     */
+    fun selector(): ProxySelector = sharedSelector
 }

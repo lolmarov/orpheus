@@ -36,8 +36,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -101,8 +105,6 @@ import com.music.spotui.data.repository.MoodItem
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.di.YtmPlayback
-import com.music.spotui.ui.components.AiDjLaunchHost
-import com.music.spotui.ui.components.AiWaveformGlyph
 import com.music.spotui.ui.components.DualCoverBox
 import com.music.spotui.ui.components.OrpheusHeader
 import com.music.spotui.ui.components.ServiceInlineIcon
@@ -154,6 +156,7 @@ fun HubExploreScreen(navController: NavController) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state by DualHomeRepository.exploreState.collectAsState()
+    val samplesState by DualHomeRepository.samplesState.collectAsState()
     val account by AccountRepository.status.collectAsState()
     var chartSource by remember(account.spotifyConnected, account.ytmConnected) {
         mutableStateOf(
@@ -165,11 +168,31 @@ fun HubExploreScreen(navController: NavController) {
         )
     }
     var refreshing by remember { mutableStateOf(false) }
-    var aiPromptSeed by remember { mutableStateOf<String?>(null) }
     var showYtmLogin by remember { mutableStateOf(false) }
     var menuSong by remember { mutableStateOf<SongsModel?>(null) }
     var showAllCategories by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val exploreCoverRows = remember(state.newReleases, state.videosAndLives, state.exploreShelves) {
+        buildList {
+            if (state.newReleases.isNotEmpty()) {
+                add("releases-row" to state.newReleases.take(8).map { it.coverUri }.filter { it.isNotBlank() })
+            }
+            val videos = state.videosAndLives.ifEmpty {
+                state.exploreShelves.flatMap { it.videos }.distinctBy { it.videoId }
+            }
+            if (videos.isNotEmpty()) {
+                add("videos-row" to videos.take(8).map { it.thumbnailUrl }.filter { it.isNotBlank() })
+            }
+            state.exploreShelves.forEach { section ->
+                add("explore-${section.service}-${section.id}" to section.leadingCovers())
+            }
+        }
+    }
+    WarmShelfCovers(listState, exploreCoverRows, screen = "explore")
+    val samplePosters = remember(samplesState.items, account.ytmConnected) {
+        if (!account.ytmConnected) emptyList()
+        else samplesState.items.map { it.thumbnailUrl.trim() }.filter { it.isNotBlank() }.distinct().take(3)
+    }
 
     val allCategories = remember(state) {
         state.allCategories.ifEmpty { DualHomeMerge.allExploreCategories(state) }
@@ -211,12 +234,6 @@ fun HubExploreScreen(navController: NavController) {
         }
     }
 
-    AiDjLaunchHost(
-        open = aiPromptSeed != null,
-        navController = navController,
-        initialPrompt = aiPromptSeed.orEmpty(),
-        onDismiss = { aiPromptSeed = null },
-    )
     if (showYtmLogin) {
         YtmSignInDialog(onDismiss = { showYtmLogin = false })
     }
@@ -248,7 +265,8 @@ fun HubExploreScreen(navController: NavController) {
         },
         modifier = Modifier
             .fillMaxSize()
-            .background(OrpheusColors.Background),
+            .background(OrpheusColors.Background)
+            .statusBarsPadding(),
     ) {
         LazyColumn(
             state = listState,
@@ -266,6 +284,7 @@ fun HubExploreScreen(navController: NavController) {
                     avatarUrl = ProfileCache.imageUrl,
                     initial = initial,
                     onAvatarClick = { navController.navigate(Routes.Settings.route) },
+                    applyStatusBarsPadding = false,
                 )
             }
 
@@ -280,7 +299,17 @@ fun HubExploreScreen(navController: NavController) {
                             .fillMaxWidth()
                             .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp),
                     ) {
-                        Text("Новые релизы", color = OrpheusColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Новые релизы",
+                            color = OrpheusColors.TextPrimary,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp),
+                        )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -445,104 +474,52 @@ fun HubExploreScreen(navController: NavController) {
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = (-0.2).sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp),
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            ServiceInlineIcon(service = ServiceSource.YTM, size = 14.dp)
-                            if (exploreVideos.isNotEmpty()) {
+                        if (exploreVideos.isNotEmpty()) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .widthIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { navController.navigate(allRecsRoute("videos")) }
+                                    .padding(horizontal = 6.dp),
+                            ) {
                                 Text(
                                     text = "Все ›",
                                     color = OrpheusColors.TextSecondary,
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier
-                                        .clickable { navController.navigate(allRecsRoute("videos")) }
-                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    maxLines = 1,
                                 )
                             }
                         }
                     }
                 }
-                if (exploreVideos.isNotEmpty()) {
-                    item(key = "videos-row") {
-                        VideosShelf16x9(
-                            videos = exploreVideos.take(14),
-                            showCornerBadge = mixedVideos,
-                            cornerRadius = 14.dp,
-                            onClick = {
-                                SongPlayer.setEntryContext(EntryContext.EXPLORE)
-                                YtmPlayback.playVideo(it)
-                            },
-                        )
-                    }
-                } else {
-                    item(key = "videos-empty") {
-                        Text(
-                            text = if (state.loading) {
-                                "Подбираем клипы и выступления из YouTube Music…"
-                            } else {
-                                "Клипы и лайвы пока недоступны"
-                            },
-                            color = OrpheusColors.TextSecondary,
-                            fontSize = 12.5.sp,
-                            modifier = Modifier.padding(horizontal = 20.dp),
-                        )
-                    }
-                }
-            }
-
-            item(key = "explore-samples-cta") {
-                ExploreSamplesQuickCard(
-                    ytmConnected = account.ytmConnected,
-                    onClick = {
-                        if (account.ytmConnected) navController.navigate(Routes.Samples.route)
-                        else showYtmLogin = true
-                    },
-                )
-            }
-
-            item(key = "explore-ai-dj-cta") {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = OrpheusHubSpacing.HorizontalPadding, end = OrpheusHubSpacing.HorizontalPadding, top = 12.dp)
-                        .heightIn(min = 56.dp)
-                        .clip(RoundedCornerShape(OrpheusHubRadii.Action))
-                        .background(OrpheusHubColors.SurfaceRaised)
-                        .pressable(0.98f) { aiPromptSeed = "" }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        AiWaveformGlyph(color = OrpheusHubColors.Coral)
-                        Column {
-                            Text(
-                                text = "Собрать микс с ИИ DJ",
-                                color = OrpheusHubColors.TextPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = "Персональный поток по настроению или жанру",
-                                color = OrpheusHubColors.TextSecondary,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    Text(
-                        text = "Открыть ›",
-                        color = OrpheusHubColors.Coral,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
+                item(key = "videos-row") {
+                    VideosShelf16x9(
+                        videos = exploreVideos.take(14),
+                        showCornerBadge = mixedVideos,
+                        cornerRadius = 14.dp,
+                        leadingSlot = if (account.ytmConnected) {
+                            {
+                                ExploreSamplesStackTile(
+                                    posterUrls = samplePosters,
+                                    onClick = { navController.navigate(Routes.Samples.route) },
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        onClick = {
+                            SongPlayer.setEntryContext(EntryContext.EXPLORE)
+                            YtmPlayback.playVideo(it)
+                        },
                     )
                 }
             }
@@ -584,18 +561,23 @@ fun HubExploreScreen(navController: NavController) {
                             color = OrpheusColors.TextSecondary,
                             fontSize = 13.sp,
                         )
-                        Text(
-                            text = "Повторить",
-                            color = OrpheusColors.AccentCoral,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
+                        Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable {
                                     scope.launch { DualHomeRepository.loadExplore(force = true) }
                                 }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
+                                .padding(horizontal = 10.dp),
+                        ) {
+                            Text(
+                                text = "Повторить",
+                                color = OrpheusColors.AccentCoral,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
                 }
             }
@@ -603,75 +585,203 @@ fun HubExploreScreen(navController: NavController) {
     }
 }
 
+@OptIn(ExperimentalGlideComposeApi::class)
 @Composable
-private fun ExploreSamplesQuickCard(
-    ytmConnected: Boolean,
+private fun ExploreSamplesStackTile(
+    posterUrls: List<String>,
     onClick: () -> Unit,
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+    val posterPxW = with(LocalDensity.current) { 84.dp.roundToPx() }
+    val posterPxH = with(LocalDensity.current) { 120.dp.roundToPx() }
+    val fontScale = LocalDensity.current.fontScale
+    val tileWidth = if (fontScale > 1.25f) 110.dp else 96.dp
+    Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = OrpheusHubSpacing.HorizontalPadding, end = OrpheusHubSpacing.HorizontalPadding, top = 14.dp)
-            .heightIn(min = 56.dp)
-            .clip(RoundedCornerShape(OrpheusHubRadii.Action))
-            .background(OrpheusHubColors.Surface)
-            .pressable(0.98f, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .width(tileWidth)
+            .testTag("explore_samples_tile")
+            .pressable(0.97f, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = "Samples, открыть короткие клипы YouTube Music"
+            },
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.weight(1f),
+        Box(
+            modifier = Modifier
+                .width(96.dp)
+                .height(120.dp),
         ) {
+            // Back card (3rd layer)
+            SampleStackLayer(
+                url = posterUrls.getOrNull(2),
+                fallbackBrush = Brush.linearGradient(
+                    colors = listOf(Color(0xFF3E1C35), Color(0xFF1C1628)),
+                ),
+                widthPx = posterPxW,
+                heightPx = posterPxH,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 17.dp, top = 12.dp, bottom = 12.dp),
+            )
+            // Middle card (2nd layer)
+            SampleStackLayer(
+                url = posterUrls.getOrNull(1),
+                fallbackBrush = Brush.linearGradient(
+                    colors = listOf(Color(0xFF5A1F38), Color(0xFF211626)),
+                ),
+                widthPx = posterPxW,
+                heightPx = posterPxH,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 8.dp, end = 7.dp, top = 6.dp, bottom = 6.dp),
+            )
+            // Front card (1st layer / main face)
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(OrpheusColors.YouTubeMusicBrand.copy(alpha = 0.16f)),
+                    .fillMaxSize()
+                    .padding(end = 14.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(Color(0xFF7D2448), Color(0xFF2B122C), Color(0xFF181420)),
+                        ),
+                    ),
             ) {
-                Icon(
-                    imageVector = Icons.Default.PlayArrow,
-                    contentDescription = "Samples",
-                    tint = OrpheusColors.YouTubeMusicBrand,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = "Samples",
-                        color = OrpheusColors.TextPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
+                val frontUrl = posterUrls.getOrNull(0)
+                if (!frontUrl.isNullOrBlank()) {
+                    GlideImage(
+                        transition = CrossFade,
+                        model = frontUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        requestBuilderTransform = { builder ->
+                            builder.override(posterPxW, posterPxH)
+                        },
+                        modifier = Modifier.fillMaxSize(),
                     )
-                    ServiceInlineIcon(service = ServiceSource.YTM, size = 12.dp)
                 }
-                Text(
-                    text = if (ytmConnected) {
-                        "Вертикальная лента коротких клипов и новых открытий"
-                    } else {
-                        "Подключите YouTube Music для ленты Samples"
-                    },
-                    color = OrpheusColors.TextSecondary,
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    Color(0x55FF476A),
+                                    Color(0x38310F2C),
+                                    Color(0x78181420),
+                                ),
+                            ),
+                        ),
                 )
+                SamplesStackMark(modifier = Modifier.size(30.dp))
             }
         }
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.height(7.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = "Samples",
+                color = OrpheusColors.TextPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            ServiceInlineIcon(service = ServiceSource.YTM, size = 13.dp)
+        }
         Text(
-            text = if (ytmConnected) "Открыть ›" else "Войти ›",
-            color = OrpheusColors.YouTubeMusicBrand,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.SemiBold,
+            text = "Лента клипов",
+            color = OrpheusColors.TextSecondary,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+private fun SampleStackLayer(
+    url: String?,
+    fallbackBrush: Brush,
+    widthPx: Int,
+    heightPx: Int,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(13.dp))
+            .background(fallbackBrush),
+    ) {
+        if (!url.isNullOrBlank()) {
+            GlideImage(
+                transition = CrossFade,
+                model = url,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                requestBuilderTransform = { builder ->
+                    builder.override(widthPx, heightPx)
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x40090611)),
+        )
+    }
+}
+
+@Composable
+private fun SamplesStackMark(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val sx = size.width / 36f
+        val sy = size.height / 36f
+        val strokeW = 2.8f * ((sx + sy) / 2f)
+        // Subtle shadow backdrop bars + play glyph
+        drawLine(
+            color = Color(0x66090611),
+            start = Offset(5f * sx, 11f * sy),
+            end = Offset(5f * sx, 27f * sy),
+            strokeWidth = strokeW + 1.5f,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = Color(0x66090611),
+            start = Offset(10f * sx, 7f * sy),
+            end = Offset(10f * sx, 31f * sy),
+            strokeWidth = strokeW + 1.5f,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = Color.White,
+            start = Offset(5f * sx, 10f * sy),
+            end = Offset(5f * sx, 26f * sy),
+            strokeWidth = strokeW,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = Color.White,
+            start = Offset(10f * sx, 6f * sy),
+            end = Offset(10f * sx, 30f * sy),
+            strokeWidth = strokeW,
+            cap = StrokeCap.Round,
+        )
+        val playPath = Path().apply {
+            moveTo(15.2f * sx, 6.2f * sy)
+            quadraticTo(15.2f * sx, 3.8f * sy, 18f * sx, 5.1f * sy)
+            lineTo(32.5f * sx, 16.3f * sy)
+            quadraticTo(34.5f * sx, 18f * sy, 32.5f * sx, 19.7f * sy)
+            lineTo(18f * sx, 30.9f * sy)
+            quadraticTo(15.2f * sx, 32.2f * sy, 15.2f * sx, 29.8f * sy)
+            close()
+        }
+        drawPath(path = playPath, color = Color.White)
     }
 }
 

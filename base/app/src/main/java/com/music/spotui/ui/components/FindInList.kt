@@ -4,6 +4,7 @@ import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.AppMuted
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -122,15 +123,15 @@ fun FindInListField(query: String, onQuery: (String) -> Unit, hint: String, modi
     val focus = remember { FocusRequester() }
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0x33FFFFFF)).padding(horizontal = 12.dp),
+        modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFF16161B)).border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(14.dp)).padding(horizontal = 12.dp),
     ) {
-        Icon(Icons.Default.Search, contentDescription = null, tint = AppText, modifier = Modifier.size(18.dp))
+        Icon(Icons.Default.Search, contentDescription = null, tint = Color(0xFFB5AEC0), modifier = Modifier.size(18.dp))
         BasicTextField(
             value = query,
             onValueChange = onQuery,
             singleLine = true,
             textStyle = TextStyle(color = AppText, fontSize = 15.sp),
-            cursorBrush = SolidColor(AppText),
+            cursorBrush = SolidColor(Color(0xFFFF4F6D)),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             modifier = Modifier.weight(1f).padding(8.dp, 10.dp).focusRequester(focus),
             decorationBox = { inner ->

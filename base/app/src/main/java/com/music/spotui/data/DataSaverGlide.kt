@@ -124,16 +124,16 @@ object DataSaverGlide {
         Glide.get(context).registry.replace(GlideUrl::class.java, InputStream::class.java, Factory())
     }
 
-    /** Detects and trims baked-in 4:3 black letterbox strips on legacy `i.ytimg.com` thumbnails. */
+    /**
+     * Conservatively detects and trims confirmed baked-in 4:3 black letterbox strips on legacy
+     * `i.ytimg.com` thumbnails only. Never runs on video/Canvas assets, non-4:3 frames, dark
+     * artistic covers, or frames containing text/edges/logos inside the bar zone.
+     */
     internal object YtLetterboxTrim {
-        internal const val CACHE_KEY_VERSION = "yt-trim-v2"
-        private val LEGACY_4_3_YTIMG = Regex("""https?://i\.ytimg\.com/vi(?:_webp)?/[A-Za-z0-9_-]+/(?:hqdefault|sddefault|default)\.(?:jpg|webp)(?:\?.*)?$""", RegexOption.IGNORE_CASE)
+        internal const val CACHE_KEY_VERSION = app.myspoti.api.POSTER_CACHE_KEY_VERSION
 
-        fun isLegacy43YtThumbUrl(url: String): Boolean {
-            val lower = url.lowercase()
-            if ("sqp=" in lower || "rs=" in lower) return false
-            return LEGACY_4_3_YTIMG.matches(url)
-        }
+        fun isLegacy43YtThumbUrl(url: String): Boolean =
+            app.myspoti.api.isLegacyLetterboxedYtimgUrl(url)
 
         internal fun sourceKeyForUrl(url: String, baseKey: Key): Key =
             if (isLegacy43YtThumbUrl(url)) VersionedTrimKey(baseKey, CACHE_KEY_VERSION) else baseKey
@@ -147,11 +147,18 @@ object DataSaverGlide {
             val bottomStart = top + cropH
             if (top < 6 || height - bottomStart < 6) return null
 
-            // Sample across the FULL expected bar height (up to top - 2) so narrower frames (e.g. 1.66:1)
-            // or genuine dark 4:3 covers with textured skies/grounds are never clipped.
+            // Sample densely across the FULL bar height and edge-to-edge width so any text, logo,
+            // watermark, narrower frame (e.g. 1.66:1), or dark textured sky/ground aborts trimming.
             val barScanEnd = (top - 2).coerceAtLeast(4)
-            val barRows = listOf(1, barScanEnd / 3, (barScanEnd * 2) / 3, barScanEnd).distinct()
-            val cols = 12
+            val barRows = buildList {
+                var r = 1
+                while (r <= barScanEnd) {
+                    add(r)
+                    r += 2
+                }
+                if (lastOrNull() != barScanEnd) add(barScanEnd)
+            }
+            val cols = 24
             var topMaxLuma = 0
             var topMinLuma = 255
             var topSum = 0L
@@ -164,6 +171,7 @@ object DataSaverGlide {
                 for (r in barRows) {
                     val tl = lumaAt(x, r.coerceIn(0, height - 1))
                     val bl = lumaAt(x, (height - 1 - r).coerceIn(0, height - 1))
+                    if (tl > 14 || bl > 14) return null
                     topMaxLuma = maxOf(topMaxLuma, tl)
                     topMinLuma = minOf(topMinLuma, tl)
                     topSum += tl
@@ -174,9 +182,8 @@ object DataSaverGlide {
                 }
             }
             if (barSamples == 0) return null
-            if (topMaxLuma > 18 || bottomMaxLuma > 18) return null
-            if (topMaxLuma - topMinLuma > 12 || bottomMaxLuma - bottomMinLuma > 12) return null
-            if (topSum / barSamples > 10L || bottomSum / barSamples > 10L) return null
+            if (topMaxLuma - topMinLuma > 10 || bottomMaxLuma - bottomMinLuma > 10) return null
+            if (topSum / barSamples > 6L || bottomSum / barSamples > 6L) return null
 
             // Confirm inner 16:9 region has genuine visible contrast (never crop dark artistic covers).
             var centerMaxLuma = 0
@@ -211,6 +218,7 @@ object DataSaverGlide {
         }
 
         fun trimStreamIfBaked(url: String, stream: InputStream): InputStream {
+            if (!isLegacy43YtThumbUrl(url)) return stream
             val raw = stream.use { it.readBytes() }
             if (raw.isEmpty()) return java.io.ByteArrayInputStream(raw)
             val bmp = runCatching { android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size) }.getOrNull()

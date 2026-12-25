@@ -16,13 +16,41 @@ class CrossServiceFeaturesTest {
 
     @Test
     fun crossServiceSearchBridgeConsumesOnceAndTracksPreference() {
-        CrossServiceSearchBridge.clearPreference()
-        CrossServiceSearchBridge.requestSearch("  Nujabes Feather  ", ServiceSource.YTM)
+        CrossServiceSearchBridge.resetForTests()
+        val id = CrossServiceSearchBridge.requestSearch("  Nujabes Feather  ", ServiceSource.YTM)
+        assertTrue(id != null && id > 0L)
+        assertEquals(id, CrossServiceSearchBridge.pendingRevision.value)
+        assertEquals(id, CrossServiceSearchBridge.peekPendingSearchId())
+        assertTrue(CrossServiceSearchBridge.hasPendingSearch())
         assertEquals(ServiceSource.YTM, CrossServiceSearchBridge.preferredServiceForSession)
 
+        // Wrong ID must NOT consume the pending request
+        assertNull(CrossServiceSearchBridge.consumePendingSearchIf(id!! + 99L))
+        assertTrue(CrossServiceSearchBridge.hasPendingSearch())
+
         val consumed = CrossServiceSearchBridge.consumePendingSearch()
-        assertEquals(CrossServiceSearchBridge.CrossSearchRequest("Nujabes Feather", ServiceSource.YTM), consumed)
+        assertEquals(CrossServiceSearchBridge.CrossSearchRequest("Nujabes Feather", ServiceSource.YTM, id = id), consumed)
+        assertEquals(id, CrossServiceSearchBridge.lastConsumedRequestId)
+        assertFalse(CrossServiceSearchBridge.hasPendingSearch())
         assertNull(CrossServiceSearchBridge.consumePendingSearch())
+    }
+
+    @Test
+    fun crossServiceSearchBridgeGeneratesDistinctIdsAndSingleShotConsumeIf() {
+        CrossServiceSearchBridge.resetForTests()
+        val id1 = CrossServiceSearchBridge.requestSearch("DEMON'S SHOT", ServiceSource.SPOTIFY)!!
+        val id2 = CrossServiceSearchBridge.requestSearch("DEMON'S SHOT", ServiceSource.YTM)!!
+        assertTrue(id2 > id1)
+
+        // Stale consumer with id1 cannot steal id2's request
+        assertNull(CrossServiceSearchBridge.consumePendingSearchIf(id1))
+        val consumed = CrossServiceSearchBridge.consumePendingSearchIf(id2)
+        assertEquals(ServiceSource.YTM, consumed?.preferredService)
+        assertEquals(id2, consumed?.id)
+        // Re-consuming id2 returns null
+        assertNull(CrossServiceSearchBridge.consumePendingSearchIf(id2))
+        assertNull(CrossServiceSearchBridge.consumePendingSearch())
+        assertNull(CrossServiceSearchBridge.requestSearch("   ", ServiceSource.SPOTIFY))
     }
 
     @Test

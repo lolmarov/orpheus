@@ -19,6 +19,7 @@ public data class TrackFacts(
     val recordingMbid: String? = null,
     val backgroundCue: Boolean? = null,
     val hasVocals: Boolean? = null,
+    val genreFromAlbum: Boolean = false,
 ) {
     /** True when nothing at all was learned: such facts are never worth caching. */
     public val isEmpty: Boolean
@@ -35,16 +36,20 @@ public data class TrackFacts(
      * These facts with [next] laid over them: a later answer fills the fields this one left
      * empty, and never erases one it already knew. A blank genre never wins.
      */
-    public fun mergedWith(next: TrackFacts): TrackFacts = TrackFacts(
-        genre = next.genre.ifBlank { genre },
-        originalYear = next.originalYear ?: originalYear,
-        disc = next.disc ?: disc,
-        position = next.position ?: position,
-        popularity = next.popularity ?: popularity,
-        recordingMbid = next.recordingMbid ?: recordingMbid,
-        backgroundCue = next.backgroundCue ?: backgroundCue,
-        hasVocals = next.hasVocals ?: hasVocals,
-    )
+    public fun mergedWith(next: TrackFacts): TrackFacts {
+        val keepNextGenre = next.genre.isNotBlank() && (genre.isBlank() || !next.genreFromAlbum || genreFromAlbum)
+        return TrackFacts(
+            genre = if (keepNextGenre) next.genre else genre,
+            originalYear = next.originalYear ?: originalYear,
+            disc = next.disc ?: disc,
+            position = next.position ?: position,
+            popularity = next.popularity ?: popularity,
+            recordingMbid = next.recordingMbid ?: recordingMbid,
+            backgroundCue = next.backgroundCue ?: backgroundCue,
+            hasVocals = next.hasVocals ?: hasVocals,
+            genreFromAlbum = if (keepNextGenre) next.genreFromAlbum else genreFromAlbum,
+        )
+    }
 }
 
 /**

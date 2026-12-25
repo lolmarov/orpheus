@@ -15,12 +15,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.outlined.Explore
@@ -28,7 +30,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -38,10 +40,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import com.music.spotui.data.preferences.AppMode
@@ -119,7 +123,7 @@ fun MainBottomNavigation(
                         enter = slideInVertically(initialOffsetY = { it }),
                         exit = slideOutVertically(targetOffsetY = { it }),
                         content = {
-                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Box(Modifier.fillMaxWidth().clipToBounds(), contentAlignment = Alignment.Center) {
                                 Box(
                                     if (com.music.spotui.ui.components.windowSize().large)
                                         Modifier.widthIn(max = com.music.spotui.ui.components.WindowSize.MaxMiniPlayerWidth)
@@ -162,13 +166,16 @@ fun MainBottomNavigation(
                                         Box(
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .fillMaxHeight(),
+                                                .fillMaxHeight()
+                                                .clipToBounds(),
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             CenterModeOrb(
                                                 mode = mode,
                                                 switcherOpen = switcherOpen,
                                                 onToggle = onToggleSwitcher,
+                                                lyreSize = 46.dp,
+                                                lyreStrokeWidth = 20f,
                                             )
                                         }
                                     } else {
@@ -232,25 +239,18 @@ private fun NavSlotKind.toTabSpec(mode: AppMode): NavTabSpec = when (this) {
 
 private class TabNavigation(
     private val navController: NavHostController,
-    private val state: MutableState<String>,
+    val selected: String,
     private val currentRoute: String?,
 ) {
-    val selected: String get() = state.value
-
     fun open(item: Routes) {
-        if (item.route == state.value) {
+        if (item.route == selected) {
             if (currentRoute == item.route) {
                 TabReselect.emit(item.route)
             } else if (!navController.popBackStack(item.route, inclusive = false)) {
-                navController.navigate(item.route) { launchSingleTop = true }
+                navController.navigateTopLevelTab(item.route, saveState = false, restoreState = false)
             }
         } else {
-            state.value = item.route
-            navController.navigate(item.route) {
-                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                launchSingleTop = true
-                restoreState = item.route != Routes.Home.route
-            }
+            navController.navigateTopLevelTab(item.route)
         }
     }
 }
@@ -261,15 +261,12 @@ private fun rememberTabNavigation(navController: NavHostController): TabNavigati
     val currentRoute = navStack?.destination?.route
     val mode = AppModePref.mode
     val modeRoutes = remember(mode) { tabRoutesForMode(mode) }
-    val selectedTab = androidx.compose.runtime.saveable.rememberSaveable {
-        androidx.compose.runtime.mutableStateOf(Routes.Home.route)
+    val backStack by navController.currentBackStack.collectAsState()
+    val backStackRoutes = remember(backStack) {
+        backStack.mapNotNull { it.destination.route }
     }
-    if (currentRoute != null && currentRoute in modeRoutes) {
-        selectedTab.value = currentRoute
-    } else if (selectedTab.value !in modeRoutes) {
-        selectedTab.value = Routes.Home.route
-    }
-    return TabNavigation(navController, selectedTab, currentRoute)
+    val selected = resolveSelectedTabRoute(currentRoute, modeRoutes, backStackRoutes)
+    return TabNavigation(navController, selected, currentRoute)
 }
 
 /**
@@ -342,9 +339,13 @@ private fun RowScope.NavBarTab(
         modifier = Modifier
             .weight(1f)
             .fillMaxHeight()
+            .heightIn(min = 48.dp)
+            .clipToBounds()
+            .semantics(mergeDescendants = true) { this.selected = selected }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
+                role = Role.Tab,
                 onClickLabel = label,
                 onClick = onClick,
             ),

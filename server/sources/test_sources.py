@@ -430,6 +430,7 @@ class FailureInjectionAndSingleFlightTests(GatewayBaseTest):
             self.assertTrue(item.get("id"))
 
     def test_per_device_rate_and_concurrency_caps(self):
+        self.store.download_quotas_enabled = True
         _, dev_tok = self.pair_device("Rate Phone")
         # Concurrency cap (max 2 concurrent)
         started = threading.Event()
@@ -550,7 +551,7 @@ require(process.env.MAIN_JS);
 
 if (mode === 'ok') {
   events['setting']({ key: 'check' });
-  assert(notifications[0].includes('Сервер: источников FLAC — 1'), 'Check failed: ' + notifications[0]);
+  assert(notifications[0].includes('Сервер Orpheus: работает (FLAC-источников: 1)'), 'Check failed: ' + notifications[0]);
   const dl = hooks['download-source']({
     id: 'test:track-1', title: 'Orpheus Signal', artist: 'Test Artist', durationMs: 180000, isrc: 'USTEST0000001', quality: 'hi-res',
   });

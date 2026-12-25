@@ -78,6 +78,22 @@ class NowPlayingWidgetTest {
     }
 
     @Test
+    fun remoteCoverWaitsForWidgetPlacement() {
+        val app = RuntimeEnvironment.getApplication()
+        var requests = 0
+        NowPlayingWidget.coverDecoder = { _, _ ->
+            requests++
+            Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
+        }
+        NowPlayingWidget.show(app, "Song", "Artist", "https://example.invalid/art.jpg", true)
+        assertEquals(0, requests)
+        val manager = AppWidgetManager.getInstance(app)
+        val id = shadowOf(manager).createWidget(NowPlayingWidget::class.java, R.layout.widget_now_playing)
+        NowPlayingWidget().onUpdate(app, manager, intArrayOf(id))
+        assertEquals(1, requests)
+    }
+
+    @Test
     fun calculateInSampleSizeDownsamplesLargeImagesInPowersOfTwo() {
         assertEquals(1, NowPlayingWidget.calculateInSampleSize(160, 160, 160, 160))
         assertEquals(1, NowPlayingWidget.calculateInSampleSize(240, 240, 160, 160))

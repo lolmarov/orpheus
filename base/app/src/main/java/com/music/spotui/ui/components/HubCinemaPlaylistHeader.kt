@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -85,13 +86,19 @@ fun HubCinemaPlaylistHeader(
 ) {
     val page = state.page
     val isYtm = state.isYtm
+    val isDownloads = page.type == "downloads"
     val service = if (isYtm) ServiceSource.YTM else ServiceSource.SPOTIFY
     val kindLabel = when {
+        isDownloads -> "ОФЛАЙН"
         state.isLiked -> "ИЗБРАННОЕ"
         page.type == "album" -> "АЛЬБОМ"
         else -> "ПЛЕЙЛИСТ"
     }
-    val svcLabel = if (isYtm) "YT MUSIC" else "SPOTIFY"
+    val svcLabel = when {
+        isDownloads -> "ORPHEUS"
+        isYtm -> "YT MUSIC"
+        else -> "SPOTIFY"
+    }
     val useSingleHero = remember(page.uri, page.type, page.coverUri) {
         shouldUseSingleCoverHero(page)
     }
@@ -568,20 +575,37 @@ private fun HubCompactActionBar(
                 }
             }
 
-            Spacer(Modifier.width(if (state.showSaveHeart) gap else gap + 2.dp))
+            val isDownloads = state.page.type == "downloads"
+            if (isDownloads) {
+                Spacer(Modifier.width(gap + 2.dp))
+                HubToolCircleButton(
+                    size = toolSize,
+                    touchExpand = toolTouchExpand,
+                    onClick = actions.onShuffleClick,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Shuffle,
+                        contentDescription = stringResource(R.string.play_mode_item_shuffle_title),
+                        tint = OrpheusColors.TextPrimary,
+                        modifier = Modifier.size(iconSize),
+                    )
+                }
+            } else {
+                Spacer(Modifier.width(if (state.showSaveHeart) gap else gap + 2.dp))
 
-            // Download / Downloaded Checkmark (↓ or green ✓ in #11261C with #4ADE80)
-            HubDownloadCircleButton(
-                busy = state.downloadBusy,
-                downloadedCount = state.downloadedCount,
-                totalDownloadable = state.totalDownloadable,
-                listKeptOffline = state.listKeptOffline,
-                completeSnapshot = state.page.complete,
-                size = toolSize,
-                touchExpand = toolTouchExpand,
-                iconSize = iconSize,
-                onClick = actions.onDownloadClick,
-            )
+                // Download pill with live X/Y counter (↓ or green ✓ in #11261C with #4ADE80)
+                HubDownloadCircleButton(
+                    busy = state.downloadBusy,
+                    downloadedCount = state.downloadedCount,
+                    totalDownloadable = state.totalDownloadable,
+                    listKeptOffline = state.listKeptOffline,
+                    completeSnapshot = state.page.complete,
+                    size = toolSize,
+                    touchExpand = toolTouchExpand,
+                    iconSize = iconSize,
+                    onClick = actions.onDownloadClick,
+                )
+            }
 
             // Variant 1 Delete-Downloads button immediately after ✓ (#2B141A fill, #FF5C77 0.42 border & icon)
             if (state.showDeleteDownloads) {
@@ -616,12 +640,13 @@ private fun HubCompactActionBar(
                     size = toolSize,
                     touchExpand = toolTouchExpand,
                     active = state.searchActive,
+                    highContrastActive = true,
                     onClick = actions.onSearchClick,
                 ) {
                     Icon(
                         imageVector = Icons.Default.Search,
                         contentDescription = stringResource(R.string.find_in_context_edit_text_playlist_hint),
-                        tint = if (state.searchActive) OrpheusColors.AccentCoral else OrpheusColors.TextPrimary,
+                        tint = if (state.searchActive) Color(0xFF09090B) else OrpheusColors.TextPrimary,
                         modifier = Modifier.size(iconSize),
                     )
                 }
@@ -643,7 +668,27 @@ private fun HubCompactActionBar(
                 }
             }
 
-            if (state.showModePill) {
+            if (state.page.type == "downloads") {
+                Spacer(Modifier.weight(1f))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(HUB_TOOL_BG)
+                        .border(1.dp, HUB_TOOL_BORDER, RoundedCornerShape(15.dp))
+                        .padding(horizontal = 10.dp),
+                ) {
+                    Text(
+                        text = "Новые ↓",
+                        color = OrpheusColors.TextSecondary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            } else if (state.showModePill) {
                 Spacer(Modifier.weight(1f))
                 Spacer(Modifier.width(4.dp))
                 PlaylistModePill(
@@ -672,24 +717,29 @@ private fun HubDownloadCircleButton(
     onClick: () -> Unit,
 ) {
     val visual = hubDownloadVisualState(busy, downloadedCount, totalDownloadable, listKeptOffline, completeSnapshot)
+    val showCounter = totalDownloadable > 0 && downloadedCount in 1 until totalDownloadable
     val bgColor = when (visual) {
         HubDownloadVisualState.DOWNLOADED -> HUB_DOWNLOADED_BG
-        HubDownloadVisualState.BUSY, HubDownloadVisualState.IDLE -> OrpheusColors.SurfaceElevated
+        HubDownloadVisualState.BUSY, HubDownloadVisualState.IDLE -> HUB_TOOL_BG
     }
     val borderColor = when (visual) {
         HubDownloadVisualState.DOWNLOADED -> HUB_DOWNLOADED_GREEN.copy(alpha = 0.42f)
         HubDownloadVisualState.BUSY -> HUB_DOWNLOADED_GREEN.copy(alpha = 0.35f)
-        HubDownloadVisualState.IDLE -> OrpheusColors.HairlineBorder
+        HubDownloadVisualState.IDLE -> HUB_TOOL_BORDER
     }
 
-    Box(
-        contentAlignment = Alignment.Center,
+    val shape = if (showCounter) RoundedCornerShape(size * 0.5f) else CircleShape
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
         modifier = Modifier
-            .widePressable(horizontal = touchExpand, vertical = touchExpand, pressedScale = 0.9f, onClick = onClick)
-            .size(size)
-            .clip(CircleShape)
+            .widePressable(horizontal = touchExpand, vertical = touchExpand, pressedScale = 0.92f, onClick = onClick)
+            .height(size)
+            .then(if (showCounter) Modifier else Modifier.size(size))
+            .clip(shape)
             .background(bgColor)
-            .border(1.dp, borderColor, CircleShape),
+            .border(1.dp, borderColor, shape)
+            .padding(horizontal = if (showCounter) 9.dp else 0.dp),
     ) {
         when (visual) {
             HubDownloadVisualState.BUSY -> {
@@ -726,6 +776,16 @@ private fun HubDownloadCircleButton(
                 )
             }
         }
+        if (showCounter) {
+            Text(
+                text = "$downloadedCount/$totalDownloadable",
+                color = OrpheusColors.TextPrimary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
     }
 }
 
@@ -742,13 +802,13 @@ private fun HubDeleteCircleButton(
             .widePressable(horizontal = touchExpand, vertical = touchExpand, pressedScale = 0.9f, onClick = onClick)
             .size(size)
             .clip(CircleShape)
-            .background(HUB_DELETE_BG)
-            .border(1.dp, HUB_DELETE_ACCENT.copy(alpha = 0.42f), CircleShape),
+            .background(HUB_TOOL_BG)
+            .border(1.dp, HUB_TOOL_BORDER, CircleShape),
     ) {
         Icon(
             imageVector = Icons.Outlined.DeleteOutline,
             contentDescription = stringResource(R.string.context_menu_undownload),
-            tint = HUB_DELETE_ACCENT,
+            tint = HUB_DELETE_ICON,
             modifier = Modifier.size(iconSize),
         )
     }
@@ -759,21 +819,28 @@ private fun HubToolCircleButton(
     size: Dp,
     touchExpand: Dp,
     active: Boolean = false,
+    highContrastActive: Boolean = false,
     onClick: () -> Unit,
     content: @Composable () -> Unit,
 ) {
+    val bg = when {
+        active && highContrastActive -> Color(0xFFF4F4F6)
+        active -> OrpheusColors.AccentCoral.copy(alpha = 0.16f)
+        else -> HUB_TOOL_BG
+    }
+    val border = when {
+        active && highContrastActive -> Color.Transparent
+        active -> OrpheusColors.AccentCoral.copy(alpha = 0.45f)
+        else -> HUB_TOOL_BORDER
+    }
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .widePressable(horizontal = touchExpand, vertical = touchExpand, pressedScale = 0.9f, onClick = onClick)
             .size(size)
             .clip(CircleShape)
-            .background(if (active) OrpheusColors.AccentCoral.copy(alpha = 0.16f) else OrpheusColors.SurfaceElevated)
-            .border(
-                1.dp,
-                if (active) OrpheusColors.AccentCoral.copy(alpha = 0.45f) else OrpheusColors.HairlineBorder,
-                CircleShape,
-            ),
+            .background(bg)
+            .border(1.dp, border, CircleShape),
     ) {
         content()
     }
@@ -781,8 +848,9 @@ private fun HubToolCircleButton(
 
 private val HUB_DOWNLOADED_BG = Color(0xFF11261C)
 private val HUB_DOWNLOADED_GREEN = Color(0xFF4ADE80)
-private val HUB_DELETE_BG = Color(0xFF2B141A)
-private val HUB_DELETE_ACCENT = Color(0xFFFF5C77)
+private val HUB_TOOL_BG = Color(0xFF181920)
+private val HUB_TOOL_BORDER = Color(0x1AFFFFFF)
+private val HUB_DELETE_ICON = Color(0xFFB5AEC0)
 
 internal const val CINEMA_BACKDROP_BLUR_DP = 4
 internal const val CINEMA_COVER_MIN_PX = 600
@@ -807,7 +875,7 @@ internal data class HubActionBarSizing(
  * - the page itself carries an original `coverUri` that is NOT an auto-generated Spotify mosaic (`mosaic.scdn.co` / `spotify:mosaic:`).
  */
 internal fun shouldUseSingleCoverHero(page: ContextPageModel): Boolean {
-    if (page.type == "liked" || page.type == "liked-artist" || page.type == "liked-ytm") return false
+    if (page.type == "downloads" || page.type == "liked" || page.type == "liked-artist" || page.type == "liked-ytm") return false
     if (page.uri.contains(":collection", ignoreCase = true)) return false
     val raw = page.coverUri.trim()
     if (raw.isBlank()) return false
@@ -851,8 +919,11 @@ internal fun buildHubMetaLine(
         parts += page.ownerName
     }
     if (trackCount > 0) {
-        parts += formatRuTrackCount(trackCount)
-        if (downloadedCount > 0) {
+        val useCustomYtmLikedMeta = page.uri == "ytmusic:collection:liked" &&
+            !page.complete &&
+            page.metaLine.isNotBlank()
+        parts += if (useCustomYtmLikedMeta) page.metaLine else formatRuTrackCount(trackCount)
+        if (downloadedCount > 0 && page.type != "downloads") {
             parts += "скачано $downloadedCount"
         }
         if (page.type == "album" &&
@@ -866,7 +937,7 @@ internal fun buildHubMetaLine(
         if (page.metaLine.isNotBlank() && page.metaLine != page.ownerName) {
             parts += page.metaLine
         }
-        if (downloadedCount > 0) {
+        if (downloadedCount > 0 && page.type != "downloads") {
             parts += "скачано $downloadedCount"
         }
     }

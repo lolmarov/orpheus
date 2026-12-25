@@ -1443,8 +1443,13 @@ object SongPlayer {
         // Clip lookup only where it can pay off: video wanted, or the player screen
         // is up (toggle then is instant). Looking up every track by default cost
         // searches and full-audio alignment downloads for users who never watch.
-        if (!isBuffering && playing && mv.inForeground && (mv.wantVideo || mv.hasPlayerScreen) && song.spotifyTrackId.isNotBlank())
+        // Start clip lookup as soon as the track is active in foreground (even during initial audio buffering)
+        // so video resolution overlaps audio setup instead of trailing by 3-4 seconds.
+        if (mv.inForeground && (mv.wantVideo || mv.hasPlayerScreen) && song.spotifyTrackId.isNotBlank())
             com.music.spotui.video.MusicVideoController.prepare(song.spotifyTrackId, song.title, song.singer, durationMs)
+        if (!isBuffering && playing && getCurrentPosition() > 0L && song.spotifyTrackId.isNotBlank()) {
+            mv.session.dispatch(com.music.spotui.video.MediaIntent.FirstAudioAdvance(song.spotifyTrackId, getCurrentPosition()))
+        }
         val lookups = app.myspoti.power.EnergySettings.state.value.policy.allowBackgroundLookups
         // Lyrics are warmed in the background too (the next song's are there when it starts), but not on a metered network.
         if (!isBuffering && playing && lookups && (mv.inForeground || !com.music.spotui.data.DataSaver.metered)) {
@@ -1608,6 +1613,7 @@ object SongPlayer {
     fun flushListenSession() {
         listenTracker.privateSession = com.music.spotui.data.local.ListenHistory.privateSession
         listenTracker.flush(SystemClock.elapsedRealtime(), System.currentTimeMillis())
+        com.music.spotui.di.YtmHistorySync.flush()
         com.music.spotui.ai.PlaybackTelemetry.flush()
     }
 
@@ -1632,10 +1638,22 @@ object SongPlayer {
         listenTracker.privateSession = com.music.spotui.data.local.ListenHistory.privateSession
         if (song == null || shouldSkipListenHistory(adState.value, key, song.title)) {
             listenTracker.flush(nowElapsed, nowWall)
+            com.music.spotui.di.YtmHistorySync.flush()
             return
         }
         val isEpisode = isEpisodeOverride || song.isEpisode || key.startsWith("spotify:episode:")
         val effectiveDuration = song.durationMs.toLong().takeIf { it > 0L } ?: durationMs
+        if (!isEpisode && !LocalPlayer.active.value) {
+            com.music.spotui.di.YtmHistorySync.onActualProgress(
+                catalog = catalog,
+                trackKey = key,
+                actuallyPlaying = isPlaying,
+                isBuffering = isBuffering,
+                audioSuppressed = false,
+                positionMs = positionMs,
+                durationMs = effectiveDuration,
+            )
+        }
         val clipState = runCatching { com.music.spotui.video.MusicVideoController.session.state.value }.getOrNull()
         val mediaKey = if (catalog == com.music.spotui.data.local.ListeningCatalog.YTM) {
             key.removePrefix("ytmusic:track:").let { "ytm:$it" }
@@ -1653,12 +1671,16 @@ object SongPlayer {
             provider = _nowPlaying.value.provider,
             screenHint = activeEntryContext,
         )
-        val verifiedGenre = mediaGenre ?: app.myspoti.api.TrackFactsCache.get(key)?.genre.orEmpty()
+        val normalizedMediaGenre = com.music.spotui.data.local.normalizeVerifiedGenre(mediaGenre)
+        val cachedFacts = app.myspoti.api.TrackFactsCache.get(key)
+        val cachedGenre = com.music.spotui.data.local.normalizeVerifiedGenre(cachedFacts?.genre)
+        val verifiedGenre = normalizedMediaGenre ?: cachedGenre.orEmpty()
         listenTracker.onTick(
             genre = verifiedGenre,
             genreSource = when {
                 verifiedGenre.isBlank() -> com.music.spotui.data.local.GenreSource.NONE
-                mediaGenre != null -> com.music.spotui.data.local.GenreSource.TRACK_METADATA
+                normalizedMediaGenre != null -> com.music.spotui.data.local.GenreSource.TRACK_METADATA
+                cachedFacts?.genreFromAlbum == true -> com.music.spotui.data.local.GenreSource.ALBUM_METADATA
                 else -> com.music.spotui.data.local.GenreSource.CATALOG_VERIFIED
             },
             profileId = com.music.spotui.data.local.ListenHistory.currentProfileId(),
@@ -1822,12 +1844,24 @@ object SongPlayer {
      * Plays [itemUri], then checks that the page really moved to it; a play the page lost
      * (busy, reloading) is sent once more instead of leaving the old song playing.
      */
-    private suspend fun playChecked(itemUri: String, isLatest: () -> Boolean, play: suspend () -> Unit) {
+    private suspend fun playChecked(
+        itemUri: String,
+        isLatest: () -> Boolean,
+        expectPlaying: Boolean = true,
+        play: suspend () -> Unit,
+    ) {
+        val before = api.player.state.value
+        val wasSamePaused = before?.item?.uri == itemUri && before.isPaused
         try {
             play()
             repeat(2) { attempt ->
                 val moved = kotlinx.coroutines.withTimeoutOrNull(PLAY_CHECK_MS) {
-                    api.player.state.first { it?.item?.uri == itemUri || !isLatest() }
+                    api.player.state.first { st ->
+                        if (!isLatest()) return@first true
+                        if (st?.item?.uri != itemUri) return@first false
+                        if (expectPlaying && wasSamePaused && st.isPaused) return@first false
+                        true
+                    }
                 }
                 if (moved != null || !isLatest()) return
                 if (attempt == 0) {
@@ -1977,7 +2011,7 @@ object SongPlayer {
         val crossfadeSec = com.music.spotui.data.preferences.CrossfadePref.seconds
         val fadeOutMs = if (!startPaused) EngineTransitionPolicy.handoffFadeOutMs(sameLocalTrack, wasLocalPlaying, automixOn, crossfadeSec) else 0L
         val fadeInMs = if (!startPaused) EngineTransitionPolicy.handoffFadeInMs(sameLocalTrack, wasLocalPlaying, automixOn, crossfadeSec) else 0L
-        LocalPlayer.stop(fadeOutMs = fadeOutMs)
+        LocalPlayer.stop(fadeOutMs = fadeOutMs, restoreQueue = false)
         cancelBurst()
         val itemUri = if (episodeId != null) "spotify:episode:$episodeId" else SPOTIFY_TRACK_PREFIX + trackId
         val ctx = if (alone) null else contextUri ?: contextRegistry[song]
@@ -2037,7 +2071,7 @@ object SongPlayer {
         }
         markPending(if (episodeId != null) "" else trackId, itemUri)
         transport { isLatest ->
-            playChecked(itemUri, isLatest) {
+            playChecked(itemUri, isLatest, expectPlaying = !startPaused) {
                 Log.d(TAG, "playing $itemUri in ${ctx ?: "no context"}: ${queueTag()}")
                 if (fadeInMs > 0L && !startPaused) runCatching { api.player.fadeIn(fadeInMs) }
                 if (ctx != null) {
@@ -2540,7 +2574,7 @@ object SongPlayer {
         userActed()
         if (routing) return // the song asked for starts by itself
         if (OfflineSwitchController.onUserResume()) { Haptics.click(); return }
-        if (LocalPlayer.active.value) { Haptics.click(); if (!playDueOnSpotify()) LocalPlayer.resume(); return }
+        if (LocalPlayer.active.value) { Haptics.click(); if (!playDueOnSpotify()) LocalPlayer.resume(by); return }
         val wasLocal = restoredLocal
         if (resumeRestoredLocal()) { Haptics.click(); return }
         val spotifyOnline = if (com.music.spotui.data.offline.NetworkMonitor.isInitialized) {
@@ -2600,14 +2634,15 @@ object SongPlayer {
     fun pause(by: String = "user") {
         if (by != BY_CALL) callPause.userActed()
         app.myspoti.host.android.Logbook.log("pause asked by $by")
+        if (!LocalPlayer.active.value) com.music.spotui.video.MusicVideoController.onPlayIntentChanged(false)
         OfflineSwitchController.onUserPaused()
         userActed()
-        Haptics.click(); cancelBurst(); pauseSilently()
+        Haptics.click(); cancelBurst(); pauseSilently(by = by)
     }
 
     /** [send] false: the engine has paused already (the sleep timer's fade). */
-    private fun pauseSilently(send: Boolean = true) {
-        if (LocalPlayer.active.value) { LocalPlayer.pause(); return }
+    private fun pauseSilently(send: Boolean = true, by: String = "user") {
+        if (LocalPlayer.active.value) { LocalPlayer.pause(by); return }
         intendPaused()
         positionMs = getCurrentPosition(); positionAt = SystemClock.elapsedRealtime(); playing = false
         if (send) { transport(pullBack = false) { api.player.pause() }; jamFollowUp(wantPaused = true) }
@@ -2661,7 +2696,7 @@ object SongPlayer {
             com.music.spotui.ai.AiDjSessionManager.playNext()
             return
         }
-        if (LocalPlayer.active.value) { LocalPlayer.next(); return }
+        if (LocalPlayer.active.value) { LocalPlayer.next(by); return }
         if (OfflineSwitchController.onOnlineNext(currentTrackIdOrUri(), currentContextUriValue())) return
         val spotifyOnline = if (com.music.spotui.data.offline.NetworkMonitor.isInitialized) {
             com.music.spotui.data.offline.NetworkMonitor.isSpotifyEffectivelyOnline
@@ -2883,7 +2918,7 @@ object SongPlayer {
             }
             return
         }
-        if (LocalPlayer.active.value) { LocalPlayer.previous(); return }
+        if (LocalPlayer.active.value) { LocalPlayer.previous(by); return }
         val pos = getCurrentPosition()
         val prevCmd = OnlinePlaybackLogic.resolvePreviousCommand(pos, pendingSkips)
         app.myspoti.host.android.Logbook.log("engine=spotify previous posMs=$pos cmd=$prevCmd pendingSkips=$pendingSkips ctx=${currentContextUriValue()}")
@@ -3648,9 +3683,27 @@ object SongPlayer {
         }
     }
 
+    /** Monotonic deadline for an explicit user-initiated Spotify transfer to this phone (§ 4). */
+    @Volatile private var explicitSpotifyTransferUntilMs: Long = 0L
+
+    /** Marks that the user explicitly transferred Spotify playback to this device. */
+    private fun markExplicitSpotifyTransferToSelf() {
+        explicitSpotifyTransferUntilMs = SystemClock.elapsedRealtime() + EXPLICIT_TRANSFER_WINDOW_MS
+    }
+
+    private fun isExplicitSpotifyTransferActive(): Boolean =
+        SystemClock.elapsedRealtime() <= explicitSpotifyTransferUntilMs
+
+    private const val EXPLICIT_TRANSFER_WINDOW_MS = 10_000L
+
     /** Move playback to [device] (Spotify Connect transfer). */
     fun transferTo(device: ConnectDevice) {
         Haptics.confirm()
+        if (device.isSelf) {
+            markExplicitSpotifyTransferToSelf()
+        } else {
+            explicitSpotifyTransferUntilMs = 0L
+        }
         chosenRemote = if (device.isSelf) null else device.id
         _activeDevice.value = if (device.isSelf) null else device
         // A downloaded or streamed song plays in Orpheus's own player, which no other device can
@@ -4294,32 +4347,116 @@ object SongPlayer {
     private var engineRepaused = false
 
     /**
-     * The engine reports playing while a local file plays. Two streams must never play
-     * at once: a pause that did not take (the engine was not ready) is sent once more;
-     * anything else is Spotify taking over (a Connect "play on this phone", a resume from
-     * another device), and the local player yields; with the Connect mirror on, the local player
-     * follows those commands instead (see [ConnectMirror]). True when the state is to be ignored.
+     * The engine reports playing while a local file/YTM plays. Two streams must never play
+     * at once: passive Spotify playback on another device MUST leave the local track and
+     * queue untouched; only an explicit transfer to this device yields local playback (§ 4).
      */
     private fun engineWhileLocal(s: PlayerState): Boolean {
-        // The Connect mirror's page: its states are another device's commands for the local player
-        // to follow, or the echo of the mirror's own; never a takeover.
-        if (ConnectMirror.running) { ConnectMirror.onWeb(s); return true }
-        if (s.isPaused) return true
-        // An extension mirrors its own song in the page, muted: that is not the engine taking over.
-        if (api.player.localMute) return true
-        // Never kill local offline/downloaded playback when Spotify is unreachable or still buffering.
-        if (!OfflineSwitchController.shouldYieldLocalToEngine(s.isBuffering)) return true
-        // The page's last states from before the pause reached it.
-        if (SystemClock.elapsedRealtime() - localStartedAt < LOCAL_GRACE_MS) return true
-        if (s.item?.uri == engineUriBeforeLocal && !engineRepaused) {
-            engineRepaused = true
-            Log.i(TAG, "engine still playing under a local file: pausing it again")
-            command { api.player.pause() }
-            return true
+        val explicitTransfer = isExplicitSpotifyTransferActive()
+        val decision = OfflineSwitchController.evaluateSpotifySnapshotWhileLocal(
+            mirrorRunning = ConnectMirror.running,
+            isPaused = s.isPaused,
+            isMuted = api.player.localMute,
+            isBuffering = s.isBuffering,
+            inLocalGraceWindow = SystemClock.elapsedRealtime() - localStartedAt < LOCAL_GRACE_MS,
+            sameAsBeforeLocal = s.item?.uri == engineUriBeforeLocal,
+            alreadyRepaused = engineRepaused,
+            explicitTransferToThisDevice = explicitTransfer,
+        )
+        return when (decision) {
+            SpotifySnapshotDecision.DELEGATE_MIRROR -> {
+                ConnectMirror.onWeb(s)
+                true
+            }
+            SpotifySnapshotDecision.IGNORE_PAUSED_OR_MUTED,
+            SpotifySnapshotDecision.IGNORE_GRACE -> true
+            SpotifySnapshotDecision.REPAUSE_LEFTOVER -> {
+                engineRepaused = true
+                Log.i(TAG, "engine still playing under a local file: pausing it again")
+                app.myspoti.host.android.Logbook.event(
+                    category = "ownership",
+                    stage = "decision",
+                    catalog = "local",
+                    engine = "web",
+                    decision = "rejected",
+                    reason = "repause_leftover_engine",
+                )
+                command { api.player.pause() }
+                true
+            }
+            SpotifySnapshotDecision.IGNORE_PASSIVE_OTHER_DEVICE -> {
+                app.myspoti.host.android.Logbook.event(
+                    category = "ownership",
+                    stage = "decision",
+                    catalog = "local",
+                    engine = "web",
+                    decision = "rejected",
+                    reason = "passive_spotify_other_device",
+                )
+                true
+            }
+            SpotifySnapshotDecision.YIELD_TO_EXPLICIT_TRANSFER -> {
+                explicitSpotifyTransferUntilMs = 0L
+                Log.i(TAG, "explicit Spotify transfer to this phone: local player yields")
+                app.myspoti.host.android.Logbook.event(
+                    category = "ownership",
+                    stage = "decision",
+                    catalog = "spotify",
+                    engine = "web",
+                    commandSource = "explicit_transfer",
+                    decision = "accepted",
+                    reason = "yield_to_explicit_transfer",
+                )
+                LocalPlayer.stop()
+                false
+            }
         }
-        Log.i(TAG, "engine started playing: the local player yields")
-        LocalPlayer.stop()
-        return false
+    }
+
+    /** Lightweight background-safe actual-progress hook for § 5.2 (decoupled from UI/video). */
+    internal fun reportLocalProgress(
+        t: com.music.spotui.data.local.LocalTrack,
+        actuallyPlaying: Boolean,
+        isBuffering: Boolean,
+        audioSuppressed: Boolean,
+        positionMs: Long,
+        durationMs: Long,
+    ) {
+        if (com.music.spotui.data.local.ListenHistory.privateSession || adState.value) return
+        val ytmVid = LocalPlayer.ytmVideoIdOf(t) ?: return
+        if (t.speech || LocalPlayer.episodeIdOf(t) != null) return
+        val key = "ytmusic:track:$ytmVid"
+        com.music.spotui.di.YtmHistorySync.onActualProgress(
+            catalog = com.music.spotui.data.local.ListeningCatalog.YTM,
+            trackKey = key,
+            actuallyPlaying = actuallyPlaying,
+            isBuffering = isBuffering,
+            audioSuppressed = audioSuppressed,
+            positionMs = positionMs,
+            durationMs = durationMs,
+        )
+    }
+
+    /** Reports outgoing track A's measured final position right before A -> B or seek (§ 5.2). */
+    internal fun reportLocalTrackLeaving(
+        t: com.music.spotui.data.local.LocalTrack,
+        finalPositionMs: Long,
+        durationMs: Long,
+        wasActuallyPlaying: Boolean,
+        isFinal: Boolean = true,
+    ) {
+        if (com.music.spotui.data.local.ListenHistory.privateSession || adState.value) return
+        val ytmVid = LocalPlayer.ytmVideoIdOf(t) ?: return
+        if (t.speech || LocalPlayer.episodeIdOf(t) != null) return
+        val key = "ytmusic:track:$ytmVid"
+        com.music.spotui.di.YtmHistorySync.onTrackLeaving(
+            catalog = com.music.spotui.data.local.ListeningCatalog.YTM,
+            trackKey = key,
+            finalPositionMs = finalPositionMs,
+            durationMs = durationMs,
+            wasActuallyPlaying = wasActuallyPlaying,
+            isFinal = isFinal,
+        )
     }
 
     /** The local player's track / state, shown like any other (player, mini player, notification). */
@@ -4378,8 +4515,12 @@ object SongPlayer {
             val mediaKey = if (ytmVid != null) "ytm:$ytmVid" else trackId
             if (mediaKey.isNotBlank()) {
                 mv.onAudioBuffering(LocalPlayer.isBuffering(), mediaKey)
-                if (!LocalPlayer.isBuffering() && isPlaying && mv.inForeground && (mv.wantVideo || mv.hasPlayerScreen)) {
+                // Prepare in parallel with initial audio buffering so Clip mode starts without a 3-4s lag.
+                if (mv.inForeground && (mv.wantVideo || mv.hasPlayerScreen)) {
                     mv.prepare(mediaKey, song.title, song.singer, dur)
+                }
+                if (!LocalPlayer.isBuffering() && isPlaying && pos > 0L) {
+                    mv.session.dispatch(com.music.spotui.video.MediaIntent.FirstAudioAdvance(mediaKey, pos))
                 }
             }
             com.music.spotui.extensions.Extensions.mirrorTick(isPlaying, uri)

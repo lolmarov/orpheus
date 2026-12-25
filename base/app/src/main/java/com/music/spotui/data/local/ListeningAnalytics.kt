@@ -259,14 +259,6 @@ object ListeningAnalytics {
             }
         }
         if (profileId == null) return true
-        val activeYtm = ListenHistory.currentYtmAccountKey()
-        if (activeYtm != null) {
-            return if (eventYtmOwner != null) {
-                eventYtmOwner == activeYtm
-            } else {
-                e.profileId == profileId || e.profileId == "default"
-            }
-        }
         if (eventYtmOwner != null && eventYtmOwner != "default") return false
         return e.profileId == profileId || e.profileId == "default"
     }
@@ -277,10 +269,11 @@ object ListeningAnalytics {
         profileId: String? = null,
         ytmProfileId: String? = null,
     ): List<ListeningEvent> {
+        val owner = ytmProfileId ?: if (profileId != null) ListenHistory.currentYtmAccountKey() else null
         val seen = HashSet<String>(events.size)
         val out = ArrayList<ListeningEvent>(events.size)
         for (e in events) {
-            if (!matchesServiceOwner(e, profileId, ytmProfileId)) continue
+            if (!matchesServiceOwner(e, profileId, owner)) continue
             if (e.eventId.isNotBlank() && !seen.add(e.eventId)) continue
             out += e
         }
@@ -481,6 +474,7 @@ object ListeningAnalytics {
         val entryBuckets = LinkedHashMap<EntryContext, BucketAcc>()
         val genreBuckets = LinkedHashMap<String, BucketAcc>()
         val genreTrackBuckets = LinkedHashMap<String, LinkedHashMap<String, BucketAcc>>()
+        val genreDisplayByKey = HashMap<String, String>()
         val dateBuckets = LinkedHashMap<String, LongArray>() // [playedMs, starts]
         val hourBuckets = Array(24) { longArrayOf(0L, 0L) } // [playedMs, starts]
         var hasVerifiedGenres = false
@@ -490,6 +484,23 @@ object ListeningAnalytics {
         var prevLegacyOnly = true
         val prevGenreMs = HashMap<String, Long>()
         val nowGenreMs = HashMap<String, Long>()
+
+        fun canonicalGenreKey(label: String): String = label.trim().lowercase(java.util.Locale.ROOT)
+        fun displayGenre(label: String): String {
+            val k = canonicalGenreKey(label)
+            return genreDisplayByKey.getOrPut(k) { label.trim() }
+        }
+
+        // A catalog tag may arrive on a later listen. Never infer from title or artist,
+        // or propagate a conflicting tag. core.music is already scoped to service owners.
+        val knownGenres = mutableMapOf<String, String?>()
+        for (event in core.music) {
+            val tag = event.verifiedGenre ?: continue
+            val key = event.trackKey
+            if (key.isBlank()) continue
+            if (key !in knownGenres) knownGenres[key] = tag
+            else if (!tag.equals(knownGenres[key], ignoreCase = true)) knownGenres[key] = null
+        }
 
         for (e in core.music) {
             val slices = effectiveSlices(e)
@@ -510,7 +521,9 @@ object ListeningAnalytics {
             if (eventMsInPrev > 0L) {
                 prevTotalPlayedMs += eventMsInPrev
                 if (!e.legacy) prevLegacyOnly = false
-                val gKey = e.verifiedGenre ?: ListeningEvent.UNTAGGED_GENRE
+                val gRaw = e.verifiedGenre ?: knownGenres[e.trackKey] ?: ListeningEvent.UNTAGGED_GENRE
+                val gKey = canonicalGenreKey(gRaw)
+                displayGenre(gRaw)
                 prevGenreMs[gKey] = (prevGenreMs[gKey] ?: 0L) + eventMsInPrev
             }
 
@@ -565,15 +578,17 @@ object ListeningAnalytics {
             eb.count += startInc
 
             // Genre bucket (unverified/empty -> "Без жанра", always kept in total!)
-            val verifiedG = e.verifiedGenre
+            val verifiedG = e.verifiedGenre ?: knownGenres[e.trackKey]
             if (verifiedG != null) hasVerifiedGenres = true
             val gLabel = verifiedG ?: ListeningEvent.UNTAGGED_GENRE
-            val gb = genreBuckets.getOrPut(gLabel) { BucketAcc(gLabel, gLabel) }
+            val gKey = canonicalGenreKey(gLabel)
+            val gName = displayGenre(gLabel)
+            val gb = genreBuckets.getOrPut(gKey) { BucketAcc(gKey, gName) }
             gb.playedMs += eventMsInPeriod
             gb.count += startInc
-            nowGenreMs[gLabel] = (nowGenreMs[gLabel] ?: 0L) + eventMsInPeriod
+            nowGenreMs[gKey] = (nowGenreMs[gKey] ?: 0L) + eventMsInPeriod
 
-            val perGenreTracks = genreTrackBuckets.getOrPut(gLabel) { LinkedHashMap() }
+            val perGenreTracks = genreTrackBuckets.getOrPut(gKey) { LinkedHashMap() }
             val gtb = perGenreTracks.getOrPut(tKey) { BucketAcc(tKey, e.title, e.artist, e.cover) }
             gtb.playedMs += eventMsInPeriod
             gtb.count += startInc
@@ -599,13 +614,14 @@ object ListeningAnalytics {
             .map { ClipRankItem(it.key, it.title, it.artist, it.cover, it.count, it.ms) }
 
         // Genre trends (exact match to insights.js: "Без жанра"/unknown in total denominator, excluded from shifts)
+        val untaggedKey = canonicalGenreKey(ListeningEvent.UNTAGGED_GENRE)
         val genreTrends = if (prevTotalPlayedMs > 0L && totalPlayedMs > 0L) {
             val allGenres = (nowGenreMs.keys + prevGenreMs.keys)
-                .filter { it != ListeningEvent.UNTAGGED_GENRE && it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
-            allGenres.map { g ->
-                val nowPct = ((nowGenreMs[g] ?: 0L).toDouble() / totalPlayedMs.toDouble()) * 100.0
-                val prevPct = ((prevGenreMs[g] ?: 0L).toDouble() / prevTotalPlayedMs.toDouble()) * 100.0
-                GenreShift(genre = g, nowPercent = nowPct, prevPercent = prevPct)
+                .filter { it != untaggedKey && it.isNotBlank() && it != "unknown" }
+            allGenres.map { gKey ->
+                val nowPct = ((nowGenreMs[gKey] ?: 0L).toDouble() / totalPlayedMs.toDouble()) * 100.0
+                val prevPct = ((prevGenreMs[gKey] ?: 0L).toDouble() / prevTotalPlayedMs.toDouble()) * 100.0
+                GenreShift(genre = genreDisplayByKey[gKey] ?: gKey, nowPercent = nowPct, prevPercent = prevPct)
             }.sortedByDescending { abs(it.nowPercent - it.prevPercent) }
                 .take(3)
         } else {
@@ -656,7 +672,7 @@ object ListeningAnalytics {
             .sortedWith(compareByDescending<BucketAcc> { it.playedMs })
             .map { g ->
                 val share = if (totalPlayedMs > 0L) (g.playedMs.toDouble() / totalPlayedMs.toDouble()) * 100.0 else 0.0
-                val gTracks = genreTrackBuckets[g.name]?.values
+                val gTracks = genreTrackBuckets[g.key]?.values
                     ?.sortedByDescending { it.playedMs }
                     ?.map { RankedItem(it.key, it.name, it.subtitle, it.cover, it.playedMs, it.count) }
                     .orEmpty()

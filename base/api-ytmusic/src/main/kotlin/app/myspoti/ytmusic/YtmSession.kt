@@ -39,14 +39,33 @@ object Ytm {
     /** The cookie the auth header is made from, when the session has one: the account is signed in. */
     fun sapisid(cookieHeader: String?): String? {
         val c = parseCookieHeader(cookieHeader)
-        return (c["SAPISID"] ?: c["__Secure-3PAPISID"])?.takeIf { it.isNotBlank() }
+        return (c["SAPISID"] ?: c["__Secure-3PAPISID"] ?: c["__Secure-1PAPISID"])?.takeIf { it.isNotBlank() }
     }
 
     fun signedIn(cookieHeader: String?): Boolean = sapisid(cookieHeader) != null
 
     /** `SAPISIDHASH <seconds>_<sha1("<seconds> <SAPISID> <origin>")>`, the web app's own auth header. */
-    fun authorization(sapisid: String, nowSeconds: Long, origin: String = ORIGIN): String {
+    fun authorization(sapisid: String, nowSeconds: Long, origin: String = ORIGIN): String =
+        schemeHash("SAPISIDHASH", sapisid, nowSeconds, origin)
+
+    /** Builds combined `SAPISIDHASH` / `SAPISID1PHASH` / `SAPISID3PHASH` header from all present Google auth cookies. */
+    fun authorizationHeader(cookieHeader: String?, nowSeconds: Long, origin: String = ORIGIN): String? {
+        val c = parseCookieHeader(cookieHeader)
+        val parts = ArrayList<String>(3)
+        val base = (c["SAPISID"] ?: c["__Secure-3PAPISID"] ?: c["__Secure-1PAPISID"])?.takeIf { it.isNotBlank() }
+            ?: return null
+        parts += schemeHash("SAPISIDHASH", base, nowSeconds, origin)
+        c["__Secure-1PAPISID"]?.takeIf { it.isNotBlank() }?.let {
+            parts += schemeHash("SAPISID1PHASH", it, nowSeconds, origin)
+        }
+        c["__Secure-3PAPISID"]?.takeIf { it.isNotBlank() }?.let {
+            parts += schemeHash("SAPISID3PHASH", it, nowSeconds, origin)
+        }
+        return parts.joinToString(" ")
+    }
+
+    private fun schemeHash(scheme: String, sapisid: String, nowSeconds: Long, origin: String): String {
         val digest = MessageDigest.getInstance("SHA-1").digest("$nowSeconds $sapisid $origin".toByteArray())
-        return "SAPISIDHASH ${nowSeconds}_" + digest.joinToString("") { "%02x".format(it) }
+        return "$scheme ${nowSeconds}_" + digest.joinToString("") { "%02x".format(it) }
     }
 }

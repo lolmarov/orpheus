@@ -119,7 +119,7 @@ object SafeNet {
      * Literal IP addresses skip the [Dns] in OkHttp: the interceptor checks them.
      */
     val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        SharedHttp.baseClient.newBuilder()
             .dns(SafeDns)
             .followRedirects(false)
             .followSslRedirects(false)

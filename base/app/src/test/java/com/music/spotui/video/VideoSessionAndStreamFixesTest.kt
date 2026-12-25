@@ -258,4 +258,193 @@ class VideoSessionAndStreamFixesTest {
         store.invalidate(videoUrl = null, keepActiveListeners = false)
         assertTrue(warmPending.listeners.isEmpty())
     }
+
+    @Test
+    fun clipWaitDeadlineDoesNotExtendOnRepeatedStartsForSameEpisode() {
+        val deadline = ClipWaitDeadline()
+        assertTrue(deadline.startOrKeep(nowMs = 1_000L, timeoutMs = 10_000L, episodeKey = "ep1", reason = ClipWaitReason.BUFFERING))
+        assertEquals(11_000L, deadline.deadlineMs)
+        assertEquals(10_000L, deadline.remainingMs(1_000L))
+
+        // Jitter calls in the same episode must NOT move deadlineMs forward
+        assertFalse(deadline.startOrKeep(nowMs = 4_000L, timeoutMs = 10_000L, episodeKey = "ep1", reason = ClipWaitReason.FIRST_FRAME))
+        assertEquals(11_000L, deadline.deadlineMs)
+        assertEquals(7_000L, deadline.remainingMs(4_000L))
+        assertFalse(deadline.isExpired(10_999L))
+        assertTrue(deadline.isExpired(11_000L))
+
+        // New episode starts a fresh monotonic deadline
+        assertTrue(deadline.startOrKeep(nowMs = 12_000L, timeoutMs = 10_000L, episodeKey = "ep2", reason = ClipWaitReason.STALLED))
+        assertEquals(22_000L, deadline.deadlineMs)
+        deadline.clear()
+        assertFalse(deadline.active)
+    }
+
+    @Test
+    fun retryBypassesCachedUnavailableAndResolvesWhenReadyAppears() = runBlocking {
+        val job = SupervisorJob()
+        val resolver = TestResolver()
+        val playback = TestPlaybackPort()
+        val session = PlayerMediaSession(
+            resolver = resolver,
+            playback = playback,
+            scope = CoroutineScope(Dispatchers.Unconfined + job),
+            ioDispatcher = Dispatchers.Unconfined,
+            initialPreferredMode = PreferredMediaMode.CLIP,
+        )
+        session.dispatch(MediaIntent.OnForeground)
+        session.dispatch(MediaIntent.UpdateEnvironment(playing = true, audioBuffering = false))
+        resolver.recent["t_u"] = ClipState.Unavailable
+        session.setTrack("t_u")
+        session.dispatch(MediaIntent.Prepare("t_u", "U", "A", 180_000L))
+        assertEquals(ClipState.Unavailable, session.state.value.clipState)
+        assertEquals(ClipDisplayPhase.AUDIO, session.state.value.displayPhase)
+
+        // Explicit Retry bypasses cached Unavailable and finds the clip
+        resolver.resolveHandler = { readyClip("t_u") }
+        session.dispatch(MediaIntent.RetryClip)
+        assertEquals(listOf("t_u"), resolver.resolveCalls)
+        assertTrue(session.state.value.clipState is ClipState.Ready)
+        assertTrue(session.state.value.clipOn)
+        job.cancel()
+    }
+
+    @Test
+    fun switchingToAudioRejectsLatePreloadAndLateErrorFromClipAttempt() = runBlocking {
+        val job = SupervisorJob()
+        val resolver = TestResolver()
+        var pendingPreload: (() -> Unit)? = null
+        val playback = object : ClipPlaybackPort {
+            val starts = mutableListOf<String>()
+            override fun preload(videoUrl: String, quality: ClipQuality, fresh: Boolean, onReady: () -> Unit) {
+                pendingPreload = onReady
+            }
+            override fun warm(ready: ClipState.Ready, quality: ClipQuality, songPositionMs: Long) = Unit
+            override fun start(ready: ClipState.Ready, quality: ClipQuality, clipSound: Boolean, songPositionMs: Long, playing: Boolean, buffering: Boolean) {
+                starts += ready.trackId
+            }
+            override fun stop(clearMedia: Boolean) = Unit
+            override fun invalidateStreams(videoUrl: String?) = Unit
+            override fun seekToVideo(videoMs: Long) = Unit
+            override fun applyHush(hushed: Boolean) = Unit
+            override fun onVideoModeActiveChanged(active: Boolean) = Unit
+        }
+        val session = PlayerMediaSession(
+            resolver = resolver,
+            playback = playback,
+            scope = CoroutineScope(Dispatchers.Unconfined + job),
+            ioDispatcher = Dispatchers.Unconfined,
+            initialPreferredMode = PreferredMediaMode.CLIP,
+        )
+        session.dispatch(MediaIntent.OnForeground)
+        session.dispatch(MediaIntent.UpdateEnvironment(playing = true, audioBuffering = false))
+        resolver.recent["t_x"] = readyClip("t_x")
+        session.setTrack("t_x")
+        session.dispatch(MediaIntent.Prepare("t_x", "X", "A", 180_000L))
+        val oldBinding = session.currentBinding()
+
+        // User selects Audio before preload/error completes
+        session.dispatch(MediaIntent.SetPreferredMode(PreferredMediaMode.AUDIO))
+        pendingPreload?.invoke()
+        session.dispatch(
+            MediaIntent.VideoPlaybackError(
+                trackId = "t_x",
+                videoUrl = "https://youtube.com/watch?v=t_x",
+                attemptGen = oldBinding.clipAttemptGen,
+                quality = oldBinding.quality,
+                transitionGen = oldBinding.transitionGen,
+            )
+        )
+        assertEquals(PreferredMediaMode.AUDIO, session.state.value.preferredMode)
+        assertFalse(session.state.value.clipOn)
+        assertFalse(session.state.value.clipFailed)
+        assertEquals(ClipDisplayPhase.AUDIO, session.state.value.displayPhase)
+        job.cancel()
+    }
+
+    @Test
+    fun bug6VerifyTaggedClipAttemptRejectsMismatchedTagsAndCrossQualityCallbacks() {
+        val currentBinding = ClipEventBinding(
+            transitionGen = 2L,
+            trackKey = "t1",
+            clipAttemptGen = 10L,
+            quality = ClipQuality.P720,
+            surfaceGen = 4L,
+        )
+        val activeAttempt = MusicVideoController.ClipAttempt(
+            binding = currentBinding,
+            videoUrl = "https://youtube.com/watch?v=v1",
+            startedAtMs = 1_000L,
+        )
+        val staleQualityAttempt = activeAttempt.copy(
+            binding = currentBinding.copy(quality = ClipQuality.P480, clipAttemptGen = 9L)
+        )
+        val staleSurfaceAttempt = activeAttempt.copy(
+            binding = currentBinding.copy(surfaceGen = 3L)
+        )
+
+        // Null tag, non-attempt tag, stale quality, and stale surface are all dropped
+        assertNull(verifyTaggedClipAttempt(activeAttempt, null, currentBinding, 4L, true, requireSurface = true))
+        assertNull(verifyTaggedClipAttempt(activeAttempt, "wrong", currentBinding, 4L, true, requireSurface = true))
+        assertNull(verifyTaggedClipAttempt(activeAttempt, staleQualityAttempt, currentBinding, 4L, true, requireSurface = false))
+        assertNull(verifyTaggedClipAttempt(activeAttempt, staleSurfaceAttempt, currentBinding, 4L, true, requireSurface = true))
+
+        // Active attempt from previous quality while session already moved on is also dropped
+        val oldSessionBinding = currentBinding.copy(clipAttemptGen = 11L, quality = ClipQuality.P1080)
+        assertNull(verifyTaggedClipAttempt(activeAttempt, activeAttempt, oldSessionBinding, 4L, true, requireSurface = true))
+
+        // Exact immutable match passes
+        assertEquals(
+            activeAttempt,
+            verifyTaggedClipAttempt(activeAttempt, activeAttempt, currentBinding, 4L, true, requireSurface = true),
+        )
+    }
+
+    @Test
+    fun bug8FastBackgroundForegroundStartsLiveResolveAndSupersedesPendingPreload() = runBlocking {
+        // 1. PlayerMediaSession: old resolve blocked in flight across background -> foreground must NOT block new resolve.
+        val job = SupervisorJob()
+        val resolver = TestResolver()
+        val playback = TestPlaybackPort()
+        val firstGate = CompletableDeferred<ClipState?>()
+        var resolveCount = 0
+        resolver.resolveHandler = { id ->
+            resolveCount++
+            if (resolveCount == 1) firstGate.await() else readyClip(id)
+        }
+        val session = PlayerMediaSession(
+            resolver = resolver,
+            playback = playback,
+            scope = CoroutineScope(Dispatchers.Unconfined + job),
+            ioDispatcher = Dispatchers.Unconfined,
+            initialPreferredMode = PreferredMediaMode.CLIP,
+        )
+        session.dispatch(MediaIntent.OnForeground)
+        session.dispatch(MediaIntent.UpdateEnvironment(playing = true, audioBuffering = false))
+        session.setTrack("t1")
+        session.dispatch(MediaIntent.Prepare("t1", "T1", "A1", 180_000L))
+        assertEquals(1, resolver.resolveCalls.size)
+
+        // Rapid background -> foreground while first resolve is still suspended
+        session.dispatch(MediaIntent.OnBackground)
+        session.dispatch(MediaIntent.OnForeground)
+        assertEquals(2, resolver.resolveCalls.size)
+        assertTrue(session.state.value.clipState is ClipState.Ready)
+        assertTrue(session.state.value.clipOn)
+
+        // Completing the stale first resolve must not overwrite active state
+        firstGate.complete(null)
+        assertTrue(session.state.value.clipState is ClipState.Ready)
+        assertTrue(session.state.value.clipOn)
+        job.cancel()
+
+        // 2. StreamPreloadStore: bumpGlobalEpoch clears superseded pending entries so new callers start fresh.
+        val store = StreamPreloadStore<String, String>(maxCached = 4) { it }
+        val oldEpoch = store.epochFor("v1")
+        val oldPending = StreamPreloadStore.Pending<() -> Unit>(epoch = oldEpoch)
+        store.putPending("v1", oldPending)
+        store.bumpGlobalEpoch()
+        assertNull("Superseded pending request must not be reused after backgrounding", store.getPending("v1"))
+        assertFalse("Stale completion must not populate cache after global epoch bump", store.complete("v1", oldEpoch, "stale"))
+    }
 }

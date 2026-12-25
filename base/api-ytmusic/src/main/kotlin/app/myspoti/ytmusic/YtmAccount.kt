@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import okhttp3.OkHttpClient
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -22,20 +23,41 @@ class YtmAccount(
     scope: CoroutineScope,
     language: () -> String = { "en" },
     country: () -> String = { "US" },
+    diagnostics: (String) -> Unit = {},
 ) {
     val bridge = PageBridge(host, YtmPage.SCRIPT, scope)
     val page = YtmPage(bridge)
+    val bootstrap = YtmBootstrapHttp(http = http, cookies = { cookies.header(Ytm.ORIGIN) })
     val api = InnerTube(
         http, cookies = { cookies.header(Ytm.ORIGIN) },
-        clientVersion = { page.pageInfo("clientVersion") ?: InnerTube.DEFAULT_CLIENT_VERSION },
-        language = { page.pageInfo("hl") ?: language() },
+        clientVersion = { bootstrap.current?.clientVersion ?: page.pageInfo("clientVersion") ?: InnerTube.DEFAULT_CLIENT_VERSION },
+        language = { bootstrap.current?.hl ?: page.pageInfo("hl") ?: language() },
         country = {
-            val pageGl = page.pageInfo("gl")?.trim()?.uppercase()?.takeIf { it.length == 2 && it != "RU" }
+            val rawGl = bootstrap.current?.gl ?: page.pageInfo("gl")
+            val pageGl = rawGl?.trim()?.uppercase()?.takeIf { it.length == 2 && it != "RU" }
             pageGl ?: InnerTube.sanitizeCountry(country())
         },
+        authUser = { bootstrap.current?.authUser ?: page.authUser ?: "0" },
+        pageId = { bootstrap.current?.delegatedSessionId ?: page.delegatedSessionId },
+        visitorData = { bootstrap.current?.visitorData ?: page.visitorData },
+        signatureTimestamp = { bootstrap.current?.signatureTimestamp ?: page.signatureTimestamp },
+        youtubeCookies = { cookies.header("https://www.youtube.com") ?: cookies.header(Ytm.ORIGIN) },
     )
-    val library = YtmLibrary(api)
+    val library = YtmLibrary(api, diagnostics = diagnostics)
     val metadata = YtmMetadata(api)
+
+    val effectiveAuthUser: String? get() = bootstrap.current?.authUser ?: page.authUser
+    val effectiveSignatureTimestamp: Long? get() = bootstrap.current?.signatureTimestamp ?: page.signatureTimestamp
+    val poTokenSessionIdentifier: String? get() = bootstrap.current?.poTokenSessionIdentifier ?: page.poTokenSessionIdentifier
+
+    suspend fun refreshBootstrap(force: Boolean = false): YtmBootstrapConfig? = bootstrap.getOrFetch(force)
+
+    fun invalidateBootstrap() {
+        bootstrap.invalidate()
+        api.clearTrackingCache()
+    }
+
+    private val openedForSession = AtomicBoolean(false)
 
     private val _signedIn = MutableStateFlow(false)
     /** The session holds a signed-in account (its auth cookie), as last read ([refreshSignIn]). */
@@ -55,14 +77,38 @@ class YtmAccount(
     }
 
     /** Loads the web app's home in the hidden page (nothing plays there). */
-    suspend fun open() = host.navigate(Ytm.HOME_URL)
+    suspend fun open() {
+        openedForSession.set(true)
+        host.navigate(Ytm.HOME_URL)
+    }
 
-    /** Signs out: the session's cookies are deleted, the page is loaded again signed out. */
+    /** Idempotently opens the hidden page once per session so `ytm-page.js` populates live metadata. */
+    suspend fun ensureOpen() {
+        if (openedForSession.compareAndSet(false, true)) {
+            try {
+                host.navigate(Ytm.HOME_URL)
+            } catch (t: Throwable) {
+                openedForSession.set(false)
+                throw t
+            }
+        }
+    }
+
+    /** Resets the per-session page-open latch so account switches reload the hidden YTM page. */
+    fun resetPageOpen() {
+        openedForSession.set(false)
+    }
+
+    /** Signs out: the session's cookies are deleted and bootstrap metadata cleared. */
     suspend fun signOut() {
         _generation.incrementAndGet()
+        val hadOpenPage = openedForSession.getAndSet(false)
         _signedIn.value = false
+        invalidateBootstrap()
         bridge.clearInfo()
         cookies.clear()
-        host.navigate(Ytm.HOME_URL)
+        if (hadOpenPage) {
+            host.navigate(Ytm.HOME_URL)
+        }
     }
 }

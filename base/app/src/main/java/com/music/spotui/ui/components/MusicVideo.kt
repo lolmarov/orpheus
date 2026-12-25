@@ -15,6 +15,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -85,8 +86,8 @@ import com.music.spotui.data.repository.DoubleLikeRequest
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.di.Graph
 import com.music.spotui.di.SongPlayer
-import com.music.spotui.ui.screens.OrpheusWaveformScrubber
 import com.music.spotui.ui.theme.OrpheusColors
+import com.music.spotui.video.ClipDisplayPhase
 import com.music.spotui.video.MediaIntent
 import com.music.spotui.video.MediaSessionState
 import com.music.spotui.video.MusicVideoController
@@ -97,12 +98,34 @@ import kotlin.math.abs
 
 private class ClipTextureView(context: android.content.Context) : android.view.TextureView(context) {
     private var exoListener: SurfaceTextureListener? = null
-    var onSurfaceAvailableCallback: ((android.view.TextureView) -> Unit)? = null
+    private var currentTexture: android.graphics.SurfaceTexture? = null
+    var surfaceGen: Long = 0L
+        private set
+    var onSurfaceAvailableCallback: ((android.view.TextureView, Long) -> Unit)? = null
+    var onSurfaceDestroyedCallback: ((android.view.TextureView, Long) -> Unit)? = null
+    var onSurfaceUpdatedCallback: ((android.view.TextureView, Long) -> Unit)? = null
+
+    /** Returns the monotonic surface generation for the currently bound SurfaceTexture (0 if unavailable). */
+    fun ensureSurfaceGen(): Long {
+        val tex = surfaceTexture
+        if (!isAvailable || tex == null) return 0L
+        if (tex !== currentTexture || surfaceGen == 0L) {
+            currentTexture = tex
+            surfaceGen = MusicVideoController.nextSurfaceGen()
+        }
+        return surfaceGen
+    }
 
     private val delegateListener = object : SurfaceTextureListener {
         override fun onSurfaceTextureAvailable(surface: android.graphics.SurfaceTexture, width: Int, height: Int) {
+            val gen = if (surface !== currentTexture || surfaceGen == 0L) {
+                currentTexture = surface
+                MusicVideoController.nextSurfaceGen().also { surfaceGen = it }
+            } else {
+                surfaceGen
+            }
             exoListener?.onSurfaceTextureAvailable(surface, width, height)
-            onSurfaceAvailableCallback?.invoke(this@ClipTextureView)
+            onSurfaceAvailableCallback?.invoke(this@ClipTextureView, gen)
         }
 
         override fun onSurfaceTextureSizeChanged(surface: android.graphics.SurfaceTexture, width: Int, height: Int) {
@@ -110,11 +133,23 @@ private class ClipTextureView(context: android.content.Context) : android.view.T
         }
 
         override fun onSurfaceTextureDestroyed(surface: android.graphics.SurfaceTexture): Boolean {
+            val destroyedGen = if (surface === currentTexture) surfaceGen else 0L
+            if (surface === currentTexture) {
+                currentTexture = null
+                surfaceGen = 0L
+            }
+            if (destroyedGen > 0L) {
+                onSurfaceDestroyedCallback?.invoke(this@ClipTextureView, destroyedGen)
+            }
             return exoListener?.onSurfaceTextureDestroyed(surface) ?: true
         }
 
         override fun onSurfaceTextureUpdated(surface: android.graphics.SurfaceTexture) {
             exoListener?.onSurfaceTextureUpdated(surface)
+            val gen = if (surface === currentTexture) surfaceGen else 0L
+            if (gen > 0L) {
+                onSurfaceUpdatedCallback?.invoke(this@ClipTextureView, gen)
+            }
         }
     }
 
@@ -211,6 +246,7 @@ internal fun shouldKeepClipScreenOn(
         !state.adPlaying &&
         !state.clipFailed &&
         !state.clipTimeoutPrompt &&
+        state.displayPhase != ClipDisplayPhase.ERROR &&
         state.playing &&
         state.effectiveIsClip &&
         state.clipOn &&
@@ -230,12 +266,14 @@ fun VideoSurface(
     active: Boolean = true,
     fitHeight: Boolean = false,
     fitContainer: Boolean = false,
+    onAmbient: ((Color) -> Unit)? = null,
     pip: Boolean = false,
     onTap: (() -> Unit)? = null,
 ) {
     val rawRatio = MusicVideoController.aspect.floatValue
     val ratio = if (rawRatio.isFinite() && rawRatio > 0f) rawRatio else (16f / 9f)
     var view by remember { mutableStateOf<ClipTextureView?>(null) }
+    if (onAmbient != null) ClipAmbientSampler(view, onAmbient)
     // In the picture-in-picture window only its own surface shows the clip; outside it, never that one.
     val mine = pip == MusicVideoController.inPip.value
     val player = MusicVideoController.player ?: if (active && mine) MusicVideoController.ensurePlayerReady() else null
@@ -243,20 +281,30 @@ fun VideoSurface(
     DisposableEffect(player, view, active, mine) {
         val v = view
         val attached = player != null && v != null && active && mine
+        val attachedGen = if (attached) v!!.ensureSurfaceGen() else 0L
         if (player != null && v != null && active && mine) {
-            MusicVideoController.attachSurface(player, v)
+            MusicVideoController.attachSurface(player, v, attachedGen)
         }
         onDispose {
-            MusicVideoController.detachSurface(player, v, decrementSurface = attached)
+            val gen = if (v != null && v.surfaceGen > 0L) v.surfaceGen else attachedGen
+            MusicVideoController.detachSurface(player, v, decrementSurface = attached, surfaceGen = gen)
         }
     }
     androidx.compose.ui.viewinterop.AndroidView(
         factory = { ctx ->
             ClipTextureView(ctx).also { tv ->
                 tv.isOpaque = false
-                tv.onSurfaceAvailableCallback = { readyView ->
+                tv.onSurfaceAvailableCallback = { readyView, surfaceGen ->
                     if (currentAttached) {
-                        MusicVideoController.onSurfaceTextureAvailable(readyView)
+                        MusicVideoController.onSurfaceTextureAvailable(readyView, surfaceGen)
+                    }
+                }
+                tv.onSurfaceDestroyedCallback = { destroyedView, surfaceGen ->
+                    MusicVideoController.onSurfaceTextureDestroyed(destroyedView, surfaceGen)
+                }
+                tv.onSurfaceUpdatedCallback = { updatedView, surfaceGen ->
+                    if (currentAttached) {
+                        MusicVideoController.onSurfaceTextureUpdated(updatedView, surfaceGen)
                     }
                 }
                 view = tv
@@ -435,6 +483,166 @@ internal fun shouldShowQualityPopup(
  * Shared portrait `16:10` clip frame with tap-to-toggle floating frosted pill `[⚙ <quality> | ⛶]`
  * and [ClipQualityPopover], driven entirely by [MediaSessionState] and [MediaIntent].
  */
+internal fun shouldShowClipStatusCard(mediaState: MediaSessionState): Boolean =
+    mediaState.clipTimeoutPrompt || mediaState.showClipError
+
+internal fun shouldShowFullscreenClipPoster(
+    mediaState: MediaSessionState,
+    showVideo: Boolean,
+    firstFrameRendered: Boolean,
+): Boolean {
+    val videoVisible = showVideo && firstFrameRendered && mediaState.isFrameConfirmedForCurrentSurface
+    return !videoVisible || mediaState.clipFailed
+}
+
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+private fun ClipPosterBackground(
+    posterUrl: String,
+    posterFallbackUrl: String,
+    mediaState: MediaSessionState,
+    modifier: Modifier = Modifier,
+    onIntrinsicSize: ((Int, Int) -> Unit)? = null,
+) {
+    val primaryResolved = remember(posterUrl) {
+        if (posterUrl.isBlank()) "" else app.myspoti.host.android.Covers.large(posterUrl)
+    }
+    val fallbackResolved = remember(posterFallbackUrl) {
+        if (posterFallbackUrl.isBlank()) "" else app.myspoti.host.android.Covers.large(posterFallbackUrl)
+    }
+    var useFallback by remember(primaryResolved, fallbackResolved) { mutableStateOf(false) }
+    var bothFailed by remember(primaryResolved, fallbackResolved) { mutableStateOf(false) }
+    val activePoster = when {
+        bothFailed -> ""
+        !useFallback && primaryResolved.isNotBlank() -> primaryResolved
+        fallbackResolved.isNotBlank() -> fallbackResolved
+        else -> ""
+    }
+    if (activePoster.isNotBlank()) {
+        GlideImage(
+            transition = CrossFade,
+            model = activePoster,
+            requestBuilderTransform = { req ->
+                req.addListener(object : RequestListener<Drawable> {
+                    override fun onLoadFailed(
+                        e: GlideException?,
+                        model: Any?,
+                        target: Target<Drawable>,
+                        isFirstResource: Boolean,
+                    ): Boolean {
+                        if (!useFallback && fallbackResolved.isNotBlank() && fallbackResolved != activePoster) {
+                            useFallback = true
+                        } else {
+                            bothFailed = true
+                        }
+                        return false
+                    }
+
+                    override fun onResourceReady(
+                        resource: Drawable,
+                        model: Any,
+                        target: Target<Drawable>?,
+                        dataSource: DataSource,
+                        isFirstResource: Boolean,
+                    ): Boolean {
+                        val w = resource.intrinsicWidth
+                        val h = resource.intrinsicHeight
+                        if (w > 0 && h > 0) {
+                            ArtworkSizeCache.put(activePoster, w, h)
+                            onIntrinsicSize?.invoke(w, h)
+                        }
+                        return false
+                    }
+                })
+            },
+            contentScale = ContentScale.Fit,
+            contentDescription = null,
+            modifier = modifier.fillMaxSize(),
+        )
+    } else {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+            modifier = modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(listOf(Color(0xFF1A2033), Color(0xFF0E121E)))
+                )
+                .padding(horizontal = 24.dp),
+        ) {
+            if (mediaState.title.isNotBlank()) {
+                Text(
+                    text = mediaState.title,
+                    color = Color.White.copy(alpha = 0.9f),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (mediaState.showClipLoadingIndicator ||
+                mediaState.displayPhase == ClipDisplayPhase.FETCHING ||
+                mediaState.displayPhase == ClipDisplayPhase.WAITING_FRAME ||
+                mediaState.displayPhase == ClipDisplayPhase.RECOVERING
+            ) {
+                CircularProgressIndicator(
+                    color = Color.White.copy(alpha = 0.7f),
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.ClipStatusOverlay(
+    mediaState: MediaSessionState,
+    videoVisible: Boolean,
+) {
+    // A visible decoded frame may be paused while the other clock is still buffering.
+    val waitingOnClock = videoVisible && mediaState.isYtm && mediaState.playIntent &&
+        (mediaState.audioBuffering || mediaState.startBarrierState == com.music.spotui.video.StartBarrierState.WAITING)
+    if (waitingOnClock || (!videoVisible &&
+        (mediaState.showClipLoadingIndicator || mediaState.displayPhase == ClipDisplayPhase.FETCHING))
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(Color(0xB80D1018)),
+        ) {
+            CircularProgressIndicator(
+                color = Color.White,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+    // Slow YTM loads recover automatically. Only surface the reason for a terminal failure.
+    if (shouldShowClipStatusCard(mediaState)) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .align(Alignment.Center)
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xE00D1018))
+                .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(16.dp))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+        ) {
+            Text(
+                text = mediaState.clipErrorReason?.takeIf { it.isNotBlank() } ?: "Клип не отвечает",
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
 fun PortraitClipOverlay(
@@ -444,153 +652,100 @@ fun PortraitClipOverlay(
     modifier: Modifier = Modifier,
     isCurrentPage: Boolean = true,
     coverUri: String = "",
+    posterFallbackUrl: String = "",
     firstFrameRendered: Boolean = MusicVideoController.firstFrameRendered.value,
+    onAmbient: ((Color) -> Unit)? = null,
 ) {
-    val videoVisible = showVideo && firstFrameRendered
+    // Poster stays visible until a frame is confirmed on the CURRENT surface (never hidden by a stale surface frame).
+    val videoVisible = showVideo && firstFrameRendered && mediaState.isFrameConfirmedForCurrentSurface
     val videoAlpha by animateFloatAsState(
         targetValue = if (videoVisible) 1f else 0f,
         animationSpec = tween(160),
         label = "portraitClipVideoAlpha",
     )
-    val resolvedPoster = remember(coverUri) {
-        if (coverUri.isBlank()) "" else app.myspoti.host.android.Covers.large(coverUri)
-    }
-    var posterSize by remember(resolvedPoster) { mutableStateOf(ArtworkSizeCache.get(resolvedPoster)) }
-    val posterAspect = posterSize?.let { (w, h) -> if (w > 0 && h > 0) w.toFloat() / h.toFloat() else null } ?: 1f
-    val rawVideoAspect = mediaState.aspectRatio
-    val videoAspect = if (rawVideoAspect.isFinite() && rawVideoAspect > 0f) rawVideoAspect else (16f / 9f)
-    val targetAspect = if (videoVisible) videoAspect else posterAspect
-    val animatedAspect by animateFloatAsState(
-        targetValue = targetAspect,
-        animationSpec = tween(180),
-        label = "portraitClipAspect",
-    )
     BoxWithConstraints(
         contentAlignment = Alignment.Center,
         modifier = modifier.fillMaxSize(),
     ) {
-        val fitted = ArtworkBoundsGeometry.fitAspect(
-            maxWidth = maxWidth.value,
-            maxHeight = maxHeight.value,
-            aspectRatio = animatedAspect,
-        )
-        val fittedW = fitted.width.dp
-        val fittedH = fitted.height.dp
+        // Video surface geometry depends only on the video's own aspect ratio, never on the poster.
+        val videoBounds = portraitClipBounds(maxWidth.value, maxHeight.value, mediaState.aspectRatio)
+        val videoW = videoBounds.width.dp
+        val videoH = videoBounds.height.dp
+        // The poster lives in its own layer sized by its ORIGINAL aspect (like the audio artwork), so a
+        // 4:3 poster is no longer squeezed into the video's 16:9 frame with empty side bands.
+        val coverResolved = remember(coverUri) {
+            if (coverUri.isBlank()) "" else app.myspoti.host.android.Covers.large(coverUri)
+        }
+        val fallbackResolved = remember(posterFallbackUrl) {
+            if (posterFallbackUrl.isBlank()) "" else app.myspoti.host.android.Covers.large(posterFallbackUrl)
+        }
+        var posterSize by remember(coverResolved, fallbackResolved) {
+            mutableStateOf(ArtworkSizeCache.get(coverResolved) ?: ArtworkSizeCache.get(fallbackResolved))
+        }
+        val posterRatio = posterSize?.let { (w, h) -> if (w > 0 && h > 0) w.toFloat() / h else Float.NaN } ?: Float.NaN
+        val posterBounds = portraitPosterBounds(maxWidth.value, maxHeight.value, posterRatio)
+        val posterW = posterBounds.width.dp
+        val posterH = posterBounds.height.dp
+        // Corner radius tracks each layer's real (smallest) dimension instead of a fixed radius on a
+        // mismatched 16:9 box.
+        val posterRadius = (minOf(posterW, posterH) * 0.08f).coerceIn(8.dp, 22.dp)
+        val videoRadius = (minOf(videoW, videoH) * 0.08f).coerceIn(8.dp, 22.dp)
+
+        // Poster layer drawn FIRST (bottom) so controls / indicators in the video layer stay on top.
+        if (videoAlpha < 0.99f) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(width = posterW, height = posterH)
+                    .clip(RoundedCornerShape(posterRadius))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { onIntent(MediaIntent.TapClipSurface) },
+                    ),
+            ) {
+                ClipPosterBackground(
+                    posterUrl = coverUri,
+                    posterFallbackUrl = posterFallbackUrl,
+                    mediaState = mediaState,
+                    onIntrinsicSize = { w, h ->
+                        if (w > 0 && h > 0) {
+                            val next = w to h
+                            if (posterSize != next) posterSize = next
+                        }
+                    },
+                )
+            }
+        }
+
+        // Video layer: geometry from the video aspect only, no border around the clip.
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(width = fittedW, height = fittedH)
-                .clip(RoundedCornerShape(22.dp))
-                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
+                .size(width = videoW, height = videoH)
+                .clip(RoundedCornerShape(videoRadius))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = { onIntent(MediaIntent.TapClipSurface) },
                 ),
         ) {
-            if (resolvedPoster.isNotBlank() && videoAlpha < 0.99f) {
-                GlideImage(
-                    transition = CrossFade,
-                    model = resolvedPoster,
-                    requestBuilderTransform = { req ->
-                        req.addListener(object : RequestListener<Drawable> {
-                            override fun onLoadFailed(
-                                e: GlideException?,
-                                model: Any?,
-                                target: Target<Drawable>,
-                                isFirstResource: Boolean,
-                            ) = false
-
-                            override fun onResourceReady(
-                                resource: Drawable,
-                                model: Any,
-                                target: Target<Drawable>?,
-                                dataSource: DataSource,
-                                isFirstResource: Boolean,
-                            ): Boolean {
-                                val w = resource.intrinsicWidth
-                                val h = resource.intrinsicHeight
-                                if (w > 0 && h > 0) {
-                                    ArtworkSizeCache.put(resolvedPoster, w, h)
-                                    if (posterSize != (w to h)) posterSize = w to h
-                                }
-                                return false
-                            }
-                        })
-                    },
-                    contentScale = ContentScale.Fit,
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
             if (showVideo) {
                 VideoSurface(
                     fitContainer = true,
+                    onAmbient = onAmbient.takeIf { videoVisible && mediaState.isVisibleOfficialClipPlaying },
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer { alpha = videoAlpha },
+                        .graphicsLayer {
+                            alpha = videoAlpha
+                        },
                     onTap = { onIntent(MediaIntent.TapClipSurface) },
                 )
             }
-            // Subtle loading indicator after 0.5s active wait (without resetting codec during buffering)
-            if (mediaState.clipLoadingIndicator && !videoVisible && !mediaState.clipTimeoutPrompt) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xB80D1018)),
-                ) {
-                    CircularProgressIndicator(
-                        color = Color.White,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-            // After 10s waiting without progress, offer explicit Retry / Audio choices
-            if (mediaState.clipTimeoutPrompt) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0xE00D1018))
-                        .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(16.dp))
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                ) {
-                    Text(
-                        text = "Клип не отвечает",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(OrpheusColors.AccentCoral)
-                                .clickable { onIntent(MediaIntent.RetryClip) }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                        ) {
-                            Text("Повторить", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0x33FFFFFF))
-                                .clickable { onIntent(MediaIntent.SetPreferredMode(PreferredMediaMode.AUDIO)) }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                        ) {
-                            Text("Аудио", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                        }
-                    }
-                }
-            }
+            ClipStatusOverlay(
+                mediaState = mediaState,
+                videoVisible = videoVisible,
+            )
             AnimatedVisibility(
                 visible = mediaState.clipOverlayVisible || mediaState.qualityMenuVisible,
                 enter = fadeIn(),
@@ -935,6 +1090,10 @@ fun VideoFullscreenOverlay(
     doubleLikeRequestProvider: () -> DoubleLikeRequest? = { null },
     onAddToPlaylist: () -> Unit = {},
     controlsLocked: Boolean = false,
+    posterUrl: String = "",
+    posterFallbackUrl: String = "",
+    showVideo: Boolean = true,
+    firstFrameRendered: Boolean = MusicVideoController.firstFrameRendered.value,
 ) {
     LaunchedEffect(controlsLocked) {
         onIntent(MediaIntent.SetOverlayControlsLocked(controlsLocked))
@@ -954,7 +1113,7 @@ fun VideoFullscreenOverlay(
     val state = Graph.currentSongState
     val playing = state.playingState.value
     val controlsVisible = mediaState.clipOverlayVisible
-    val frame = rememberFrameClock(playing && controlsVisible, fps = 60, allowHighFps = true)
+    val frame = rememberFrameClock(controlsVisible, fps = if (playing) 60 else 4, allowHighFps = playing)
     val qualityLabel = mediaState.qualityLabel
     val rawVideoRatio = mediaState.aspectRatio
     val videoRatio = if (rawVideoRatio.isFinite() && rawVideoRatio > 0.05f) rawVideoRatio else (16f / 9f)
@@ -971,6 +1130,13 @@ fun VideoFullscreenOverlay(
     )
 
     val qualityOpen by rememberUpdatedState(mediaState.qualityMenuVisible)
+    val videoVisible = showVideo && firstFrameRendered && mediaState.isFrameConfirmedForCurrentSurface
+    val showPoster = shouldShowFullscreenClipPoster(mediaState, showVideo, firstFrameRendered)
+    val posterAlpha by animateFloatAsState(
+        targetValue = if (showPoster) 1f else 0f,
+        animationSpec = tween(160),
+        label = "fullscreenClipPosterAlpha",
+    )
     Box(
         Modifier
             .fillMaxSize()
@@ -981,6 +1147,19 @@ fun VideoFullscreenOverlay(
                 }
             },
     ) {
+        // BUG-7: Unified poster fallback covers the VideoSurface until a confirmed frame renders
+        // (and on failure), matching PortraitClipOverlay.
+        if (posterAlpha > 0.01f) {
+            ClipPosterBackground(
+                posterUrl = posterUrl,
+                posterFallbackUrl = posterFallbackUrl,
+                mediaState = mediaState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .graphicsLayer { alpha = posterAlpha },
+            )
+        }
         AnimatedVisibility(visible = controlsVisible, enter = fadeIn(), exit = fadeOut()) {
             Box(Modifier.fillMaxSize()) {
                 // Scrims drawn FIRST beneath all buttons & pills so nothing is dimmed
@@ -1241,7 +1420,7 @@ fun VideoFullscreenOverlay(
                                 fontWeight = FontWeight.Medium,
                                 scrubber = scrubber,
                             )
-                            OrpheusWaveformScrubber(
+                            OrpheusScaleScrubber(
                                 fraction = {
                                     frame.value
                                     scrubber.fraction(
@@ -1249,13 +1428,32 @@ fun VideoFullscreenOverlay(
                                         position = MusicVideoController.position(),
                                     )
                                 },
+                                durationMs = { MusicVideoController.duration() },
+                                bufferedFraction = {
+                                    frame.value
+                                    val localAudio = com.music.spotui.di.LocalPlayer.active.value
+                                    val audioBuf = when {
+                                        !localAudio -> null
+                                        com.music.spotui.di.LocalPlayer.isLocalFile() -> 1f
+                                        else -> com.music.spotui.di.LocalPlayer.bufferedFraction()
+                                    }
+                                    val vidBuf = MusicVideoController.bufferedFraction()
+                                    when {
+                                        localAudio && vidBuf != null ->
+                                            if (audioBuf != null) com.music.spotui.ui.screens.commonBufferedFraction(audioBuf, vidBuf) else vidBuf
+                                        vidBuf != null -> vidBuf
+                                        localAudio && !com.music.spotui.di.LocalPlayer.isLocalFile() -> audioBuf
+                                        else -> null
+                                    }
+                                },
+                                trackKey = mediaState.trackKey,
                                 onDrag = {
                                     onIntent(MediaIntent.TouchOverlayControls)
                                     scrubber.onDrag(it)
                                 },
                                 onRelease = { scrubber.onRelease() },
                                 onCancel = { scrubber.onCancel() },
-                                unplayedColor = Color(0xFF343C54),
+                                unplayedColor = Color(0xFF524B5C),
                                 modifier = Modifier.weight(1f),
                             )
                             Text(
@@ -1282,6 +1480,12 @@ fun VideoFullscreenOverlay(
                 }
             }
         }
+        // BUG-7: Drawn above chrome so Retry/Audio stays visible and tappable both while chrome
+        // is shown and after fullscreen chrome auto-hides (pre-frame and post-frame stall/timeout).
+        ClipStatusOverlay(
+            mediaState = mediaState,
+            videoVisible = videoVisible,
+        )
     }
 }
 
@@ -1344,3 +1548,16 @@ fun PipVideo() {
         VideoSurface(fitHeight = true, pip = true)
     }
 }
+
+
+internal fun portraitClipBounds(width: Float, height: Float, ratio: Float) =
+    ArtworkBoundsGeometry.fitAspect(width, height, ratio.takeIf { it.isFinite() && it > 0f } ?: (16f / 9f))
+
+/**
+ * Poster geometry for [PortraitClipOverlay]: the poster is drawn as its own layer across the whole
+ * available parent area, fitted in its ORIGINAL aspect ratio (like the audio artwork) and NOT squeezed
+ * into the video surface's aspect. This is deliberately independent of [portraitClipBounds] so the
+ * video surface geometry stays tied to the video's own ratio only.
+ */
+internal fun portraitPosterBounds(width: Float, height: Float, ratio: Float) =
+    ArtworkBoundsGeometry.fitAspect(width, height, ratio.takeIf { it.isFinite() && it > 0f } ?: (16f / 9f))

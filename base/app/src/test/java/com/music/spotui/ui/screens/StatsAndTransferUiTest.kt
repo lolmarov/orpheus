@@ -253,17 +253,31 @@ class StatsAndTransferUiTest {
         // Genres section + inline drill-down
         rule.onNode(hasScrollAction()).performScrollToNode(hasText("Жанры"))
         rule.onNodeWithText("Жанры").assertIsDisplayed()
+        rule.onNodeWithText("Без жанра").assertDoesNotExist()
+        rule.onNodeWithText("Жанры указаны для 94% прослушанного времени").assertIsDisplayed()
         rule.onNodeWithText("Синт-поп").assertIsDisplayed().performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("stats_genre_tracks_Синт-поп").assertIsDisplayed()
 
-        // Most Played + Clips right after
-        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Больше всего времени"))
-        rule.onNodeWithText("Треки").assertIsDisplayed()
-        rule.onNodeWithText("Артисты").performClick()
+        // Collapse the opened genre so its track list does not duplicate top-list texts.
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Синт-поп"))
+        rule.onNodeWithText("Синт-поп").performClick()
         rule.waitForIdle()
-        rule.onNodeWithText("Альбомы").performClick()
-        rule.waitForIdle()
+        rule.onNodeWithTag("stats_genre_tracks_Синт-поп").assertDoesNotExist()
+
+        // Separate always-visible top blocks + Clips right after
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Топ исполнителей"))
+        rule.onNodeWithText("Топ исполнителей").assertIsDisplayed()
+        rule.onNodeWithText("Альбомы").assertDoesNotExist()
+        // Scroll to the artist row itself (heading alone leaves the row below the viewport).
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("M83"))
+        rule.onAllNodesWithText("M83")[0].assertIsDisplayed()
+        rule.onAllNodesWithText("Прослушиваний · 1")[0].assertIsDisplayed()
+
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Топ треков"))
+        rule.onNodeWithText("Топ треков").assertIsDisplayed()
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Midnight City"))
+        rule.onNodeWithText("Midnight City").assertIsDisplayed()
 
         rule.onNode(hasScrollAction()).performScrollToNode(hasText("Чаще всего смотрели"))
         rule.onNodeWithText("Клипы · 15 мин из общего времени музыки.").assertIsDisplayed()
@@ -271,9 +285,7 @@ class StatsAndTransferUiTest {
         // Dynamic insights
         rule.onNode(hasScrollAction()).performScrollToNode(hasText("Как менялся вкус"))
         rule.onNodeWithText("Как менялся вкус").assertIsDisplayed()
-
-        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Первый трек · Fiery · ИИ DJ"))
-        rule.onNodeWithText("Первый трек · Fiery · ИИ DJ").assertIsDisplayed()
+        rule.onNodeWithText("Новые для вас артисты").assertDoesNotExist()
 
         rule.onNode(hasScrollAction()).performScrollToNode(hasText("Находки ИИ DJ"))
         rule.onNodeWithText("Впервые услышали через DJ").assertIsDisplayed()
@@ -296,7 +308,7 @@ class StatsAndTransferUiTest {
     }
 
     @Test
-    fun hidesGenresWhenZeroVerifiedGenresAndHidesEmptyInsightsAndOmittedDelta() {
+    fun showsEmptyGenreStateWhenZeroVerifiedGenresAndHidesEmptyInsightsAndOmittedDelta() {
         val unverifiedOnly = listOf(
             event("u1", "2026-12-13", "Track A", "Artist A", minutes = 10, genre = "", genreSource = GenreSource.NONE, completed90 = null),
         )
@@ -315,7 +327,10 @@ class StatsAndTransferUiTest {
         }
 
         rule.onAllNodesWithText("10 мин")[0].assertIsDisplayed()
-        rule.onNodeWithText("Жанры").assertDoesNotExist()
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Жанры"))
+        rule.onNodeWithText("Жанры").assertIsDisplayed()
+        rule.onNodeWithText("У прослушанных треков пока нет данных о жанре").assertIsDisplayed()
+        rule.onNodeWithText("Без жанра").assertDoesNotExist()
         rule.onNodeWithText("Чаще всего смотрели").assertDoesNotExist()
         rule.onNodeWithText("Как менялся вкус").assertDoesNotExist()
         rule.onNodeWithText("Находки ИИ DJ").assertDoesNotExist()
@@ -444,9 +459,39 @@ class StatsAndTransferUiTest {
         rule.waitForIdle()
         assertEquals(FlacFallbackMode.SKIP_STRICT, getFlacFallbackMode(ctx))
 
-        rule.onNodeWithText("Улучшать AAC до FLAC по Wi-Fi").assertIsDisplayed().performClick()
+        rule.onNodeWithText("Улучшать AAC до FLAC").assertIsDisplayed().performClick()
         rule.waitForIdle()
         assertTrue(isWifiFlacUpgradeEnabled(ctx))
+    }
+
+    @Test
+    fun wifiFlacUpgradeDisabledWhenNonFlacQualitySelected() {
+        val ctx = RuntimeEnvironment.getApplication()
+        com.music.spotui.data.preferences.setWifiFlacUpgradeEnabled(ctx, false)
+        var changedToTrue = false
+
+        rule.setContent {
+            MaterialTheme(typography = Typography) {
+                FlacFallbackSettingsSection(
+                    fallbackMode = FlacFallbackMode.COMPRESS_FALLBACK,
+                    onSelectFallbackMode = {},
+                    wifiFlacUpgrade = false,
+                    wifiUpgradeAllowed = false,
+                    onWifiFlacUpgradeChange = {
+                        if (it) changedToTrue = true
+                        com.music.spotui.data.preferences.setWifiFlacUpgradeEnabled(ctx, it)
+                    },
+                )
+            }
+        }
+
+        rule.onNodeWithText(
+            "Недоступно для среднего и низкого качества. Выберите «Высокое качество» (FLAC), чтобы включить улучшение.",
+        ).assertIsDisplayed()
+        rule.onNodeWithText("Улучшать AAC до FLAC").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        assertFalse(changedToTrue)
+        assertFalse(isWifiFlacUpgradeEnabled(ctx))
     }
 
     // -------------------------------------------------------------------------
@@ -758,9 +803,9 @@ class StatsAndTransferUiTest {
             }
             rule.waitForIdle()
 
-            // Main Settings row shows "Скачивание" + "AAC (низкое качество)" with zero extension branding
+            // Main Settings row shows "Скачивание" + "Низкое качество" with zero extension branding
             rule.onNodeWithText("Скачивание").assertIsDisplayed()
-            rule.onNodeWithText("AAC (низкое качество)", substring = true).assertIsDisplayed()
+            rule.onNodeWithText("Низкое качество", substring = true).assertIsDisplayed()
             rule.onAllNodesWithText("Расширения", substring = true).assertCountEquals(0)
             rule.onAllNodesWithText("Lossless sources", substring = true).assertCountEquals(0)
 
@@ -773,26 +818,29 @@ class StatsAndTransferUiTest {
             rule.onAllNodesWithText("Источники звука (Lossless)", substring = true).assertCountEquals(0)
 
             // Download quality picker
-            rule.onNodeWithText("FLAC").assertIsDisplayed()
-            rule.onNodeWithText("AAC (низкое качество)").assertIsDisplayed()
-            rule.onNodeWithText("Экономия места и трафика", substring = true).assertIsDisplayed()
+            rule.onNodeWithText("Высокое качество").assertIsDisplayed()
+            rule.onNodeWithText("Среднее качество").assertIsDisplayed()
+            rule.onNodeWithText("Низкое качество").assertIsDisplayed()
+            rule.onNodeWithText("экономия места и трафика", substring = true).assertIsDisplayed()
+
+            // General download network policy picker
+            rule.onNode(hasScrollAction()).performScrollToNode(hasText("Сеть для скачивания"))
+            rule.onNodeWithText("Сеть для скачивания").assertIsDisplayed()
+            rule.onNodeWithText("Любая сеть (Wi-Fi и мобильная)").assertIsDisplayed()
+            rule.onNodeWithText("Только по Wi-Fi").assertIsDisplayed()
 
             // FLAC fallback controls
             rule.onNode(hasScrollAction()).performScrollToNode(hasText("Скачать в AAC"))
             rule.onNodeWithText("Скачать в AAC").assertIsDisplayed()
-            rule.onNodeWithText("Улучшать AAC до FLAC по Wi-Fi").assertIsDisplayed()
+            rule.onNode(hasScrollAction()).performScrollToNode(hasText("Улучшать AAC до FLAC"))
+            rule.onNodeWithText("Улучшать AAC до FLAC").assertIsDisplayed()
 
-            // Sources & check card
+            // Sources & check card: strict_artist toggle removed, reconnect button present
             rule.onNode(hasScrollAction()).performScrollToNode(hasText("Тест источников"))
             rule.onNodeWithText("Источники и проверка").assertIsDisplayed()
-            rule.onNodeWithText("Точное совпадение артиста").assertIsDisplayed().performClick()
-            rule.waitForIdle()
-            assertEquals(
-                "false",
-                com.music.spotui.extensions.Extensions.settingValues(
-                    com.music.spotui.extensions.Extensions.BUNDLED_LOSSLESS_ID,
-                )["strict_artist"],
-            )
+            assertEquals(0, rule.onAllNodesWithText("Точное совпадение артиста").fetchSemanticsNodes().size)
+            rule.onNode(hasScrollAction()).performScrollToNode(hasText("Переподключить"))
+            rule.onNodeWithText("Переподключить").assertIsDisplayed()
 
             rule.onNodeWithText("Тест источников").assertIsDisplayed().performClick()
             rule.waitForIdle()
@@ -816,11 +864,6 @@ class StatsAndTransferUiTest {
             rule.onNodeWithText("Офлайн и кэш").assertIsDisplayed()
             rule.onNodeWithText("Загрузки").assertIsDisplayed()
         } finally {
-            com.music.spotui.extensions.Extensions.setSetting(
-                com.music.spotui.extensions.Extensions.BUNDLED_LOSSLESS_ID,
-                "strict_artist",
-                null,
-            )
             com.music.spotui.extensions.Extensions.clearLog(
                 com.music.spotui.extensions.Extensions.BUNDLED_LOSSLESS_ID,
             )
@@ -857,11 +900,6 @@ class StatsAndTransferUiTest {
             rule.onNode(hasScrollAction()).performScrollToNode(hasText("Восстановить источники"))
             rule.onNodeWithText("Восстановить источники").assertIsDisplayed()
         } finally {
-            com.music.spotui.extensions.Extensions.setSetting(
-                com.music.spotui.extensions.Extensions.BUNDLED_LOSSLESS_ID,
-                "strict_artist",
-                null,
-            )
             com.music.spotui.extensions.Extensions.clearLog(
                 com.music.spotui.extensions.Extensions.BUNDLED_LOSSLESS_ID,
             )

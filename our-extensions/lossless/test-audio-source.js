@@ -44,7 +44,7 @@ function loadWithMock(responder, opts) {
   const ALLOWED_EVENTS = new Set(['track', 'playback', 'auth', 'online', 'setting']);
   global.myspoti = {
     apiVersion: 1,
-    extension: { id: 'dev.mark.lossless', name: 'Lossless sources', version: '4.6.0' },
+    extension: { id: 'dev.mark.lossless', name: 'Lossless sources', version: '4.7.1' },
     features: ['audio.manifest', 'audio.expires', 'audio.quality', 'audio.source', 'audio.ahead', 'http.all', 'status', 'results', 'util.sleep'],
     provide(n, f) { hooks[n] = f; },
     on(n, f) {
@@ -163,7 +163,8 @@ function assertNoRemovedCalls(calls, context) {
   secondBoot.hooks['audio-source']({ id: 'sp1', title: 'Clean Song', artist: 'Clean Artist', durationMs: 200000, ahead: false });
   secondBoot.events['setting']({ key: 'check' });
   assertNoRemovedCalls(secondBoot.calls, 'after simulated restart');
-  assert(secondBoot.notifications[0].includes('Аккаунт не подключён'), 'Default gateway check must report Аккаунт не подключён');
+  assert(secondBoot.notifications[0].includes('Сервер Orpheus: не подключён'), 'Default gateway check must report Сервер Orpheus: не подключён');
+  assert(!secondBoot.notifications[0].includes('Deezer'), 'Source check must not include Deezer');
 }
 
 // 2. Qobuz ISRC miss -> search fallback, format 27->6 fallback, audio-source 30s retry skips Qobuz -> YTM AAC
@@ -252,7 +253,7 @@ function assertNoRemovedCalls(calls, context) {
   assert(!dl.files || !dl.files.some((f) => f.format === 'flac'), 'Catalog match without valid file-url must NOT return FLAC');
 
   events['setting']({ key: 'check' });
-  assert(notifications[0].includes('Qobuz:') && !notifications[0].includes('FLAC ok'), 'Check must not mark catalog search alone as confirmed FLAC');
+  assert(notifications[0].includes('Локальный Qobuz:') && !notifications[0].includes('FLAC ok'), 'Check must not mark catalog search alone as confirmed FLAC');
 }
 
 // 5. Per-source backoff on repeated 403/401/429/timeout + bounded recovery probe + outage vs not-found + honor "Пропустить"
@@ -403,12 +404,13 @@ function assertNoRemovedCalls(calls, context) {
   );
   assert.strictEqual(aliceSameTitle.files.length, 0, 'Title "Alice" by Robert must NOT match artist "Alice"');
 
+  // Strict artist matching is always enabled (strict_artist toggle removed in 4.8.0).
   const robertLoose = runYtSearchScenario(
     { id: 'spAlice', title: 'Wonderland', artist: 'Alice', durationMs: 180000 },
     [{ id: 'vidRob00001', isSong: true, title: 'Wonderland', author: 'Robert', sec: 180 }],
     false
   );
-  assert.strictEqual(robertLoose.files.length, 1, 'strict_artist=false may pick cover/other artist');
+  assert.strictEqual(robertLoose.files.length, 0, 'strict artist matching is always on even if caller passes strict_artist=false');
 }
 
 // 7. Version preservation: Dracula solo vs JENNIE, ODDTAXI vs SONGS Version, HEAVENLY JUMPSTYLE 128/144/151s
@@ -708,4 +710,269 @@ function assertNoRemovedCalls(calls, context) {
   assert.strictEqual(misRes.reason, 'version_mismatch');
 }
 
-console.log('test-audio-source: ALL PASSED (10/10 scenarios)');
+// 11. PLAN.MD § 1.1 sourceMode routing (auto, server_only, phone_only, small, audio unaffected)
+{
+  // 11a: server_only with no configured gateway returns server_unconfigured, 0 Qobuz/YTM calls
+  const srvUnconf = loadWithMock(() => httpErr(404, {}));
+  const unconfRes = srvUnconf.hooks['download-source']({ id: 'spSrvU', title: 'No Gw', artist: 'Artist', durationMs: 180000, isrc: 'US0001', quality: 'hi-res', sourceMode: 'server_only' });
+  assert.strictEqual(unconfRes.outcome, 'server-down');
+  assert.strictEqual(unconfRes.reason, 'server_unconfigured');
+  assert(!srvUnconf.calls.some((c) => c.url.includes('qbz-api.fly.dev')), 'server_only must make 0 Qobuz calls');
+  assert(!srvUnconf.calls.some((c) => c.url.includes('music.youtube.com')), 'server_only must make 0 YTM calls');
+
+  // 11b: server_only with gateway outage must NOT fall back to healthy Qobuz or YTM
+  const srvDown = loadWithMock((req) => {
+    if (req.url === 'https://gw.tail1234.ts.net/v1/resolve') return httpErr(503, { error: 'service_unavailable' });
+    if (req.url.includes('qbz-api.fly.dev/qobuz/tracks/find-by-isrc/')) return okJson({ id: 77, duration: 180, streamable: true });
+    if (req.url.includes('qbz-api.fly.dev/qobuz/tracks/77/file-url')) return okJson({ bit_depth: 16, sampling_rate: 44.1, duration: 180, url: 'https://streaming-qobuz-std.akamaized.net/77.flac' });
+    return httpErr(404, {});
+  }, { settings: { gateway_url: 'https://gw.tail1234.ts.net', gateway_token: 'ok-tok' } });
+  const srvDownRes = srvDown.hooks['download-source']({ id: 'spSrvD', title: 'Srv Down', artist: 'Artist', durationMs: 180000, isrc: 'US0002', quality: 'hi-res', sourceMode: 'server_only' });
+  assert.strictEqual(srvDownRes.outcome, 'server-down');
+  assert(!srvDown.calls.some((c) => c.url.includes('qbz-api.fly.dev')), 'server_only outage must never call Qobuz');
+
+  // 11c: phone_only makes 0 gateway calls and succeeds via Qobuz
+  const phoneOnly = loadWithMock((req) => {
+    if (req.url.includes('gw.tail1234.ts.net')) throw new Error('phone_only MUST NOT call gateway');
+    if (req.url.includes('qbz-api.fly.dev/qobuz/tracks/find-by-isrc/')) return okJson({ id: 88, duration: 180, streamable: true });
+    if (req.url.includes('qbz-api.fly.dev/qobuz/tracks/88/file-url')) return okJson({ bit_depth: 24, sampling_rate: 96, duration: 180, url: 'https://streaming-qobuz-std.akamaized.net/88.flac' });
+    return httpErr(404, {});
+  }, { settings: { gateway_url: 'https://gw.tail1234.ts.net', gateway_token: 'ok-tok' } });
+  const phoneRes = phoneOnly.hooks['download-source']({ id: 'spPh', title: 'Phone Only', artist: 'Artist', durationMs: 180000, isrc: 'US0003', quality: 'hi-res', sourceMode: 'phone_only' });
+  assert.strictEqual(phoneRes.files[0].provider, 'Qobuz');
+  assert(!phoneOnly.calls.some((c) => c.url.includes('gw.tail1234.ts.net')), 'phone_only must make 0 gateway calls');
+
+  // 11d: small (AAC) ignores sourceMode='server_only' and uses YTM directly
+  const lossyMode = loadWithMock((req) => {
+    if (req.url.includes('gw.tail1234.ts.net') || req.url.includes('qbz-api.fly.dev')) throw new Error('small must skip FLAC sources');
+    if (req.url.includes('music.youtube.com/youtubei/v1/visitor_id')) return okText('{"responseContext":{"visitorData":"VISITOR_S"}}');
+    if (req.url.includes('music.youtube.com/youtubei/v1/player')) {
+      return okJson({
+        videoDetails: { title: 'AAC Direct', author: 'Artist', lengthSeconds: '180' },
+        streamingData: { adaptiveFormats: [{ mimeType: 'audio/mp4; codecs="mp4a.40.2"', bitrate: 129000, url: 'https://rr1.googlevideo.com/aac-direct' }] },
+      });
+    }
+    return httpErr(404, {});
+  }, { settings: { gateway_url: 'https://gw.tail1234.ts.net', gateway_token: 'ok-tok' } });
+  const lossyRes = lossyMode.hooks['download-source']({ id: 'ytm:vidSmall111', title: 'AAC Direct', artist: 'Artist', durationMs: 180000, quality: 'small', sourceMode: 'server_only' });
+  assert.strictEqual(lossyRes.files[0].format, 'm4a');
+
+  // 11e: online audio-source ignores sourceMode='server_only' (Qobuz still allowed)
+  const audioMode = loadWithMock((req) => {
+    if (req.url.includes('qbz-api.fly.dev/qobuz/tracks/find-by-isrc/')) return okJson({ id: 91, duration: 180, streamable: true });
+    if (req.url.includes('qbz-api.fly.dev/qobuz/tracks/91/file-url')) return okJson({ bit_depth: 16, sampling_rate: 44.1, duration: 180, url: 'https://streaming-qobuz-std.akamaized.net/91.flac' });
+    return httpErr(404, {});
+  }, { settings: { gateway_url: 'https://gw.tail1234.ts.net', gateway_token: 'ok-tok' } });
+  const auRes = audioMode.hooks['audio-source']({ id: 'spAu', title: 'Audio Stream', artist: 'Artist', durationMs: 180000, isrc: 'US0004', sourceMode: 'server_only', ahead: false });
+  assert.strictEqual(auRes.source, 'Qobuz');
+}
+
+// 12. 3-tier download quality (cd, medium->aac320, small), no FLAC substitution on medium, dash-flac manifest
+{
+  // 12a: 'cd' sends quality='cd' to gateway and returns FLAC without YTM calls
+  const seenCd = [];
+  const cdGw = loadWithMock((req) => {
+    if (req.url === 'https://gw.tail1234.ts.net/v1/resolve') {
+      seenCd.push(req.body.quality);
+      return okJson({ provider: 'Server CD', format: 'flac', bit_depth: 16, sample_rate: 44100, duration_ms: 180000, isrc_matched: true, grant_url: '/v1/grants/cd1' });
+    }
+    return httpErr(404, {});
+  }, { settings: { gateway_url: 'https://gw.tail1234.ts.net', gateway_token: 'tok-cd' } });
+  const cdRes = cdGw.hooks['download-source']({ id: 'spCd', title: 'CD Track', artist: 'Art', durationMs: 180000, isrc: 'USCD0001', quality: 'cd' });
+  assert.deepStrictEqual(seenCd, ['cd']);
+  assert.strictEqual(cdRes.files[0].format, 'flac');
+  assert(!cdGw.calls.some((c) => c.url.includes('music.youtube.com')));
+
+  // 12b: 'medium' sends quality='aac320', accepts mp3 and m4a with zero Qobuz/YTM calls
+  for (const [fmt, mime, codec] of [['mp3', 'audio/mpeg', 'mp3'], ['m4a', 'audio/mp4', 'aac']]) {
+    const seenMed = [];
+    const medGw = loadWithMock((req) => {
+      if (req.url.includes('qbz-api.fly.dev')) throw new Error('medium must NOT call direct Qobuz');
+      if (req.url.includes('music.youtube.com')) throw new Error('medium hit must NOT call YTM');
+      if (req.url === 'https://gw.tail1234.ts.net/v1/resolve') {
+        seenMed.push(req.body.quality);
+        return okJson({ provider: 'Server 320', format: fmt, bitrate: 320000, duration_ms: 200000, isrc_matched: true, grant_url: 'https://gw.tail1234.ts.net/v1/grants/m-' + fmt });
+      }
+      return httpErr(404, {});
+    }, { settings: { gateway_url: 'https://gw.tail1234.ts.net', gateway_token: 'tok-med' } });
+    const medRes = medGw.hooks['download-source']({ id: 'spM-' + fmt, title: 'Med ' + fmt, artist: 'Art', durationMs: 200000, isrc: 'USMED001', quality: 'medium' });
+    assert.deepStrictEqual(seenMed, ['aac320']);
+    assert.strictEqual(medRes.files[0].format, fmt);
+    assert.strictEqual(medRes.files[0].codec, codec);
+    assert.strictEqual(medRes.files[0].mimeType, mime);
+
+    const medAudio = medGw.hooks['audio-source']({ id: 'spMa-' + fmt, title: 'Med ' + fmt, artist: 'Art', durationMs: 200000, isrc: 'USMED001', quality: 'medium', ahead: false });
+    assert.strictEqual(medAudio.mimeType, mime);
+    assert.strictEqual(medAudio.codec, codec);
+    assert(medAudio.codec !== 'flac');
+  }
+
+  // 12c: 'medium' refuses accidental FLAC from gateway and falls back to YTM lossy
+  const noSub = loadWithMock((req) => {
+    if (req.url === 'https://gw.tail1234.ts.net/v1/resolve') {
+      return okJson({ provider: 'Server Wrong', format: 'flac', bit_depth: 16, sample_rate: 44100, grant_url: 'https://gw.tail1234.ts.net/v1/grants/wrong-flac' });
+    }
+    if (req.url.includes('music.youtube.com/youtubei/v1/visitor_id')) return okText('{"responseContext":{"visitorData":"VIS_M"}}');
+    if (req.url.includes('music.youtube.com/youtubei/v1/player')) {
+      return okJson({
+        videoDetails: { title: 'No Sub', author: 'Art', lengthSeconds: '180' },
+        streamingData: { adaptiveFormats: [{ mimeType: 'audio/mp4; codecs="mp4a.40.2"', bitrate: 129000, url: 'https://rr1.googlevideo.com/yt-med' }] },
+      });
+    }
+    return httpErr(404, {});
+  }, { settings: { gateway_url: 'https://gw.tail1234.ts.net', gateway_token: 'tok-nosub' } });
+  const noSubRes = noSub.hooks['download-source']({ id: 'ytm:vidMedNoSub', title: 'No Sub', artist: 'Art', durationMs: 180000, isrc: 'USNS01', quality: 'medium' });
+  assert.strictEqual(noSubRes.files[0].format, 'm4a');
+  assert(!noSubRes.files.some((f) => f.format === 'flac'), 'medium must never silently substitute FLAC');
+
+  // 12d: 'medium' gateway 422 quality_unavailable falls back cleanly to YTM; gateway 503 with no YTM returns outage
+  const missMed = loadWithMock((req) => {
+    if (req.url === 'https://gw.tail1234.ts.net/v1/resolve') return httpErr(422, { error: 'quality_unavailable' });
+    if (req.url.includes('music.youtube.com/youtubei/v1/visitor_id')) return okText('{"responseContext":{"visitorData":"VIS_M2"}}');
+    if (req.url.includes('music.youtube.com/youtubei/v1/player')) {
+      return okJson({
+        videoDetails: { title: 'Fallback Med', author: 'Art', lengthSeconds: '180' },
+        streamingData: { adaptiveFormats: [{ mimeType: 'audio/mp4; codecs="mp4a.40.2"', bitrate: 129000, url: 'https://rr1.googlevideo.com/yt-med2' }] },
+      });
+    }
+    return httpErr(404, {});
+  }, { settings: { gateway_url: 'https://gw.tail1234.ts.net', gateway_token: 'tok-miss' } });
+  const missMedRes = missMed.hooks['download-source']({ id: 'ytm:vidMedMiss', title: 'Fallback Med', artist: 'Art', durationMs: 180000, isrc: 'USMS01', quality: 'medium' });
+  assert.strictEqual(missMedRes.files[0].format, 'm4a');
+
+  const downMed = loadWithMock((req) => {
+    if (req.url === 'https://gw.tail1234.ts.net/v1/resolve') return httpErr(503, { error: 'service_unavailable' });
+    return httpErr(404, {});
+  }, { settings: { gateway_url: 'https://gw.tail1234.ts.net', gateway_token: 'tok-down' } });
+  const downMedRes = downMed.hooks['download-source']({ id: 'ytm:vidMedDown', title: 'Down Med', artist: 'Art', durationMs: 180000, isrc: 'USDN01', quality: 'medium' });
+  assert.strictEqual(downMedRes.outcome, 'server-down');
+
+  // 12e: 'small' makes 0 gateway and 0 Qobuz calls
+  const smallGw = loadWithMock((req) => {
+    if (req.url.includes('gw.tail1234.ts.net') || req.url.includes('qbz-api.fly.dev')) throw new Error('small must skip gateway and Qobuz');
+    if (req.url.includes('music.youtube.com/youtubei/v1/visitor_id')) return okText('{"responseContext":{"visitorData":"VIS_SM"}}');
+    if (req.url.includes('music.youtube.com/youtubei/v1/player')) {
+      return okJson({
+        videoDetails: { title: 'Small Only', author: 'Art', lengthSeconds: '180' },
+        streamingData: { adaptiveFormats: [{ mimeType: 'audio/mp4; codecs="mp4a.40.2"', bitrate: 129000, url: 'https://rr1.googlevideo.com/yt-sm' }] },
+      });
+    }
+    return httpErr(404, {});
+  }, { settings: { gateway_url: 'https://gw.tail1234.ts.net', gateway_token: 'tok-sm' } });
+  const smallRes = smallGw.hooks['download-source']({ id: 'ytm:vidSmallOnly', title: 'Small Only', artist: 'Art', durationMs: 180000, quality: 'small' });
+  assert.strictEqual(smallRes.files[0].format, 'm4a');
+
+  // 12f: gateway dash-flac manifest pass-through works in download-source and audio-source
+  const dashGw = loadWithMock((req) => {
+    if (req.url === 'https://gw.tail1234.ts.net/v1/resolve') {
+      return okJson({ provider: 'TIDAL DASH', format: 'dash-flac', bit_depth: 24, sample_rate: 96000, duration_ms: 190000, manifest: 'PE1QRD48L01QRD4=' });
+    }
+    return httpErr(404, {});
+  }, { settings: { gateway_url: 'https://gw.tail1234.ts.net', gateway_token: 'tok-dash' } });
+  const dashDl = dashGw.hooks['download-source']({ id: 'spDash', title: 'Dash', artist: 'Art', durationMs: 190000, isrc: 'USDASH1', quality: 'cd' });
+  assert.strictEqual(dashDl.files[0].format, 'dash-flac');
+  assert.strictEqual(dashDl.files[0].manifest, 'PE1QRD48L01QRD4=');
+  assert.strictEqual(dashDl.files[0].url, undefined);
+  const dashAu = dashGw.hooks['audio-source']({ id: 'spDashAu', title: 'Dash', artist: 'Art', durationMs: 190000, isrc: 'USDASH1', ahead: false });
+  assert.strictEqual(dashAu.mimeType, 'application/dash+xml');
+  assert.strictEqual(dashAu.manifest, 'PE1QRD48L01QRD4=');
+  assert.strictEqual(dashAu.codec, 'flac');
+}
+
+// 13. 4.8.0 matching parity: Qobuz performers, +NN artist suffix, Russian 'и' feat, oEmbed Content-ID recovery, Deezer bitrate bps normalization, medium sourceMode
+{
+  const m = loadWithMock((req) => {
+    if (req.url.includes('youtube.com/oembed')) {
+      if (req.url.includes('REALRMX1234')) {
+        return okJson({ title: 'Real Song (Official Club Remix)' });
+      }
+      return okJson({ title: 'Skrillex & Damian "Jr. Gong" Marley - Make It Bun Dem [OFFICIAL VIDEO]' });
+    }
+    if (req.url.includes('qbz-api.fly.dev/qobuz/search/tracks')) {
+      const q = new URL(req.url).searchParams.get('q') || '';
+      if (q === "DEMON'S SHOT Aiobahn") {
+        return okJson({ tracks: { items: [{
+          id: 452299157, title: "DEMON'S SHOT (feat. DEMONDICE)", duration: 255, streamable: true,
+          performer: { name: 'Aiobahn' },
+          performers: 'Aiobahn, MainArtist - DEMONDICE, FeaturedArtist - Bob, Composer',
+        }] } });
+      }
+      if (q === 'BIRDBRAIN Jamie Paige') {
+        return okJson({ tracks: { items: [{
+          id: 343458895, title: 'BIRDBRAIN (feat. OK Glass)', duration: 256, streamable: true,
+          performer: { name: 'Jamie Paige' },
+          performers: 'Jamie Paige, MainArtist - OK Glass, FeaturedArtist',
+        }] } });
+      }
+      if (q.startsWith('Make It Bun Dem ') && !q.toLowerCase().includes('remix')) {
+        return okJson({ tracks: { items: [{
+          id: 6314860, title: 'Make It Bun Dem', duration: 214, streamable: true,
+          performer: { name: 'Skrillex' },
+          performers: 'Skrillex, MainArtist - Damian Marley, FeaturedArtist',
+        }] } });
+      }
+      if (q.startsWith('Real Song ')) {
+        return okJson({ tracks: { items: [{
+          id: 777, title: 'Real Song', duration: 200, streamable: true,
+          performer: { name: 'Artist' },
+        }] } });
+      }
+      if (q === 'Crossed Flames Darren Korb') {
+        return okJson({ tracks: { items: [{
+          id: 368246607, title: 'Crossed Flames', duration: 190, streamable: true,
+          performer: { name: 'Darren Korb' },
+        }] } });
+      }
+      if (q === 'Suisoh') {
+        return okJson({ tracks: { items: [{
+          id: 295848880, title: 'BAKENOHANA', duration: 195, streamable: true,
+          performer: { name: 'Suisoh' },
+        }] } });
+      }
+      return okJson({ tracks: { items: [] } });
+    }
+    if (req.url.includes('/file-url')) {
+      return okJson({ url: 'https://streaming-qobuz-std.akamaized.net/ok.flac', bit_depth: 16, sampling_rate: 44.1, duration: 214 });
+    }
+    if (req.url.includes('music.youtube.com/youtubei/v1/visitor_id')) return okText('{"responseContext":{"visitorData":"VIS13"}}');
+    if (req.url.includes('music.youtube.com/youtubei/v1/search')) return okText('{"responseContext":{"visitorData":"VIS13"}}');
+    if (req.url.includes('api.deezer.com')) return okJson({ data: [] });
+    return httpErr(404, {});
+  });
+
+  const shot = m.hooks['download-source']({ id: 'ytm:shot1111111', title: "DEMON'S SHOT (feat. DEMONDICE)", artist: 'Aiobahn +81', durationMs: 255000, quality: 'cd', sourceMode: 'phone_only' });
+  assert.strictEqual(shot.files[0].format, 'flac', 'Aiobahn +81 must resolve via cleaned base artist and MainArtist/FeaturedArtist performers');
+
+  const bird = m.hooks['download-source']({ id: 'ytm:bird1111111', title: 'BIRDBRAIN (feat. OK Glass)', artist: 'Jamie Paige', durationMs: 256000, quality: 'cd', sourceMode: 'phone_only' });
+  assert.strictEqual(bird.files[0].format, 'flac', 'BIRDBRAIN must resolve with FeaturedArtist performer');
+
+  const bun = m.hooks['download-source']({ id: 'ytm:BGpzGu9Yp6Y', title: 'Make It Bun Dem (Electro Body trance remix by Sthilmann)', artist: 'Skrillex, Damian Marley', durationMs: 214000, quality: 'cd', sourceMode: 'phone_only' });
+  assert.strictEqual(bun.files[0].format, 'flac', 'Content-ID corrupted YTM title must recover via oEmbed');
+
+  const realRmx = m.hooks['download-source']({ id: 'ytm:REALRMX1234', title: 'Real Song (Club Remix)', artist: 'Artist', durationMs: 200000, quality: 'cd', sourceMode: 'phone_only' });
+  assert(!realRmx.files || !realRmx.files.some((f) => f.format === 'flac'), 'Real remix must stay protected even with oEmbed');
+
+  const hades = m.hooks['download-source']({ id: 'ytm:hades111111', title: 'Hades II - Crossed Flames', artist: 'Darren Korb', durationMs: 190000, quality: 'cd', sourceMode: 'phone_only' });
+  assert.strictEqual(hades.files[0].format, 'flac', 'Soundtrack prefix must match via fallback search');
+
+  const jp = m.hooks['download-source']({ id: 'ytm:bakeno11111', title: '化けの花', artist: 'Suisoh', durationMs: 195000, quality: 'cd', sourceMode: 'phone_only' });
+  assert.strictEqual(jp.files[0].format, 'flac', 'Unique non-Latin JP->EN +-4s match must succeed');
+
+  // Deezer bitrate=320 (kbps) normalized to 320000 (bps)
+  const dzGw = loadWithMock((req) => {
+    if (req.url === 'https://gw.tail1234.ts.net/v1/resolve') {
+      return okJson({ provider: 'Deezer', format: 'mp3', bitrate: 320, duration_ms: 180000, url: '/v1/grants/dz320' });
+    }
+    return httpErr(404, {});
+  }, { settings: { gateway_url: 'https://gw.tail1234.ts.net', gateway_token: 'tok-dz' } });
+  const dzRes = dzGw.hooks['download-source']({ id: 'spDz320', title: 'Song', artist: 'Art', durationMs: 180000, isrc: 'USDZ320', quality: 'medium', sourceMode: 'auto' });
+  assert.strictEqual(dzRes.files[0].bitrate, 320000, 'Deezer 320 kbps must normalize to 320000 bps');
+  assert.strictEqual(dzRes.files[0].format, 'mp3');
+
+  // medium + server_only without gateway fails explicitly without YTM fallback
+  const noGwMed = loadWithMock(() => { throw new Error('must not call network'); }, { settings: { gateway_url: '', gateway_token: '' } });
+  const noGwMedRes = noGwMed.hooks['download-source']({ id: 'ytm:noGwMed1111', title: 'Song', artist: 'Art', durationMs: 180000, quality: 'medium', sourceMode: 'server_only' });
+  assert.strictEqual(noGwMedRes.outcome, 'server-down');
+}
+
+console.log('test-audio-source: ALL PASSED (13/13 scenarios)');

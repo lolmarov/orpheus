@@ -47,6 +47,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -86,6 +87,8 @@ internal fun CenterModeOrb(
     switcherOpen: Boolean,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
+    lyreSize: androidx.compose.ui.unit.Dp = 28.dp,
+    lyreStrokeWidth: Float = 34f,
 ) {
     val haptics = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -140,6 +143,7 @@ internal fun CenterModeOrb(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(50.dp)
+            .clipToBounds()
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -181,8 +185,8 @@ internal fun CenterModeOrb(
             ),
     ) {
         OrpheusLyreMark(
-            modifier = Modifier.size(28.dp),
-            strokeWidth = 34f,
+            modifier = Modifier.size(lyreSize),
+            strokeWidth = lyreStrokeWidth,
         )
     }
 }
@@ -311,7 +315,10 @@ internal fun ModeSwitcherOverlay(
                                 .padding(horizontal = if (active) 10.dp else 0.dp),
                         ) {
                             when (pill.mode) {
-                                AppMode.HUB -> OrpheusLyreMark(modifier = Modifier.size(18.dp), strokeWidth = 34f)
+                                AppMode.HUB -> OrpheusLyreMark(
+                                    modifier = Modifier.size(24.dp).graphicsLayer { scaleX = 1.5f; scaleY = 1.5f },
+                                    strokeWidth = 20f,
+                                )
                                 AppMode.YTM -> YouTubeMusicBadge(modifier = Modifier.size(22.dp))
                                 AppMode.SPOTIFY -> SpotifyBadge(modifier = Modifier.size(22.dp))
                             }

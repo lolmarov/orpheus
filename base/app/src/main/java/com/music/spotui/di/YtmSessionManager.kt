@@ -21,6 +21,7 @@ import com.music.spotui.ui.screens.ContextViewModel
 import com.music.spotui.ui.viewmodel.SearchViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
 import java.security.MessageDigest
@@ -41,6 +42,7 @@ object YtmSessionManager {
     private const val KEY_ACCOUNT_KEY = "verified_channel_key"
     private const val LEGACY_ACCOUNT_KEY = "account_key"
     private const val KEY_SHARED_HISTORY_SPLIT = "shared_history_split"
+    private const val KEY_AUTH_USER = "auth_user"
 
     @Volatile private var made = false
     private var appContext: Context? = null
@@ -59,6 +61,7 @@ object YtmSessionManager {
     internal var refreshSignInProvider: (suspend () -> Boolean)? = null
     internal var accountNameProvider: (suspend () -> String?)? = null
     internal var accountKeyProvider: (suspend () -> String?)? = null
+    internal var authUserProvider: (() -> String?)? = null
     internal var signOutAction: (suspend () -> Unit)? = null
     internal var libraryForTests: YtmLibrary? = null
 
@@ -66,6 +69,7 @@ object YtmSessionManager {
         refreshSignInProvider = null
         accountNameProvider = null
         accountKeyProvider = null
+        authUserProvider = null
         signOutAction = null
         libraryForTests = null
     }
@@ -91,7 +95,17 @@ object YtmSessionManager {
             scope = MyspotiRuntime.scope,
             language = { Locale.getDefault().language.ifBlank { "en" } },
             country = { countryForLocale() },
-        ).also { a -> a.bridge.logger = { line -> Logbook.log("ytmusic $line") } }
+            diagnostics = { line -> Logbook.log(line) },
+        ).also { a ->
+            a.bridge.logger = { line -> Logbook.log("ytmusic $line") }
+            MyspotiRuntime.scope.launch {
+                a.bridge.info.collect { info ->
+                    if (info != null && _signedIn.value) {
+                        a.page.authUser?.let { updateAuthUser(it) }
+                    }
+                }
+            }
+        }
     }
 
     val account: YtmAccount by accountLazy
@@ -110,6 +124,48 @@ object YtmSessionManager {
 
     private val _accountKey = MutableStateFlow<String?>(null)
     val accountKey: StateFlow<String?> = _accountKey
+
+    private val _authUser = MutableStateFlow("0")
+    /** Active Google account index (`SESSION_INDEX`) sanitized to a short non-negative integer. */
+    val authUser: StateFlow<String> = _authUser
+
+    internal fun updateAuthUser(raw: String?, persist: Boolean = true) {
+        val sanitized = InnerTube.sanitizeAuthUser(raw)
+        _authUser.value = sanitized
+        if (persist) {
+            appContext?.let { prefs(it).edit().putString(KEY_AUTH_USER, sanitized).apply() }
+        }
+    }
+
+    private fun readPageAuthUser(): String? =
+        authUserProvider?.invoke()?.let(InnerTube::sanitizeAuthUser)
+            ?: if (accountLazy.isInitialized()) account.effectiveAuthUser else null
+
+    internal fun resetSessionFields() {
+        _signedIn.value = false
+        _userName.value = null
+        _accountKey.value = null
+        _authUser.value = "0"
+        appContext?.let {
+            prefs(it).edit()
+                .putBoolean(KEY_SIGNED_IN, false)
+                .remove(KEY_USER_NAME)
+                .remove(KEY_ACCOUNT_KEY)
+                .remove(KEY_AUTH_USER)
+                .apply()
+        }
+    }
+
+    private fun refreshAuthUserFromPage(resetIfAbsent: Boolean = false) {
+        val pageIndex = readPageAuthUser()
+        when {
+            pageIndex != null -> updateAuthUser(pageIndex)
+            resetIfAbsent -> {
+                _authUser.value = "0"
+                appContext?.let { prefs(it).edit().remove(KEY_AUTH_USER).apply() }
+            }
+        }
+    }
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -180,6 +236,9 @@ object YtmSessionManager {
         ContextViewModel.clearYtmCache()
         Api.HomeCache.clearYtm()
         ScreenCache.clearYtm()
+        runCatching { com.music.spotui.video.YouTubeSource.clearAccountCaches() }
+        runCatching { com.music.spotui.video.OrpheusPoTokenProvider.invalidate() }
+        runCatching { YtmAudioResolver.forgetAll() }
     }
 
     /**
@@ -194,10 +253,12 @@ object YtmSessionManager {
         val cachedSignedIn = p.getBoolean(KEY_SIGNED_IN, false)
         val cachedUser = p.getString(KEY_USER_NAME, null)?.takeIf { it.isNotBlank() }
         val cachedAccountKey = p.getString(KEY_ACCOUNT_KEY, null)?.takeIf { it.startsWith("ytm_channel_") }
+        val cachedAuthUser = InnerTube.sanitizeAuthUser(p.getString(KEY_AUTH_USER, "0"))
         val legacyKey = p.getString(LEGACY_ACCOUNT_KEY, null)
         _signedIn.value = cachedSignedIn
         _userName.value = if (cachedSignedIn) cachedUser else null
         _accountKey.value = if (cachedSignedIn) cachedAccountKey else null
+        _authUser.value = if (cachedSignedIn) cachedAuthUser else "0"
         when {
             !cachedSignedIn -> {
                 // Older installs mixed YTM with Spotify. Avoid parsing the whole ledger on every start.
@@ -221,11 +282,14 @@ object YtmSessionManager {
         }
         SongPlayer.flushListenSession()
         val epoch = _sessionEpoch.incrementAndGet()
+        YtmHistorySync.reset()
+        if (accountLazy.isInitialized()) account.invalidateBootstrap()
         val previousKey = _accountKey.value
         ListenHistory.parkYtm(previousKey)
         clearYtmCachesAndState()
         _userName.value = null
         _accountKey.value = null
+        _authUser.value = "0"
         AccountRepository.onYtmStateChanged(false, null)
         if (ok) {
             _signedIn.value = true
@@ -234,10 +298,10 @@ object YtmSessionManager {
                     .putBoolean(KEY_SIGNED_IN, true)
                     .remove(KEY_USER_NAME)
                     .remove(KEY_ACCOUNT_KEY)
+                    .remove(KEY_AUTH_USER)
                     .apply()
             }
             AccountRepository.onYtmStateChanged(true, null)
-            window?.get()?.let(host::attach)
         } else {
             _signedIn.value = false
             appContext?.let {
@@ -245,6 +309,7 @@ object YtmSessionManager {
                     .putBoolean(KEY_SIGNED_IN, false)
                     .remove(KEY_USER_NAME)
                     .remove(KEY_ACCOUNT_KEY)
+                    .remove(KEY_AUTH_USER)
                     .apply()
             }
         }
@@ -264,7 +329,15 @@ object YtmSessionManager {
         if (ok) {
             _signedIn.value = true
             appContext?.let { prefs(it).edit().putBoolean(KEY_SIGNED_IN, true).apply() }
-            window?.get()?.let(host::attach)
+            val hasTestProviders = refreshSignInProvider != null || accountKeyProvider != null || accountNameProvider != null
+            if (!hasTestProviders && (Graph.isInitialized || accountLazy.isInitialized())) {
+                val needBootstrap = forceResolveUser || !accountLazy.isInitialized() || account.bootstrap.current == null
+                if (needBootstrap) {
+                    runCatching { account.refreshBootstrap(force = forceResolveUser) }
+                        .getOrNull()?.authUser?.let { updateAuthUser(it) }
+                }
+            }
+            refreshAuthUserFromPage()
             val needsIdentity = forceResolveUser || _accountKey.value == null || _userName.value.isNullOrBlank()
             val profile = if (needsIdentity) {
                 try {
@@ -288,11 +361,18 @@ object YtmSessionManager {
             if (previousKey != null && effectiveKey != null && previousKey != effectiveKey) {
                 SongPlayer.flushListenSession()
                 _sessionEpoch.incrementAndGet()
+                YtmHistorySync.reset()
+                if (accountLazy.isInitialized()) account.invalidateBootstrap()
                 ListenHistory.parkYtm(previousKey)
                 _userName.value = null
                 appContext?.let { prefs(it).edit().remove(KEY_USER_NAME).apply() }
+                refreshAuthUserFromPage(resetIfAbsent = true)
                 clearYtmCachesAndState()
                 AccountRepository.onYtmStateChanged(false, null)
+                if (!hasTestProviders && (Graph.isInitialized || accountLazy.isInitialized())) {
+                    runCatching { account.refreshBootstrap(force = true) }
+                        .getOrNull()?.authUser?.let { updateAuthUser(it) }
+                }
             }
 
             if (effectiveKey != null && effectiveKey != previousKey) {
@@ -314,18 +394,10 @@ object YtmSessionManager {
             if (hadSession) {
                 SongPlayer.flushListenSession()
                 _sessionEpoch.incrementAndGet()
+                YtmHistorySync.reset()
                 ListenHistory.parkYtm(previousKey)
             }
-            _signedIn.value = false
-            _userName.value = null
-            _accountKey.value = null
-            appContext?.let {
-                prefs(it).edit()
-                    .putBoolean(KEY_SIGNED_IN, false)
-                    .remove(KEY_USER_NAME)
-                    .remove(KEY_ACCOUNT_KEY)
-                    .apply()
-            }
+            resetSessionFields()
             AccountRepository.onYtmStateChanged(false, null)
             if (hadSession) {
                 clearYtmCachesAndState()
@@ -338,17 +410,10 @@ object YtmSessionManager {
     fun signOut() {
         SongPlayer.flushListenSession()
         _sessionEpoch.incrementAndGet()
+        YtmHistorySync.reset()
+        if (accountLazy.isInitialized()) account.invalidateBootstrap()
         val previousKey = _accountKey.value
-        _signedIn.value = false
-        _userName.value = null
-        _accountKey.value = null
-        appContext?.let {
-            prefs(it).edit()
-                .putBoolean(KEY_SIGNED_IN, false)
-                .remove(KEY_USER_NAME)
-                .remove(KEY_ACCOUNT_KEY)
-                .apply()
-        }
+        resetSessionFields()
         AccountRepository.onYtmStateChanged(false, null)
         ListenHistory.parkYtm(previousKey)
         clearYtmCachesAndState()
@@ -363,10 +428,66 @@ object YtmSessionManager {
         }
     }
 
-    /** Attaches the hidden YouTube Music page to the activity root once signed in. */
+    /** In-memory player `STS` (signatureTimestamp) reported by YTM HTTP bootstrap (or fallback page), or null if absent. */
+    fun pageSignatureTimestamp(): Long? =
+        if (accountLazy.isInitialized()) account.effectiveSignatureTimestamp else null
+
+    /** BotGuard session identifier (`delegatedSessionId` / `dataSyncId` / `visitorData`) from HTTP bootstrap. */
+    suspend fun poTokenSessionIdentifier(waitReadyMs: Long = 0L): String? {
+        if (accountLazy.isInitialized()) {
+            account.poTokenSessionIdentifier?.let { return it }
+            if (_signedIn.value) {
+                return runCatching { account.refreshBootstrap()?.poTokenSessionIdentifier }.getOrNull()
+            }
+            return null
+        }
+        return null
+    }
+
+    /**
+     * Fetches `/youtubei/v1/player` directly using the signed-in session cookies without spawning
+     * or waiting on a persistent hidden WebView.
+     */
+    suspend fun fetchAuthenticatedPlayerDirect(
+        videoId: String,
+        cpn: String,
+        sts: Long? = null,
+        poToken: String? = null,
+        requireDirectUrl: Boolean = false,
+    ): kotlinx.serialization.json.JsonObject? {
+        if (!_signedIn.value) return null
+        return try {
+            account.api.fetchAuthenticatedPlayer(
+                videoId = videoId,
+                cpn = cpn,
+                sts = sts,
+                poToken = poToken,
+                requireDirectUrl = requireDirectUrl,
+            )
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            Logbook.log("ytm-auth: direct_err=${t.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /**
+     * Deprecated hidden-WebView player fetch (removed in 0.8.0 to eliminate the second permanent
+     * Chromium renderer). Always returns `null`; callers use [fetchAuthenticatedPlayerDirect].
+     */
+    @Suppress("UNUSED_PARAMETER")
+    suspend fun fetchAuthenticatedPlayer(
+        videoId: String,
+        cpn: String,
+        sts: Long? = null,
+        waitReadyMs: Long = 0L,
+        poToken: String? = null,
+    ): kotlinx.serialization.json.JsonObject? = null
+
+    /** Retained for MainActivity compatibility; YTM no longer mounts a permanent hidden WebView. */
     fun attach(container: ViewGroup) {
         window = WeakReference(container)
-        if (_signedIn.value) host.attach(container)
     }
 
     fun detach(container: ViewGroup) {

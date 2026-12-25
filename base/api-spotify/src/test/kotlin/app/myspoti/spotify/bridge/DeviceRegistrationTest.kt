@@ -69,4 +69,27 @@ class DeviceRegistrationTest {
         assertFalse(AdBlock.isBlocked("https://audio-fa.scdn.co/audio/abc"))
         assertFalse(AdBlock.isBlocked("https://gew4-spclient.spotify.com/track-playback/v1/devices"))
     }
+
+    @Test fun `PageDevice scopes DEVICE_NOT_FOUND to local device and tracks page generation`() {
+        try {
+            val local = "device-local-1"
+            assertTrue(PageDevice.isLocalDeviceCommand("https://gew4-spclient.spotify.com/connect-state/v1/player/command/from/x/to/$local", local))
+            assertFalse(PageDevice.isLocalDeviceCommand("https://gew4-spclient.spotify.com/connect-state/v1/player/command/from/x/to/device-other-2", local))
+            assertTrue(PageDevice.isLocalDeviceCommand("https://gew4-spclient.spotify.com/connect-state/v1/player/command/from/x/to/any", null))
+
+            PageDevice.joined()
+            val gen = PageDevice.pageGen
+            assertTrue(PageDevice.joined.value)
+            // Stale generation commandLost must not unjoin a newer page.
+            PageDevice.commandLost(now = System.currentTimeMillis(), gen = gen - 1)
+            assertTrue(PageDevice.joined.value)
+            // Current generation commandLost invalidates joined state immediately.
+            PageDevice.commandLost(now = System.currentTimeMillis(), gen = gen)
+            assertFalse(PageDevice.joined.value)
+            PageDevice.pageGone()
+            assertEquals(gen + 1, PageDevice.pageGen)
+        } finally {
+            PageDevice.resetForTests()
+        }
+    }
 }

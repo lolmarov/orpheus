@@ -32,14 +32,18 @@ class SearchViewModel constructor(
     private val repository: AppRepository = Graph.repository,
     private val currentSongState: CurrentSongState = Graph.currentSongState,
     private val searchProvider: suspend (String) -> Flow<Response<SearchResults>> = { repository.searchEverything(it) },
-    private val dualSearchProvider: suspend (String, Boolean, Boolean, YtmSearchFilter) -> DualSearchResult = { q, sp, yt, filter ->
-        DualCatalogService.search(q, includeSpotify = sp, includeYtm = yt, ytmFilter = filter)
-    },
+    private val dualSearchProvider: suspend (String, Boolean, Boolean, YtmSearchFilter) -> DualSearchResult = DEFAULT_DUAL_SEARCH_PROVIDER,
     private val suggestionProvider: suspend (String, Int, Boolean, Boolean) -> List<String> = { q, limit, sp, yt ->
         DualCatalogService.suggestions(q, limit, includeSpotify = sp, includeYtm = yt)
     },
     private val modeProvider: () -> AppMode = { AppModePref.mode },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val dualSearchFlowProvider: ((String, Boolean, Boolean, YtmSearchFilter, Long) -> Flow<DualSearchResult>)? = null,
+    private val onSearchEvent: (stage: String, reqId: Long, metrics: Map<String, String>) -> Unit = { stage, reqId, metrics ->
+        runCatching {
+            app.myspoti.host.android.Logbook.event(category = "search", stage = stage, transitionId = reqId, metrics = metrics)
+        }
+    },
 ) : ViewModel() {
 
     private val _songs : MutableStateFlow<Response<List<SongsModel>>> = MutableStateFlow(Response.Loading())
@@ -73,6 +77,9 @@ class SearchViewModel constructor(
     private var dualSearchJob: Job? = null
     private var dualSuggestionsJob: Job? = null
     private var suggestionsToken = 0L
+    private var dualSearchToken = 0L
+    private val _activeRequestId = MutableStateFlow(0L)
+    val activeRequestId: StateFlow<Long> = _activeRequestId
 
     /** What is typed and the chip picked: kept here so they are still there back from a result. */
     var query by androidx.compose.runtime.mutableStateOf("")
@@ -142,12 +149,21 @@ class SearchViewModel constructor(
     }
 
     fun search(query: String) {
+        searchInternal(query, immediate = false)
+    }
+
+    /** Confirms a query (IME action, recent, chip, suggestion) bypassing the typing debounce. */
+    fun submitSearch(query: String) {
+        searchInternal(query, immediate = true)
+    }
+
+    private fun searchInternal(query: String, immediate: Boolean) {
         this.query = query
         searchJob?.cancel()
         dualSearchJob?.cancel()
         dualSuggestionsJob?.cancel()
         if (modeProvider() != AppMode.SPOTIFY) {
-            searchDual(query)
+            searchDual(query, immediate = immediate)
         }
         // Typed again lately (back to a shorter text, a retyped word): the results of then, at once.
         RecentSearches.get(query)?.let { cached ->
@@ -197,7 +213,9 @@ class SearchViewModel constructor(
         val q = query.trim()
         if (q.isBlank()) {
             suggestionsToken++
+            dualSearchToken++
             dualSuggestionsJob?.cancel()
+            dualSearchJob?.cancel()
             _dualLoading.value = false
             _dualError.value = false
             _dualResults.value = DualSearchResult()
@@ -208,50 +226,109 @@ class SearchViewModel constructor(
             com.music.spotui.data.repository.CrossServiceSearchBridge.takePreferredServiceForSearch(),
         )
         val ytmEpoch = YtmSessionManager.sessionEpoch
+        val clearGen = ytmCacheClearGen
+        val reqToken = ++dualSearchToken
+        _activeRequestId.value = reqToken
+        val startedNs = System.nanoTime()
+        onSearchEvent("start", reqToken, mapOf("immediate" to immediate.toString(), "scope" to scopeKey))
         val token = ++suggestionsToken
         dualSuggestionsJob?.cancel()
         dualSuggestionsJob = viewModelScope.launch(ioDispatcher) {
-            delay(180)
+            if (!immediate) delay(180)
             val hits = runCatching {
                 suggestionProvider(q, 8, includeSpotify, includeYtm)
             }
                 .onFailure { if (it is CancellationException) throw it }
                 .getOrDefault(emptyList())
             if (token != suggestionsToken) return@launch
-            if (includeYtm && !YtmSessionManager.isCurrentEpoch(ytmEpoch)) return@launch
+            if (includeYtm && (!YtmSessionManager.isCurrentEpoch(ytmEpoch) || ytmCacheClearGen != clearGen)) return@launch
             _dualSuggestions.value = hits
+            onSearchEvent("suggestions_done", reqToken, mapOf("dtMs" to ((System.nanoTime() - startedNs) / 1_000_000L).toString(), "count" to hits.size.toString()))
         }
 
         RecentDualSearches.get(scopeKey, q)?.let { cached ->
             _dualLoading.value = false
             _dualError.value = false
-            _dualResults.value = cached
+            _dualResults.value = if (cached.query.isBlank()) cached.copy(query = q) else cached
+            onSearchEvent("cache_hit", reqToken, mapOf("dtMs" to ((System.nanoTime() - startedNs) / 1_000_000L).toString()))
             return
         }
         _dualLoading.value = true
         _dualError.value = false
+        val streamFlow = dualSearchFlowProvider ?: if (dualSearchProvider === DEFAULT_DUAL_SEARCH_PROVIDER) {
+            { qr, sp, yt, f, id -> DualCatalogService.searchFlow(qr, includeSpotify = sp, includeYtm = yt, ytmFilter = f, requestId = id) }
+        } else null
         dualSearchJob = viewModelScope.launch(ioDispatcher) {
             if (!immediate) delay(280)
-            runCatching {
-                dualSearchProvider(q, includeSpotify, includeYtm, ytmFilter)
-            }
-                .onSuccess { res ->
-                    if (includeYtm && !YtmSessionManager.isCurrentEpoch(ytmEpoch)) {
-                        _dualLoading.value = false
-                        return@onSuccess
+            if (reqToken != dualSearchToken) return@launch
+            onSearchEvent("debounce_done", reqToken, mapOf("dtMs" to ((System.nanoTime() - startedNs) / 1_000_000L).toString()))
+            if (streamFlow != null) {
+                var emittedAny = false
+                runCatching {
+                    streamFlow(q, includeSpotify, includeYtm, ytmFilter, reqToken).collect { res ->
+                        if (reqToken != dualSearchToken) return@collect
+                        if (includeYtm && (!YtmSessionManager.isCurrentEpoch(ytmEpoch) || ytmCacheClearGen != clearGen)) {
+                            onSearchEvent("stale_dropped", reqToken, mapOf("reason" to "ytm_session_changed"))
+                            return@collect
+                        }
+                        val stamped = if (res.query.isBlank()) res.copy(query = q) else res
+                        val hasUsefulData = !stamped.spotify.isEmpty || !stamped.ytm.isEmpty
+                        if (hasUsefulData || stamped.isComplete) {
+                            emittedAny = true
+                            _dualResults.value = stamped
+                            _dualError.value = stamped.isComplete && stamped.hasFailure && !hasUsefulData
+                            onSearchEvent(
+                                if (stamped.isComplete) "complete" else "emit_partial",
+                                reqToken,
+                                mapOf(
+                                    "dtMs" to ((System.nanoTime() - startedNs) / 1_000_000L).toString(),
+                                    "spTracks" to stamped.spotify.tracks.size.toString(),
+                                    "ytTracks" to stamped.ytm.tracks.size.toString(),
+                                    "ytVideos" to stamped.ytm.videos.size.toString(),
+                                ),
+                            )
+                        }
+                        _dualLoading.value = !stamped.isComplete
+                        if (stamped.isComplete) {
+                            RecentDualSearches.put(scopeKey, q, stamped)
+                        }
                     }
-                    _dualResults.value = res
-                    _dualLoading.value = false
-                    _dualError.value = res.hasFailure && res.spotify.isEmpty && res.ytm.isEmpty
-                    RecentDualSearches.put(scopeKey, q, res)
-                }
-                .onFailure {
+                }.onFailure {
                     if (it is CancellationException) throw it
+                    if (reqToken != dualSearchToken) return@onFailure
                     _dualLoading.value = false
-                    if (!includeYtm || YtmSessionManager.isCurrentEpoch(ytmEpoch)) {
+                    if (!emittedAny && (!includeYtm || (YtmSessionManager.isCurrentEpoch(ytmEpoch) && ytmCacheClearGen == clearGen))) {
                         _dualError.value = true
                     }
                 }
+                if (reqToken == dualSearchToken && _dualLoading.value) {
+                    _dualLoading.value = false
+                }
+            } else {
+                runCatching {
+                    dualSearchProvider(q, includeSpotify, includeYtm, ytmFilter)
+                }
+                    .onSuccess { res ->
+                        if (reqToken != dualSearchToken) return@onSuccess
+                        if (includeYtm && (!YtmSessionManager.isCurrentEpoch(ytmEpoch) || ytmCacheClearGen != clearGen)) {
+                            _dualLoading.value = false
+                            return@onSuccess
+                        }
+                        val stamped = if (res.query.isBlank()) res.copy(query = q) else res
+                        _dualResults.value = stamped
+                        _dualLoading.value = false
+                        _dualError.value = stamped.hasFailure && stamped.spotify.isEmpty && stamped.ytm.isEmpty
+                        RecentDualSearches.put(scopeKey, q, stamped)
+                    }
+                    .onFailure {
+                        if (it is CancellationException) throw it
+                        if (reqToken != dualSearchToken) return@onFailure
+                        _dualLoading.value = false
+                        if (!includeYtm || (YtmSessionManager.isCurrentEpoch(ytmEpoch) && ytmCacheClearGen == clearGen)) {
+                            _dualError.value = true
+                        }
+                    }
+            }
         }
     }
 
@@ -292,6 +369,12 @@ class SearchViewModel constructor(
     }
 
     companion object {
+        @Volatile private var ytmCacheClearGen = 0L
+
+        internal val DEFAULT_DUAL_SEARCH_PROVIDER: suspend (String, Boolean, Boolean, YtmSearchFilter) -> DualSearchResult = { q, sp, yt, filter ->
+            DualCatalogService.search(q, includeSpotify = sp, includeYtm = yt, ytmFilter = filter)
+        }
+
         internal fun resolveDualScope(
             mode: AppMode,
             hubFilter: com.music.spotui.ui.screens.HubSearchFilter,
@@ -315,6 +398,7 @@ class SearchViewModel constructor(
         }
 
         fun clearYtmCache() {
+            ytmCacheClearGen++
             RecentDualSearches.clearYtm()
         }
 

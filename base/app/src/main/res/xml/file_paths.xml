@@ -2,6 +2,8 @@
 <paths>
     <!-- Share-as-image cards (ShareCard.kt). -->
     <cache-path name="shared" path="shared/" />
+    <!-- Downloaded app updates (AppUpdateManager.kt). -->
+    <cache-path name="updates" path="updates/" />
     <!-- Diagnostic reports (Logbook.export writes to getExternalFilesDir). -->
     <external-files-path name="diagnostics" path="." />
 </paths>

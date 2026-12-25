@@ -273,6 +273,19 @@ class HubHomeExploreArtistTest {
     // -------------------------------------------------------------------------
 
     @Test
+    fun homeStatsEntryStillOpensWhileSummaryIsUnavailable() {
+        var opened = 0
+        rule.setContent {
+            MaterialTheme(typography = Typography) {
+                HubHomeStatsRow(summary = null, onClick = { opened++ })
+            }
+        }
+        rule.onNodeWithText("Статистика").assertIsDisplayed()
+        rule.onNodeWithTag("hub_home_stats_row").performClick()
+        assertEquals(1, opened)
+    }
+
+    @Test
     fun genresVariantAMapsKnownGlyphsAndUnknownFallbackAndDropsGlyphOnLargeFontScale() {
         val elec = resolveGenreVisual("Электроника")
         assertEquals(GenreGlyphKind.EQUALIZER, elec.glyphKind)
@@ -591,6 +604,14 @@ class HubHomeExploreArtistTest {
         )
         assertNull(computeHomeStatsSummary(otherProfileEvents, today = today, profileId = "profile-active"))
         assertNotNull(computeHomeStatsSummary(otherProfileEvents, today = today, profileId = "profile-other"))
+        val yt = otherProfileEvents.single().copy(
+            catalog = com.music.spotui.data.local.ListeningCatalog.YTM,
+            serviceOwnerKey = "ytm_channel_current",
+        )
+        assertEquals(120L, computeHomeStatsSummary(
+            listOf(yt), today, "profile-active", "ytm_channel_current",
+        )?.totalMinutes)
+        assertNull(computeHomeStatsSummary(listOf(yt), today, "profile-active", "ytm_channel_other"))
 
         OfflineCollections.resetForTests()
         OfflineCollections.seedCollectionForTests(

@@ -59,14 +59,21 @@ class MirrorRulesTest {
         assertFalse(MirrorRules.eligible(Origin.AUDIO_SOURCE, "not-an-id", on = true, dataSaver = false))
     }
 
-    @Test fun `a download with a Spotify id is mirrored online by its own setting`() {
-        assertTrue(MirrorRules.eligible(Origin.DOWNLOAD, id, on = false, dataSaver = false, downloads = true, online = true))
-        assertFalse(MirrorRules.eligible(Origin.DOWNLOAD, id, on = true, dataSaver = false, downloads = false, online = true))
+    @Test fun `a download never launches a hidden parallel web player for history`() {
+        assertFalse(MirrorRules.eligible(Origin.DOWNLOAD, id, on = false, dataSaver = false, downloads = true, online = true))
+        assertFalse(MirrorRules.eligible(Origin.DOWNLOAD, id, on = true, dataSaver = false, downloads = true, online = true))
         assertFalse(MirrorRules.eligible(Origin.DOWNLOAD, id, on = true, dataSaver = false, downloads = true, online = false))
         assertFalse(MirrorRules.eligible(Origin.DOWNLOAD, id, on = true, dataSaver = false, downloads = true, online = true, preferOffline = true))
+        assertFalse(MirrorRules.eligible(Origin.DOWNLOAD, id, on = true, dataSaver = false, downloads = true, online = false, preferOffline = true))
+        assertFalse(MirrorRules.eligible(Origin.DOWNLOAD, id, on = true, dataSaver = false, downloads = true, online = true, privateSession = true))
         assertFalse(MirrorRules.eligible(Origin.DOWNLOAD, id, on = true, dataSaver = true, downloads = true, online = true))
         assertFalse(MirrorRules.eligible(Origin.DOWNLOAD, "", on = true, dataSaver = false, downloads = true, online = true))
-        // The downloads' setting changes nothing for an extension's stream or a file of the phone.
+        // YTM keys never pass as Spotify ids.
+        assertFalse(MirrorRules.eligible(Origin.DOWNLOAD, "dQw4w9WgXcQ", on = true, dataSaver = false, downloads = true, online = true))
+        assertFalse(MirrorRules.eligible(Origin.DOWNLOAD, "ytmusic:track:dQw4w9WgXcQ", on = true, dataSaver = false, downloads = true, online = true))
+        assertFalse(MirrorRules.eligible(Origin.AUDIO_SOURCE, "dQw4w9WgXcQ", on = true, dataSaver = false))
+        // Extension stream mirroring remains intact; local files never mirror.
+        assertTrue(MirrorRules.eligible(Origin.AUDIO_SOURCE, id, on = true, dataSaver = false, downloads = false, online = true))
         assertFalse(MirrorRules.eligible(Origin.AUDIO_SOURCE, id, on = false, dataSaver = false, downloads = true, online = true))
         assertFalse(MirrorRules.eligible(Origin.LOCAL_FILE, id, on = true, dataSaver = false, downloads = true, online = true))
     }

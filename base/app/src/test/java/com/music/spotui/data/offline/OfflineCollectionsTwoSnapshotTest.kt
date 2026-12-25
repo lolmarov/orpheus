@@ -990,4 +990,53 @@ class OfflineCollectionsTwoSnapshotTest {
         assertNotNull(OfflineStore.tracks["shared_ab"])
         assertNotNull(OfflineStore.tracks["single_1"])
     }
+
+    @Test
+    fun isKeptProtectsPhysicalFileViaCrossCatalogAlias() {
+        val fileName = "sp_shared_cross.flac"
+        File(tempRoot, "audio/$fileName").writeText("flac-bytes")
+        OfflineStore.add(
+            OfflineTrack(
+                trackId = "sp_shared_cross",
+                title = "Identical Song",
+                artist = "Shared Artist",
+                album = "Shared Album",
+                albumId = "alb",
+                durationMs = 200_000L,
+                coverUrl = "",
+                file = fileName,
+                cover = "",
+                source = "Qobuz",
+                verified = true,
+                bytes = 2048L,
+                addedAt = 2000L,
+            ),
+        )
+        val ytmSong = SongsModel(
+            id = 42,
+            title = "Identical Song",
+            album = "Shared Album",
+            singer = "Shared Artist",
+            coverUri = "",
+            url = "ytmusic:track:YTMALIAS001",
+            spotifyTrackId = "",
+            durationMs = 200_000,
+        )
+        val match = OfflineStore.lookupDownloaded(ytmSong, verifyReadable = true, allowCrossCatalog = true)
+        assertNotNull("Expected cross-catalog match for YTM track", match)
+        assertEquals("sp_shared_cross", match!!.track.trackId)
+
+        // Only the YTM playlist holds the alias key; physical Spotify file must stay protected.
+        OfflineCollections.seedCollectionForTests(
+            OfflineCollection(
+                uri = "ytmusic:playlist:VLcross",
+                type = "playlist",
+                name = "YTM Cross",
+                trackIds = setOf("ytm:YTMALIAS001"),
+                syncedAt = 1L,
+            ),
+        )
+        assertTrue(OfflineCollections.isKept("sp_shared_cross"))
+        assertTrue(OfflineCollections.isKept("ytm:YTMALIAS001"))
+    }
 }

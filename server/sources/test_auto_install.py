@@ -607,6 +607,26 @@ class PublicPrivateCatalogAclTests(AutoInstallAndAclBase):
 
 
 class RangeEtagIfRangeTests(AutoInstallAndAclBase):
+    def test_default_playlist_ranges_do_not_spend_download_quotas(self):
+        _, reg, _, _, _ = self.register_auto("install-playlist-001")
+        auth = "Bearer " + reg["access_token"]
+        query = {"catalogId": "cat:pub-1", "isrc": "USPUB0000001", "durationMs": 500, "quality": "hi-res"}
+        # Same device, source, IP and frozen clock. The old limit failed on
+        # track 8, part 2. Cross the old global 600 requests/min as well.
+        for i in range(151):
+            code, res, _ = call_wsgi(self.app, "POST", "/v1/resolve", query, auth=auth)
+            self.assertEqual(code, 200, (i, res))
+            for j in range(3):
+                start, stop = j * len(FLAC_MEDIA) // 3, (j + 1) * len(FLAC_MEDIA) // 3
+                code, part, _ = call_wsgi(self.app, "GET", res["grant_url"], auth=auth,
+                                          headers={"Range": f"bytes={start}-{stop - 1}"})
+                self.assertEqual(code, 206, (i + 1, j + 1, code))
+                self.assertEqual(part, FLAC_MEDIA[start:stop])
+        # Exercise the old hourly limits without actually transferring gigabytes.
+        self.assertEqual(self.store.check_and_record_volume("phone", "203.0.113.1", "library", 10 * 1024**3),
+                         (0, None))
+        self.assertEqual(self.store.active_requests_for_test(), 0)
+
     def test_range_etag_if_range_416_and_resume_cap(self):
         c_auto, auto_reg, _, _, _ = self.register_auto("install-range-001")
         self.assertEqual(c_auto, 200)
@@ -676,6 +696,7 @@ class RangeEtagIfRangeTests(AutoInstallAndAclBase):
 
 class MultiLayerLimitsAndOwnerApiTests(AutoInstallAndAclBase):
     def test_proxy_header_trust_and_ip_source_global_volume_limits(self):
+        self.store.download_quotas_enabled = True
         # Default trust_proxy_header=False ignores spoofed X-Forwarded-For
         self.store.CHALLENGE_RATE_LIMIT_PER_IP = 2
         for i in range(2):
@@ -763,7 +784,7 @@ class MultiLayerLimitsAndOwnerApiTests(AutoInstallAndAclBase):
         c, st, _ = call_wsgi(self.app, "GET", "/owner/status", auth=self.owner_auth())
         self.assertEqual(c, 200)
         self.assertEqual(st["version"], VERSION)
-        self.assertEqual(st["version"], "0.3.0")
+        self.assertEqual(st["version"], "0.5.0")
         self.assertTrue(st["auto_register_enabled"])
 
         # Confirmed FLAC MUST include ONLY real verified `library` — NEVER synthetic `test_source` or unconnected `qobuz_account`!
@@ -815,6 +836,7 @@ class MultiLayerLimitsAndOwnerApiTests(AutoInstallAndAclBase):
         self.test_adapter.set_slow_gate(None, None)
 
         # CGNAT tolerance: per-IP limit exceeds single-installation limit so two phones behind one IP both work
+        self.store.download_quotas_enabled = True
         self.clock.advance(61)
         self.store.CONCURRENCY_CAP_GLOBAL = 24
         self.store.RATE_LIMIT_PER_DEVICE = 3

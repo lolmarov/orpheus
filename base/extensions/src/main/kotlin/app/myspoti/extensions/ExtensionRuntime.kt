@@ -545,7 +545,8 @@ class ExtensionRuntime(
                     ?: return@Callable null
                 if (hook == Hook.DOWNLOAD_SOURCE) {
                     val files = DownloadFile.parseList(out)
-                    val lossless = (input["quality"] as? JsonPrimitive)?.content != "small"
+                    val requestedQuality = (input["quality"] as? JsonPrimitive)?.content
+                    val lossless = requestedQuality != "small" && requestedQuality != "medium"
                     if (files.isEmpty() || (lossless && files.none { it.lossless })) null else out
                 } else if (AudioStream.parse(out) == null) null else out
             } catch (_: Exception) { null } finally { child.close() }

@@ -23,8 +23,8 @@ ProtectControlGroups=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 CapabilityBoundingSet=
 UMask=0077
-MemoryMax=128M
-TasksMax=24
+MemoryMax=192M
+TasksMax=96
 
 [Install]
 WantedBy=multi-user.target

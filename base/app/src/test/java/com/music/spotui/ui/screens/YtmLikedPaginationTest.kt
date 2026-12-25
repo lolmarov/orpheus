@@ -67,4 +67,14 @@ class YtmLikedPaginationTest {
         assertEquals(2000, ytmLikedTotalCount(loadedCount = 2000, pageTotal = 2001, hasMore = true))
         assertEquals(2450, ytmLikedTotalCount(loadedCount = 2000, pageTotal = 2450, hasMore = true))
     }
+
+    @Test
+    fun `ytmLikedDisplayComplete stays false when same-snapshot header expects more than available`() {
+        org.junit.Assert.assertFalse(ytmLikedDisplayComplete(loadedCount = 407, rowComplete = true, headerCount = 490))
+        org.junit.Assert.assertTrue(ytmLikedDisplayComplete(loadedCount = 407, rowComplete = true, headerCount = 407))
+        org.junit.Assert.assertTrue(ytmLikedDisplayComplete(loadedCount = 407, rowComplete = true, headerCount = null))
+        org.junit.Assert.assertFalse(ytmLikedDisplayComplete(loadedCount = 407, rowComplete = false, headerCount = null))
+        assertEquals("407 треков", ytmLikedHeaderMetaLine(loadedCount = 407, totalCount = 490, complete = false, exhausted = true))
+        assertEquals("Загружено 407 из 490", ytmLikedHeaderMetaLine(loadedCount = 407, totalCount = 490, complete = false, exhausted = false))
+    }
 }

@@ -474,7 +474,8 @@ object Extensions {
                 id = id, name = p.manifest.name, version = p.manifest.version, versionCode = p.manifest.versionCode,
                 author = p.manifest.author, sha256 = p.sha256, granted = granted, enabled = !startOff,
                 disabledReason = if (startOff) "kept the extension it conflicts with" else null,
-                installedAt = before?.installedAt ?: System.currentTimeMillis(), source = source,
+                installedAt = before?.installedAt ?: System.currentTimeMillis(),
+                source = if (id == BUNDLED_LOSSLESS_ID && before?.source == "bundled") "bundled" else source,
                 origin = origin ?: before?.origin,
                 accepted = if (accepted) Snapshot.of(p.manifest, (origin ?: before?.origin)?.repo, p.script, origin ?: before?.origin)
                     else before?.accepted ?: beforeManifest?.let { Snapshot.of(it, before?.origin?.repo) },
@@ -940,6 +941,7 @@ object Extensions {
         fit: (List<DownloadFile>) -> Int,
         bestFit: Int,
         graceMs: (bestSoFar: Int) -> Long,
+        sourceMode: String? = null,
         onDiagnostics: ((DownloadDiagnostics) -> Unit)? = null,
         use: suspend (List<DownloadOffer>) -> T?,
     ): T? {
@@ -952,7 +954,7 @@ object Extensions {
             val loaded = withTimeoutOrNull(START_WAIT_MS) { started.await() } != null
             Logbook.log("download: extensions not loaded yet, waited ${System.currentTimeMillis() - t0} ms${if (loaded) "" else " (still loading)"}")
         }
-        val input = DownloadQuery.toJson(track, quality)
+        val input = DownloadQuery.toJson(track, quality, sourceMode)
         probeStale(Hook.DOWNLOAD_SOURCE)
         val answers = ConcurrentHashMap<String, Outcome>()
         var offered = false
@@ -1689,7 +1691,7 @@ object Extensions {
         if (p.sha256 != e.sha256) return disable(e.id, "its package changed on the phone")
         // Unticked back when the prompt allowed it: it waits for the user's OK on its page.
         if (Grants.refused(e, p.manifest).isNotEmpty()) return disable(e.id, "it waits for your OK on its page")
-        val isBundledLossless = e.id == BUNDLED_LOSSLESS_ID && e.source == "bundled"
+        val isBundledLossless = e.id == BUNDLED_LOSSLESS_ID && (e.source == "bundled" || e.source == "file")
         if (isBundledLossless) {
             runCatching { GatewayAuthManager.syncPersistedToExtension() }
         }

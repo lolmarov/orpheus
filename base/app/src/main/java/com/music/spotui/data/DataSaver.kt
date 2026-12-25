@@ -70,7 +70,10 @@ object DataSaver {
         main.post {
             val was = metered
             metered = newMetered
-            if (was && !newMetered) com.music.spotui.data.offline.OfflineCollections.onUnmetered(app)
+            if (was && !newMetered) {
+                com.music.spotui.data.offline.OfflineCollections.onUnmetered(app)
+                com.music.spotui.data.offline.OfflineDownloader.resumeOnNetworkRestored()
+            }
             // Wi-Fi and mobile data each have their own streaming level.
             if (was != newMetered) {
                 com.music.spotui.data.preferences.applyStreamingQuality(app)

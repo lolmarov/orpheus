@@ -308,13 +308,11 @@ class PlanVisualScreenshotTest {
                     MoodGenreCard(mood = mood, modifier = Modifier.weight(1f), onClick = {})
                 }
             }
-            if (statsSummary != null) {
-                HubHomeStatsRow(
-                    summary = statsSummary,
-                    onClick = {},
-                    modifier = Modifier.padding(top = 14.dp),
-                )
-            }
+            HubHomeStatsRow(
+                summary = statsSummary,
+                onClick = {},
+                modifier = Modifier.padding(top = 14.dp),
+            )
         }
     }
 
@@ -450,10 +448,11 @@ class PlanVisualScreenshotTest {
     }
 
     @Test
-    fun home_empty_stats_hidden() = shoot(
+    fun home_empty_stats_still_opens_recap() = shoot(
         name = "home-empty-stats",
         afterSetContent = {
             rule.onNodeWithText("Моя неделя").assertDoesNotExist()
+            rule.onNodeWithText("Статистика").assertExists()
         },
     ) {
         val emptySummary = computeHomeStatsSummary(emptyList(), today = today)
@@ -1219,7 +1218,7 @@ class PlanVisualScreenshotTest {
                 pauseClock = false,
                 afterSetContent = {
                     rule.onNodeWithText("Скачивание").assertIsDisplayed()
-                    rule.onNodeWithText("AAC (низкое качество)", substring = true).assertIsDisplayed()
+                    rule.onNodeWithText("Низкое качество", substring = true).assertIsDisplayed()
                     rule.onNodeWithText("Скачивание").performClick()
                     rule.waitForIdle()
                     rule.onNodeWithText("Скачать в AAC").assertIsDisplayed()

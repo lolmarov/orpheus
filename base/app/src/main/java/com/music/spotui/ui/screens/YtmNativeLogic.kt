@@ -95,6 +95,46 @@ object YtmNativeLogic {
         durationMs = YtmParse.lengthMs(sample.durationText)?.toInt() ?: 0,
     )
 
+    data class SamplePreviewClip(
+        val startMs: Long,
+        val endMs: Long,
+        val autoSelected: Boolean,
+    )
+
+    /**
+     * Preview range for a Samples card. Explicit bounds win (including 0); a long unbounded video
+     * gets a 30 s loop starting at 35 %; short or unknown-duration unbounded videos stay whole.
+     */
+    fun samplePreviewClip(sample: YtmParse.YtmSampleItem, durationMs: Long?): SamplePreviewClip? {
+        val duration = durationMs?.takeIf { it > 0L }
+        val auto = if (duration != null && duration > 60_000L) {
+            val start = (duration.toDouble() * 0.35).toLong().coerceIn(0L, duration)
+            val end = (start + 30_000L).let { if (it < start) duration else minOf(it, duration) }
+            if (end > start) SamplePreviewClip(start, end, autoSelected = true) else null
+        } else {
+            null
+        }
+        val explicitStart = sample.startTimeMs
+        val explicitEnd = sample.endTimeMs
+        if (explicitStart != null) {
+            if (explicitStart < 0L || (duration != null && explicitStart >= duration)) return auto
+            val start = explicitStart
+            val end = when {
+                explicitEnd != null && explicitEnd > start ->
+                    if (duration != null) minOf(explicitEnd, duration) else explicitEnd
+                else -> (start + 30_000L).let { if (it < start) Long.MAX_VALUE else it }
+                    .let { if (duration != null) minOf(it, duration) else it }
+            }
+            return if (end > start) SamplePreviewClip(start, end, autoSelected = false) else auto
+        }
+        if (explicitEnd != null) {
+            if (explicitEnd <= 0L) return auto
+            val end = if (duration != null) minOf(explicitEnd, duration) else explicitEnd
+            return if (end > 0L) SamplePreviewClip(0L, end, autoSelected = false) else auto
+        }
+        return auto
+    }
+
     fun sampleToVideoClip(sample: YtmParse.YtmSampleItem): VideoClipItem = VideoClipItem(
         videoId = sample.videoId,
         title = sample.title,

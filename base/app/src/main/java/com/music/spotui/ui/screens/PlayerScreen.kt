@@ -151,13 +151,12 @@ import com.bumptech.glide.request.target.Target
 import com.music.spotui.ai.AiDjSessionManager
 import com.music.spotui.ai.AiDjSessionState
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.data.local.LocalTrack
 import com.music.spotui.data.preferences.PreferredMediaMode
-import com.music.spotui.data.preferences.ScrubberGeometry
-import com.music.spotui.data.preferences.ScrubberStyle
-import com.music.spotui.data.preferences.ScrubberStylePref
 import com.music.spotui.data.repository.DoubleLikeRequest
 import com.music.spotui.data.repository.DualCatalogService
 import com.music.spotui.data.repository.ServiceSource
+import com.music.spotui.di.LocalPlayer
 import com.music.spotui.di.Palette
 import com.music.spotui.di.SleepTimerFormat
 import com.music.spotui.di.SongPlayer
@@ -171,6 +170,7 @@ import com.music.spotui.ui.components.DownloadBadge
 import com.music.spotui.ui.components.HeartGlyph
 import com.music.spotui.ui.components.OrpheusElapsedLabel
 import com.music.spotui.ui.components.OrpheusMediaSwitchPill
+import com.music.spotui.ui.components.OrpheusScaleScrubber
 import com.music.spotui.ui.components.PlayPauseIcon
 import com.music.spotui.ui.components.PlaybackSpeedNote
 import com.music.spotui.ui.components.PortraitClipOverlay
@@ -190,9 +190,7 @@ import com.music.spotui.ui.components.VideoSurface
 import com.music.spotui.ui.components.rememberClipScrubberState
 import com.music.spotui.ui.components.activeDeviceIcon
 import com.music.spotui.ui.components.activeDeviceLabel
-import com.music.spotui.ui.components.drawCleanRailScrubber
 import com.music.spotui.ui.components.drawMixZone
-import com.music.spotui.ui.components.drawWave64Scrubber
 import com.music.spotui.ui.components.isPlayingDownloaded
 import com.music.spotui.ui.components.mixBeat
 import com.music.spotui.ui.components.mixSqueeze
@@ -225,6 +223,8 @@ import com.music.spotui.ui.theme.OrpheusColors
 import com.music.spotui.ui.viewmodel.PlayerViewModel
 import com.music.spotui.ui.viewmodel.confirmedTrackIdForDisplay
 import com.music.spotui.ui.viewmodel.confirmedTrackIdFromUri
+import com.music.spotui.video.ClipDisplayPhase
+import com.music.spotui.video.ClipErrorKind
 import com.music.spotui.video.MediaIntent
 import com.music.spotui.video.MediaSessionState
 import com.music.spotui.video.MusicVideoController
@@ -242,9 +242,21 @@ fun PlayerScreen(navController: NavController) {
     val songTitle = playerViewModel.currentSongTitle.value
     val songSinger = playerViewModel.currentSongSinger.value
     val rawSongCoverUri = playerViewModel.currentSongCoverUri.value
-    val songCoverUri = remember(rawSongCoverUri, np.uri) {
-        app.myspoti.api.resolveYtmCoverUri(rawSongCoverUri, np.uri)
+    // § 7.3: Single unified poster model shared by Audio, clip-loading, and clip-error states.
+    val songPoster = remember(rawSongCoverUri, np.uri) {
+        app.myspoti.api.resolveYtmFullPoster(
+            candidates = app.myspoti.api.YtmPosterCatalog.candidatesFor(np.uri),
+            fallbackCoverUri = rawSongCoverUri,
+            uriOrUrl = np.uri,
+        )
     }
+    val songCoverUri = songPoster.primaryUrl
+    // The swipe's side pages show the actual neighbours of the queue playing locally (real order and
+    // repeat). Only online Spotify keeps the engine's own prev/next; the local player never sets them.
+    val localActive = LocalPlayer.active.value
+    val localNeighbours = if (localActive) LocalPlayer.neighbourTracks() else null to null
+    val prevLocalNeighbour: LocalTrack? = if (localActive) localNeighbours.first else null
+    val nextLocalNeighbour: LocalTrack? = if (localActive) localNeighbours.second else null
     val songPlayingState = playerViewModel.currentSongPlayingState.value
     val audioBuffering = SongPlayer.isBuffering
     val adPlaying = SongPlayer.adPlaying
@@ -317,9 +329,10 @@ fun PlayerScreen(navController: NavController) {
     }
 
     val frame = rememberFrameClock(
-        running = songPlayingState && !audioBuffering && !showLyrics && !showQueue && !mediaState.fullscreen,
-        fps = 60,
-        allowHighFps = true,
+        running = (songPlayingState || mediaState.clipOn || com.music.spotui.di.LocalPlayer.active.value) &&
+            !showLyrics && !showQueue && !mediaState.fullscreen,
+        fps = if (songPlayingState && !audioBuffering) 60 else 4,
+        allowHighFps = songPlayingState && !audioBuffering,
     )
 
     val artworkPagerState = rememberPagerState(initialPage = 1, pageCount = { 3 })
@@ -349,9 +362,16 @@ fun PlayerScreen(navController: NavController) {
     // Automatic Canvas resolution (Spotify tracks only when allowed)
     val canvasAllowed = energy.policy.allowCanvas && !com.music.spotui.data.DataSaver.active &&
         !(com.music.spotui.data.DataSaver.metered && com.music.spotui.data.preferences.isCanvasWifiOnly(context))
-    LaunchedEffect(displayedTrackId, canvasAllowed, audioBuffering) {
+    val offlineCanvasUrl = remember(displayedTrackId) {
+        if (displayedTrackId.isNotBlank()) {
+            com.music.spotui.data.offline.OfflineStore.canvasFile(displayedTrackId)
+                ?.takeIf { it.isFile && it.length() > 1_024L }
+                ?.let { android.net.Uri.fromFile(it).toString() }
+        } else null
+    }
+    LaunchedEffect(displayedTrackId, canvasAllowed, audioBuffering, offlineCanvasUrl) {
         playerViewModel.loadCanvas(
-            if (canvasAllowed) displayedTrackId else "",
+            if (canvasAllowed && offlineCanvasUrl == null) displayedTrackId else "",
             allowFetch = !audioBuffering,
         )
     }
@@ -359,7 +379,7 @@ fun PlayerScreen(navController: NavController) {
     val knownCanvas = remember(displayedTrackId) {
         if (displayedTrackId.isNotBlank()) com.music.spotui.di.Graph.api.knownCanvas(displayedTrackId)?.getOrNull() else null
     }
-    val canvasUrl = (if (canvas.trackId == displayedTrackId) canvas.url else knownCanvas).takeIf {
+    val canvasUrl = (offlineCanvasUrl ?: if (canvas.trackId == displayedTrackId) canvas.url else knownCanvas).takeIf {
         canvasAllowed && displayedTrackId.isNotBlank()
     }
     var canvasShown by remember(canvasUrl) {
@@ -384,6 +404,12 @@ fun PlayerScreen(navController: NavController) {
     LaunchedEffect(settled) { if (settled) mediaReady = true }
 
     val activeMediaKey = if (isYtm && ytmVideoId.isNotBlank()) "ytm:$ytmVideoId" else SongPlayer.currentTrackId
+    val playbackFailure by LocalPlayer.ytmPlaybackFailure.collectAsStateWithLifecycle()
+    val audioFailure = playbackFailure?.takeIf { localActive && isYtm && it.videoId == ytmVideoId }
+    LaunchedEffect(audioFailure, mediaState.fullscreen) {
+        if (audioFailure != null && mediaState.fullscreen) session.dispatch(MediaIntent.SetFullscreen(false))
+    }
+
     val canvasKnown = remember(displayedTrackId, canvas) {
         if (displayedTrackId.isNotBlank()) com.music.spotui.di.Graph.api.knownCanvas(displayedTrackId) else null
     }
@@ -402,6 +428,7 @@ fun PlayerScreen(navController: NavController) {
         canvasFirstFrameShown = canvasShown,
         allowCanvas = canvasAllowed,
         canvasLoading = canvasLoading,
+        queueIndex = if (isYtm) com.music.spotui.di.LocalPlayer.currentQueueIndex() else -1,
     )
     val updateUiFlags = MediaIntent.UpdateUiFlags(
         lyricsVisible = showLyrics,
@@ -409,7 +436,7 @@ fun PlayerScreen(navController: NavController) {
         pageSettled = mediaReady,
     )
     val updateEnvironment = MediaIntent.UpdateEnvironment(
-        playing = songPlayingState,
+        playing = songPlayingState || com.music.spotui.di.LocalPlayer.isClipStartHeld(),
         audioBuffering = audioBuffering,
         adPlaying = adPlaying,
         hasRemoteDevice = SongPlayer.activeDevice.value != null,
@@ -425,6 +452,15 @@ fun PlayerScreen(navController: NavController) {
     LaunchedEffect(session, updateEnvironment) { session.dispatch(updateEnvironment) }
 
     val showVideo = mediaState.showPortraitVideoSurface
+    val clipTint = remember(mediaState.trackKey, mediaState.activeSurfaceGen, mediaState.effectiveIsClip) {
+        mutableStateOf<Color?>(null)
+    }
+    val onClipColor = remember(clipTint) { { color: Color -> clipTint.value = color } }
+    // Read the animated tint only while drawing. Animation must not recompose the player.
+    val ambient = animateColorAsState(
+        clipTint.value?.let { Palette.readableUnderWhite(it) } ?: coverColor,
+        tween(260), label = "ambientClip",
+    )
 
     // Canvas backdrop fade progress
     val canvasProgress = remember { Animatable(if (mediaState.effectiveIsCanvas) 1f else 0f) }
@@ -467,6 +503,8 @@ fun PlayerScreen(navController: NavController) {
             .then(if (keepClipScreenOn) Modifier.keepScreenOn() else Modifier)
             .orpheusCoverBackdrop(
                 backdropColor = blend?.let { lerp(outgoingBackdrop, backdropColor, it.progress()) } ?: backdropColor,
+                coverGlow = dominantColor,
+                clipGlow = if (mediaState.effectiveIsClip) ({ ambient.value }) else null,
                 washAlpha = { 1f - canvasProgress.value * 0.78f },
             )
             .then(
@@ -556,20 +594,39 @@ fun PlayerScreen(navController: NavController) {
                 overCanvas = mediaState.effectiveIsCanvas,
                 aiDjState = aiDjState,
                 enabled = !mediaState.canvasClean,
-                showClipSwitch = mediaState.effectiveIsClip && mediaState.showClipSwitch,
-                isClip = mediaState.effectiveIsClip,
-                clipFailed = mediaState.clipFailed,
                 sleepTimerActive = sleepTimerLabel != null,
-                onSelectAudio = { session.dispatch(MediaIntent.SetPreferredMode(PreferredMediaMode.AUDIO)) },
-                onSelectClip = {
-                    session.dispatch(
-                        if (mediaState.clipFailed) MediaIntent.RetryClip
-                        else MediaIntent.SetPreferredMode(PreferredMediaMode.CLIP)
-                    )
-                },
                 onMoreClick = { showOptionsSheet = true },
                 modifier = Modifier.graphicsLayer { alpha = chromeAlpha },
             )
+        }
+
+        val showMediaSwitch = mediaState.showClipSwitch ||
+            mediaState.showClipError ||
+            mediaState.clipTimeoutPrompt ||
+            (mediaState.preferredMode == PreferredMediaMode.CLIP && mediaState.displayPhase != ClipDisplayPhase.AUDIO)
+        val mediaSwitchBlock: @Composable () -> Unit = {
+            if (showMediaSwitch && audioFailure == null) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, bottom = 6.dp)
+                        .graphicsLayer { alpha = chromeAlpha },
+                ) {
+                    OrpheusMediaSwitchPill(
+                        isClip = mediaState.displayPhase != ClipDisplayPhase.AUDIO &&
+                            !mediaState.showClipError && !mediaState.clipTimeoutPrompt,
+                        clipFailed = mediaState.showClipError || mediaState.clipFailed,
+                        onSelectAudio = { session.dispatch(MediaIntent.SetPreferredMode(PreferredMediaMode.AUDIO)) },
+                        onSelectClip = {
+                            session.dispatch(
+                                if (mediaState.canRetryClip) MediaIntent.RetryClip
+                                else MediaIntent.SetPreferredMode(PreferredMediaMode.CLIP)
+                            )
+                        },
+                    )
+                }
+            }
         }
 
         val mediaAreaBlock: @Composable (Modifier) -> Unit = { areaModifier ->
@@ -580,14 +637,42 @@ fun PlayerScreen(navController: NavController) {
                 val maxW = maxWidth
                 val maxH = maxHeight
                 when {
-                    mediaState.effectiveIsClip -> {
+                    audioFailure != null -> {
+                        if (songCoverUri.isNotBlank()) {
+                            GlideImage(
+                                model = songCoverUri,
+                                contentDescription = songTitle,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.padding(horizontal = 20.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xF00D1018))
+                                .padding(18.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                if (audioFailure.signInRequired) "YouTube просит подтвердить, что вы не робот"
+                                else "Не удалось загрузить звук",
+                                color = Color.White, fontWeight = FontWeight.SemiBold,
+                                fontSize = 15.sp, textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                    mediaState.effectiveIsClip || mediaState.displayPhase == ClipDisplayPhase.FETCHING -> {
                         PortraitClipOverlay(
+                            onAmbient = onClipColor.takeUnless { showOptionsSheet || showAddToPlaylist ||
+                                showLyrics || showQueue || mediaState.qualityMenuVisible || mediaState.fullscreen },
                             mediaState = mediaState,
                             showVideo = showVideo,
                             onIntent = session::dispatch,
                             isCurrentPage = true,
-                            coverUri = songCoverUri,
-                            firstFrameRendered = mediaState.firstFrameRendered,
+                            coverUri = songPoster.primaryUrl,
+                            posterFallbackUrl = songPoster.fallbackUrl,
+                            firstFrameRendered = mediaState.isFrameConfirmedForCurrentSurface,
                         )
                     }
 
@@ -597,25 +682,7 @@ fun PlayerScreen(navController: NavController) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(minOf(290.dp, maxH).coerceAtLeast(180.dp)),
-                        ) {
-                            if (mediaState.showClipSwitch && chromeAlpha > 0.01f) {
-                                OrpheusMediaSwitchPill(
-                                    isClip = false,
-                                    clipFailed = mediaState.clipFailed,
-                                    onSelectAudio = {},
-                                    onSelectClip = {
-                                        session.dispatch(
-                                            if (mediaState.clipFailed) MediaIntent.RetryClip
-                                            else MediaIntent.SetPreferredMode(PreferredMediaMode.CLIP)
-                                        )
-                                    },
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .padding(bottom = 8.dp)
-                                        .graphicsLayer { alpha = chromeAlpha },
-                                )
-                            }
-                        }
+                        )
                     }
 
                     else -> {
@@ -655,19 +722,45 @@ fun PlayerScreen(navController: NavController) {
                                 userScrollEnabled = com.music.spotui.radio.RadioPlayer.current() == null,
                             ) { page ->
                                 val pageNeighbor = when (page) {
-                                    0 -> np.prev
-                                    2 -> np.next
+                                    0 -> if (localActive) null else np.prev
+                                    2 -> if (localActive) null else np.next
                                     else -> null
                                 }
-                                val cover = app.myspoti.api.resolveYtmCoverUri(
-                                    pageNeighbor?.coverUri ?: songCoverUri,
-                                    pageNeighbor?.let { it.url.ifBlank { it.spotifyTrackId } } ?: np.uri,
-                                )
+                                val localNeighbour: LocalTrack? = when (page) {
+                                    0 -> prevLocalNeighbour
+                                    2 -> nextLocalNeighbour
+                                    else -> null
+                                }
+                                val pageNeighborTitle = localNeighbour?.title ?: pageNeighbor?.title.orEmpty()
+                                val pagePoster = if (page == 1) songPoster else {
+                                    val neighborUri = if (localNeighbour != null) {
+                                        LocalPlayer.ytmVideoIdOf(localNeighbour)?.let { "ytmusic:track:$it" }.orEmpty()
+                                    } else pageNeighbor?.let { it.url.ifBlank { it.spotifyTrackId } }.orEmpty()
+                                    val neighborCover = localNeighbour?.artUri?.toString() ?: pageNeighbor?.coverUri.orEmpty()
+                                    remember(neighborCover, neighborUri) {
+                                        if (neighborUri.isBlank() && neighborCover.isBlank()) {
+                                            app.myspoti.api.FullPosterModel(primaryUrl = "")
+                                        } else app.myspoti.api.resolveYtmFullPoster(
+                                            candidates = app.myspoti.api.YtmPosterCatalog.candidatesFor(neighborUri),
+                                            fallbackCoverUri = neighborCover,
+                                            uriOrUrl = neighborUri,
+                                        )
+                                    }
+                                }
+                                val cover = pagePoster.primaryUrl
                                 val largeCover = remember(cover) {
                                     if (cover.isBlank()) "" else app.myspoti.host.android.Covers.large(cover)
                                 }
-                                var imageSize by remember(largeCover) {
-                                    mutableStateOf(ArtworkSizeCache.get(largeCover))
+                                val fallbackCover = remember(pagePoster.fallbackUrl, largeCover) {
+                                    pagePoster.fallbackUrl.takeIf { it.isNotBlank() && it != largeCover }.orEmpty()
+                                }
+                                val fallbackDims = remember(pagePoster.width, pagePoster.height) {
+                                    val w = pagePoster.width
+                                    val h = pagePoster.height
+                                    if (w != null && h != null && w > 0 && h > 0) w to h else null
+                                }
+                                var imageSize by remember(largeCover, pagePoster.cacheKeyVersion) {
+                                    mutableStateOf(ArtworkSizeCache.get(largeCover) ?: fallbackDims)
                                 }
                                 val fitted = ArtworkBoundsGeometry.fit(
                                     maxWidth = slotW,
@@ -696,13 +789,20 @@ fun PlayerScreen(navController: NavController) {
                                                     val activePage = page == 1
                                                     val priority = if (activePage) com.bumptech.glide.Priority.HIGH
                                                     else com.bumptech.glide.Priority.LOW
-                                                    full.priority(priority)
+                                                    val req = full.priority(priority)
                                                         .thumbnail(
                                                             com.bumptech.glide.Glide.with(context)
                                                                 .load(cover).override(128).priority(priority)
                                                                 .onlyRetrieveFromCache(true)
                                                         )
-                                                        .addListener(object : RequestListener<android.graphics.drawable.Drawable> {
+                                                    val withFallback = if (fallbackCover.isNotBlank()) {
+                                                        req.error(
+                                                            com.bumptech.glide.Glide.with(context)
+                                                                .load(fallbackCover)
+                                                                .priority(priority)
+                                                        )
+                                                    } else req
+                                                    withFallback.addListener(object : RequestListener<android.graphics.drawable.Drawable> {
                                                             override fun onLoadFailed(
                                                                 e: GlideException?,
                                                                 model: Any?,
@@ -731,6 +831,30 @@ fun PlayerScreen(navController: NavController) {
                                                 contentDescription = songTitle,
                                                 modifier = Modifier.fillMaxSize(),
                                             )
+                                        } else {
+                                            // Meaningful fallback when no poster URL exists (never blank frame).
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(
+                                                        Brush.verticalGradient(listOf(Color(0xFF1A2033), Color(0xFF0E121E)))
+                                                    )
+                                                    .padding(horizontal = 24.dp),
+                                            ) {
+                                                if (pageNeighborTitle.isNotBlank()) {
+                                                    Text(
+                                                        text = pageNeighborTitle,
+                                                        color = Color.White.copy(alpha = 0.9f),
+                                                        fontSize = 15.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        textAlign = TextAlign.Center,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
                                         }
                                         if (page == 1) {
                                             SongBlendCover(
@@ -750,51 +874,55 @@ fun PlayerScreen(navController: NavController) {
                                             }
                                         }
 
-                                        // Audio | Clip switch ONLY when track has a video (bound to image bounds)
-                                        if (mediaState.showClipSwitch && page == 1) {
-                                            OrpheusMediaSwitchPill(
-                                                isClip = false,
-                                                clipFailed = mediaState.clipFailed,
-                                                onSelectAudio = {},
-                                                onSelectClip = {
-                                                    session.dispatch(
-                                                        if (mediaState.clipFailed) MediaIntent.RetryClip
-                                                        else MediaIntent.SetPreferredMode(PreferredMediaMode.CLIP)
-                                                    )
-                                                },
+                                        // § 6: Loading indicator over poster while resolving/waiting before a frame is confirmed.
+                                        if (page == 1 &&
+                                            mediaState.showPoster &&
+                                            mediaState.showClipLoadingIndicator &&
+                                            !mediaState.isFrameConfirmedForCurrentSurface
+                                        ) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
                                                 modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .padding(12.dp)
-                                                    .zIndex(4f),
-                                            )
-                                        }
-
-                                        // Explicit retry affordance after final clip error
-                                        if (mediaState.clipFailed && mediaState.hasVideo && page == 1) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                                modifier = Modifier
-                                                    .align(Alignment.BottomEnd)
-                                                    .padding(12.dp)
-                                                    .clip(RoundedCornerShape(14.dp))
-                                                    .background(Color(0xE00D1018))
-                                                    .border(1.dp, Color(0x40FF4F6D), RoundedCornerShape(14.dp))
-                                                    .clickable { session.dispatch(MediaIntent.RetryClip) }
-                                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                                    .align(Alignment.Center)
+                                                    .size(44.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(0xB80D1018))
                                                     .zIndex(4f),
                                             ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Refresh,
-                                                    contentDescription = null,
-                                                    tint = OrpheusColors.AccentCoral,
-                                                    modifier = Modifier.size(14.dp),
-                                                )
-                                                Text(
-                                                    text = "Повторить",
+                                                CircularProgressIndicator(
                                                     color = Color.White,
-                                                    fontSize = 11.sp,
+                                                    strokeWidth = 2.dp,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
+                                        }
+
+                                        // § 6: Explicit Retry / Audio controls from every clip error/timeout state.
+                                        if (page == 1 &&
+                                            (mediaState.clipOn || mediaState.preferredMode == PreferredMediaMode.CLIP) &&
+                                            (mediaState.showClipError || mediaState.clipFailed || mediaState.clipTimeoutPrompt) &&
+                                            mediaState.canRetryClip
+                                        ) {
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier
+                                                    .align(Alignment.Center)
+                                                    .padding(horizontal = 16.dp)
+                                                    .clip(RoundedCornerShape(16.dp))
+                                                    .background(Color(0xE60D1018))
+                                                    .border(1.dp, Color(0x40FF4F6D), RoundedCornerShape(16.dp))
+                                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                                    .zIndex(4f),
+                                            ) {
+                                                Text(
+                                                    text = clipErrorDisplayMessage(mediaState.clipErrorKind, mediaState.clipErrorReason),
+                                                    color = Color.White,
+                                                    fontSize = 12.sp,
                                                     fontWeight = FontWeight.SemiBold,
+                                                    textAlign = TextAlign.Center,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
                                                 )
                                             }
                                         }
@@ -817,18 +945,11 @@ fun PlayerScreen(navController: NavController) {
 
         val controlsBlock: @Composable ColumnScope.() -> Unit = {
             val overCanvas = mediaState.effectiveIsCanvas
-            if (mediaState.effectiveIsClip) {
-                val (_, ctxName) = orpheusContextHeader(np, playerViewModel.currentSongAlbum.value, service)
-                val svcText = if (service == ServiceSource.YTM) "YouTube Music" else "Spotify"
-                Text(
-                    text = "$ctxName · $svcText",
-                    color = OrpheusColors.TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp).titleMarquee(iterations = Int.MAX_VALUE),
-                )
+            // § 8.1: Like button is strictly bound to the currently displayed track (never an outgoing crossfade track).
+            val displayedMatchesActive = outgoing == null && (isYtm || actualTrackId.isBlank() || displayedTrackId == actualTrackId)
+            val displayedLiked = displayedMatchesActive && isLiked.value
+            val displayedSongSnapshot = remember(displayedTrackId, songId, np.uri, songTitle, songSinger, songPoster.primaryUrl) {
+                nowPlayingSong(playerViewModel)
             }
             // Track Title + Artist + open ♥ button; hides cleanly with chromeAlpha in pure Canvas mode
             Box(Modifier.graphicsLayer { alpha = chromeAlpha }) {
@@ -837,10 +958,14 @@ fun PlayerScreen(navController: NavController) {
                     songSinger = outgoing?.artist ?: songSinger,
                     wordsAlpha = { blend?.wordsAlpha() ?: 1f },
                     explicit = outgoing == null && (np.explicit || currentTrack?.explicit == true),
-                    liked = isLiked.value,
-                    onLikeClick = { playerViewModel.updateLikeState(!isLiked.value) },
+                    liked = displayedLiked,
+                    onLikeClick = {
+                        if (displayedMatchesActive) playerViewModel.updateLikeState(!isLiked.value)
+                    },
                     doubleLikeRequestProvider = {
-                        DualCatalogService.resolveNowPlayingRequest(nowPlayingSong(playerViewModel), isLiked.value)
+                        if (displayedMatchesActive) {
+                            DualCatalogService.resolveNowPlayingRequest(displayedSongSnapshot, isLiked.value)
+                        } else null
                     },
                     adPlaying = adPlaying,
                     service = service,
@@ -895,19 +1020,42 @@ fun PlayerScreen(navController: NavController) {
 
                 Spacer(Modifier.height(12.dp))
 
-                OrpheusWaveformScrubber(
+                OrpheusScaleScrubber(
                     fraction = {
                         frame.value
                         val d = if (outgoingAt != null) duration else mv.duration()
                         val at = outgoingAt?.positionMs() ?: mv.position()
                         scrubber.fraction(duration = d, position = at)
                     },
+                    durationMs = { if (outgoingAt != null) duration else mv.duration() },
+                    bufferedFraction = {
+                        frame.value
+                        val localAudio = com.music.spotui.di.LocalPlayer.active.value
+                        val audioBuf = when {
+                            !localAudio -> null
+                            com.music.spotui.di.LocalPlayer.isLocalFile() -> 1f
+                            else -> com.music.spotui.di.LocalPlayer.bufferedFraction()
+                        }
+                        val vidBuf = if (mediaState.clipOn) mv.bufferedFraction() else null
+                        when {
+                            outgoingAt != null -> null
+                            mediaState.clipOn && localAudio && vidBuf != null ->
+                                if (audioBuf != null) commonBufferedFraction(audioBuf, vidBuf) else vidBuf
+                            mediaState.clipOn && vidBuf != null -> vidBuf
+                            mediaState.clipOn && localAudio && !com.music.spotui.di.LocalPlayer.isLocalFile() -> audioBuf
+                            mediaState.clipOn -> null
+                            localAudio && !com.music.spotui.di.LocalPlayer.isLocalFile() -> audioBuf
+                            else -> null
+                        }
+                    },
+                    trackKey = scrubberTrackKey,
                     onDrag = { scrubber.onDrag(it, enabled = !mediaState.canvasClean) },
                     onRelease = { scrubber.onRelease(enabled = !mediaState.canvasClean) },
                     onCancel = { scrubber.onCancel(enabled = !mediaState.canvasClean) },
                     enabled = !mediaState.canvasClean,
                     playedColor = if (overCanvas) Color.White.copy(alpha = 0.94f) else OrpheusColors.AccentCoral,
-                    unplayedColor = if (overCanvas) Color.White.copy(alpha = 0.28f) else Color(0xFF232A3E),
+                    bufferedColor = if (overCanvas) Color.White.copy(alpha = 0.56f) else Color(0xFFD6CEE0),
+                    unplayedColor = if (overCanvas) Color.White.copy(alpha = 0.24f) else Color(0xFF3B3545),
                     mixZone = { mixCue?.zoneOn(duration, incomingShown = blend != null && outgoing == null) },
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -945,7 +1093,8 @@ fun PlayerScreen(navController: NavController) {
 
                 val isAiDj = aiDjState.active && !aiDjState.isStaticMix
                 OrpheusTransportRow(
-                    songPlayingState = songPlayingState,
+                    songPlayingState = songPlayingState || (localActive && mediaState.playIntent &&
+                        mediaState.startBarrierState == com.music.spotui.video.StartBarrierState.WAITING),
                     playerViewModel = playerViewModel,
                     context = context,
                     shuffle = shuffle,
@@ -987,7 +1136,8 @@ fun PlayerScreen(navController: NavController) {
                     .padding(horizontal = 24.dp, vertical = 12.dp),
             ) {
                 headerBlock()
-                Spacer(Modifier.height(12.dp))
+                mediaSwitchBlock()
+                Spacer(Modifier.height(10.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(40.dp),
@@ -1015,21 +1165,25 @@ fun PlayerScreen(navController: NavController) {
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .then(if (compactScreen) Modifier.verticalScroll(scrollState) else Modifier)
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                    .padding(vertical = 8.dp),
             ) {
-                headerBlock()
+                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                    headerBlock()
+                    mediaSwitchBlock()
+                }
+                val mediaWidth = Modifier.fillMaxWidth().padding(
+                    horizontal = if (mediaState.effectiveIsClip) 0.dp else 20.dp,
+                )
                 if (compactScreen) {
-                    Spacer(Modifier.height(12.dp))
-                    mediaAreaBlock(Modifier.fillMaxWidth().height(316.dp))
+                    Spacer(Modifier.height(8.dp))
+                    mediaAreaBlock(mediaWidth.height(316.dp))
                     Spacer(Modifier.height(12.dp))
                 } else {
                     mediaAreaBlock(
-                        Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
+                        mediaWidth.weight(1f),
                     )
                 }
-                controlsBlock()
+                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) { controlsBlock() }
                 Spacer(Modifier.height(10.dp))
             }
         }
@@ -1064,6 +1218,10 @@ fun PlayerScreen(navController: NavController) {
                 },
                 onAddToPlaylist = { showAddToPlaylist = true },
                 controlsLocked = showAddToPlaylist,
+                posterUrl = songPoster.primaryUrl,
+                posterFallbackUrl = songPoster.fallbackUrl,
+                showVideo = showVideo,
+                firstFrameRendered = mediaState.isFrameConfirmedForCurrentSurface,
             )
         }
 
@@ -1101,12 +1259,7 @@ internal fun OrpheusPlayerHeader(
     overCanvas: Boolean,
     aiDjState: AiDjSessionState = AiDjSessionState(),
     enabled: Boolean = true,
-    showClipSwitch: Boolean = false,
-    isClip: Boolean = false,
-    clipFailed: Boolean = false,
     sleepTimerActive: Boolean = false,
-    onSelectAudio: () -> Unit = {},
-    onSelectClip: () -> Unit = {},
     onMoreClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1158,26 +1311,7 @@ internal fun OrpheusPlayerHeader(
                 }
             }
 
-            if (showClipSwitch) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
-                ) {
-                    OrpheusMediaSwitchPill(
-                        isClip = isClip,
-                        clipFailed = clipFailed,
-                        onSelectAudio = onSelectAudio,
-                        onSelectClip = onSelectClip,
-                    )
-                    if (isAiDj) {
-                        PlayerAiDjReturnBadge(
-                            enabled = enabled,
-                            onClick = openAiDj,
-                        )
-                    }
-                }
-            } else if (isAiDj) {
+            if (isAiDj) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -1257,7 +1391,7 @@ internal fun OrpheusPlayerHeader(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(top = 6.dp, end = 6.dp)
+                                .padding(top = 10.dp, end = 10.dp)
                                 .size(6.dp)
                                 .clip(CircleShape)
                                 .background(OrpheusColors.AccentCoral),
@@ -1338,7 +1472,7 @@ private fun HeaderIconButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(38.dp)
+            .size(48.dp)
             .clip(CircleShape)
             .pressable(0.90f, enabled = enabled, onClick = onClick),
     ) {
@@ -1397,7 +1531,7 @@ private fun OrpheusTrackInfoRow(
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
         if (showCleanServiceBadge) {
@@ -1415,17 +1549,20 @@ private fun OrpheusTrackInfoRow(
             val hasMusicalTrack = songTitle.isNotBlank()
             Text(
                 modifier = Modifier
+                    .fillMaxWidth()
                     .then(
                         if (onTitleClick != null && !adPlaying) Modifier.clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                         ) { onTitleClick() } else Modifier
                     )
-                    .titleMarquee(iterations = Int.MAX_VALUE),
+                    .titleMarquee(iterations = Int.MAX_VALUE)
+                    // Keep 2dp breathing room inside basicMarquee clip rect so bold first letters never clip when static.
+                    .padding(horizontal = 2.dp),
                 text = if (adPlaying && !hasMusicalTrack) stringResource(R.string.ad_playing) else songTitle,
                 color = OrpheusColors.TextPrimary,
                 fontSize = 22.sp,
-                lineHeight = 26.sp,
+                lineHeight = 27.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1464,7 +1601,9 @@ private fun OrpheusTrackInfoRow(
                         modifier = (if (onArtistClick != null && !adPlaying) Modifier.clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                        ) { onArtistClick() } else Modifier).titleMarquee(iterations = Int.MAX_VALUE),
+                        ) { onArtistClick() } else Modifier)
+                            .titleMarquee(iterations = Int.MAX_VALUE)
+                            .padding(horizontal = 2.dp),
                     )
                 }
                 if (!adPlaying) qualityCaption()
@@ -1476,8 +1615,8 @@ private fun OrpheusTrackInfoRow(
                 liked = liked,
                 requestProvider = doubleLikeRequestProvider,
                 onSingleTap = onLikeClick,
-                hitSize = 42.dp,
-                heartSize = 19.dp,
+                hitSize = 48.dp,
+                heartSize = 20.dp,
                 likedTint = OrpheusColors.AccentCoral,
                 unlikedTint = Color.White.copy(alpha = if (overCanvas) 0.65f else 0.45f),
                 modifier = Modifier.graphicsLayer { alpha = heartAlpha },
@@ -1487,153 +1626,161 @@ private fun OrpheusTrackInfoRow(
 }
 
 /**
- * Subtle, non-interactive source/quality caption shown under the artist
- * (`SP · AAC`, `YM · OPUS`, `TD · FLAC 16/44.1`), with a small download dot
- * when playing from offline storage.
+ * Maps a [ClipErrorKind] and optional backend reason into a concise user-facing error message.
+ */
+internal fun clipErrorDisplayMessage(kind: ClipErrorKind, reason: String?): String {
+    val clean = reason?.trim()?.takeIf { it.isNotBlank() }
+    if (clean != null) return clean
+    return when (kind) {
+        ClipErrorKind.UNAVAILABLE -> "Клип недоступен"
+        ClipErrorKind.SIGN_IN_REQUIRED -> "YouTube просит подтвердить, что вы не робот"
+        ClipErrorKind.RESOLVE_FAILED -> "Не удалось найти клип"
+        ClipErrorKind.STREAM_EXPIRED -> "Ссылка на клип устарела"
+        ClipErrorKind.DECODER -> "Ошибка декодирования видео"
+        ClipErrorKind.NETWORK -> "Ожидаем подключения"
+        ClipErrorKind.TIMEOUT -> "Клип не отвечает"
+        ClipErrorKind.PLAYBACK -> "Ошибка воспроизведения клипа"
+        ClipErrorKind.NONE -> "Клип не отвечает"
+    }
+}
+
+private val CATALOG_SERVICE_TOKENS = setOf(
+    "spotify",
+    "sp",
+    "yt music",
+    "youtube music",
+    "youtube",
+    "yt",
+    "ym",
+)
+private val SAMPLE_RATE_DECIMAL_REGEX = Regex("(\\d+/\\d+)\\.(\\d+)")
+
+/**
+ * Separates playback delivery mode from the actual audio codec without mixing the catalog
+ * service name (`Spotify`, `YT Music`, `SP`, `YM`) into the codec line.
+ * Example (Russian downloaded FLAC): `Скачано · FLAC 16/44,1`.
+ */
+internal fun formatSeparatedQualityCaption(
+    rawSource: String,
+    isDownloaded: Boolean,
+    downloadedLabel: String,
+    isRussianLocale: Boolean,
+): String {
+    val parts = rawSource.split("·").map { it.trim() }.filter { it.isNotBlank() }
+    if (parts.isEmpty()) return ""
+    val localizeCodec: (String) -> String = { codec ->
+        if (!isRussianLocale) codec
+        else codec
+            .replace(SAMPLE_RATE_DECIMAL_REGEX, "$1,$2")
+            .replace("kbit/s", "кбит/с", ignoreCase = true)
+            .replace("kbps", "кбит/с", ignoreCase = true)
+    }
+    val modeDownloaded = downloadedLabel.trim().ifBlank { if (isRussianLocale) "Скачано" else "Downloaded" }
+    val modeStream = if (isRussianLocale) "Поток" else "Stream"
+
+    if (isDownloaded) {
+        val codecParts = parts.filterNot { token ->
+            val lower = token.lowercase()
+            lower == modeDownloaded.lowercase() ||
+                lower == "downloaded" ||
+                lower == "скачано" ||
+                lower in CATALOG_SERVICE_TOKENS
+        }.map(localizeCodec)
+        return (listOf(modeDownloaded) + codecParts).joinToString(" · ")
+    }
+
+    val first = parts.first()
+    val rest = parts.drop(1).map(localizeCodec)
+    return if (first.lowercase() in CATALOG_SERVICE_TOKENS) {
+        (listOf(modeStream) + rest).joinToString(" · ")
+    } else if (rest.isNotEmpty()) {
+        (listOf(modeStream, first) + rest).joinToString(" · ")
+    } else {
+        "$modeStream · ${localizeCodec(first)}"
+    }
+}
+
+/** Reserved height (dp) of the process/codec caption row; stable before the source label arrives. */
+internal fun qualityCaptionRowHeightDp(
+    fontScale: Float,
+    prefShown: Boolean,
+    hasSource: Boolean,
+): Float {
+    if (!prefShown) return 0f
+    val safeScale = if (fontScale.isFinite() && fontScale > 0f) fontScale else 1f
+    val baseLineHeightDp = 14f
+    // Same height whether or not the label is known yet; only the preference toggles the row.
+    return baseLineHeightDp * safeScale
+}
+
+/**
+ * Subtle, non-interactive playback mode + codec caption shown under the artist
+ * (e.g. `Скачано · FLAC 16/44,1`, `Поток · AAC 256 кбит/с`), never mixing catalog
+ * service names with delivery/codec.
  */
 @Composable
 private fun PlayerQualitySourceCaption(
     overCanvas: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val source = playingSourceLabel()
+    val rawSource = playingSourceLabel()
     val isDownloaded = isPlayingDownloaded()
+    val downloadedLabel = stringResource(R.string.player_source_downloaded)
+    val isRussianLocale = remember { java.util.Locale.getDefault().language.equals("ru", ignoreCase = true) }
+    val source = remember(rawSource, isDownloaded, downloadedLabel, isRussianLocale) {
+        formatSeparatedQualityCaption(
+            rawSource = rawSource,
+            isDownloaded = isDownloaded,
+            downloadedLabel = downloadedLabel,
+            isRussianLocale = isRussianLocale,
+        )
+    }
 
-    if (source.isBlank() || !com.music.spotui.data.preferences.PlayerSourceLinePref.shown) return
+    val prefShown = com.music.spotui.data.preferences.PlayerSourceLinePref.shown
+    if (!prefShown) return
+
+    val fontScale = LocalDensity.current.fontScale
+    val rowHeight = qualityCaptionRowHeightDp(
+        fontScale = fontScale,
+        prefShown = prefShown,
+        hasSource = source.isNotBlank(),
+    ).dp
 
     val textColor = if (overCanvas) Color.White.copy(alpha = 0.62f) else OrpheusColors.TextSecondary.copy(alpha = 0.72f)
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = modifier.semantics(mergeDescendants = true) {},
-    ) {
-        if (isDownloaded) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF1E9150)),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.ArrowDownward,
-                    contentDescription = stringResource(R.string.download_badge_downloaded_content_description),
-                    tint = Color.White,
-                    modifier = Modifier.size(7.dp),
-                )
-            }
-        }
-        Text(
-            text = source,
-            color = textColor,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.2.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-/**
- * Orpheus continuous 60fps scrubber supporting [ScrubberStyle.WAVE_96] (adaptive 96-bar loudness
- * waveform exclusively in `AppMode.HUB` across Spotify and YTM) and [ScrubberStyle.CLEAN_RAIL].
- */
-@Composable
-fun OrpheusWaveformScrubber(
-    fraction: () -> Float,
-    onDrag: (Float) -> Unit,
-    onRelease: () -> Unit,
-    modifier: Modifier = Modifier,
-    onCancel: () -> Unit = onRelease,
-    enabled: Boolean = true,
-    barCount: Int = ScrubberGeometry.WAVE_96_BAR_COUNT,
-    style: ScrubberStyle = ScrubberStylePref.style,
-    playedColor: Color = OrpheusColors.AccentCoral,
-    headColor: Color = Color.White,
-    unplayedColor: Color = Color(0xFF232A3E),
-    mixZone: () -> ClosedFloatingPointRange<Float>? = { null },
-) {
-    val isHub = com.music.spotui.data.preferences.AppModePref.mode == com.music.spotui.data.preferences.AppMode.HUB
-    val np by SongPlayer.nowPlaying
-    val localPlaybackUri by com.music.spotui.di.LocalPlayer.currentPlaybackUri
-    val adaptiveEnvelope = if (isHub && style == ScrubberStyle.WAVE_96) {
-        val spotifyId = SongPlayer.currentTrackId.takeIf { it.isNotBlank() }
-        com.music.spotui.audio.WaveformEnvelopeStore.rememberEnvelope(
-            trackUri = np.uri,
-            playbackUri = localPlaybackUri,
-            spotifyTrackId = spotifyId,
-        )
-    } else {
-        null
-    }
-    val currentEnvelope by rememberUpdatedState(adaptiveEnvelope)
-    var widthPx by remember { mutableFloatStateOf(1f) }
-    val currentFraction by rememberUpdatedState(fraction)
-    val currentOnDrag by rememberUpdatedState(onDrag)
-    val currentOnRelease by rememberUpdatedState(onRelease)
-    val currentOnCancel by rememberUpdatedState(onCancel)
-    val seekDescription = stringResource(R.string.playback_seek_description)
-    val semanticProgress = remember {
-        derivedStateOf {
-            val value = currentFraction()
-            if (value.isFinite()) (value.coerceIn(0f, 1f) * 100f).roundToInt() / 100f else 0f
-        }
-    }
-
-    Canvas(
         modifier = modifier
-            .height(34.dp)
-            .graphicsLayer()
-            .semantics {
-                contentDescription = seekDescription
-                progressBarRangeInfo = ProgressBarRangeInfo(semanticProgress.value, 0f..1f)
-                setProgress { requested ->
-                    if (!enabled || !requested.isFinite()) return@setProgress false
-                    currentOnDrag(requested.coerceIn(0f, 1f))
-                    currentOnRelease()
-                    true
-                }
-            }
-            .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
-            .pointerInput(enabled) {
-                if (!enabled) return@pointerInput
-                detectTapGestures { o ->
-                    currentOnDrag((o.x / widthPx).coerceIn(0f, 1f))
-                    currentOnRelease()
-                }
-            }
-            .pointerInput(enabled) {
-                if (!enabled) return@pointerInput
-                detectHorizontalDragGestures(
-                    onDragStart = { o -> currentOnDrag((o.x / widthPx).coerceIn(0f, 1f)) },
-                    onDragEnd = { currentOnRelease() },
-                    onDragCancel = { currentOnCancel() },
-                ) { change, _ ->
-                    change.consume()
-                    currentOnDrag((change.position.x / widthPx).coerceIn(0f, 1f))
-                }
-            },
+            .height(rowHeight)
+            .semantics(mergeDescendants = true) {},
     ) {
-        val f = fraction().coerceIn(0f, 1f)
-        val zone = mixZone()
-        when {
-            isHub && style == ScrubberStyle.WAVE_96 -> drawWave64Scrubber(
-                fraction = f,
-                barCount = barCount,
-                playedColor = playedColor,
-                headColor = headColor,
-                unplayedColor = unplayedColor,
-                mixZone = zone,
-                envelope = currentEnvelope,
-            )
-            else -> drawCleanRailScrubber(
-                fraction = f,
-                playedColor = playedColor,
-                headColor = headColor,
-                unplayedColor = unplayedColor,
-                mixZone = zone,
+        if (source.isNotBlank()) {
+            if (isDownloaded) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF1E9150)),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ArrowDownward,
+                        contentDescription = stringResource(R.string.download_badge_downloaded_content_description),
+                        tint = Color.White,
+                        modifier = Modifier.size(7.dp),
+                    )
+                }
+            }
+            Text(
+                text = source,
+                color = textColor,
+                fontSize = 10.5.sp,
+                lineHeight = 14.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.2.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -1951,6 +2098,10 @@ private fun VideoFullscreen(
     doubleLikeRequestProvider: () -> DoubleLikeRequest?,
     onAddToPlaylist: () -> Unit,
     controlsLocked: Boolean,
+    posterUrl: String,
+    posterFallbackUrl: String,
+    showVideo: Boolean,
+    firstFrameRendered: Boolean,
 ) {
     val activity = androidx.activity.compose.LocalActivity.current
     DisposableEffect(activity) {
@@ -1976,6 +2127,10 @@ private fun VideoFullscreen(
             doubleLikeRequestProvider = doubleLikeRequestProvider,
             onAddToPlaylist = onAddToPlaylist,
             controlsLocked = controlsLocked,
+            posterUrl = posterUrl,
+            posterFallbackUrl = posterFallbackUrl,
+            showVideo = showVideo,
+            firstFrameRendered = firstFrameRendered,
         )
     }
 }
@@ -2484,3 +2639,7 @@ private object PlayerIcons {
         moveTo(4.5f, 19f); horizontalLineTo(19.5f)
     }
 }
+
+/** In dual playback a long video buffer alone cannot guarantee audible playback. */
+internal fun commonBufferedFraction(audio: Float?, video: Float?): Float? =
+    if (audio == null || video == null) null else minOf(audio, video).coerceIn(0f, 1f)

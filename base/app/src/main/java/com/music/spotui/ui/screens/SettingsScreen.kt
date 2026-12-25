@@ -73,6 +73,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -83,6 +84,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -134,8 +136,8 @@ import com.music.spotui.data.preferences.CollageStylePref
 import com.music.spotui.data.preferences.CrossfadePref
 import com.music.spotui.data.preferences.DoubleLikePref
 import com.music.spotui.data.preferences.DownloadQuality
-import com.music.spotui.data.preferences.DownloadSyncPref
 import com.music.spotui.data.preferences.EqualizerPref
+import com.music.spotui.data.preferences.FlacDownloadSource
 import com.music.spotui.data.preferences.FlacFallbackMode
 import com.music.spotui.data.preferences.ImportPreview
 import com.music.spotui.data.preferences.LoudnessNormPref
@@ -144,8 +146,6 @@ import com.music.spotui.data.preferences.LyricsOfflinePref
 import com.music.spotui.data.preferences.MiniPlayerStyle
 import com.music.spotui.data.preferences.MiniPlayerStylePref
 import com.music.spotui.data.preferences.MusicVideoPref
-import com.music.spotui.data.preferences.ScrubberStyle
-import com.music.spotui.data.preferences.ScrubberStylePref
 import com.music.spotui.data.preferences.SettingsBackup
 import com.music.spotui.data.preferences.SingleCoverStyle
 import com.music.spotui.data.preferences.SingleCoverStylePref
@@ -153,6 +153,7 @@ import com.music.spotui.data.preferences.StreamingQuality
 import com.music.spotui.data.preferences.TransitionPref
 import com.music.spotui.data.preferences.TransitionPref.Mode as TransitionMode
 import com.music.spotui.data.preferences.getDownloadQuality
+import com.music.spotui.data.preferences.getFlacDownloadSource
 import com.music.spotui.data.preferences.getFlacFallbackMode
 import com.music.spotui.data.preferences.getLyricTranslateLang
 import com.music.spotui.data.preferences.getStreamingQuality
@@ -161,6 +162,7 @@ import com.music.spotui.data.preferences.isLyricsExtraSources
 import com.music.spotui.data.preferences.isLyricsHumanTranslate
 import com.music.spotui.data.preferences.isLyricsWordSync
 import com.music.spotui.data.preferences.isWifiFlacUpgradeEnabled
+import com.music.spotui.data.preferences.isYtmAccountPlaybackEnabled
 import com.music.spotui.data.preferences.setFlacFallbackMode
 import com.music.spotui.data.preferences.setLyricTranslateLang
 import com.music.spotui.data.preferences.setLyricsAiTranslate
@@ -168,24 +170,27 @@ import com.music.spotui.data.preferences.setLyricsExtraSources
 import com.music.spotui.data.preferences.setLyricsHumanTranslate
 import com.music.spotui.data.preferences.setLyricsWordSync
 import com.music.spotui.data.preferences.setWifiFlacUpgradeEnabled
+import com.music.spotui.data.preferences.setYtmAccountPlaybackEnabled
 import com.music.spotui.data.repository.AccountRepository
 import com.music.spotui.di.Graph
 import com.music.spotui.di.SessionActions
+import com.music.spotui.di.YtmAudioResolver
 import com.music.spotui.di.YtmSessionManager
 import com.music.spotui.extensions.Extensions
 import com.music.spotui.ui.components.AccountsList
 import com.music.spotui.ui.components.AutoMixIntro
 import com.music.spotui.ui.components.CrossfadeSlider
+import com.music.spotui.ui.components.DownloadNetworkModePicker
 import com.music.spotui.ui.components.DownloadQualityPicker
+import com.music.spotui.video.YouTubeSource
+import com.music.spotui.ui.components.FlacDownloadSourcePicker
 import com.music.spotui.ui.components.ProxySection
 import com.music.spotui.ui.components.StreamingQualityPicker
 import com.music.spotui.ui.components.YtmSignInDialog
 import com.music.spotui.ui.components.autoMixReasonText
 import com.music.spotui.ui.components.bottomBarsSpace
-import com.music.spotui.ui.components.drawCleanRailScrubber
-import com.music.spotui.ui.components.drawWave64Scrubber
 import com.music.spotui.ui.navigation.Routes
-import com.music.spotui.ui.navigation.navigateLibraryDownloaded
+import com.music.spotui.ui.navigation.navigateSingleTop
 import com.music.spotui.ui.theme.AppMuted
 import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.OrpheusColors
@@ -230,12 +235,13 @@ internal object HubStatsPrefs {
     }
 }
 
-private val TONAL_SURFACE = Color(0xFF16141D)
+private val TONAL_SURFACE = Color(0xFF15161C)
 private val TONAL_SURFACE_ELEVATED = OrpheusColors.SurfaceElevated
-private val TONAL_SURFACE_SELECTED = Color(0xFF251E33)
-private val DOWNLOADS_CARD_BG = Color(0xFF14121B)
-private val DOWNLOADS_INNER_BG = Color(0xFF211E28)
-private val DOWNLOADS_CORAL = Color(0xFFFF657E)
+private val TONAL_SURFACE_SELECTED = Color(0xFF1D1F28)
+private val DOWNLOADS_CARD_BG = Color(0xFF15161C)
+private val DOWNLOADS_INNER_BG = Color(0xFF13141B)
+private val DOWNLOADS_CARD_BORDER = Color(0x14FFFFFF)
+private val DOWNLOADS_CORAL = Color(0xFFFF5474)
 private val DOWNLOADS_CORAL_INK = Color(0xFF280910)
 private val TONAL_OUTER_RADIUS = 20.dp
 private val TONAL_INNER_RADIUS = 6.dp
@@ -273,6 +279,7 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val accountStatus by AccountRepository.status.collectAsStateWithLifecycle()
     val aiConfig by AiConfigStore.config.collectAsStateWithLifecycle()
+    val energy by EnergySettings.state.collectAsStateWithLifecycle()
 
     var sub by rememberSaveable(initialSub) { mutableStateOf(initialSub) }
     var subFromDownloads by rememberSaveable { mutableStateOf(false) }
@@ -422,7 +429,7 @@ fun SettingsScreen(
             SUB_DOWNLOADS, SUB_DOWNLOAD_QUALITY -> stringResource(R.string.settings_group_downloads_sources)
             SUB_STORAGE -> stringResource(R.string.settings_offline_cache_title)
             SUB_LYRICS -> stringResource(R.string.settings_lyrics_row_title)
-            SUB_DATA -> "Данные"
+            SUB_DATA -> "Приватность и данные"
             SUB_TRANSFER -> "Перенос данных"
             SUB_SYSTEM -> stringResource(R.string.settings_language_refresh_title)
             SUB_ABOUT -> stringResource(R.string.settings_group_about)
@@ -532,15 +539,16 @@ fun SettingsScreen(
             if (trimmedQuery.isEmpty()) {
                 Spacer(Modifier.height(6.dp))
 
-                // Top warm tonal ribbon: Accounts & Services
+                // Top warm tonal ribbon: Подключения / Accounts & Services
+                TonalGroupHeader("Подключения")
                 AccountsWarmRibbon(
                     accountStatus = accountStatus,
                     doubleLikeOn = DoubleLikePref.on,
                     onClick = { sub = SUB_ACCOUNTS },
                 )
 
-                // Segmented Tonal Group 1: Sound, appearance & AI
-                TonalGroupHeader(stringResource(R.string.settings_section_sound_look_ai))
+                // Segmented Tonal Group 1: Музыка (Playback, Quality & Downloads, Lyrics)
+                TonalGroupHeader("Музыка")
 
                 val streamSummary = when (getStreamingQuality(ctx, DataSaver.metered)) {
                     StreamingQuality.VERY_HIGH -> "320k"
@@ -559,11 +567,36 @@ fun SettingsScreen(
                 } else {
                     stringResource(R.string.equalizer_title)
                 }
-                val aiSubtitle = if (aiConfig.isConfigured) {
-                    "${aiConfig.provider.displayName} · ${aiConfig.modelId}"
-                } else {
-                    stringResource(R.string.settings_ai_api_not_configured)
+
+                val dlQuality = getDownloadQuality(ctx)
+                val flacSource = getFlacDownloadSource(ctx)
+                val flacSourceLabel = when (flacSource) {
+                    FlacDownloadSource.AUTO -> stringResource(R.string.flac_source_auto)
+                    FlacDownloadSource.SERVER_ONLY -> stringResource(R.string.flac_source_server_only)
+                    FlacDownloadSource.PHONE_ONLY -> stringResource(R.string.flac_source_phone_only)
                 }
+                val registry by Extensions.registry.collectAsStateWithLifecycle()
+                val statuses by Extensions.statuses.collectAsStateWithLifecycle()
+                val errors by Extensions.errors.collectAsStateWithLifecycle()
+                val logTick by Extensions.logTick.collectAsStateWithLifecycle()
+                val provided by Extensions.provided.collectAsStateWithLifecycle()
+                val losslessRunning = remember(registry, logTick, provided, statuses, errors) {
+                    Extensions.isRunning(Extensions.BUNDLED_LOSSLESS_ID)
+                }
+                val dlReadiness = stringResource(downloadSourcesStatusRes(registry, statuses, errors, losslessRunning))
+                val dlSubtitle = formatDownloadQualitySummary(
+                    quality = dlQuality,
+                    flacSourceLabel = flacSourceLabel,
+                    mediumLabel = stringResource(R.string.quality_download_medium),
+                    lossyLabel = stringResource(R.string.quality_download_lossy),
+                    offLabel = stringResource(R.string.quality_download_off),
+                    readiness = dlReadiness,
+                )
+                val lyricsSummary = buildList {
+                    if (isLyricsWordSync(ctx)) add("По словам")
+                    if (isLyricsHumanTranslate(ctx) || isLyricsAiTranslate(ctx)) add("Перевод")
+                    if (LyricsOfflinePref.on) add("Офлайн")
+                }.joinToString(" · ").ifBlank { stringResource(R.string.settings_lyrics_row_detail) }
 
                 Column(verticalArrangement = Arrangement.spacedBy(TONAL_GAP)) {
                     TonalCategoryRow(
@@ -575,11 +608,55 @@ fun SettingsScreen(
                         onClick = { sub = SUB_AUDIO },
                     )
                     TonalCategoryRow(
+                        icon = Icons.Outlined.Download,
+                        iconTint = Color(0xFF60A5FA),
+                        title = stringResource(R.string.settings_group_downloads_sources),
+                        subtitle = dlSubtitle,
+                        shape = segmentedShape(1, 3),
+                        onClick = { sub = SUB_DOWNLOADS },
+                    )
+                    TonalCategoryRow(
+                        icon = Icons.Outlined.Lyrics,
+                        iconTint = Color(0xFFFBBF24),
+                        title = stringResource(R.string.settings_lyrics_row_title),
+                        subtitle = lyricsSummary,
+                        shape = segmentedShape(2, 3),
+                        onClick = { sub = SUB_LYRICS },
+                    )
+                }
+
+                // Segmented Tonal Group 2: Персонализация (Appearance, AI DJ)
+                TonalGroupHeader("Персонализация")
+
+                val appearanceSummary = buildString {
+                    append(
+                        when (MiniPlayerStylePref.style) {
+                            MiniPlayerStyle.FROSTED_PILL -> "Плавающий мини-плеер"
+                            MiniPlayerStyle.GLASS_STAGE -> "Стеклянный мини-плеер"
+                        },
+                    )
+                    append(" · ")
+                    append(
+                        when (CollageStylePref.style) {
+                            CollageStyle.MOSAIC_5 -> "Мозаика 5"
+                            CollageStyle.GALLERY_6 -> "Галерея 6"
+                            CollageStyle.CLASSIC_3 -> "Классика 3"
+                        },
+                    )
+                }
+                val aiSubtitle = if (aiConfig.isConfigured) {
+                    "${aiConfig.provider.displayName} · ${aiConfig.modelId}"
+                } else {
+                    stringResource(R.string.settings_ai_api_not_configured)
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(TONAL_GAP)) {
+                    TonalCategoryRow(
                         icon = Icons.Outlined.Palette,
                         iconTint = Color(0xFFB794F4),
                         title = stringResource(R.string.settings_group_appearance),
-                        subtitle = stringResource(R.string.settings_appearance_row_detail),
-                        shape = segmentedShape(1, 3),
+                        subtitle = appearanceSummary,
+                        shape = segmentedShape(0, 2),
                         onClick = { sub = SUB_APPEARANCE },
                     )
                     TonalCategoryRow(
@@ -588,59 +665,49 @@ fun SettingsScreen(
                         title = stringResource(R.string.settings_ai_api_title),
                         subtitle = aiSubtitle,
                         subtitleColor = if (aiConfig.isConfigured) Color(0xFF4ADE80) else OrpheusColors.TextSecondary,
-                        shape = segmentedShape(2, 3),
+                        shape = segmentedShape(1, 2),
                         onClick = { sub = SUB_AI_API },
                     )
                 }
 
-                // Segmented Tonal Group 2: Library & system
-                TonalGroupHeader(stringResource(R.string.settings_section_library_system))
+                // Segmented Tonal Group 3: Приватность и дополнительно
+                TonalGroupHeader("Приватность и дополнительно")
 
-                val dlQualityLabel = when (getDownloadQuality(ctx)) {
-                    DownloadQuality.FLAC -> stringResource(R.string.quality_download_flac)
-                    DownloadQuality.LOSSY -> stringResource(R.string.quality_download_lossy)
-                    DownloadQuality.OFF -> stringResource(R.string.quality_download_off)
+                val privacySummary = if (ListenHistory.privateSession) {
+                    "Приватная сессия включена"
+                } else {
+                    val ytmHist = if (com.music.spotui.data.preferences.YtmHistorySyncPref.on) "История YTM: вкл." else "История YTM: выкл."
+                    "История в Orpheus · $ytmHist"
                 }
-                val registry by Extensions.registry.collectAsStateWithLifecycle()
-                val statuses by Extensions.statuses.collectAsStateWithLifecycle()
-                val errors by Extensions.errors.collectAsStateWithLifecycle()
-                val logTick by Extensions.logTick.collectAsStateWithLifecycle()
-                val provided by Extensions.provided.collectAsStateWithLifecycle()
-                val losslessRunning = remember(registry, logTick, provided, statuses, errors) {
-                    Extensions.isRunning(Extensions.BUNDLED_LOSSLESS_ID)
-                }
-                val dlReadiness = stringResource(downloadSourcesStatusRes(registry, statuses, errors, losslessRunning))
-                val dlSubtitle = "$dlQualityLabel · $dlReadiness"
-
                 val langTag = remember { AppLanguage.current(ctx) }
                 val langLabel = if (langTag == AppLanguage.SYSTEM) stringResource(R.string.language_auto) else AppLanguage.nativeName(langTag)
-                val sysSubtitle = "$langLabel · ${stringResource(R.string.settings_system_detail)}"
-
-                val aboutSubtitle = stringResource(R.string.settings_about_orpheus_version)
+                val sysSubtitle = buildString {
+                    append(langLabel)
+                    if (DataSaver.enabled) append(" · Экономия трафика")
+                    if (energy.manualSaver) append(" · Экономия энергии")
+                }
+                val updateStateRoot by com.music.spotui.update.AppUpdateManager.state.collectAsState()
+                val updateAvailVer = when (val st = updateStateRoot) {
+                    is com.music.spotui.update.UpdateState.Available -> st.release.versionName
+                    is com.music.spotui.update.UpdateState.Downloading -> st.release.versionName
+                    is com.music.spotui.update.UpdateState.Verifying -> st.release.versionName
+                    is com.music.spotui.update.UpdateState.ReadyToInstall -> st.release.versionName
+                    is com.music.spotui.update.UpdateState.NeedsInstallPermission -> st.release.versionName
+                    else -> null
+                }
+                val aboutSubtitle = if (updateAvailVer != null) {
+                    "${stringResource(R.string.update_settings_root_available)} · $updateAvailVer"
+                } else {
+                    "Orpheus ${app.myspoti.engine.BuildConfig.VERSION_NAME}"
+                }
 
                 Column(verticalArrangement = Arrangement.spacedBy(TONAL_GAP)) {
                     TonalCategoryRow(
-                        icon = Icons.Outlined.Download,
-                        iconTint = Color(0xFF60A5FA),
-                        title = stringResource(R.string.settings_group_downloads_sources),
-                        subtitle = dlSubtitle,
-                        shape = segmentedShape(0, 5),
-                        onClick = { sub = SUB_DOWNLOADS },
-                    )
-                    TonalCategoryRow(
-                        icon = Icons.Outlined.Lyrics,
-                        iconTint = Color(0xFFFBBF24),
-                        title = stringResource(R.string.settings_lyrics_row_title),
-                        subtitle = stringResource(R.string.settings_lyrics_row_detail),
-                        shape = segmentedShape(1, 5),
-                        onClick = { sub = SUB_LYRICS },
-                    )
-                    TonalCategoryRow(
                         icon = Icons.Outlined.Storage,
                         iconTint = Color(0xFFFF657E),
-                        title = "Данные",
-                        subtitle = "Перенос данных · Статистика · Приватная сессия",
-                        shape = segmentedShape(2, 5),
+                        title = "Приватность и данные",
+                        subtitle = privacySummary,
+                        shape = segmentedShape(0, 3),
                         onClick = { sub = SUB_DATA },
                     )
                     TonalCategoryRow(
@@ -648,16 +715,16 @@ fun SettingsScreen(
                         iconTint = OrpheusColors.TextSecondary,
                         title = stringResource(R.string.settings_language_refresh_title),
                         subtitle = sysSubtitle,
-                        shape = segmentedShape(3, 5),
+                        shape = segmentedShape(1, 3),
                         onClick = { sub = SUB_SYSTEM },
                     )
                     TonalCategoryRow(
                         icon = Icons.Outlined.Info,
-                        iconTint = OrpheusColors.TextSecondary,
+                        iconTint = if (updateAvailVer != null) DOWNLOADS_CORAL else OrpheusColors.TextSecondary,
                         title = stringResource(R.string.settings_group_about),
                         subtitle = aboutSubtitle,
-                        subtitleColor = OrpheusColors.TextSecondary,
-                        shape = segmentedShape(4, 5),
+                        subtitleColor = if (updateAvailVer != null) Color(0xFFFF8AA0) else OrpheusColors.TextSecondary,
+                        shape = segmentedShape(2, 3),
                         onClick = { sub = SUB_ABOUT },
                     )
                 }
@@ -958,21 +1025,89 @@ private fun TonalListRow(
 }
 
 @Composable
+private fun TonalStatusInfoRow(
+    title: String,
+    subtitle: String,
+    badge: String,
+    shape: Shape,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(TONAL_SURFACE)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = title,
+                color = OrpheusColors.TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(OrpheusColors.SurfaceRaised)
+                    .padding(horizontal = 9.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    text = badge,
+                    color = OrpheusColors.TextSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = subtitle,
+            color = OrpheusColors.TextSecondary,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+        )
+    }
+}
+
+internal fun formatDownloadQualitySummary(
+    quality: DownloadQuality,
+    flacSourceLabel: String,
+    mediumLabel: String = "320 kbps (MP3/AAC)",
+    lossyLabel: String = "AAC (низкое качество)",
+    offLabel: String,
+    readiness: String,
+): String = when (quality) {
+    DownloadQuality.FLAC -> "FLAC · $flacSourceLabel"
+    DownloadQuality.MEDIUM -> "$mediumLabel · $readiness"
+    DownloadQuality.LOSSY -> "$lossyLabel · YouTube Music"
+    DownloadQuality.OFF -> "$offLabel · $readiness"
+}
+
+@Composable
 private fun TonalSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
     shape: Shape,
     subtitleMaxLines: Int = 2,
+    enabled: Boolean = true,
     onChecked: (Boolean) -> Unit,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f)
             .clip(shape)
             .background(TONAL_SURFACE)
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onChecked)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChecked)
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
         Column(
@@ -1000,6 +1135,7 @@ private fun TonalSwitchRow(
         Switch(
             checked = checked,
             onCheckedChange = null,
+            enabled = enabled,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
                 checkedTrackColor = OrpheusColors.AccentCoral,
@@ -1163,6 +1299,8 @@ private fun SettingsSubPage(
                     TransitionMode.OFF -> stringResource(R.string.settings_crossfade_off)
                 }
                 var keepPlaying by remember { mutableStateOf(PlaybackService.keepsPlayingOnClose(ctx)) }
+                val ytmSignedIn by YtmSessionManager.signedIn.collectAsStateWithLifecycle()
+                var ytmAccountPlayback by remember { mutableStateOf(isYtmAccountPlaybackEnabled(ctx)) }
 
                 Column(
                     verticalArrangement = Arrangement.spacedBy(TONAL_GAP),
@@ -1172,28 +1310,28 @@ private fun SettingsSubPage(
                         title = stringResource(R.string.equalizer_title),
                         subtitle = eqSubtitle,
                         subtitleColor = if (EqualizerPref.enabled) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
-                        shape = segmentedShape(0, 7),
+                        shape = segmentedShape(0, 8),
                         onClick = { navController.navigate(Routes.Equalizer.route) },
                     )
                     TonalListRow(
                         title = stringResource(R.string.settings_transitions_title),
                         subtitle = transSubtitle,
                         subtitleColor = if (TransitionPref.mode != TransitionMode.OFF) OrpheusColors.AccentCoral else OrpheusColors.TextSecondary,
-                        shape = segmentedShape(1, 7),
+                        shape = segmentedShape(1, 8),
                         onClick = { onOpenSub(SUB_TRANSITIONS) },
                     )
                     TonalSwitchRow(
                         title = stringResource(R.string.settings_loudness_norm_title),
                         subtitle = stringResource(R.string.settings_loudness_norm_detail),
                         checked = LoudnessNormPref.on,
-                        shape = segmentedShape(2, 7),
+                        shape = segmentedShape(2, 8),
                         onChecked = { LoudnessNormPref.set(ctx, it) },
                     )
                     TonalSwitchRow(
                         title = stringResource(R.string.settings_canvas_clips_title),
                         subtitle = stringResource(R.string.settings_canvas_clips_detail),
                         checked = energy.canvasEnabled && MusicVideoPref.on,
-                        shape = segmentedShape(3, 7),
+                        shape = segmentedShape(3, 8),
                         onChecked = { enabled ->
                             EnergySettings.setCanvasEnabled(enabled)
                             MusicVideoPref.set(ctx, enabled)
@@ -1203,24 +1341,43 @@ private fun SettingsSubPage(
                         title = stringResource(R.string.settings_autoplay_title),
                         subtitle = stringResource(R.string.settings_autoplay_detail),
                         checked = AutoplayPref.on,
-                        shape = segmentedShape(4, 7),
+                        shape = segmentedShape(4, 8),
                         onChecked = { AutoplayPref.set(ctx, it) },
                     )
                     TonalSwitchRow(
                         title = stringResource(R.string.settings_release_notify),
                         subtitle = stringResource(R.string.settings_release_notify_detail),
                         checked = NewReleaseNotifier.on,
-                        shape = segmentedShape(5, 7),
+                        shape = segmentedShape(5, 8),
                         onChecked = { NewReleaseNotifier.setOn(ctx, it) },
                     )
                     TonalSwitchRow(
                         title = stringResource(R.string.settings_keep_playing_title),
                         subtitle = stringResource(R.string.settings_keep_playing_detail),
                         checked = keepPlaying,
-                        shape = segmentedShape(6, 7),
+                        shape = segmentedShape(6, 8),
                         onChecked = {
                             keepPlaying = it
                             PlaybackService.setKeepsPlayingOnClose(ctx, it)
+                        },
+                    )
+                    TonalSwitchRow(
+                        title = stringResource(R.string.settings_ytm_account_playback_title),
+                        subtitle = stringResource(
+                            if (ytmSignedIn) R.string.settings_ytm_account_playback_detail
+                            else R.string.settings_ytm_account_playback_signed_out,
+                        ),
+                        checked = ytmAccountPlayback && ytmSignedIn,
+                        enabled = ytmSignedIn,
+                        shape = segmentedShape(7, 8),
+                        subtitleMaxLines = 4,
+                        onChecked = { on ->
+                            if (ytmSignedIn) {
+                                ytmAccountPlayback = on
+                                setYtmAccountPlaybackEnabled(ctx, on)
+                                YouTubeSource.clearAccountCaches()
+                                YtmAudioResolver.forgetAll()
+                            }
                         },
                     )
                 }
@@ -1236,7 +1393,6 @@ private fun SettingsSubPage(
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp, vertical = 10.dp),
                 ) {
-                    ScrubberStyleCard()
                     MiniPlayerStyleCard()
                     CollageStyleCard()
                     SingleCoverStyleCard()
@@ -1259,7 +1415,7 @@ private fun SettingsSubPage(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
                 ) {
                     val hasDownloads = OfflineStore.tracks.isNotEmpty()
-                    val count = if (hasDownloads) 3 else 2
+                    val count = if (hasDownloads) 4 else 3
                     TonalSwitchRow(
                         title = stringResource(R.string.settings_download_lyrics_title),
                         subtitle = stringResource(R.string.settings_download_lyrics_detail),
@@ -1267,15 +1423,24 @@ private fun SettingsSubPage(
                         shape = segmentedShape(0, count),
                         onChecked = { LyricsOfflinePref.set(ctx, it) },
                     )
-                    TonalSwitchRow(
+                    // § 5.3: Downloaded Spotify tracks are local-only; never show a misleading parallel-sync toggle.
+                    TonalStatusInfoRow(
                         title = stringResource(R.string.settings_download_sync_title),
                         subtitle = stringResource(R.string.settings_download_sync_detail),
-                        checked = DownloadSyncPref.on,
+                        badge = "Только локально",
                         shape = segmentedShape(1, count),
-                        onChecked = { DownloadSyncPref.set(ctx, it) },
+                        modifier = Modifier.testTag("settings_spotify_download_local_only_row"),
+                    )
+                    TonalSwitchRow(
+                        title = stringResource(R.string.settings_ytm_history_sync_title),
+                        subtitle = stringResource(R.string.settings_ytm_history_sync_detail),
+                        checked = com.music.spotui.data.preferences.YtmHistorySyncPref.on,
+                        subtitleMaxLines = 6,
+                        shape = segmentedShape(2, count),
+                        onChecked = { com.music.spotui.data.preferences.YtmHistorySyncPref.set(ctx, it) },
                     )
                     if (hasDownloads) {
-                        RemoveDownloadsRow(shape = segmentedShape(2, 3))
+                        RemoveDownloadsRow(shape = segmentedShape(3, 4))
                     }
                 }
             }
@@ -1426,6 +1591,8 @@ private fun SettingsSubPage(
                             com.music.spotui.di.SongPlayer.flushListenSession()
                             privateSession = it
                             ListenHistory.privateSession = it
+                            com.music.spotui.di.ConnectMirror.settingChanged()
+                            if (it) com.music.spotui.di.YtmHistorySync.reset()
                         },
                         onOpenTransfer = { onOpenSub(SUB_TRANSFER) },
                     )
@@ -1468,36 +1635,168 @@ private fun SettingsSubPage(
             }
 
             SUB_ABOUT -> {
+                val updateState by com.music.spotui.update.AppUpdateManager.state.collectAsState()
+                var awaitingManualCheck by remember { mutableStateOf(false) }
+                LaunchedEffect(updateState, awaitingManualCheck) {
+                    if (!awaitingManualCheck) return@LaunchedEffect
+                    when (updateState) {
+                        is com.music.spotui.update.UpdateState.UpToDate -> {
+                            awaitingManualCheck = false
+                            Toast.makeText(ctx, ctx.getString(R.string.update_settings_latest), Toast.LENGTH_SHORT).show()
+                        }
+                        is com.music.spotui.update.UpdateState.Available,
+                        is com.music.spotui.update.UpdateState.Error -> {
+                            awaitingManualCheck = false
+                        }
+                        else -> Unit
+                    }
+                }
+                val ruLocale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]?.language == "ru"
+                val updateRowSubtitle = when (val st = updateState) {
+                    is com.music.spotui.update.UpdateState.Checking -> stringResource(R.string.update_settings_checking)
+                    is com.music.spotui.update.UpdateState.Available -> {
+                        val sz = if (st.release.apk.sizeBytes > 0L) " · ${com.music.spotui.update.formatMb(st.release.apk.sizeBytes, ruLocale)}" else ""
+                        "${stringResource(R.string.update_available_title, st.release.versionName)}$sz"
+                    }
+                    is com.music.spotui.update.UpdateState.Downloading ->
+                        stringResource(R.string.update_banner_downloading, st.release.versionName, st.percent)
+                    is com.music.spotui.update.UpdateState.Verifying -> stringResource(R.string.update_verifying)
+                    is com.music.spotui.update.UpdateState.ReadyToInstall ->
+                        stringResource(R.string.update_ready_title, st.release.versionName)
+                    is com.music.spotui.update.UpdateState.NeedsInstallPermission ->
+                        stringResource(R.string.update_ready_title, st.release.versionName)
+                    is com.music.spotui.update.UpdateState.Error -> st.message
+                    is com.music.spotui.update.UpdateState.UpToDate,
+                    com.music.spotui.update.UpdateState.Idle -> stringResource(R.string.update_settings_latest)
+                }
+                val hasActionableUpdate = updateState is com.music.spotui.update.UpdateState.Available ||
+                    updateState is com.music.spotui.update.UpdateState.ReadyToInstall ||
+                    updateState is com.music.spotui.update.UpdateState.NeedsInstallPermission
                 Column(
                     verticalArrangement = Arrangement.spacedBy(TONAL_GAP),
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
                 ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(segmentedShape(0, 5))
+                            .background(if (hasActionableUpdate) Color(0xFF181922) else TONAL_SURFACE)
+                            .border(
+                                1.dp,
+                                if (hasActionableUpdate) Color(0x4DFF5474) else DOWNLOADS_CARD_BORDER,
+                                segmentedShape(0, 5),
+                            )
+                            .clickable {
+                                when (val st = updateState) {
+                                    is com.music.spotui.update.UpdateState.Available,
+                                    is com.music.spotui.update.UpdateState.Downloading,
+                                    is com.music.spotui.update.UpdateState.Verifying,
+                                    is com.music.spotui.update.UpdateState.ReadyToInstall,
+                                    is com.music.spotui.update.UpdateState.NeedsInstallPermission ->
+                                        com.music.spotui.update.AppUpdateManager.openUpdateSheet(ctx)
+                                    else -> {
+                                        awaitingManualCheck = true
+                                        com.music.spotui.update.AppUpdateManager.checkForUpdates(ctx, manual = true)
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.update_settings_title),
+                                    color = OrpheusColors.TextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                if (hasActionableUpdate) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(DOWNLOADS_CORAL),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = updateRowSubtitle,
+                                color = if (hasActionableUpdate) Color(0xFFFF8AA0) else OrpheusColors.TextSecondary,
+                                fontSize = 12.5.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (hasActionableUpdate) {
+                            val pillLabel = if (updateState is com.music.spotui.update.UpdateState.ReadyToInstall) {
+                                stringResource(R.string.update_action_install_short)
+                            } else {
+                                stringResource(R.string.update_action_update)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(DOWNLOADS_CORAL)
+                                    .clickable {
+                                        when (val st = updateState) {
+                                            is com.music.spotui.update.UpdateState.ReadyToInstall ->
+                                                com.music.spotui.update.AppUpdateManager.installNow(ctx, st.release, st.apkFile)
+                                            else ->
+                                                com.music.spotui.update.AppUpdateManager.openUpdateSheet(ctx)
+                                        }
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                            ) {
+                                Text(
+                                    text = pillLabel,
+                                    color = DOWNLOADS_CORAL_INK,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
+                    TonalListRow(
+                        title = stringResource(R.string.update_whats_new_in, app.myspoti.engine.BuildConfig.VERSION_NAME),
+                        subtitle = stringResource(R.string.update_settings_changelog_sub),
+                        shape = segmentedShape(1, 5),
+                        onClick = { com.music.spotui.update.AppUpdateManager.openCurrentWhatsNew(ctx) },
+                    )
                     TonalListRow(
                         title = stringResource(R.string.settings_about_orpheus_version),
-                        subtitle = stringResource(R.string.settings_about_version, app.myspoti.engine.BuildConfig.VERSION_NAME),
-                        shape = segmentedShape(0, 4),
-                        onClick = {},
+                        subtitle = stringResource(R.string.update_settings_version_tap, app.myspoti.engine.BuildConfig.VERSION_NAME),
+                        shape = segmentedShape(2, 5),
+                        onClick = {
+                            awaitingManualCheck = true
+                            com.music.spotui.update.AppUpdateManager.checkForUpdates(ctx, manual = true)
+                        },
                     )
                     TonalListRow(
                         title = "Перенос данных",
                         subtitle = "Экспорт и восстановление настроек, категорий и истории",
-                        shape = segmentedShape(1, 4),
+                        shape = segmentedShape(3, 5),
                         onClick = { onOpenSub(SUB_TRANSFER) },
                     )
                     TonalListRow(
                         title = stringResource(R.string.diagnostic_export_title),
                         subtitle = stringResource(R.string.diagnostic_export_detail),
-                        shape = segmentedShape(2, 4),
+                        shape = segmentedShape(4, 5),
                         onClick = {
                             val file = runCatching { Logbook.export(ctx) }.getOrNull()
                             if (file != null) shareDiagnosticReport(ctx, file)
                             else Toast.makeText(ctx, ctx.getString(R.string.diagnostic_export_failed), Toast.LENGTH_SHORT).show()
                         },
                     )
+                    Spacer(Modifier.height(8.dp))
                     TonalListRow(
                         title = stringResource(R.string.restart_player_title),
                         subtitle = stringResource(R.string.restart_player_detail),
-                        shape = segmentedShape(3, 4),
+                        shape = segmentedShape(0, 1),
                         onClick = {
                             MyspotiRuntime.host.reload()
                             Toast.makeText(ctx, ctx.getString(R.string.restart_player_done), Toast.LENGTH_SHORT).show()
@@ -1531,99 +1830,7 @@ private fun TonalRadioDot(selected: Boolean) {
 }
 
 /**
- * 1) Hub sound-bar scrubber style (`WAVE_96` / `CLEAN_RAIL`) in Warm Tonal Surfaces style.
- */
-@Composable
-private fun ScrubberStyleCard(modifier: Modifier = Modifier) {
-    val ctx = LocalContext.current
-    val current = ScrubberStylePref.style
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(TONAL_OUTER_RADIUS))
-            .background(TONAL_SURFACE)
-            .padding(16.dp),
-    ) {
-        Text(
-            text = stringResource(R.string.settings_scrubber_style_title),
-            color = OrpheusColors.TextPrimary,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Spacer(Modifier.height(3.dp))
-        Text(
-            text = stringResource(R.string.settings_scrubber_style_detail),
-            color = OrpheusColors.TextSecondary,
-            fontSize = 12.sp,
-        )
-        Spacer(Modifier.height(12.dp))
-        ScrubberStyleOptionRow(
-            title = stringResource(R.string.settings_scrubber_wave64),
-            style = ScrubberStyle.WAVE_96,
-            selected = current == ScrubberStyle.WAVE_96,
-            onClick = { ScrubberStylePref.set(ctx, ScrubberStyle.WAVE_96) },
-        )
-        Spacer(Modifier.height(8.dp))
-        ScrubberStyleOptionRow(
-            title = stringResource(R.string.settings_scrubber_clean_rail),
-            style = ScrubberStyle.CLEAN_RAIL,
-            selected = current == ScrubberStyle.CLEAN_RAIL,
-            onClick = { ScrubberStylePref.set(ctx, ScrubberStyle.CLEAN_RAIL) },
-        )
-    }
-}
-
-@Composable
-private fun ScrubberStyleOptionRow(
-    title: String,
-    style: ScrubberStyle,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) TONAL_SURFACE_SELECTED else TONAL_SURFACE_ELEVATED)
-            .clickable(onClick = onClick)
-            .padding(12.dp),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            TonalRadioDot(selected)
-            Text(
-                text = title,
-                color = if (selected) OrpheusColors.TextPrimary else OrpheusColors.TextSecondary,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                style = TextStyle(fontFeatureSettings = "tnum"),
-            )
-        }
-        Spacer(Modifier.height(10.dp))
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(if (style == ScrubberStyle.WAVE_96) 28.dp else 22.dp),
-        ) {
-            when (style) {
-                ScrubberStyle.WAVE_96 -> drawWave64Scrubber(
-                    fraction = 0.44f,
-                    barCount = com.music.spotui.data.preferences.ScrubberGeometry.WAVE_96_BAR_COUNT,
-                    unplayedColor = Color(0xFF2B2638),
-                )
-                ScrubberStyle.CLEAN_RAIL -> drawCleanRailScrubber(
-                    fraction = 0.44f,
-                    unplayedColor = Color(0xFF2B2638),
-                )
-            }
-        }
-    }
-}
-
-/**
- * 2) Hub MiniPlayer style (`FROSTED_PILL` Variant A default / `GLASS_STAGE` Variant B) with previews.
+ * Hub MiniPlayer style (`FROSTED_PILL` Variant A default / `GLASS_STAGE` Variant B) with previews.
  */
 @Composable
 private fun MiniPlayerStyleCard(modifier: Modifier = Modifier) {
@@ -3211,18 +3418,56 @@ internal fun DownloadsSettingsContent(
             .padding(horizontal = 20.dp, vertical = 10.dp),
     ) {
         if (ext?.hidesAppQuality != true) {
+            var downloadQuality by remember { mutableStateOf(getDownloadQuality(ctx)) }
+            var fallbackMode by remember { mutableStateOf(getFlacFallbackMode(ctx)) }
+            var wifiUpgrade by remember { mutableStateOf(isWifiFlacUpgradeEnabled(ctx)) }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(TONAL_OUTER_RADIUS))
                     .background(DOWNLOADS_CARD_BG)
+                    .border(1.dp, DOWNLOADS_CARD_BORDER, RoundedCornerShape(TONAL_OUTER_RADIUS))
                     .padding(vertical = 12.dp),
             ) {
-                DownloadQualityPicker()
+                DownloadQualityPicker(
+                    onQualityChanged = {
+                        downloadQuality = it
+                        if (it != DownloadQuality.FLAC && wifiUpgrade) {
+                            wifiUpgrade = false
+                            setWifiFlacUpgradeEnabled(ctx, false)
+                        }
+                    },
+                )
             }
 
-            var fallbackMode by remember { mutableStateOf(getFlacFallbackMode(ctx)) }
-            var wifiUpgrade by remember { mutableStateOf(isWifiFlacUpgradeEnabled(ctx)) }
+            if (downloadQuality == DownloadQuality.FLAC || downloadQuality == DownloadQuality.MEDIUM) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(TONAL_OUTER_RADIUS))
+                        .background(DOWNLOADS_CARD_BG)
+                        .border(1.dp, DOWNLOADS_CARD_BORDER, RoundedCornerShape(TONAL_OUTER_RADIUS))
+                        .padding(vertical = 12.dp),
+                ) {
+                    FlacDownloadSourcePicker()
+                }
+            }
+
+            if (downloadQuality != DownloadQuality.OFF) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(TONAL_OUTER_RADIUS))
+                        .background(DOWNLOADS_CARD_BG)
+                        .border(1.dp, DOWNLOADS_CARD_BORDER, RoundedCornerShape(TONAL_OUTER_RADIUS))
+                        .padding(vertical = 12.dp),
+                ) {
+                    DownloadNetworkModePicker(
+                        onModeChanged = { OfflineDownloader.onDownloadNetworkModeChanged() },
+                    )
+                }
+            }
+
             FlacFallbackSettingsSection(
                 fallbackMode = fallbackMode,
                 onSelectFallbackMode = {
@@ -3230,9 +3475,15 @@ internal fun DownloadsSettingsContent(
                     setFlacFallbackMode(ctx, it)
                 },
                 wifiFlacUpgrade = wifiUpgrade,
+                wifiUpgradeAllowed = downloadQuality == DownloadQuality.FLAC,
                 onWifiFlacUpgradeChange = {
+                    if (downloadQuality != DownloadQuality.FLAC) return@FlacFallbackSettingsSection
                     wifiUpgrade = it
                     setWifiFlacUpgradeEnabled(ctx, it)
+                    if (it) {
+                        OfflineDownloader.resetWifiFlacUpgradeAttempts()
+                        OfflineDownloader.maybeSweepWifiFlacUpgrades(trigger = "toggle")
+                    }
                 },
             )
         }
@@ -3283,11 +3534,12 @@ internal fun DownloadsSettingsContent(
                 title = stringResource(R.string.download_channel_name),
                 subtitle = downloadsSubtitle,
                 shape = segmentedShape(1, 2),
-                onClick = { navController.navigateLibraryDownloaded() },
+                onClick = { navController.navigateSingleTop(Routes.Downloads.route) },
             )
         }
 
         ext?.let { ExtensionSectionSettings(it) }
+        Spacer(Modifier.height(16.dp))
     }
 
     InstallPrompt()
@@ -3304,32 +3556,21 @@ private fun DownloadSourcesCard(
     onRestore: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
     val isRunning = remember(lossless, logTick, extStatus, extError) {
         Extensions.isRunning(Extensions.BUNDLED_LOSSLESS_ID)
     }
     val logLines = remember(lossless, logTick) {
         if (Extensions.isReady) Extensions.logLines(Extensions.BUNDLED_LOSSLESS_ID) else emptyList()
     }
-    val storedStrict = remember(lossless, logTick) {
-        if (!Extensions.isReady) null
-        else Extensions.settingValues(Extensions.BUNDLED_LOSSLESS_ID)["strict_artist"]
-    }
-    var strictArtist by remember(storedStrict) {
-        mutableStateOf(
-            storedStrict?.let {
-                runCatching {
-                    Json.parseToJsonElement(it).jsonPrimitive.contentOrNull?.toBooleanStrictOrNull()
-                }.getOrNull()
-            } ?: true,
-        )
-    }
+    val authStatus by com.music.spotui.extensions.GatewayAuthManager.status.collectAsStateWithLifecycle()
 
     val lastPressedIdx = logLines.indexOfLast { it.contains("setting check pressed") }
     val lastResultIdx = logLines.indexOfLast { it.contains("sources:") }
     val lastResultLine = logLines.getOrNull(lastResultIdx)
     val lastSourcesSummary = lastResultLine
         ?.substringAfter("sources: ")
-        ?.replace(" | ", " · ")
+        ?.replace(" | ", "\n")
         ?.takeIf { it.isNotBlank() }
 
     var checkInProgress by remember { mutableStateOf(false) }
@@ -3375,7 +3616,7 @@ private fun DownloadSourcesCard(
         !lossless.enabled -> Color(0xFFFFA42B) to "Источники отключены"
         extError != null -> Color(0xFFE5534B) to "Ошибка: $extError"
         extStatus != null -> Color(0xFFFFA42B) to (extStatus.detail?.let { "Частично недоступно: $it" } ?: "Источники временно не отвечают")
-        isRunning -> Color(0xFF4ADE80) to "Активны · FLAC и AAC готовы к загрузке"
+        isRunning -> Color(0xFF4ADE80) to "Активны · FLAC, 320 и AAC готовы к загрузке"
         else -> OrpheusColors.TextSecondary to "Подготовка источников…"
     }
 
@@ -3385,6 +3626,7 @@ private fun DownloadSourcesCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(TONAL_OUTER_RADIUS))
             .background(DOWNLOADS_CARD_BG)
+            .border(1.dp, DOWNLOADS_CARD_BORDER, RoundedCornerShape(TONAL_OUTER_RADIUS))
             .padding(16.dp),
     ) {
         Row(
@@ -3441,68 +3683,18 @@ private fun DownloadSourcesCard(
             )
         }
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(DOWNLOADS_INNER_BG)
-                .toggleable(
-                    value = strictArtist,
-                    role = Role.Switch,
-                    onValueChange = { next ->
-                        strictArtist = next
-                        if (Extensions.isReady) {
-                            Extensions.setSetting(
-                                Extensions.BUNDLED_LOSSLESS_ID,
-                                "strict_artist",
-                                JsonPrimitive(next).toString(),
-                            )
-                        }
-                    },
-                )
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-        ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 10.dp),
-            ) {
-                Text(
-                    text = "Точное совпадение артиста",
-                    color = OrpheusColors.TextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "Искать только этого исполнителя. Если выкл., может подобрать кавер или другую запись.",
-                    color = OrpheusColors.TextSecondary,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                )
-            }
-            Switch(
-                checked = strictArtist,
-                onCheckedChange = null,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = DOWNLOADS_CORAL,
-                    uncheckedThumbColor = OrpheusColors.TextSecondary,
-                    uncheckedTrackColor = Color(0xFF2D283A),
-                    uncheckedBorderColor = Color.Transparent,
-                ),
-            )
-        }
-
         val showProgress = checkInProgress || (lastPressedIdx > lastResultIdx && isRunning)
         if (showProgress || lastSourcesSummary != null) {
+            val statusLines = remember(lastSourcesSummary) {
+                lastSourcesSummary?.lines()?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+            }
             Column(
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(DOWNLOADS_INNER_BG)
+                    .border(1.dp, DOWNLOADS_CARD_BORDER, RoundedCornerShape(14.dp))
                     .padding(12.dp),
             ) {
                 if (showProgress) {
@@ -3523,19 +3715,40 @@ private fun DownloadSourcesCard(
                         )
                     }
                 }
-                if (lastSourcesSummary != null) {
+                if (statusLines.isNotEmpty()) {
                     Text(
                         text = "Последняя проверка",
                         color = OrpheusColors.TextSecondary,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    Text(
-                        text = lastSourcesSummary,
-                        color = OrpheusColors.TextPrimary,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                    )
+                    for (line in statusLines) {
+                        val low = line.lowercase()
+                        val dotColor = when {
+                            low.contains("работает") || low.contains("каталог доступен") -> Color(0xFF4ADE80)
+                            low.contains("не подключ") || low.contains("не готов") || low.contains("429") -> Color(0xFFFFA42B)
+                            else -> Color(0xFFE5534B)
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor),
+                            )
+                            Text(
+                                text = line,
+                                color = OrpheusColors.TextPrimary,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -3559,18 +3772,19 @@ private fun DownloadSourcesCard(
                         checkBaselineResultLine = lastResultLine
                         checkSawPress = false
                         checkInProgress = true
-                        if (lossless == null || !lossless.enabled) {
-                            scope.launch {
-                                runCatching {
+                        scope.launch {
+                            runCatching {
+                                if (lossless == null || !lossless.enabled) {
                                     Extensions.restoreBundledLossless()
-                                    Extensions.pressSetting(Extensions.BUNDLED_LOSSLESS_ID, "check")
-                                }.onFailure {
-                                    checkInProgress = false
-                                    checkSawPress = false
                                 }
+                                kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+                                    com.music.spotui.extensions.GatewayAuthManager.ensureReadyForCheck(ctx)
+                                }
+                                Extensions.pressSetting(Extensions.BUNDLED_LOSSLESS_ID, "check")
+                            }.onFailure {
+                                checkInProgress = false
+                                checkSawPress = false
                             }
-                        } else {
-                            Extensions.pressSetting(Extensions.BUNDLED_LOSSLESS_ID, "check")
                         }
                     }
                     .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -3590,6 +3804,45 @@ private fun DownloadSourcesCard(
                     .heightIn(min = 44.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(DOWNLOADS_INNER_BG)
+                    .border(1.dp, DOWNLOADS_CARD_BORDER, RoundedCornerShape(14.dp))
+                    .clickable(enabled = !authStatus.busy && !checkInProgress) {
+                        checkBaselineLogTick = logTick
+                        checkBaselineResultIdx = lastResultIdx
+                        checkBaselineResultLine = lastResultLine
+                        checkSawPress = false
+                        checkInProgress = true
+                        scope.launch {
+                            runCatching {
+                                com.music.spotui.extensions.GatewayAuthManager.reconnectAuto(ctx)
+                                if (Extensions.isReady) {
+                                    Extensions.pressSetting(Extensions.BUNDLED_LOSSLESS_ID, "check")
+                                } else {
+                                    checkInProgress = false
+                                }
+                            }.onFailure {
+                                checkInProgress = false
+                                checkSawPress = false
+                            }
+                        }
+                    }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = "Переподключить",
+                    color = OrpheusColors.TextPrimary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(DOWNLOADS_INNER_BG)
+                    .border(1.dp, DOWNLOADS_CARD_BORDER, RoundedCornerShape(14.dp))
                     .clickable(onClick = onUpdateZip)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
@@ -3636,6 +3889,7 @@ internal fun FlacFallbackSettingsSection(
     wifiFlacUpgrade: Boolean,
     onWifiFlacUpgradeChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    wifiUpgradeAllowed: Boolean = true,
 ) {
     Column(
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -3646,6 +3900,7 @@ internal fun FlacFallbackSettingsSection(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(TONAL_OUTER_RADIUS))
                 .background(DOWNLOADS_CARD_BG)
+                .border(1.dp, DOWNLOADS_CARD_BORDER, RoundedCornerShape(TONAL_OUTER_RADIUS))
                 .padding(16.dp),
         ) {
             Text(
@@ -3677,13 +3932,19 @@ internal fun FlacFallbackSettingsSection(
             )
         }
 
+        val effectiveWifiUpgrade = wifiFlacUpgrade && wifiUpgradeAllowed
         TonalSwitchRow(
-            title = "Улучшать AAC до FLAC по Wi-Fi",
-            subtitle = "По вашему согласию: обновлять AAC-копии до FLAC по безлимитному Wi-Fi. Старая копия сохраняется до проверки новой.",
-            checked = wifiFlacUpgrade,
+            title = "Улучшать AAC до FLAC",
+            subtitle = if (wifiUpgradeAllowed) {
+                "Заменяет скачанные AAC на FLAC сразу после включения, при подключении к Wi-Fi, новых загрузках или восстановлении источников."
+            } else {
+                "Недоступно для среднего и низкого качества. Выберите «Высокое качество» (FLAC), чтобы включить улучшение."
+            },
+            checked = effectiveWifiUpgrade,
+            enabled = wifiUpgradeAllowed,
             shape = RoundedCornerShape(TONAL_OUTER_RADIUS),
-            subtitleMaxLines = 4,
-            onChecked = onWifiFlacUpgradeChange,
+            subtitleMaxLines = 5,
+            onChecked = { if (wifiUpgradeAllowed) onWifiFlacUpgradeChange(it) },
         )
     }
 }
@@ -3703,6 +3964,7 @@ private fun FlacPolicyOptionRow(
             .heightIn(min = 52.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(if (selected) TONAL_SURFACE_SELECTED else DOWNLOADS_INNER_BG)
+            .border(1.dp, if (selected) DOWNLOADS_CORAL.copy(alpha = 0.35f) else DOWNLOADS_CARD_BORDER, RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .padding(12.dp),
     ) {

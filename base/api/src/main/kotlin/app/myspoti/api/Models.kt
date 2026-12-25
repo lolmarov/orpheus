@@ -35,6 +35,198 @@ private val YTM_VIDEO_ID_PATTERN = Regex("^[A-Za-z0-9_-]{11}$")
 private val YTM_WATCH_V_PATTERN = Regex("[?&]v=([A-Za-z0-9_-]{11})")
 private val GOOGLE_WH_PARAM_PATTERN = Regex("=w(\\d+)-h(\\d+)[^&?\\s]*")
 private val GOOGLE_S_PARAM_PATTERN = Regex("=s(\\d+)[^&?\\s]*")
+private val LEGACY_4_3_YTIMG_PATTERN = Regex(
+    """https?://i\.ytimg\.com/vi(?:_webp)?/[A-Za-z0-9_-]+/(?:hqdefault|sddefault|default)\.(?:jpg|webp)(?:\?.*)?$""",
+    RegexOption.IGNORE_CASE,
+)
+private val VIDEO_OR_CANVAS_EXT_PATTERN = Regex("""\.(?:mp4|m3u8|webm|mkv|mov|ts)(?:[?#]|$)""", RegexOption.IGNORE_CASE)
+
+/** Version tag mixed into Glide disk cache keys for letterbox-trimmed legacy YouTube thumbnails. */
+const val POSTER_CACHE_KEY_VERSION: String = "yt-trim-v3"
+
+/** True when [url] refers to a video or Spotify Canvas asset that must never be processed as a thumbnail. */
+fun isVideoOrCanvasMediaUrl(url: String): Boolean {
+    val trimmed = url.trim()
+    if (trimmed.isEmpty()) return false
+    val lower = trimmed.lowercase()
+    return "canvaz.scdn.co" in lower ||
+        "googlevideo.com" in lower ||
+        "videoplayback" in lower ||
+        "/canvas/" in lower ||
+        VIDEO_OR_CANVAS_EXT_PATTERN.containsMatchIn(lower)
+}
+
+/**
+ * True only for legacy 4:3 `i.ytimg.com` thumbnail URLs (`hqdefault`, `sddefault`, `default`)
+ * that may contain baked-in black letterbox bars. Always false for video/Canvas, `maxresdefault`,
+ * `hq720`, `mqdefault`, Google-hosted artwork, Spotify covers, and URLs with `sqp=`/`rs=`.
+ */
+fun isLegacyLetterboxedYtimgUrl(url: String): Boolean {
+    val trimmed = url.trim()
+    if (trimmed.isEmpty() || isVideoOrCanvasMediaUrl(trimmed)) return false
+    val lower = trimmed.lowercase()
+    if ("sqp=" in lower || "rs=" in lower) return false
+    return LEGACY_4_3_YTIMG_PATTERN.matches(trimmed)
+}
+
+/**
+ * Unified poster representation shared by Audio, Clip-Loading, and Clip-Error states.
+ * Wave 2 `PlayerScreen` reads this single model so image URL, aspect bounds, and cache version
+ * stay consistent across playback mode transitions.
+ */
+data class FullPosterModel(
+    val primaryUrl: String,
+    val fallbackUrl: String = "",
+    val width: Int? = null,
+    val height: Int? = null,
+    val isLegacyLetterboxed: Boolean = false,
+    val cacheKeyVersion: String = POSTER_CACHE_KEY_VERSION,
+    val hasNoBetterVariant: Boolean = false,
+) {
+    val aspectRatio: Float?
+        get() = if (width != null && height != null && width > 0 && height > 0) {
+            width.toFloat() / height.toFloat()
+        } else null
+}
+
+/**
+ * Picks the best full uncropped, unletterboxed poster variant from [this], preferring non-legacy
+ * variants over 4:3 `hqdefault`/`sddefault` even when the legacy frame reports slightly more pixels.
+ * Preserves the original aspect ratio of the selected image.
+ */
+fun List<Image>.bestFullPoster(minPx: Int = 600): Image? {
+    val valid = filter { it.url.isNotBlank() && !isVideoOrCanvasMediaUrl(it.url) }
+    if (valid.isEmpty()) return null
+    val nonLegacy = valid.filterNot { isLegacyLetterboxedYtimgUrl(it.url) }
+    val pool = nonLegacy.ifEmpty { valid }
+    return pool.best(minPx)
+}
+
+/**
+ * Bounded, thread-safe in-memory catalog mapping YouTube video IDs to their parsed poster
+ * [Image] candidates (LRU capacity [MAX_ENTRIES]). Populated by `YtmParse` whenever artwork
+ * thumbnails are parsed for a known `videoId` so `PlayerScreen` can select the best full
+ * uncropped/unletterboxed poster variant and a real fallback URL instead of an empty list.
+ */
+object YtmPosterCatalog {
+    const val MAX_ENTRIES: Int = 512
+    private const val MAX_IMAGES_PER_VIDEO: Int = 16
+
+    private val lock = Any()
+    private val cache = object : LinkedHashMap<String, List<Image>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Image>>?): Boolean =
+            size > MAX_ENTRIES
+    }
+
+    private fun imageArea(img: Image): Long =
+        (img.width ?: 0).coerceAtLeast(0).toLong() * (img.height ?: 0).coerceAtLeast(0).toLong()
+
+    private fun imageTier(img: Image): Int = if (isLegacyLetterboxedYtimgUrl(img.url)) 0 else 1
+
+    /** Records parsed [images] for [videoIdOrUri], merging with any existing non-legacy candidates. */
+    fun record(videoIdOrUri: String?, images: List<Image>) {
+        val videoId = extractYtmVideoId(videoIdOrUri) ?: return
+        val filtered = images.filter { it.url.isNotBlank() && !isVideoOrCanvasMediaUrl(it.url) }
+        if (filtered.isEmpty()) return
+        synchronized(lock) {
+            val merged = LinkedHashMap<String, Image>()
+            for (img in cache[videoId].orEmpty() + filtered) {
+                val url = cleanYtmThumbnailUrl(img.url)
+                if (url.isBlank()) continue
+                val normalized = if (url == img.url) img else img.copy(url = url)
+                val prev = merged[url]
+                if (prev == null || imageArea(normalized) > imageArea(prev)) {
+                    merged[url] = normalized
+                }
+            }
+            cache[videoId] = merged.values
+                .sortedWith(compareByDescending<Image> { imageTier(it) }.thenByDescending { imageArea(it) })
+                .take(MAX_IMAGES_PER_VIDEO)
+        }
+    }
+
+    /** Returns an immutable snapshot of known poster candidates for [videoIdOrUri], or empty if unknown. */
+    fun candidatesFor(videoIdOrUri: String?): List<Image> {
+        val videoId = extractYtmVideoId(videoIdOrUri) ?: return emptyList()
+        return synchronized(lock) { cache[videoId]?.toList().orEmpty() }
+    }
+
+    /** Current number of cached video entries (primarily for tests/diagnostics). */
+    fun size(): Int = synchronized(lock) { cache.size }
+
+    /** Clears all cached entries (for unit tests). */
+    fun clear() {
+        synchronized(lock) { cache.clear() }
+    }
+}
+
+/**
+ * Resolves a [FullPosterModel] for Audio, Clip-Loading, and Clip-Error display.
+ * Prefers full uncropped/unletterboxed variants from [candidates], falls back to [fallbackCoverUri],
+ * and finally falls back to `hqdefault.jpg` (marking [FullPosterModel.hasNoBetterVariant] = true)
+ * when only a video id is known.
+ */
+fun resolveYtmFullPoster(
+    candidates: List<Image>,
+    fallbackCoverUri: String?,
+    uriOrUrl: String?,
+    minPx: Int = 600,
+): FullPosterModel {
+    val bestCandidate = candidates.bestFullPoster(minPx)
+    if (bestCandidate != null) {
+        val url = resolveYtmCoverUri(bestCandidate.url, uriOrUrl, minPx)
+        val isLegacy = isLegacyLetterboxedYtimgUrl(url)
+        val secondaryCandidate = candidates
+            .asSequence()
+            .filter { it.url.isNotBlank() && !isVideoOrCanvasMediaUrl(it.url) }
+            .map { resolveYtmCoverUri(it.url, uriOrUrl, minPx) }
+            .firstOrNull { it.isNotBlank() && it != url }
+        val resolvedCoverFallback = resolveYtmCoverUri(fallbackCoverUri, uriOrUrl, minPx)
+            .takeIf { it.isNotBlank() && it != url }
+        val defaultHqFallback = extractYtmVideoId(uriOrUrl)
+            ?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
+            ?.takeIf { it != url }
+        val fallback = secondaryCandidate
+            ?: resolvedCoverFallback
+            ?: if (isLegacy) "" else defaultHqFallback.orEmpty()
+        return FullPosterModel(
+            primaryUrl = url,
+            fallbackUrl = if (fallback == url) "" else fallback,
+            width = bestCandidate.width,
+            height = bestCandidate.height,
+            isLegacyLetterboxed = isLegacy,
+            cacheKeyVersion = POSTER_CACHE_KEY_VERSION,
+            hasNoBetterVariant = isLegacy && candidates.all { isLegacyLetterboxedYtimgUrl(it.url) },
+        )
+    }
+
+    val resolvedFallback = resolveYtmCoverUri(fallbackCoverUri, uriOrUrl, minPx)
+    if (resolvedFallback.isBlank()) {
+        return FullPosterModel(
+            primaryUrl = "",
+            fallbackUrl = "",
+            hasNoBetterVariant = true,
+        )
+    }
+    val isLegacy = isLegacyLetterboxedYtimgUrl(resolvedFallback)
+    val inferredDims = when {
+        resolvedFallback.contains("/maxresdefault.", ignoreCase = true) -> 1280 to 720
+        resolvedFallback.contains("/hq720.", ignoreCase = true) -> 1280 to 720
+        resolvedFallback.contains("/sddefault.", ignoreCase = true) -> 640 to 480
+        resolvedFallback.contains("/hqdefault.", ignoreCase = true) -> 480 to 360
+        resolvedFallback.contains("/mqdefault.", ignoreCase = true) -> 320 to 180
+        else -> null
+    }
+    return FullPosterModel(
+        primaryUrl = resolvedFallback,
+        fallbackUrl = "",
+        width = inferredDims?.first,
+        height = inferredDims?.second,
+        isLegacyLetterboxed = isLegacy,
+        cacheKeyVersion = POSTER_CACHE_KEY_VERSION,
+        hasNoBetterVariant = isLegacy,
+    )
+}
 
 /** Extracts an 11-character YouTube video id from a YTM URI, `ytm:` key, watch URL, or bare id. */
 fun extractYtmVideoId(uriOrUrl: String?): String? {

@@ -1,6 +1,7 @@
 package com.music.spotui.ui.navigation
 
 import androidx.annotation.DrawableRes
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import app.myspoti.engine.R
 
 sealed class Routes(
@@ -139,7 +140,45 @@ fun aiDjRoute(prompt: String = ""): String =
 fun androidx.navigation.NavController.navigateSingleTop(route: String) =
     navigate(route) { launchSingleTop = true }
 
+/**
+ * Shared top-level tab navigation used by both the bottom navigation bar/rail and cross-tab
+ * jumps (such as "Найти в Spotify" / "Найти клип / открыть в YT Music" from [SongOptionsSheet]).
+ *
+ * Always pops up to the graph's start destination so one top-level tab is never stacked on top of
+ * another (preventing Search from being saved or restored over Library).
+ */
+fun androidx.navigation.NavController.navigateTopLevelTab(
+    route: String,
+    saveState: Boolean = true,
+    restoreState: Boolean = route != Routes.Home.route,
+) {
+    val startId = graph.findStartDestination().id
+    navigate(route) {
+        popUpTo(startId) { this.saveState = saveState }
+        launchSingleTop = true
+        this.restoreState = restoreState
+    }
+}
+
+/**
+ * Derives the visually highlighted bottom-bar tab strictly from the actual NavHost destination
+ * (and, while on a subpage, the nearest top-level tab on the back stack), avoiding drift from
+ * shadow mutable tab state.
+ */
+fun resolveSelectedTabRoute(
+    currentRoute: String?,
+    modeRoutes: Set<String>,
+    backStackRoutes: List<String> = emptyList(),
+): String {
+    if (currentRoute != null && currentRoute in modeRoutes) return currentRoute
+    for (i in backStackRoutes.lastIndex downTo 0) {
+        val candidate = backStackRoutes[i]
+        if (candidate in modeRoutes) return candidate
+    }
+    return Routes.Home.route
+}
+
 fun androidx.navigation.NavController.navigateLibraryDownloaded() {
     com.music.spotui.data.local.HubLibraryNavigation.requestDownloadedFilter()
-    navigate(Routes.Library.route) { launchSingleTop = true }
+    navigateTopLevelTab(Routes.Library.route)
 }

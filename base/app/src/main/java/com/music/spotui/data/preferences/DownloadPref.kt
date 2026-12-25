@@ -29,6 +29,16 @@ fun isDownloadsEnabled(context: Context): Boolean = ProfilePrefs.getBoolean(pref
 
 fun setDownloadsEnabled(context: Context, on: Boolean) = prefs(context).edit().putBoolean(ProfilePrefs.key(KEY_ENABLED), on).apply()
 
+/** True if the user (or legacy migration) explicitly persisted a lossy/lossless preference. */
+fun hasExplicitLossyPref(context: Context): Boolean {
+    val p = prefs(context)
+    return p.contains(ProfilePrefs.key(KEY_LOSSY)) ||
+        p.contains(KEY_LOSSY) ||
+        p.contains(ProfilePrefs.key(KEY_SMALL)) ||
+        p.contains(ProfilePrefs.key(KEY_AAC320)) ||
+        p.contains(ProfilePrefs.key(KEY_ASK))
+}
+
 /** The 96–320 kbit/s setting. */
 fun isLossyDownloads(context: Context): Boolean {
     val p = prefs(context)

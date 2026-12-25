@@ -131,8 +131,19 @@ class SpotifyCatalog(private val gql: Gql, private val http: app.myspoti.spotify
     override suspend fun albumTracks(uri: Uri, offset: Int, limit: Int): Page<Track> {
         val a = albumUnion(uri, offset, limit)
         val cover = album(a)
+        val albumGenres = buildList {
+            a.str("genre")?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+            addAll(genreNames(a.list("genres")))
+            addAll(genreNames(a.list("genres.items")))
+        }.distinct().joinToString(", ")
         return page(a.at("tracksV2"), offset) { row ->
             track(row.at("track"), row.str("uid"))?.let { t ->
+                if (albumGenres.isNotBlank() && app.myspoti.api.TrackFactsCache.get(t.uri)?.genre.isNullOrBlank()) {
+                    app.myspoti.api.TrackFactsCache.put(
+                        t.uri,
+                        app.myspoti.api.TrackFacts(genre = albumGenres, genreFromAlbum = true),
+                    )
+                }
                 t.copy(album = t.album ?: cover?.let { AlbumRef(it.uri, it.name, it.images) })
             }
         }

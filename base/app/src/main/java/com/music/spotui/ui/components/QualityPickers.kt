@@ -36,12 +36,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.myspoti.engine.R
+import com.music.spotui.data.preferences.DownloadNetworkMode
 import com.music.spotui.data.preferences.DownloadQuality
-import com.music.spotui.data.preferences.DownloadSource
+import com.music.spotui.data.preferences.FlacDownloadSource
 import com.music.spotui.data.preferences.StreamingQuality
+import com.music.spotui.data.preferences.getDownloadNetworkMode
 import com.music.spotui.data.preferences.getDownloadQuality
-import com.music.spotui.data.preferences.getDownloadSource
-import com.music.spotui.data.preferences.setDownloadSource
+import com.music.spotui.data.preferences.getFlacDownloadSource
+import com.music.spotui.data.preferences.setDownloadNetworkMode
+import com.music.spotui.data.preferences.setFlacDownloadSource
 import com.music.spotui.data.preferences.getStreamingQuality
 import com.music.spotui.data.preferences.setDownloadQuality
 import com.music.spotui.data.preferences.setStreamingQuality
@@ -78,7 +81,10 @@ fun StreamingQualityPicker(modifier: Modifier = Modifier, cellular: Boolean = fa
 
 /** Downloads: off, FLAC CD quality or FLAC hi-res; saved at once. */
 @Composable
-fun DownloadQualityPicker(modifier: Modifier = Modifier) {
+fun DownloadQualityPicker(
+    modifier: Modifier = Modifier,
+    onQualityChanged: ((DownloadQuality) -> Unit)? = null,
+) {
     val ctx = LocalContext.current
     var current by remember { mutableStateOf(getDownloadQuality(ctx)) }
     QualityGroup(
@@ -87,10 +93,15 @@ fun DownloadQualityPicker(modifier: Modifier = Modifier) {
         options = listOf(
             Option(DownloadQuality.OFF, R.string.quality_download_off, R.string.quality_download_off_detail),
             Option(DownloadQuality.FLAC, R.string.quality_download_flac, R.string.quality_download_flac_detail),
+            Option(DownloadQuality.MEDIUM, R.string.quality_download_medium, R.string.quality_download_medium_detail),
             Option(DownloadQuality.LOSSY, R.string.quality_download_lossy, R.string.quality_download_lossy_detail),
         ),
         selected = current,
-        onSelect = { current = it; setDownloadQuality(ctx, it) },
+        onSelect = {
+            current = it
+            setDownloadQuality(ctx, it)
+            onQualityChanged?.invoke(it)
+        },
         modifier = modifier,
     )
 }
@@ -98,24 +109,50 @@ fun DownloadQualityPicker(modifier: Modifier = Modifier) {
 private class Option<T>(val value: T, val label: Int, val detail: Int)
 
 /**
- * Where a download comes from: the extension's own order, or one named service. Sits under the
- * download quality, because the two are read together ("FLAC 24 from Tidal, 320 from anyone").
+ * Three-mode FLAC download source selector (PLAN.MD § 1.1).
+ * Shown only when download quality is FLAC; preserves the saved value across AAC/OFF switches.
  */
 @Composable
-fun DownloadSourcePicker(modifier: Modifier = Modifier) {
+fun FlacDownloadSourcePicker(modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
-    var current by remember { mutableStateOf(getDownloadSource(ctx)) }
+    var current by remember { mutableStateOf(getFlacDownloadSource(ctx)) }
     QualityGroup(
-        title = stringResource(R.string.source_download_title),
-        detail = stringResource(R.string.source_download_detail),
+        title = stringResource(R.string.flac_source_mode_title),
+        detail = stringResource(R.string.flac_source_mode_detail),
         options = listOf(
-            Option(DownloadSource.AUTO, R.string.source_download_auto, R.string.source_download_auto_detail),
-            Option(DownloadSource.QOBUZ, R.string.source_download_qobuz, R.string.source_download_qobuz_detail),
-            Option(DownloadSource.TIDAL, R.string.source_download_tidal, R.string.source_download_tidal_detail),
-            Option(DownloadSource.DEEZER, R.string.source_download_deezer, R.string.source_download_deezer_detail),
+            Option(FlacDownloadSource.AUTO, R.string.flac_source_auto, R.string.flac_source_auto_detail),
+            Option(FlacDownloadSource.SERVER_ONLY, R.string.flac_source_server_only, R.string.flac_source_server_only_detail),
+            Option(FlacDownloadSource.PHONE_ONLY, R.string.flac_source_phone_only, R.string.flac_source_phone_only_detail),
         ),
         selected = current,
-        onSelect = { current = it; setDownloadSource(ctx, it) },
+        onSelect = {
+            current = it
+            setFlacDownloadSource(ctx, it)
+        },
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun DownloadNetworkModePicker(
+    modifier: Modifier = Modifier,
+    onModeChanged: ((DownloadNetworkMode) -> Unit)? = null,
+) {
+    val ctx = LocalContext.current
+    var current by remember { mutableStateOf(getDownloadNetworkMode(ctx)) }
+    QualityGroup(
+        title = stringResource(R.string.download_network_title),
+        detail = stringResource(R.string.download_network_detail),
+        options = listOf(
+            Option(DownloadNetworkMode.ANY, R.string.download_network_any, R.string.download_network_any_detail),
+            Option(DownloadNetworkMode.WIFI_ONLY, R.string.download_network_wifi_only, R.string.download_network_wifi_only_detail),
+        ),
+        selected = current,
+        onSelect = {
+            current = it
+            setDownloadNetworkMode(ctx, it)
+            onModeChanged?.invoke(it)
+        },
         modifier = modifier,
     )
 }

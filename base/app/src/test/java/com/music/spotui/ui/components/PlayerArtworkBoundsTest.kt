@@ -266,6 +266,25 @@ class PlayerArtworkBoundsTest {
         assertNotEquals("Legacy 4:3 ytimg cache key must be versioned", digestOf(base), digestOf(legacyKey))
         assertEquals("Clean wide maxresdefault must keep base cache key", digestOf(base), digestOf(wideKey))
         assertEquals("Spotify cover must keep base cache key", digestOf(base), digestOf(spotifyKey))
+        assertEquals(app.myspoti.api.POSTER_CACHE_KEY_VERSION, DataSaverGlide.YtLetterboxTrim.CACHE_KEY_VERSION)
+    }
+
+    @Test
+    fun unifiedFullPosterModelMatchesAcrossAudioClipLoadingAndClipErrorStates() {
+        val candidates = listOf(
+            app.myspoti.api.Image("https://i.ytimg.com/vi/dQw4w9WgXcQ/sddefault.jpg", 640, 480),
+            app.myspoti.api.Image("https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg", 1280, 720),
+        )
+        val audioPoster = app.myspoti.api.resolveYtmFullPoster(candidates, null, "ytmusic:track:dQw4w9WgXcQ")
+        val clipLoadingPoster = app.myspoti.api.resolveYtmFullPoster(candidates, null, "ytmusic:track:dQw4w9WgXcQ")
+        val clipErrorPoster = app.myspoti.api.resolveYtmFullPoster(candidates, null, "ytmusic:track:dQw4w9WgXcQ")
+
+        assertEquals(audioPoster, clipLoadingPoster)
+        assertEquals(audioPoster, clipErrorPoster)
+        assertEquals("https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg", audioPoster.primaryUrl)
+        assertFalse(audioPoster.isLegacyLetterboxed)
+        assertFalse(audioPoster.hasNoBetterVariant)
+        assertEquals(16f / 9f, audioPoster.aspectRatio!!, 0.01f)
     }
 
     @Test

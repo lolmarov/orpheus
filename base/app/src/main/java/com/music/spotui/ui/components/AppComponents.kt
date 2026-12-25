@@ -17,6 +17,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +57,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
@@ -88,6 +90,7 @@ import com.music.spotui.ui.theme.AppBackground
 import com.music.spotui.ui.theme.OrpheusColors
 import com.music.spotui.ui.viewmodel.PlayerViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 /**
@@ -447,37 +450,64 @@ fun MiniPlayer() {
         CanvasPlayer.preload(context, url)
     }
 
-    // Warm only the next cover. Never spend mobile data on speculative artwork.
-    val nextSong = np.next
-    val nextCover = remember(nextSong?.coverUri, nextSong?.url, nextSong?.spotifyTrackId) {
-        if (nextSong == null) "" else app.myspoti.api.resolveYtmCoverUri(nextSong.coverUri, nextSong.url.ifBlank { nextSong.spotifyTrackId })
+    // Warm prev and next covers (online or LocalPlayer/YTM). Never spend mobile data on speculative artwork.
+    val localActive by com.music.spotui.di.LocalPlayer.active
+    val (prevSong, nextSong) = np.prev to np.next
+    val neighborCovers = remember(localActive, np.uri, prevSong?.coverUri, prevSong?.url, prevSong?.spotifyTrackId, nextSong?.coverUri, nextSong?.url, nextSong?.spotifyTrackId) {
+        val (prevRaw, prevKey, nextRaw, nextKey) = if (localActive) {
+            val (lp, ln) = com.music.spotui.di.LocalPlayer.neighbourTracks()
+            arrayOf(
+                lp?.artUri?.toString().orEmpty(),
+                lp?.catalogKey.orEmpty(),
+                ln?.artUri?.toString().orEmpty(),
+                ln?.catalogKey.orEmpty(),
+            )
+        } else {
+            arrayOf(
+                prevSong?.coverUri.orEmpty(),
+                prevSong?.url.orEmpty().ifBlank { prevSong?.spotifyTrackId.orEmpty() },
+                nextSong?.coverUri.orEmpty(),
+                nextSong?.url.orEmpty().ifBlank { nextSong?.spotifyTrackId.orEmpty() },
+            )
+        }
+        val prevResolved = if (prevRaw.isBlank()) "" else app.myspoti.api.resolveYtmCoverUri(prevRaw, prevKey)
+        val nextResolved = if (nextRaw.isBlank()) "" else app.myspoti.api.resolveYtmCoverUri(nextRaw, nextKey)
+        listOf(nextResolved, prevResolved).filter { it.isNotBlank() }.distinct()
     }
+    val nextCover = neighborCovers.firstOrNull().orEmpty()
     val warmScope = rememberCoroutineScope()
-    DisposableEffect(nextCover, com.music.spotui.data.DataSaver.active, com.music.spotui.data.DataSaver.metered) {
-        if (nextCover.isBlank() || com.music.spotui.data.DataSaver.active ||
-            com.music.spotui.data.DataSaver.metered) return@DisposableEffect onDispose {}
+    DisposableEffect(
+        neighborCovers,
+        com.music.spotui.data.DataSaver.active,
+        com.music.spotui.data.DataSaver.metered,
+    ) {
+        if (neighborCovers.isEmpty() || com.music.spotui.data.DataSaver.active ||
+            com.music.spotui.data.DataSaver.metered ||
+            !com.music.spotui.data.offline.NetworkMonitor.online.value) return@DisposableEffect onDispose {}
         val targets = mutableListOf<com.bumptech.glide.request.target.Target<*>>()
         val job = warmScope.launch {
             delay(1_200)
-            if (com.music.spotui.data.DataSaver.active || com.music.spotui.data.DataSaver.metered) return@launch
-            val thumb = com.bumptech.glide.Glide.with(context).load(nextCover)
-                .override(COVER_DECODE_PX, COVER_DECODE_PX)
-                .priority(Priority.LOW)
-                .into(object : CustomTarget<Drawable>() {
-                    override fun onResourceReady(resource: Drawable, transition: Transition<in Drawable>?) {
-                        // One call extracts both colours and reuses the 128 px cover just cached.
-                        Palette().extractCoverColors(context, nextCover) { _, _ -> }
-                    }
-                    override fun onLoadCleared(placeholder: Drawable?) {}
-                    override fun onLoadFailed(errorDrawable: Drawable?) {}
-                })
-            targets += thumb
-            val large = app.myspoti.host.android.Covers.large(nextCover)
-            if (large != nextCover) {
-                val largeTarget = com.bumptech.glide.Glide.with(context).downloadOnly().load(large)
+            if (com.music.spotui.data.DataSaver.active || com.music.spotui.data.DataSaver.metered ||
+                !com.music.spotui.data.offline.NetworkMonitor.online.value) return@launch
+            neighborCovers.forEachIndexed { idx, cover ->
+                val thumb = com.bumptech.glide.Glide.with(context).load(cover)
+                    .override(COVER_DECODE_PX, COVER_DECODE_PX)
                     .priority(Priority.LOW)
-                    .submit()
-                targets += largeTarget
+                    .into(object : CustomTarget<Drawable>() {
+                        override fun onResourceReady(resource: Drawable, transition: Transition<in Drawable>?) {
+                            if (idx == 0) Palette().extractCoverColors(context, cover) { _, _ -> }
+                        }
+                        override fun onLoadCleared(placeholder: Drawable?) {}
+                        override fun onLoadFailed(errorDrawable: Drawable?) {}
+                    })
+                targets += thumb
+                val large = app.myspoti.host.android.Covers.large(cover)
+                if (large != cover && large.startsWith("http")) {
+                    val largeTarget = com.bumptech.glide.Glide.with(context).downloadOnly().load(large)
+                        .priority(Priority.LOW)
+                        .submit()
+                    targets += largeTarget
+                }
             }
         }
         onDispose {
@@ -503,15 +533,30 @@ fun MiniPlayer() {
     val frame = rememberFrameClock(songPlayingState && !com.music.spotui.ui.navigation.PlayerSheet.open.value, fps = 4)
 
     // Swipe the track info left/right to change track: [previous, current, next].
+    // Only commit a skip after a real user drag so resets/recompositions never fire extra actions.
     val pager = androidx.compose.foundation.pager.rememberPagerState(initialPage = 1, pageCount = { 3 })
     LaunchedEffect(songId) { if (pager.currentPage != 1) pager.scrollToPage(1) }
+    var userSwiped by remember { mutableStateOf(false) }
     LaunchedEffect(pager) {
-        androidx.compose.runtime.snapshotFlow { pager.settledPage }.collect { page ->
-            when (page) {
-                2 -> SongPlayer.swipeNext()
-                0 -> SongPlayer.previous()
-            }
+        pager.interactionSource.interactions.collect {
+            if (it is DragInteraction.Start) userSwiped = true
         }
+    }
+    LaunchedEffect(pager) {
+        androidx.compose.runtime.snapshotFlow { pager.settledPage }
+            .distinctUntilChanged()
+            .collect { page ->
+                if (page == 1) return@collect
+                if (!userSwiped) {
+                    pager.scrollToPage(1)
+                    return@collect
+                }
+                userSwiped = false
+                when (page) {
+                    2 -> SongPlayer.swipeNext()
+                    0 -> SongPlayer.previous()
+                }
+            }
     }
 
     if (AppModePref.mode == AppMode.HUB) {
@@ -781,10 +826,13 @@ private fun HubMiniPlayer(
             .fillMaxWidth()
             .padding(horizontal = horizontalMargin)
             .height(barHeight)
+            .clipToBounds()
             .onGloballyPositioned { com.music.spotui.ui.navigation.PlayerSheet.miniTop = it.boundsInWindow().top }
             .shadow(if (isFrostedPill) 12.dp else 10.dp, shape)
             .clip(shape)
-            .pressable(0.97f) { com.music.spotui.ui.navigation.PlayerSheet.show() },
+            .pressable(0.97f) {
+                if (!pager.isScrollInProgress) com.music.spotui.ui.navigation.PlayerSheet.show()
+            },
     ) {
         if (isFrostedPill) {
             // Variant A (FROSTED_PILL): multi-color blurred radial + diagonal cover glow over #0F1016
@@ -964,14 +1012,14 @@ private fun HubMiniPlayer(
             }
         }
 
-        // Main aligned content row: 44 dp cover (9-10 dp radius) + pager + controls
+        // Main aligned content row: 44 dp cover (9-10 dp radius) + pager + controls (>=48 dp hit targets)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(
                     start = 10.dp,
-                    end = 12.dp,
+                    end = 6.dp,
                     top = if (isFrostedPill) 0.dp else 2.dp,
                     bottom = if (isFrostedPill) 3.dp else 0.dp,
                 ),
@@ -1027,7 +1075,10 @@ private fun HubMiniPlayer(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth().titleMarquee(enabled = showScrollingTitle && page == activePage, iterations = Int.MAX_VALUE),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .titleMarquee(enabled = showScrollingTitle && page == activePage, iterations = Int.MAX_VALUE)
+                            .padding(horizontal = 1.dp),
                     )
                     if (!showAdIndicator || hasMusicalTrack) {
                         Spacer(Modifier.height(2.dp))
@@ -1057,36 +1108,47 @@ private fun HubMiniPlayer(
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false).titleMarquee(enabled = showScrollingTitle && page == activePage, iterations = Int.MAX_VALUE),
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .titleMarquee(enabled = showScrollingTitle && page == activePage, iterations = Int.MAX_VALUE)
+                                    .padding(horizontal = 1.dp),
                             )
                         }
                     }
                 }
             }
 
+            val canLikeDisplayed = pager.currentPage == 1 && !pager.isScrollInProgress && outgoing == null
             if (SongPlayer.canLike) {
-                val npSong = com.music.spotui.ui.screens.nowPlayingSong(vm)
+                val npSong = remember(songId, np.uri, songTitle, songSinger, songCoverUri) {
+                    com.music.spotui.ui.screens.nowPlayingSong(vm)
+                }
                 DoubleLikeHeartButton(
-                    liked = liked,
+                    liked = canLikeDisplayed && liked,
                     requestProvider = {
-                        com.music.spotui.data.repository.DualCatalogService.resolveNowPlayingRequest(npSong, liked)
+                        if (canLikeDisplayed) {
+                            com.music.spotui.data.repository.DualCatalogService.resolveNowPlayingRequest(npSong, liked)
+                        } else null
                     },
-                    onSingleTap = { vm.updateLikeState(!liked) },
-                    hitSize = 36.dp,
+                    onSingleTap = {
+                        if (canLikeDisplayed) vm.updateLikeState(!liked)
+                    },
+                    hitSize = 48.dp,
                     heartSize = 18.dp,
                     likedTint = OrpheusColors.AccentCoral,
                     unlikedTint = Color.White.copy(alpha = 0.76f),
                 )
-                Spacer(Modifier.width(4.dp))
             }
 
             val togglePlayback = {
-                if (songPlayingState) {
-                    SongPlayer.pause()
-                    vm.updateSongState(songCoverUri, songTitle, songSinger, false, songId, vm.currentSongIndex.value, vm.currentSongAlbum.value)
-                } else {
-                    SongPlayer.play()
-                    vm.updateSongState(songCoverUri, songTitle, songSinger, true, songId, vm.currentSongIndex.value, vm.currentSongAlbum.value)
+                if (!pager.isScrollInProgress) {
+                    if (songPlayingState) {
+                        SongPlayer.pause()
+                        vm.updateSongState(songCoverUri, songTitle, songSinger, false, songId, vm.currentSongIndex.value, vm.currentSongAlbum.value)
+                    } else {
+                        SongPlayer.play()
+                        vm.updateSongState(songCoverUri, songTitle, songSinger, true, songId, vm.currentSongIndex.value, vm.currentSongAlbum.value)
+                    }
                 }
             }
 
@@ -1094,23 +1156,30 @@ private fun HubMiniPlayer(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.14f))
                         .pressable(0.92f, onClick = togglePlayback),
                 ) {
-                    PlayPauseIcon(
-                        playing = songPlayingState,
-                        contentDescription = if (songPlayingState) stringResource(R.string.content_description_pause_button) else stringResource(R.string.content_description_play_button),
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp),
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.14f)),
+                    ) {
+                        PlayPauseIcon(
+                            playing = songPlayingState,
+                            contentDescription = if (songPlayingState) stringResource(R.string.content_description_pause_button) else stringResource(R.string.content_description_play_button),
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             } else {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .pressable(0.92f, onClick = togglePlayback),
                 ) {

@@ -40,6 +40,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -55,6 +56,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -90,13 +92,16 @@ import com.music.spotui.data.repository.VideoClipItem
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.di.YtmPlayback
 import com.music.spotui.ui.components.OrpheusHeader
+import com.music.spotui.ui.components.SEARCH_ROW_COVER_SIZE
 import com.music.spotui.ui.components.ServiceInlineIcon
 import com.music.spotui.ui.components.SkeletonList
 import com.music.spotui.ui.components.SongOptionsSheet
 import com.music.spotui.ui.components.YtmSignInDialog
+import com.music.spotui.ui.components.applyCoverCropSpec
 import com.music.spotui.ui.components.bottomBarsSpace
 import com.music.spotui.ui.components.launchVoiceSearch
 import com.music.spotui.ui.components.pressable
+import com.music.spotui.ui.components.resolveCoverTileUrl
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.TabReselect
 import com.music.spotui.ui.navigation.albumRoute
@@ -209,11 +214,19 @@ object SearchTrendsBuilder {
 fun HubSearchScreen(
     navController: NavController,
     searchViewModel: com.music.spotui.ui.viewmodel.SearchViewModel,
+    accountStatusOverride: com.music.spotui.data.repository.AccountStatus? = null,
+    spotifyReadyOverride: Boolean? = null,
+    autoLoadExplore: Boolean = true,
+    onKeyboardDismissed: (() -> Unit)? = null,
 ) {
     GroupedDualSearchScreen(
         navController = navController,
         searchViewModel = searchViewModel,
         ytmOnlyNative = false,
+        accountStatusOverride = accountStatusOverride,
+        spotifyReadyOverride = spotifyReadyOverride,
+        autoLoadExplore = autoLoadExplore,
+        onKeyboardDismissed = onKeyboardDismissed,
     )
 }
 
@@ -237,6 +250,10 @@ private fun GroupedDualSearchScreen(
     navController: NavController,
     searchViewModel: com.music.spotui.ui.viewmodel.SearchViewModel,
     ytmOnlyNative: Boolean,
+    accountStatusOverride: com.music.spotui.data.repository.AccountStatus? = null,
+    spotifyReadyOverride: Boolean? = null,
+    autoLoadExplore: Boolean = true,
+    onKeyboardDismissed: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val dual by searchViewModel.dualResults.collectAsState()
@@ -245,8 +262,14 @@ private fun GroupedDualSearchScreen(
     val suggestions by searchViewModel.dualSuggestions.collectAsState()
     val recentQueries by SearchHistoryPrefs.queries.collectAsState()
     val exploreState by DualHomeRepository.exploreState.collectAsState()
-    val account by AccountRepository.status.collectAsState()
-    val spotifyReady by MyspotiRuntime.api.ready.collectAsState()
+    val repoAccount by AccountRepository.status.collectAsState()
+    val account = accountStatusOverride ?: repoAccount
+    val dummySpotifyReadyFlow = remember { kotlinx.coroutines.flow.MutableStateFlow(false) }
+    val spotifyReadyFlow = remember(spotifyReadyOverride) {
+        if (spotifyReadyOverride != null) dummySpotifyReadyFlow else MyspotiRuntime.api.ready
+    }
+    val collectedSpotifyReady by spotifyReadyFlow.collectAsState()
+    val spotifyReady = spotifyReadyOverride ?: collectedSpotifyReady
     var lastAutoRetriedKey by remember { mutableStateOf<String?>(null) }
 
     val query = searchViewModel.query
@@ -258,32 +281,57 @@ private fun GroupedDualSearchScreen(
     var menuSong by remember { mutableStateOf<SongsModel?>(null) }
     var showYtmLogin by remember { mutableStateOf(false) }
     var preferredService by remember { mutableStateOf<ServiceSource?>(CrossServiceSearchBridge.preferredServiceForSession) }
-    var settledQuery by remember { mutableStateOf(query.trim()) }
-    LaunchedEffect(dual, loading) {
-        if (!loading) {
-            settledQuery = query.trim()
-        }
-    }
+    val activeReqId by searchViewModel.activeRequestId.collectAsState()
+    var loggedFirstRowReqId by remember { mutableStateOf(0L) }
 
     val listState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
-    val dismissKeyboard = { keyboard?.hide(); focusManager.clearFocus() }
+    val dismissKeyboard: () -> Unit = {
+        keyboard?.hide()
+        focusManager.clearFocus()
+        onKeyboardDismissed?.invoke()
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            // Dismiss soft keyboard & focus when switching away from Search (e.g., to Library).
+            dismissKeyboard()
+        }
+    }
     val submitQuery: (String) -> Unit = { raw ->
         val clean = raw.trim()
         if (clean.isNotBlank()) {
             preferredService = nextPreferredServiceOnQueryInput(preferredService, query.trim(), clean)
             SearchHistoryPrefs.record(context, clean)
-            searchViewModel.search(clean)
+            searchViewModel.submitSearch(clean)
             dismissKeyboard()
         }
     }
 
-    LaunchedEffect(Unit) {
-        ProfileCache.ensure(context)
+    val pendingCrossRevision by CrossServiceSearchBridge.pendingRevision.collectAsState()
+    var lastHandledCrossId by remember { mutableStateOf(0L) }
+    LaunchedEffect(pendingCrossRevision) {
         val crossReq = CrossServiceSearchBridge.consumePendingSearch()
-        preferredService = dispatchCrossServiceOrResumeSearch(crossReq, query, searchViewModel)
+        if (crossReq != null && crossReq.id != lastHandledCrossId) {
+            lastHandledCrossId = crossReq.id
+            preferredService = dispatchCrossServiceOrResumeSearch(crossReq, query, searchViewModel)
+        } else if (crossReq == null && lastHandledCrossId == 0L && query.isNotBlank()) {
+            val curResults = searchViewModel.dualResults.value
+            val needsResume = curResults.spotify.isEmpty &&
+                curResults.ytm.isEmpty &&
+                !searchViewModel.dualLoading.value &&
+                !searchViewModel.dualError.value
+            if (needsResume) {
+                preferredService = dispatchCrossServiceOrResumeSearch(null, query, searchViewModel)
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (autoLoadExplore) {
+            ProfileCache.ensure(context)
+        }
         TabReselect.search.collect {
             runCatching { focusRequester.requestFocus() }
             if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
@@ -292,8 +340,10 @@ private fun GroupedDualSearchScreen(
         }
     }
 
-    LaunchedEffect(account.spotifyConnected, account.ytmConnected, ytmOnlyNative) {
-        DualHomeRepository.loadExplore()
+    LaunchedEffect(account.spotifyConnected, account.ytmConnected, ytmOnlyNative, autoLoadExplore) {
+        if (autoLoadExplore) {
+            DualHomeRepository.loadExplore()
+        }
     }
 
     LaunchedEffect(
@@ -504,6 +554,43 @@ private fun GroupedDualSearchScreen(
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
+                }
+            }
+        }
+
+        val activeViewState = resolveHubSearchViewState(
+            dual = dual,
+            activeFilter = activeFilter,
+            spotifyConnected = account.spotifyConnected,
+            ytmConnected = account.ytmConnected,
+            ytmOnlyNative = ytmOnlyNative,
+            preferredService = preferredService,
+            loading = loading,
+            failed = failed,
+            isQueryStale = loading && !dual.query.equals(query.trim(), ignoreCase = true) && dual.query.isNotBlank(),
+        )
+        val preloadEntries = remember(activeViewState.spRows, activeViewState.ytRows, query) {
+            if (query.isBlank()) emptyList() else activeViewState.spRows + activeViewState.ytRows
+        }
+        WarmSearchCovers(
+            list = listState,
+            entries = preloadEntries,
+            queryKey = "${query.trim()}|$activeFilter",
+        )
+        LaunchedEffect(activeReqId, preloadEntries.size) {
+            if (activeReqId > 0L && preloadEntries.isNotEmpty() && loggedFirstRowReqId != activeReqId) {
+                loggedFirstRowReqId = activeReqId
+                runCatching {
+                    app.myspoti.host.android.Logbook.event(
+                        category = "search",
+                        stage = "first_row",
+                        transitionId = activeReqId,
+                        metrics = mapOf(
+                            "rows" to preloadEntries.size.toString(),
+                            "spRows" to activeViewState.spRows.size.toString(),
+                            "ytRows" to activeViewState.ytRows.size.toString(),
+                        ),
+                    )
                 }
             }
         }
@@ -724,17 +811,7 @@ private fun GroupedDualSearchScreen(
             }
         }
 
-        val viewState = resolveHubSearchViewState(
-            dual = dual,
-            activeFilter = activeFilter,
-            spotifyConnected = account.spotifyConnected,
-            ytmConnected = account.ytmConnected,
-            ytmOnlyNative = ytmOnlyNative,
-            preferredService = preferredService,
-            loading = loading,
-            failed = failed,
-            isQueryStale = loading && query.trim() != settledQuery,
-        )
+        val viewState = activeViewState
 
         if (viewState.showFullLoading) {
             item(key = "loading") {
@@ -838,7 +915,7 @@ private fun GroupedDualSearchScreen(
             }
             if (spRows.isEmpty()) {
                 item(key = "sp-empty") {
-                    if (loading && activeFilter != HubSearchFilter.VIDEOS) {
+                    if (viewState.spLoading) {
                         SkeletonList(count = 3, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp))
                     } else if (dual.spotifyFailed) {
                         Row(
@@ -912,7 +989,7 @@ private fun GroupedDualSearchScreen(
             }
             if (ytRows.isEmpty()) {
                 item(key = "ytm-empty") {
-                    if (loading) {
+                    if (viewState.ytLoading) {
                         SkeletonList(count = 4, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp))
                     } else if (dual.ytmFailed) {
                         Row(
@@ -1107,6 +1184,8 @@ internal data class HubSearchViewState(
     val emptyHint: String,
     val showSearchEverywhereAction: Boolean,
     val sectionMode: HubSearchSectionMode,
+    val spLoading: Boolean = false,
+    val ytLoading: Boolean = false,
 )
 
 internal fun nextPreferredServiceOnQueryInput(
@@ -1194,6 +1273,8 @@ internal fun resolveHubSearchViewState(
             emptyHint = "Попробуйте искать во всех разделах.",
             showSearchEverywhereAction = true,
             sectionMode = sectionMode,
+            spLoading = false,
+            ytLoading = showFullLoading || (loading && !effectiveDual.isComplete && !effectiveDual.ytmFailed),
         )
     }
 
@@ -1204,8 +1285,13 @@ internal fun resolveHubSearchViewState(
 
     val spRows = if (showSpotifySection) buildSectionRows(effectiveDual.spotify, activeFilter) else emptyList()
     val ytRows = if (showYtmSection) buildSectionRows(effectiveDual.ytm, activeFilter) else emptyList()
-    val spPending = showSpotifySection && spRows.isEmpty() && (loading || effectiveDual.spotifyFailed)
-    val ytPending = showYtmSection && ytRows.isEmpty() && (loading || effectiveDual.ytmFailed)
+    val spPending = showSpotifySection && spRows.isEmpty() && (effectiveDual.spotifyPending || (loading && !effectiveDual.isComplete) || effectiveDual.spotifyFailed)
+    val ytPending = showYtmSection && ytRows.isEmpty() && (effectiveDual.ytmPending || (loading && !effectiveDual.isComplete) || effectiveDual.ytmFailed)
+    val spLoading = showSpotifySection &&
+        (effectiveDual.spotifyPending || (loading && !effectiveDual.isComplete && !effectiveDual.spotifyFailed)) &&
+        activeFilter != HubSearchFilter.VIDEOS
+    val ytLoading = showYtmSection &&
+        (effectiveDual.ytmPending || (loading && !effectiveDual.isComplete && !effectiveDual.ytmFailed))
     val bothServices = !ytmOnlyNative && showSpotifySection && showYtmSection
     val spQuiet = bothServices && spRows.isEmpty() && !spPending && ytRows.isNotEmpty()
     val ytQuiet = bothServices && ytRows.isEmpty() && !ytPending && spRows.isNotEmpty()
@@ -1239,6 +1325,8 @@ internal fun resolveHubSearchViewState(
         emptyHint = if (activeFilter != HubSearchFilter.ALL) "Попробуйте искать во всех разделах." else "Проверьте название трека или имя артиста.",
         showSearchEverywhereAction = activeFilter != HubSearchFilter.ALL,
         sectionMode = sectionMode,
+        spLoading = spLoading,
+        ytLoading = ytLoading,
     )
 }
 
@@ -1307,6 +1395,7 @@ private fun GroupedSearchRow(
     onOpenCard: (DualCardItem) -> Unit,
     onOpenMenu: (SongsModel) -> Unit,
 ) {
+    val rowCoverSizePx = with(LocalDensity.current) { SEARCH_ROW_COVER_SIZE.roundToPx() }
     when (entry) {
         is HubSearchEntry.TrackEntry -> {
             val t = entry.track
@@ -1333,15 +1422,17 @@ private fun GroupedSearchRow(
                         .padding(horizontal = 20.dp, vertical = 7.dp),
                 ) {
                     // Clean 48×48 dp square cover without corner badges (Ticket 04 / DESIGN.md)
+                    val trackCover = remember(t.coverUri, t.uri) { resolveCoverTileUrl(t.coverUri, t.uri) }
                     GlideImage(
                         transition = CrossFade,
-                        model = t.coverUri,
+                        model = trackCover,
                         contentDescription = t.title,
                         contentScale = ContentScale.Crop,
+                        requestBuilderTransform = { it.applyCoverCropSpec(rowCoverSizePx) },
                         failure = placeholder(R.drawable.placeholder),
                         loading = placeholder(R.drawable.placeholder),
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(SEARCH_ROW_COVER_SIZE)
                             .clip(RoundedCornerShape(10.dp)),
                     )
                     Column(
@@ -1423,7 +1514,9 @@ private fun GroupedSearchRow(
         }
         is HubSearchEntry.VideoEntry -> {
             val v = entry.video
-            val resolvedThumb = app.myspoti.api.resolveYtmCoverUri(v.thumbnailUrl, "ytmusic:track:${v.videoId}")
+            val resolvedThumb = remember(v.thumbnailUrl, v.videoId) {
+                resolveCoverTileUrl(v.thumbnailUrl, "ytmusic:video:${v.videoId}")
+            }
             val subtitle = listOfNotNull(
                 v.subtitle.takeIf { it.isNotBlank() },
                 v.durationText.takeIf { it.isNotBlank() },
@@ -1456,10 +1549,11 @@ private fun GroupedSearchRow(
                         model = resolvedThumb,
                         contentDescription = v.title,
                         contentScale = ContentScale.Crop,
+                        requestBuilderTransform = { it.applyCoverCropSpec(rowCoverSizePx) },
                         failure = placeholder(R.drawable.placeholder),
                         loading = placeholder(R.drawable.placeholder),
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(SEARCH_ROW_COVER_SIZE)
                             .clip(RoundedCornerShape(10.dp)),
                     )
                     Column(
@@ -1520,15 +1614,17 @@ private fun GroupedSearchRow(
                     .padding(horizontal = 20.dp, vertical = 7.dp),
             ) {
                 // Clean 48×48 dp cover without corner badges
+                val cardCover = remember(c.coverUri, c.uri) { resolveCoverTileUrl(c.coverUri, c.uri) }
                 GlideImage(
                     transition = CrossFade,
-                    model = c.coverUri,
+                    model = cardCover,
                     contentDescription = c.title,
                     contentScale = ContentScale.Crop,
+                    requestBuilderTransform = { it.applyCoverCropSpec(rowCoverSizePx) },
                     failure = placeholder(R.drawable.placeholder),
                     loading = placeholder(R.drawable.placeholder),
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(SEARCH_ROW_COVER_SIZE)
                         .clip(if (isArtist) CircleShape else RoundedCornerShape(10.dp)),
                 )
                 Column(

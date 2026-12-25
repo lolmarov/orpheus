@@ -2,6 +2,11 @@ package com.music.spotui.ui.screens
 
 import android.app.Application
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -21,11 +26,11 @@ import androidx.compose.ui.test.performSemanticsAction
 import app.myspoti.engine.R
 import com.music.spotui.data.preferences.AppMode
 import com.music.spotui.data.preferences.AppModePref
-import com.music.spotui.data.preferences.ScrubberStyle
 import com.music.spotui.data.repository.DualTrackItem
 import com.music.spotui.data.repository.ServiceSource
 import com.music.spotui.ui.components.ClipScrubberState
 import com.music.spotui.ui.components.OrpheusElapsedLabel
+import com.music.spotui.ui.components.OrpheusScaleScrubber
 import com.music.spotui.ui.components.formatClipTime
 import com.music.spotui.ui.components.rememberClipScrubberState
 import com.music.spotui.ui.theme.Typography
@@ -67,6 +72,27 @@ class PausedSeekAndDjUiTest {
     }
 
     @Test
+    fun scaleScrubberRendersTicksAndPinAndUsesRealBufferOnly() {
+        AppModePref.set(RuntimeEnvironment.getApplication(), AppMode.HUB)
+        var buffer by mutableStateOf<Float?>(null)
+        rule.setContent {
+            OrpheusScaleScrubber(
+                fraction = { 94f / 261f },
+                durationMs = { 261_000L },
+                bufferedFraction = { buffer },
+                onDrag = {},
+                onRelease = {},
+                modifier = Modifier.fillMaxWidth().testTag("scale"),
+            )
+        }
+        val noBuf = rule.onNodeWithTag("scale").captureToImage().asAndroidBitmap()
+        assertTrue(noBuf.width > 0 && noBuf.height > 0)
+        rule.runOnIdle { buffer = 0.72f }
+        val withBuf = rule.onNodeWithTag("scale").captureToImage().asAndroidBitmap()
+        assertFalse("Known real buffer should visually differ from unknown buffer", noBuf.sameAs(withBuf))
+    }
+
+    @Test
     fun pausedSeekKeepsScrubberAndElapsedLabelInSyncWithoutAutoPlaying() {
         val durationMs = 200_000L
         var playerPositionMs by mutableLongStateOf(16_000L)
@@ -89,12 +115,12 @@ class PausedSeekAndDjUiTest {
                 )
                 scrubberRef = scrubber
                 Column {
-                    OrpheusWaveformScrubber(
+                    OrpheusScaleScrubber(
                         fraction = { scrubber.fraction(duration = durationMs, position = playerPositionMs) },
+                        durationMs = { durationMs },
                         onDrag = { scrubber.onDrag(it, enabled = true) },
                         onRelease = { scrubber.onRelease(enabled = true) },
                         onCancel = { scrubber.onCancel(enabled = true) },
-                        style = ScrubberStyle.WAVE_96,
                     )
                     OrpheusElapsedLabel(
                         playing = playing,

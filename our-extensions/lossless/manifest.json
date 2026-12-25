@@ -1,8 +1,8 @@
 {
   "id": "dev.mark.lossless",
   "name": "Lossless sources",
-  "version": "4.6.0",
-  "versionCode": 46,
+  "version": "4.8.0",
+  "versionCode": 49,
   "apiVersion": 1,
   "author": "Mark",
   "description": "FLAC from Qobuz (up to 24-bit/192 kHz) and optional Server Source Gateway, with YouTube Music audio fallback and Deezer ISRC metadata.",
@@ -35,6 +35,7 @@
         "*.akamaized.net",
         "*.qobuz.com",
         "music.youtube.com",
+        "www.youtube.com",
         "youtubei.googleapis.com",
         "*.googlevideo.com",
         "api.deezer.com",
@@ -51,13 +52,6 @@
     }
   ],
   "settings": [
-    {
-      "key": "strict_artist",
-      "type": "toggle",
-      "label": "Only the same artist",
-      "description": "Match the artist exactly. Off: a cover or a different recording may be picked.",
-      "default": true
-    },
     {
       "key": "skip_when_no_flac",
       "type": "toggle",
@@ -86,5 +80,5 @@
       "description": "Checks Qobuz, Server Source Gateway, YouTube Music and Deezer and reports their status."
     }
   ],
-  "changelog": "Strict FLAC-first download order without wasted YouTube search; unified error/reason taxonomy; 5-minute outage backoff with single shared recovery probe and network recovery reset; phone-offline vs server-down separation; safe gateway fallback to independent Qobuz without silent mass AAC downgrade."
+  "changelog": "Always-on strict artist matching; fixed Qobuz performers parsing, +NN artist suffixes, Russian 'и' feat credits, soundtrack prefixes, strict non-Latin fallback, universal YouTube oEmbed Content-ID title recovery; Deezer bitrate normalization; sourceMode support for 320 kbps."
 }

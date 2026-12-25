@@ -358,4 +358,162 @@ class HomeFeedGapRegressionTest {
         assertEquals(2, emptyFallbacks.map { it.id }.distinct().size)
         assertEquals(2, emptyFallbacks.map { it.uri }.distinct().size)
     }
+
+    @Test
+    fun section72_coldStartShowsLoadingThenUnavailableAndLateSpotifyRefreshesWithoutResettingYtm() = runBlocking {
+        val spReadyGate = CompletableDeferred<Boolean>()
+        var spHomeCalls = 0
+        var ytHomeCalls = 0
+        val sp = FakeSpotifyFeedAdapter().apply {
+            isReady = false
+            onAwaitReady = { spReadyGate.await() }
+            onMadeForYou = {
+                spHomeCalls++
+                listOf(
+                    Shelf(
+                        uri = "spotify:section:mfy",
+                        title = "Made For You",
+                        items = listOf(
+                            app.myspoti.api.MediaCard(
+                                uri = "spotify:playlist:37i9dQZEVXcDW1",
+                                kind = MediaKind.PLAYLIST,
+                                title = "Открытия недели",
+                                subtitle = "Spotify",
+                                images = listOf(app.myspoti.api.Image("https://img.example/dw.jpg", 640, 640)),
+                            ),
+                            app.myspoti.api.MediaCard(
+                                uri = "spotify:playlist:37i9dQZEVXbRR1",
+                                kind = MediaKind.PLAYLIST,
+                                title = "Радар новинок",
+                                subtitle = "Spotify",
+                                images = listOf(app.myspoti.api.Image("https://img.example/rr.jpg", 640, 640)),
+                            ),
+                        ),
+                        total = 2,
+                    ),
+                )
+            }
+        }
+        val yt = FakeYtmFeedAdapter().apply {
+            onHome = {
+                ytHomeCalls++
+                YtmParse.YtmHomePage(
+                    shelves = listOf(YtmParse.YtmShelf("YTM Fast Shelf", listOf(ytmPlaylistItem("yt1", "Мой супермикс")))),
+                    continuation = "yt-cont-1",
+                )
+            }
+            onHomeMore = { token ->
+                YtmParse.YtmHomePage(continuation = token)
+            }
+        }
+        val spCache = InMemorySpotifyHomeCache()
+        val feed = HomeFeed(
+            spotify = sp,
+            ytm = yt,
+            accounts = { AccountStatus(spotifyConnected = true, ytmConnected = true, spotifyUser = "alice", ytmUser = "yt-alice") },
+            epochDay = { 20_000L },
+            clockMs = { 100_000L },
+            ioDispatcher = Dispatchers.Unconfined,
+            dailyCategoryCache = InMemoryDailyCategoryCache(),
+            spotifyHomeCache = spCache,
+        )
+
+        val loadJob = launch(start = CoroutineStart.UNDISPATCHED) { feed.loadHome() }
+        // During cold start, Spotify is explicitly LOADING (never prematurely marked UNAVAILABLE).
+        assertEquals(SpotifyMixLoadState.LOADING, feed.homeState.value.spotifyMixLoadState)
+
+        // Spotify session timed out / not ready yet -> transitions to UNAVAILABLE with error message, YTM stays ready.
+        spReadyGate.complete(false)
+        loadJob.join()
+        assertEquals(SpotifyMixLoadState.UNAVAILABLE, feed.homeState.value.spotifyMixLoadState)
+        assertTrue(!feed.homeState.value.spotifySectionError.isNullOrBlank())
+        assertEquals(1, ytHomeCalls)
+        assertEquals(listOf("YTM Fast Shelf"), feed.homeState.value.ytmShelves.map { it.title })
+
+        // Now Spotify becomes ready late: concurrent refresh calls coalesce (single-flight) and leave YTM untouched.
+        sp.isReady = true
+        sp.onAwaitReady = { true }
+        val r1 = launch(start = CoroutineStart.UNDISPATCHED) { feed.refreshSpotifySectionIfMissing() }
+        val r2 = launch(start = CoroutineStart.UNDISPATCHED) { feed.refreshSpotifySectionIfMissing() }
+        r1.join()
+        r2.join()
+
+        assertEquals("Single-flight refresh must call Spotify only once", 1, spHomeCalls)
+        assertEquals("Targeted Spotify refresh must NOT re-fetch YTM", 1, ytHomeCalls)
+        assertEquals(SpotifyMixLoadState.READY, feed.homeState.value.spotifyMixLoadState)
+        assertTrue(DualHomeMerge.hasRealSpotifyMixCards(feed.homeState.value.mainRecommendations))
+        assertEquals(listOf("YTM Fast Shelf"), feed.homeState.value.ytmShelves.map { it.title })
+        assertEquals("yt-cont-1", feed.homeState.value.ytmContinuation)
+        assertTrue(DualHomeMerge.hasRealSpotifyMixCards(spCache.load("sp:alice")!!.mainRecommendations))
+    }
+
+    @Test
+    fun section72_partialSpotifyResponseAndCrossProfileNeverOverwriteGoodCardsOrLeakCache() = runBlocking {
+        var activeUser = "alice"
+        var returnEmptySpotify = false
+        val sp = FakeSpotifyFeedAdapter().apply {
+            isReady = true
+            onMadeForYou = {
+                if (returnEmptySpotify) emptyList()
+                else listOf(
+                    Shelf(
+                        uri = "spotify:section:mfy",
+                        title = "Made For You",
+                        items = listOf(
+                            app.myspoti.api.MediaCard(
+                                uri = "spotify:playlist:37i9dQZEVXcDW_$activeUser",
+                                kind = MediaKind.PLAYLIST,
+                                title = "Открытия недели",
+                                subtitle = "Spotify",
+                                images = listOf(app.myspoti.api.Image("https://img.example/dw-$activeUser.jpg", 640, 640)),
+                            ),
+                            app.myspoti.api.MediaCard(
+                                uri = "spotify:playlist:37i9dQZEVXbRR_$activeUser",
+                                kind = MediaKind.PLAYLIST,
+                                title = "Радар новинок",
+                                subtitle = "Spotify",
+                                images = listOf(app.myspoti.api.Image("https://img.example/rr-$activeUser.jpg", 640, 640)),
+                            ),
+                        ),
+                        total = 2,
+                    ),
+                )
+            }
+        }
+        val yt = FakeYtmFeedAdapter()
+        val spCache = InMemorySpotifyHomeCache()
+        val feed = HomeFeed(
+            spotify = sp,
+            ytm = yt,
+            accounts = { AccountStatus(spotifyConnected = true, ytmConnected = false, spotifyUser = activeUser) },
+            epochDay = { 20_000L },
+            clockMs = { 100_000L },
+            ioDispatcher = Dispatchers.Unconfined,
+            dailyCategoryCache = InMemoryDailyCategoryCache(),
+            spotifyHomeCache = spCache,
+        )
+
+        // Alice loads real Discover Weekly & Release Radar.
+        feed.loadHome(force = true)
+        assertTrue(feed.homeState.value.mainRecommendations.any { it.uri == "spotify:playlist:37i9dQZEVXcDW_alice" })
+        assertTrue(feed.homeState.value.mainRecommendations.any { it.uri == "spotify:playlist:37i9dQZEVXbRR_alice" })
+
+        // Partial/empty response for Alice must NEVER overwrite her good cards with sp-*-fallback.
+        returnEmptySpotify = true
+        feed.loadHome(force = true)
+        assertTrue(feed.homeState.value.mainRecommendations.any { it.uri == "spotify:playlist:37i9dQZEVXcDW_alice" })
+        assertTrue(feed.homeState.value.mainRecommendations.any { it.uri == "spotify:playlist:37i9dQZEVXbRR_alice" })
+        assertFalse(feed.homeState.value.mainRecommendations.any { DualHomeMerge.isSyntheticSpotifyFallback(it) })
+
+        // Switching to Bob (with empty response) must NEVER show Alice's cached cards!
+        activeUser = "bob"
+        feed.invalidate()
+        feed.loadHome(force = true)
+        assertFalse(
+            "Bob must never see Alice's Spotify cards",
+            feed.homeState.value.mainRecommendations.any { it.uri.contains("_alice") },
+        )
+        assertEquals(SpotifyMixLoadState.UNAVAILABLE, feed.homeState.value.spotifyMixLoadState)
+        assertTrue(spCache.load("sp:bob") == null)
+    }
 }

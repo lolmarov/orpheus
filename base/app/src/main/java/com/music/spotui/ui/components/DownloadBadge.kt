@@ -3,6 +3,7 @@ package com.music.spotui.ui.components
 import com.music.spotui.ui.theme.AppText
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -112,12 +113,12 @@ fun PlaylistModePill(
     onSelect: (preferOffline: Boolean) -> Unit,
 ) {
     val isHub = useSoftMatte
-    val containerBg = if (isHub) Color(0xFF141824) else Color(0x1FFFFFFF)
+    val containerBg = if (isHub) Color(0xFF15161C) else Color(0x1FFFFFFF)
     val onlineBg = if (isHub) Color(0xFF1E9150) else Color(0xFF1ED760)
     val onlineText = if (isHub) Color(0xFFF2F4F8) else Color(0xFF121212)
     val offlineBg = if (isHub) Color(0xFFECEFF5) else Color.White
     val offlineText = if (isHub) Color(0xFF0A0C12) else Color(0xFF121212)
-    val inactiveText = if (isHub) Color(0xFF8C95AA) else Color(0xB3FFFFFF)
+    val inactiveText = if (isHub) Color(0xFF8C92A4) else Color(0xB3FFFFFF)
     val textSize = if (compact) 11.sp else 12.sp
 
     Row(
@@ -127,6 +128,7 @@ fun PlaylistModePill(
             .height(if (isHub) 30.dp else 28.dp)
             .clip(RoundedCornerShape(15.dp))
             .background(containerBg)
+            .then(if (isHub) Modifier.border(1.dp, Color(0x14FFFFFF), RoundedCornerShape(15.dp)) else Modifier)
             .padding(if (isHub) 3.dp else 2.dp),
     ) {
         val onlineActive = !preferOffline

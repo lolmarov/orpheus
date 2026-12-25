@@ -139,20 +139,36 @@ object ConnectMirrorPref {
 }
 
 /**
- * "Sync downloaded songs with Spotify" (on by default): a downloaded song with a Spotify id, played
- * from its file while the phone is online, is played by the Web Player too, unheard, as an
- * extension's stream is (see [com.music.spotui.di.ConnectMirror]): Spotify counts it, Spotify Connect
- * sees and controls it. Off, or offline: the file plays alone, as before.
+ * Legacy preference kept for UI/settings compatibility. Downloaded Spotify files no longer launch
+ * a hidden parallel Web Player for history (see [com.music.spotui.di.MirrorRules.eligible]).
  */
 object DownloadSyncPref {
     private const val KEY = "download_spotify_sync"
-    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))
+    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, false))
         private set
 
     fun set(c: Context, value: Boolean) {
         on = value
         prefs(c).edit().putBoolean(KEY, value).apply()
         com.music.spotui.di.ConnectMirror.settingChanged()
+    }
+}
+
+/**
+ * "Sync YouTube Music history" (on by default): sends authenticated `stats/playback` and
+ * `stats/watchtime` pings for real online/offline-with-network YTM plays. Orpheus does not know
+ * YouTube's server-side Watch History pause state; Recap inclusion is decided solely by YouTube.
+ * Never replays offline backlogs.
+ */
+object YtmHistorySyncPref {
+    private const val KEY = "ytm_history_sync"
+    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))
+        private set
+
+    fun set(c: Context, value: Boolean) {
+        on = value
+        prefs(c).edit().putBoolean(KEY, value).apply()
+        if (!value) com.music.spotui.di.YtmHistorySync.reset()
     }
 }
 

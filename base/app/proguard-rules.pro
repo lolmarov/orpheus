@@ -7,6 +7,10 @@
 -keepclassmembers class com.music.spotui.ui.screens.PageBridge {
     @android.webkit.JavascriptInterface <methods>;
 }
+# BotGuard PoToken WebView JS callbacks (OrpheusPoTokenProvider.kt).
+-keepclassmembers class com.music.spotui.video.OrpheusPoTokenWebView {
+    @android.webkit.JavascriptInterface <methods>;
+}
 # Bundled resources read by name (bridge script, GraphQL operation table).
 -keep class app.myspoti.spotify.bridge.BridgeScript { *; }
 -keep class app.myspoti.spotify.gql.GqlOps { *; }

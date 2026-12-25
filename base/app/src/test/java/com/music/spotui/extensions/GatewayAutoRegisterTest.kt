@@ -456,4 +456,81 @@ class GatewayAutoRegisterTest {
         assertEquals("https://manual.example.ts.net:10000", syncedUrl)
         assertEquals("M".repeat(43), syncedToken)
     }
+
+    @Test
+    fun unreachableLegacyTailscalePairedUrlAutoMigratesToPublicDefault() = runBlocking {
+        val store = MemoryStore()
+        store.save(
+            GatewayAuthRecord(
+                authMode = GatewayAuthClient.AUTH_MODE_PAIRED,
+                gatewayUrl = "https://legacy.example.ts.net:10000",
+                token = "L".repeat(43),
+            ),
+        )
+        val signer = JcaInstallKeySigner()
+        var syncedUrl: String? = null
+        var syncedToken: String? = null
+        val client = GatewayAuthClient(
+            defaultGatewayUrl = gatewayOrigin,
+            store = store,
+            signer = signer,
+            transport = object : SourcesAuthHttpTransport {
+                override suspend fun postJson(url: String, jsonBody: String): SourcesAuthHttpResponse = when {
+                    url.endsWith("/v1/install/challenge") ->
+                        SourcesAuthHttpResponse(200, """{"challenge_id":"c_mig","nonce":"n_mig","expires_in":120}""")
+                    url.endsWith("/v1/install/register") ->
+                        SourcesAuthHttpResponse(200, """{"device_id":"dev_mig","access_token":"tok_mig","expires_in":3600}""")
+                    else -> error("Unexpected URL: $url")
+                }
+            },
+            appVersion = "0.6.1",
+            deviceLabel = { "Phone" },
+            syncExtensionSettings = { u, t -> syncedUrl = u; syncedToken = t },
+            probePairedReachable = { _, _ -> false },
+        )
+
+        val res = client.ensureRegistered()
+        assertTrue("Expected auto migration on unreachable legacy *.ts.net URL, got $res", res is GatewayAuthResult.ConnectedAuto)
+        assertEquals(GatewayAuthClient.AUTH_MODE_AUTO, store.load().authMode)
+        assertEquals(gatewayOrigin, syncedUrl)
+        assertEquals("tok_mig", syncedToken)
+    }
+
+    @Test
+    fun reachableLegacyPairedUrlIsPreservedAndReconnectAutoResetsToDefault() = runBlocking {
+        val store = MemoryStore()
+        store.save(
+            GatewayAuthRecord(
+                authMode = GatewayAuthClient.AUTH_MODE_PAIRED,
+                gatewayUrl = "https://alive.example.ts.net:10000",
+                token = "A".repeat(43),
+            ),
+        )
+        val signer = JcaInstallKeySigner()
+        val client = GatewayAuthClient(
+            defaultGatewayUrl = gatewayOrigin,
+            store = store,
+            signer = signer,
+            transport = object : SourcesAuthHttpTransport {
+                override suspend fun postJson(url: String, jsonBody: String): SourcesAuthHttpResponse = when {
+                    url.endsWith("/v1/install/challenge") ->
+                        SourcesAuthHttpResponse(200, """{"challenge_id":"c_rec","nonce":"n_rec","expires_in":120}""")
+                    url.endsWith("/v1/install/register") ->
+                        SourcesAuthHttpResponse(200, """{"device_id":"dev_rec","access_token":"tok_rec","expires_in":3600}""")
+                    else -> error("Unexpected URL: $url")
+                }
+            },
+            appVersion = "0.6.1",
+            deviceLabel = { "Phone" },
+            probePairedReachable = { _, _ -> true },
+        )
+
+        val preserved = client.ensureRegistered()
+        assertTrue(preserved is GatewayAuthResult.PreservedPaired)
+
+        val reconnected = client.reconnectAuto()
+        assertTrue(reconnected is GatewayAuthResult.ConnectedAuto)
+        assertEquals(GatewayAuthClient.AUTH_MODE_AUTO, store.load().authMode)
+        assertEquals("dev_rec", store.load().deviceId)
+    }
 }

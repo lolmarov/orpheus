@@ -20,14 +20,24 @@ object MirrorRules {
 
     /**
      * Whether the song is mirrored, always with a Spotify id and Spotify able to stream ([dataSaver]
-     * off): one an extension streams ([Origin.AUDIO_SOURCE]) with the setting [on]; a download with
-     * its own setting [downloads] while the phone is [online] (offline, its file plays alone, as
-     * before). Files of the device never are: Spotify has no song for them.
+     * off, [privateSession] off): only one an extension streams ([Origin.AUDIO_SOURCE]) with the
+     * setting [on]. Downloaded Spotify files ([Origin.DOWNLOAD]) and device files ([Origin.LOCAL_FILE])
+     * play locally without launching a hidden parallel Web Player for history.
      */
-    fun eligible(origin: Origin, spotifyId: String, on: Boolean, dataSaver: Boolean, downloads: Boolean = false, online: Boolean = true, preferOffline: Boolean = false): Boolean =
-        !dataSaver && SPOTIFY_ID.matches(spotifyId) && when (origin) {
+    fun eligible(
+        origin: Origin,
+        spotifyId: String,
+        on: Boolean,
+        dataSaver: Boolean,
+        downloads: Boolean = false,
+        online: Boolean = true,
+        preferOffline: Boolean = false,
+        privateSession: Boolean = false,
+    ): Boolean =
+        !privateSession && !dataSaver && SPOTIFY_ID.matches(spotifyId) && when (origin) {
             Origin.AUDIO_SOURCE -> on
-            Origin.DOWNLOAD -> downloads && online && !preferOffline
+            // Downloaded Spotify files keep local Orpheus history only; never launch a hidden Web Player.
+            Origin.DOWNLOAD -> false
             Origin.LOCAL_FILE -> false
         }
 

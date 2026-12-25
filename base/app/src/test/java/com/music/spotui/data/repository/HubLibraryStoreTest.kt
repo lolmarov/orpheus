@@ -12,6 +12,7 @@ import com.music.spotui.data.entity.LibraryEntry
 import com.music.spotui.data.local.CollectionCompositionInput
 import com.music.spotui.data.local.HubLibraryFacets
 import com.music.spotui.data.local.HubLibraryItem
+import com.music.spotui.data.local.HubLibraryKind
 import com.music.spotui.data.local.HubLibrarySort
 import com.music.spotui.data.local.HubLibrarySortEngine
 import com.music.spotui.data.local.canonicalLibraryCollectionUri
@@ -51,6 +52,7 @@ class HubLibraryStoreTest {
         var trackedCollections: List<CollectionCompositionInput> = emptyList()
         var downloadedTrackIds: Set<String> = emptySet()
         var openedAtMap: Map<String, Long> = emptyMap()
+        val persistedPrefs = HashMap<String, HubLibraryProfilePrefs>()
 
         override suspend fun fetchSpotifyEntries(
             onPartial: (suspend (List<LibraryEntry>) -> Unit)?,
@@ -73,6 +75,15 @@ class HubLibraryStoreTest {
         override fun currentDownloadedTrackIds(): Set<String> = downloadedTrackIds
 
         override fun lastOpenedAt(uri: String): Long = openedAtMap[uri] ?: 0L
+
+        override fun loadProfilePrefs(accountKey: String): HubLibraryProfilePrefs =
+            persistedPrefs[accountKey] ?: HubLibraryProfilePrefs()
+
+        override fun saveProfilePrefs(accountKey: String, prefs: HubLibraryProfilePrefs) {
+            persistedPrefs[accountKey] = prefs.copy(
+                pinnedUris = prefs.pinnedUris?.let { HashSet(it) },
+            )
+        }
     }
 
     @After
@@ -153,13 +164,13 @@ class HubLibraryStoreTest {
 
             // Open #1 (cold start)
             val cold = store.activateAccount(accountKey, account)
-            assertEquals(2, cold.items.size)
+            assertEquals(3, cold.items.size)
             assertTrue(cold.loading)
             assertFalse(cold.hasCatalogData)
 
             store.refresh(accountKey, account)
             val afterFirstLoad = store.state.value
-            assertEquals(284, afterFirstLoad.items.size)
+            assertEquals(285, afterFirstLoad.items.size)
             assertFalse(afterFirstLoad.loading)
             assertTrue(afterFirstLoad.hasCatalogData)
 
@@ -173,10 +184,10 @@ class HubLibraryStoreTest {
 
             store.saveScrollPosition(accountKey, index = 42, offset = 128)
 
-            // Opens #2..#5: synchronous seed before refresh must retain all 284 items (no "Найдено 2" flash)
+            // Opens #2..#5: synchronous seed before refresh must retain all 285 items (no "Найдено 2" flash)
             repeat(4) {
                 val seeded = store.activateAccount(accountKey, account)
-                assertEquals(284, seeded.items.size)
+                assertEquals(285, seeded.items.size)
                 assertFalse(seeded.loading)
                 assertTrue(seeded.hasCatalogData)
                 assertEquals(42, seeded.scrollIndex)
@@ -192,7 +203,7 @@ class HubLibraryStoreTest {
                 assertEquals(expectedSorted, sortedOnReentry)
 
                 store.refresh(accountKey, account)
-                assertEquals(284, store.state.value.items.size)
+                assertEquals(285, store.state.value.items.size)
             }
             assertEquals(5, ytmDelay.get())
         } finally {
@@ -230,7 +241,7 @@ class HubLibraryStoreTest {
 
             store.activateAccount(accountKey, account)
             store.refresh(accountKey, account)
-            assertEquals(4, store.state.value.items.size) // 2 pinned + sp1 + yt1
+            assertEquals(5, store.state.value.items.size) // 3 system + sp1 + yt1
 
             // Refresh #2: Spotify updates immediately; YTM blocks and then fails.
             val ytmGate = CompletableDeferred<Unit>()
@@ -623,6 +634,216 @@ class HubLibraryStoreTest {
             assertTrue(loadedB.items.any { it.id == "b_yt" })
             assertFalse(loadedB.items.any { it.id == "a_pl" })
             assertFalse(loadedB.items.any { it.id == "a_late" })
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun perProfilePinsGridAndSortPersistAndIsolateAcrossProfileSwitchAndRestart() = runBlocking {
+        val accA = AccountStatus(
+            spotifyConnected = true,
+            ytmConnected = true,
+            spotifyAccountId = "sp_a",
+            ytmAccountKey = "ytm_a",
+        )
+        val accB = AccountStatus(
+            spotifyConnected = true,
+            ytmConnected = false,
+            spotifyAccountId = "sp_b",
+        )
+        val keyA = buildLibraryIdentityKey(accA)
+        val keyB = buildLibraryIdentityKey(accB)
+        val source = FakeHubLibrarySource()
+        source.spotifyEntriesFn = {
+            Result.success(
+                listOf(
+                    LibraryEntry("pl_a1", "Alpha Mix", "Плейлист", "", true, uri = "spotify:playlist:pl_a1"),
+                    LibraryEntry("pl_a2", "Beta Mix", "Плейлист", "", true, uri = "spotify:playlist:pl_a2"),
+                ),
+            )
+        }
+        source.ytmPlaylistsFn = {
+            Result.success(
+                listOf(Playlist("ytmusic:playlist:VLyt_1", "YTM Fav", null, "Me", emptyList(), 12)),
+            )
+        }
+
+        val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val store1 = HubLibraryStoreController(source, scope1, Dispatchers.Unconfined)
+            val initA = store1.activateAccount(keyA, accA)
+            assertEquals(setOf("spotify:collection:tracks", "ytmusic:collection:liked", "orpheus:collection:downloads"), initA.pinnedUris)
+            assertFalse(initA.hasCustomPins)
+            assertFalse(initA.isGrid)
+            assertEquals(HubLibrarySort.RECENT, initA.sort)
+
+            store1.refresh(keyA, accA)
+            store1.togglePin(keyA, "spotify:playlist:pl_a1")
+            store1.setGridMode(keyA, true)
+            store1.setSort(keyA, HubLibrarySort.ALPHABETICAL)
+
+            val stateA = store1.state.value
+            assertTrue(stateA.hasCustomPins)
+            assertTrue("spotify:playlist:pl_a1" in stateA.pinnedUris)
+            assertTrue(stateA.isGrid)
+            assertEquals(HubLibrarySort.ALPHABETICAL, stateA.sort)
+
+            // Switch to profile B: must start with its own defaults (never inherit A's pins/grid/sort)
+            val initB = store1.activateAccount(keyB, accB)
+            assertEquals(setOf("spotify:collection:tracks", "orpheus:collection:downloads"), initB.pinnedUris)
+            assertFalse(initB.hasCustomPins)
+            assertFalse(initB.isGrid)
+            assertEquals(HubLibrarySort.RECENT, initB.sort)
+
+            store1.setPinned(keyB, "spotify:collection:tracks", pinned = false)
+            store1.setPinned(keyB, "orpheus:collection:downloads", pinned = false)
+            store1.setSort(keyB, HubLibrarySort.BY_SERVICE)
+            assertTrue(store1.state.value.hasCustomPins)
+            assertTrue("Unpinning all items must yield empty set", store1.state.value.pinnedUris.isEmpty())
+            assertEquals(HubLibrarySort.BY_SERVICE, store1.state.value.sort)
+        } finally {
+            scope1.cancel()
+        }
+
+        // Simulate app restart with a brand-new controller sharing the same persisted prefs
+        val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val store2 = HubLibraryStoreController(source, scope2, Dispatchers.Unconfined)
+            val restoredA = store2.activateAccount(keyA, accA)
+            assertTrue(restoredA.hasCustomPins)
+            assertEquals(
+                setOf("spotify:collection:tracks", "ytmusic:collection:liked", "orpheus:collection:downloads", "spotify:playlist:pl_a1"),
+                restoredA.pinnedUris,
+            )
+            assertTrue(restoredA.isGrid)
+            assertEquals(HubLibrarySort.ALPHABETICAL, restoredA.sort)
+
+            val restoredB = store2.activateAccount(keyB, accB)
+            assertTrue("Custom empty pins must NOT revert to defaults on restart", restoredB.hasCustomPins)
+            assertTrue(restoredB.pinnedUris.isEmpty())
+            assertFalse(restoredB.isGrid)
+            assertEquals(HubLibrarySort.BY_SERVICE, restoredB.sort)
+        } finally {
+            scope2.cancel()
+        }
+    }
+
+    @Test
+    fun singleServiceAndZeroResultFilterBehaveCleanly() = runBlocking {
+        val ytmOnly = AccountStatus(
+            spotifyConnected = false,
+            ytmConnected = true,
+            ytmAccountKey = "ytm_solo",
+        )
+        val ytmKey = buildLibraryIdentityKey(ytmOnly)
+        val source = FakeHubLibrarySource()
+        source.spotifyEntriesFn = {
+            Result.success(listOf(LibraryEntry("sp_nope", "Should Not Appear", "Плейлист", "", true)))
+        }
+        source.ytmPlaylistsFn = {
+            Result.success(listOf(Playlist("ytmusic:playlist:VLsolo1", "Solo Mix", null, "Me", emptyList(), 8)))
+        }
+        source.ytmAlbumsFn = {
+            Result.success(
+                listOf(
+                    Album(
+                        uri = "ytmusic:album:yt_al_1",
+                        name = "Solo Album",
+                        artists = listOf(ArtistRef("uc1", "Artist")),
+                        images = emptyList(),
+                        type = "album",
+                        releaseDate = "2025",
+                        trackCount = 9,
+                    ),
+                ),
+            )
+        }
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val store = HubLibraryStoreController(source, scope, Dispatchers.Unconfined)
+            store.activateAccount(ytmKey, ytmOnly)
+            store.refresh(ytmKey, ytmOnly)
+            val items = store.state.value.items
+            assertTrue(items.filterNot { it.isSystemDownloads }.all { it.service == ServiceSource.YTM })
+            assertEquals(setOf("ytmusic:collection:liked", "orpheus:collection:downloads"), store.state.value.pinnedUris)
+            assertEquals(4, items.size) // liked + downloads + Solo Mix + Solo Album
+
+            // Filtering by disconnected service yields zero results
+            assertTrue(
+                HubLibrarySortEngine.arrange(
+                    items = items,
+                    facets = HubLibraryFacets(service = ServiceSource.SPOTIFY),
+                    sort = HubLibrarySort.RECENT,
+                ).isEmpty(),
+            )
+            // Filtering by downloaded when no files exist yields zero results
+            assertTrue(
+                HubLibrarySortEngine.arrange(
+                    items = items,
+                    facets = HubLibraryFacets(downloadedOnly = true),
+                    sort = HubLibrarySort.RECENT,
+                ).isEmpty(),
+            )
+            // Combining kind + non-matching query yields zero results
+            assertTrue(
+                HubLibrarySortEngine.arrange(
+                    items = items,
+                    facets = HubLibraryFacets(service = ServiceSource.YTM, kind = HubLibraryKind.ARTIST),
+                    sort = HubLibrarySort.ALPHABETICAL,
+                    query = "missing",
+                ).isEmpty(),
+            )
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun downloadedFilterIncludesOnlyReadableOfflineCopiesAndUpdatesWhenRemoved() = runBlocking {
+        val acc = AccountStatus(spotifyConnected = true, ytmConnected = false, spotifyAccountId = "sp_dl")
+        val key = buildLibraryIdentityKey(acc)
+        val source = FakeHubLibrarySource()
+        source.spotifyEntriesFn = {
+            Result.success(
+                listOf(
+                    LibraryEntry("pl1", "Saved List", "Плейлист", "", true, uri = "spotify:playlist:pl1"),
+                    LibraryEntry("pl2", "Missing Copy List", "Плейлист", "", true, uri = "spotify:playlist:pl2"),
+                ),
+            )
+        }
+        source.trackedCollections = listOf(
+            CollectionCompositionInput("spotify:playlist:pl1", listOf("t_ok"), true, true),
+            CollectionCompositionInput("spotify:playlist:pl2", listOf("t_missing"), true, true),
+        )
+        // Only t_ok is really readable; t_missing is absent from readable IDs
+        source.downloadedTrackIds = setOf("t_ok")
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val store = HubLibraryStoreController(source, scope, Dispatchers.Unconfined)
+            store.activateAccount(key, acc)
+            store.refresh(key, acc)
+
+            fun downloadedUris(): List<String> {
+                val cur = store.state.value
+                val prepared = cur.items.map { item ->
+                    val snap = cur.offlineSummaries[canonicalLibraryCollectionUri(item.uri)]
+                    if (snap != null) item.withOfflineSnapshot(snap) else item
+                }
+                return HubLibrarySortEngine.arrange(
+                    items = prepared,
+                    facets = HubLibraryFacets(downloadedOnly = true),
+                    sort = cur.sort,
+                ).map { it.uri }
+            }
+
+            assertEquals(listOf("spotify:playlist:pl1"), downloadedUris())
+
+            // Simulate the last readable file disappearing on disk
+            store.updateOfflineInputs(key, source.trackedCollections, emptySet())
+            assertTrue(downloadedUris().isEmpty())
         } finally {
             scope.cancel()
         }

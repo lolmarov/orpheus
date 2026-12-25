@@ -57,6 +57,28 @@ class OfflineDownloaderTest {
         assertEquals(OfflineDownloader.BEST_FIT, OfflineDownloader.downloadFit(DownloadQuality.FLAC, f("flac", 24)))
     }
 
+    @Test fun queryQualityAndMediumFitRespectThreeTierContract() {
+        fun f(format: String, bits: Int? = null) = app.myspoti.extensions.DownloadFile(
+            url = "https://example.com/x.$format", manifest = null, headers = emptyMap(), format = format, bitDepth = bits,
+            sampleRate = null, sizeHint = null, provider = null, isrcMatched = false,
+        )
+        assertEquals("cd", OfflineDownloader.queryQuality(DownloadQuality.FLAC))
+        assertEquals("medium", OfflineDownloader.queryQuality(DownloadQuality.MEDIUM))
+        assertEquals("small", OfflineDownloader.queryQuality(DownloadQuality.LOSSY))
+
+        assertEquals(3, OfflineDownloader.downloadFit(DownloadQuality.MEDIUM, f("mp3")))
+        assertEquals(3, OfflineDownloader.downloadFit(DownloadQuality.MEDIUM, f("m4a")))
+        assertEquals(1, OfflineDownloader.downloadFit(DownloadQuality.MEDIUM, f("flac", 16)))
+        assertEquals(
+            3,
+            OfflineDownloader.downloadFit(
+                DownloadQuality.MEDIUM,
+                f("mp3"),
+                com.music.spotui.data.preferences.FlacFallbackMode.SKIP_STRICT,
+            ),
+        )
+    }
+
     @Test fun malformedAndTruncatedFlacHeadersAreRefused() {
         val valid = flacHeader()
         assertNull(OfflineDownloader.flacStreamInfo(valid.copyOf(26)))

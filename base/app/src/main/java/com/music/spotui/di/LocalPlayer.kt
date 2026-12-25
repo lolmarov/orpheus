@@ -33,14 +33,51 @@ internal fun preserveCatalogKey(replacement: LocalTrack, existingCatalogKey: Str
         replacement
     }
 
+/**
+ * A READY renderer can stop advancing after a seek even with a full network buffer.
+ * Recover once per queue transition. Pauses and seeks discard evidence, not the retry budget.
+ */
+internal class BufferedClock {
+    private var transition = Long.MIN_VALUE
+    private var recovered = false
+    private var position = -1L
+    private var since = 0L
+
+    fun resetSample() { position = -1L }
+
+    fun shouldRecover(id: Long, pos: Long, buffered: Long, now: Long): Boolean {
+        if (id != transition) {
+            transition = id
+            recovered = false
+            resetSample()
+        }
+        if (recovered || buffered < 5_000L || pos < 0L) {
+            resetSample()
+            return false
+        }
+        if (pos != position) {
+            position = pos
+            since = now
+            return false
+        }
+        if (now - since < 3_000L) return false
+        recovered = true
+        return true
+    }
+}
+
 internal data class LocalBufferPolicy(
     val minBufferMs: Int = 30_000,
     val maxBufferMs: Int = 60_000,
     val bufferForPlaybackMs: Int = 1_200,
     val bufferForPlaybackAfterRebufferMs: Int = 2_500,
-    val backBufferDurationMs: Int = 15_000,
+    val backBufferDurationMs: Int = 30_000,
     val maxPausedBufferedMs: Int = 15_000,
-)
+    val unmeteredAudioMs: Int = 120_000,
+) {
+    fun limit(nativeAudio: Boolean, metered: Boolean, allocatedBytes: Int): Int =
+        if (nativeAudio && !metered && allocatedBytes < 6 * 1024 * 1024) unmeteredAudioMs else maxBufferMs
+}
 
 internal fun shouldContinueLoadingWhilePaused(
     playWhenReady: Boolean,
@@ -79,7 +116,32 @@ internal fun decidePreviousAction(positionMs: Long, thresholdMs: Long = 3_000L):
 
 internal val DEFAULT_LOCAL_BUFFER_POLICY = LocalBufferPolicy()
 
+/**
+ * The songs before and after [index] in [tracks]: the previous and next in order, the last/first
+ * again only when [repeat] is [LocalRepeat.ALL] and the queue has more than one song. Pure, so the
+ * swipe's neighbours are tested off-device; null when [index] is outside [tracks].
+ */
+internal fun neighbourTracksAt(
+    tracks: List<LocalTrack>,
+    index: Int,
+    repeat: Int,
+): Pair<LocalTrack?, LocalTrack?> {
+    if (index !in tracks.indices) return null to null
+    val wrap = repeat == LocalRepeat.ALL && tracks.size > 1
+    val prev = tracks.getOrNull(index - 1) ?: if (wrap) tracks.lastOrNull() else null
+    val next = tracks.getOrNull(index + 1) ?: if (wrap) tracks.firstOrNull() else null
+    return prev to next
+}
+
+internal data class YtmPlaybackFailure(val videoId: String, val signInRequired: Boolean) {
+    fun canRetry(mediaKey: String, currentId: String?, idle: Boolean): Boolean =
+        idle && videoId.isNotBlank() && currentId == videoId && mediaKey == "ytm:$videoId"
+}
+
 object LocalPlayer {
+    private val _ytmPlaybackFailure = kotlinx.coroutines.flow.MutableStateFlow<YtmPlaybackFailure?>(null)
+    internal val ytmPlaybackFailure: kotlinx.coroutines.flow.StateFlow<YtmPlaybackFailure?> = _ytmPlaybackFailure
+
     /** Local playback is the current source. */
     val active = mutableStateOf(false)
     private val _currentPlaybackUri = mutableStateOf<android.net.Uri?>(null)
@@ -110,6 +172,61 @@ object LocalPlayer {
     private var exo: ExoPlayer? = null
     private val errors = StreamErrors()
 
+    /** Spec for a merged YTM audio + video source running inside the single audio [ExoPlayer]. */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    internal class UnifiedClipSpec(
+        val trackKey: String,
+        val videoUrl: String,
+        val videoStreamUrl: String,
+        val offsetMs: Long,
+        val attemptTag: Any,
+        val videoSourceFactory: () -> androidx.media3.exoplayer.source.MediaSource,
+    )
+
+    @Volatile private var activeUnifiedClip: UnifiedClipSpec? = null
+    @Volatile private var unifiedVideoDisabled: Boolean = false
+    private var internalMediaSwapInProgress: Boolean = false
+
+    internal var onUnifiedFirstFrame: ((ExoPlayer, Any) -> Unit)? = null
+    internal var onUnifiedVideoSize: ((androidx.media3.common.VideoSize, Any) -> Unit)? = null
+    internal var onUnifiedPlaybackState: ((ExoPlayer, Int, Any) -> Unit)? = null
+    internal var onUnifiedVideoError: ((Any, androidx.media3.common.PlaybackException) -> Unit)? = null
+    internal var onUnifiedTrackCleared: (() -> Unit)? = null
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private class UnifiedMediaSourceFactory(
+        private val delegate: androidx.media3.exoplayer.source.MediaSource.Factory,
+    ) : androidx.media3.exoplayer.source.MediaSource.Factory {
+        override fun setDrmSessionManagerProvider(
+            drmSessionManagerProvider: androidx.media3.exoplayer.drm.DrmSessionManagerProvider,
+        ): androidx.media3.exoplayer.source.MediaSource.Factory {
+            delegate.setDrmSessionManagerProvider(drmSessionManagerProvider)
+            return this
+        }
+
+        override fun setLoadErrorHandlingPolicy(
+            loadErrorHandlingPolicy: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy,
+        ): androidx.media3.exoplayer.source.MediaSource.Factory {
+            delegate.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+            return this
+        }
+
+        override fun getSupportedTypes(): IntArray = delegate.supportedTypes
+
+        override fun createMediaSource(mediaItem: MediaItem): androidx.media3.exoplayer.source.MediaSource {
+            val audioSource = delegate.createMediaSource(mediaItem)
+            val spec = mediaItem.localConfiguration?.tag as? UnifiedClipSpec ?: return audioSource
+            val rawVideo = spec.videoSourceFactory()
+            val alignedVideo = if (spec.offsetMs > 0L) {
+                androidx.media3.exoplayer.source.ClippingMediaSource(rawVideo, spec.offsetMs * 1_000L, C.TIME_END_OF_SOURCE)
+            } else {
+                rawVideo
+            }
+            // Audio source MUST come first so MediaItem, duration, and timeline stay owned by audio.
+            return androidx.media3.exoplayer.source.MergingMediaSource(true, false, audioSource, alignedVideo)
+        }
+    }
+
     private val audioAttributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
 
     /**
@@ -135,40 +252,106 @@ object LocalPlayer {
     }
     private val transitionSeq = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var currentTransitionId: Long = 0L
+    private var transitionStartedMs = 0L
+
+    private fun traceAudio(player: ExoPlayer, stage: String) {
+        if (exo !== player) return
+        val uri = player.currentMediaItem?.localConfiguration?.uri ?: return
+        if (uri.scheme != YtmAudioResolver.SCHEME) return
+        val ref = app.myspoti.host.android.Logbook.aliasFor(YtmAudioResolver.videoIdFromUri(uri))
+        val elapsed = android.os.SystemClock.elapsedRealtime() - transitionStartedMs
+        app.myspoti.host.android.Logbook.log("yt_trace: ref=$ref stage=$stage tr=$currentTransitionId elapsedMs=$elapsed " +
+            "posMs=${player.currentPosition} bufferMs=${player.totalBufferedDuration} held=$clipStartHeld play=${player.playWhenReady} " +
+            "episode=${stall.episode} starving=${stall.starved}")
+    }
     @Volatile private var bufferingStartedAtMs: Long = 0L
+    /** True after an explicit user/system pause; prevents late error/refresh/recovery handlers from auto-starting audio (§ 4). */
+    @Volatile private var explicitPause: Boolean = false
+    /** Adaptive rebuffer and prefetch throttling. Stalls never replace the playing item. */
+    internal val rebufferPolicy = AudioRebufferPolicy()
+    private val stall = PlaybackStall()
+    @Volatile private var stallFaultLoggedThisEpisode: Boolean = false
+    private var prefetchedNextUri: android.net.Uri? = null
+    @Volatile private var lastAudioStarving: Boolean = false
+
+    private fun syncAudioStarving(starving: Boolean) {
+        if (lastAudioStarving == starving) return
+        lastAudioStarving = starving
+        com.music.spotui.video.MusicVideoController.setAudioStarving(starving)
+    }
+    /** Monotonic snapshot of the last observed track/position for § 5.2 outgoing track reporting. */
+    private var lastObservedTrack: LocalTrack? = null
+    private var lastObservedPosMs: Long = 0L
+    private var lastObservedDurMs: Long = 0L
+    private var lastObservedActuallyPlaying: Boolean = false
+    private var lastLeavingReportedTrack: LocalTrack? = null
+    private var lastLeavingReportedAtMs: Long = 0L
 
     /**
      * Tuned load control for mobile/VPN audio streams:
      * - Buffers 30–60s ahead while playing to absorb VPN throughput dips without stalling.
-     * - Starts quickly (~1.2s initial, ~2.5s after rebuffer) and retains a 15s back-buffer for instant scrub/restart.
+     * - Starts quickly (~1.2s initial) and adapts rebuffer threshold after repeated stalls (§ 3.1).
+     * - Retains a 30s back-buffer for instant scrub/restart.
      * - Stops upstream reads once paused with a healthy buffer so pause never triggers extra network re-opens.
      */
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private class AudioStreamLoadControl(
         private val policy: LocalBufferPolicy = DEFAULT_LOCAL_BUFFER_POLICY,
+        private val adaptive: AudioRebufferPolicy,
     ) : androidx.media3.exoplayer.DefaultLoadControl(
         androidx.media3.exoplayer.upstream.DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
         policy.minBufferMs,
-        policy.maxBufferMs,
+        policy.unmeteredAudioMs,
         policy.bufferForPlaybackMs,
         policy.bufferForPlaybackAfterRebufferMs,
         DEFAULT_TARGET_BUFFER_BYTES,
         true,
         policy.backBufferDurationMs,
-        false,
+        true,
     ) {
+        private val period = androidx.media3.common.Timeline.Period()
+        private val window = androidx.media3.common.Timeline.Window()
+        private var reachedLimit = false
+
         override fun shouldContinueLoading(parameters: androidx.media3.exoplayer.LoadControl.Parameters): Boolean {
             val bufferedMs = parameters.bufferedDurationUs / 1_000L
             if (!shouldContinueLoadingWhilePaused(parameters.playWhenReady, bufferedMs, policy.maxPausedBufferedMs)) {
                 return false
             }
+            // Avoid refilling continuously at the lower network/memory cap.
+            if (bufferedMs < policy.minBufferMs) reachedLimit = false
+            if (reachedLimit) return false
+            if (bufferedMs >= policy.maxBufferMs) {
+                val timeline = parameters.timeline
+                val index = timeline.getIndexOfPeriod(parameters.mediaPeriodId.periodUid)
+                val native = index != C.INDEX_UNSET && timeline.getWindow(
+                    timeline.getPeriod(index, period).windowIndex, window
+                ).mediaItem.localConfiguration?.uri?.scheme == YtmAudioResolver.SCHEME
+                val limit = policy.limit(native, com.music.spotui.data.DataSaver.metered, allocator.totalBytesAllocated)
+                if (bufferedMs >= limit) {
+                    reachedLimit = true
+                    return false
+                }
+            }
             return super.shouldContinueLoading(parameters)
+        }
+
+        override fun shouldStartPlayback(parameters: androidx.media3.exoplayer.LoadControl.Parameters): Boolean {
+            if (!parameters.rebuffering) {
+                return super.shouldStartPlayback(parameters)
+            }
+            val speed = parameters.playbackSpeed.takeIf { it.isFinite() && it > 0f } ?: 1f
+            val bufferedMs = (parameters.bufferedDurationUs / 1_000L).coerceAtLeast(0L)
+            val neededMs = (adaptive.currentRebufferThresholdMs() * speed).toLong()
+                .coerceIn(policy.bufferForPlaybackAfterRebufferMs.toLong(), adaptive.maxRebufferMs.toLong())
+            return bufferedMs >= neededMs
         }
     }
 
     private fun nextTransitionId(reason: String, route: String, posMs: Long = 0L): Long {
         val id = transitionSeq.incrementAndGet()
         currentTransitionId = id
+        transitionStartedMs = android.os.SystemClock.elapsedRealtime()
         log("transitionId=$id route=$route engine=local posMs=$posMs bufferedMs=${bufferedAheadMs() ?: 0L} reason=$reason")
         return id
     }
@@ -189,14 +372,31 @@ object LocalPlayer {
             // the main player has them and the fade follows its play state.
             .setAudioAttributes(audioAttributes, main && !mirrorActive)
             .setHandleAudioBecomingNoisy(main)
-            .setLoadControl(AudioStreamLoadControl())
+            .setLoadControl(AudioStreamLoadControl(adaptive = rebufferPolicy))
             // Downloaded songs are encrypted files: the player reads them through the decrypting source.
             // Native YouTube Music streams go through the read-through media cache (see ExtStreamCache).
-            .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
-                com.music.spotui.data.offline.ExtStreamCache.Factory(Graph.app)).setLoadErrorHandlingPolicy(NoAudioNotRetried))
+            .setMediaSourceFactory(
+                UnifiedMediaSourceFactory(
+                    androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
+                        com.music.spotui.data.offline.ExtStreamCache.Factory(Graph.app),
+                    ).setLoadErrorHandlingPolicy(NoAudioNotRetried),
+                ),
+            )
             .build()
             // The speed and the silence skipping of the settings (the fading-out copy too: both are heard).
             .also(::tune)
+            .also { p ->
+                p.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+                    override fun onAudioPositionAdvancing(
+                        eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                        playoutStartSystemTimeMs: Long,
+                    ) {
+                        if (eventTime.windowIndex == p.currentMediaItemIndex && eventTime.timeline == p.currentTimeline) {
+                            traceAudio(p, "audio_advancing")
+                        }
+                    }
+                })
+            }
             .also { p -> (SegueStageHolder.last as? com.music.spotui.automix.SegueProcessor)?.let { segueStages[p] = it }; SegueStageHolder.last = null }
     }
 
@@ -271,6 +471,97 @@ object LocalPlayer {
     internal fun allTracksSnapshot(): List<LocalTrack> = tracks.toList()
     internal fun currentIndexInQueue(): Int = exo?.currentMediaItemIndex ?: -1
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    internal fun isUnifiedClipActiveFor(trackKey: String): Boolean =
+        activeUnifiedClip?.trackKey == trackKey
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    internal fun exoPlayerForUnifiedVideo(): ExoPlayer? =
+        if (activeUnifiedClip != null && active.value) exo else null
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    internal fun setUnifiedVideoTrackEnabled(enabled: Boolean) {
+        unifiedVideoDisabled = !enabled
+        val p = exo ?: return
+        val curDisabled = p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO)
+        if (curDisabled != !enabled) {
+            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !enabled)
+                .build()
+        }
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    internal fun attachUnifiedClip(spec: UnifiedClipSpec, videoEnabled: Boolean = true): ExoPlayer? {
+        if (!active.value) return null
+        val p = exo ?: return null
+        val idx = p.currentMediaItemIndex
+        if (idx !in tracks.indices) return null
+        val curTrack = tracks[idx]
+        if ("ytm:${ytmVideoIdOf(curTrack)}" != spec.trackKey) return null
+
+        val existing = activeUnifiedClip
+        if (existing != null &&
+            existing.trackKey == spec.trackKey &&
+            existing.videoStreamUrl == spec.videoStreamUrl &&
+            existing.offsetMs == spec.offsetMs &&
+            p.currentMediaItem?.localConfiguration?.tag is UnifiedClipSpec
+        ) {
+            // Same merged stream: refresh attemptTag and toggle video track with ZERO seek or reconnect.
+            activeUnifiedClip = spec
+            setUnifiedVideoTrackEnabled(videoEnabled)
+            return p
+        }
+
+        val pos = p.currentPosition.coerceAtLeast(0L)
+        val shouldPlay = !explicitPause && !CastPlayback.active && (p.playWhenReady || clipStartHeld)
+        clipStartHeld = false
+        setUnifiedVideoTrackEnabled(videoEnabled)
+        val mergedItem = item(curTrack).buildUpon().setTag(spec).build()
+        activeUnifiedClip = spec
+        internalMediaSwapInProgress = true
+        try {
+            p.replaceMediaItem(idx, mergedItem)
+            p.seekTo(idx, pos)
+            p.prepare()
+            if (shouldPlay) p.play() else p.pause()
+        } finally {
+            internalMediaSwapInProgress = false
+        }
+        return p
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    internal fun detachUnifiedClip(keepAudioPlaying: Boolean = true) {
+        val hadClip = activeUnifiedClip != null
+        activeUnifiedClip = null
+        unifiedVideoDisabled = false
+        val p = exo ?: return
+        runCatching { p.clearVideoSurface() }
+        if (hadClip) {
+            val curDisabled = p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO)
+            if (!curDisabled) {
+                p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                    .build()
+            }
+        }
+        val idx = p.currentMediaItemIndex
+        if (active.value && idx in tracks.indices && p.currentMediaItem?.localConfiguration?.tag is UnifiedClipSpec) {
+            val pos = p.currentPosition.coerceAtLeast(0L)
+            val shouldPlay = keepAudioPlaying && !explicitPause && !CastPlayback.active && p.playWhenReady
+            internalMediaSwapInProgress = true
+            try {
+                p.replaceMediaItem(idx, item(tracks[idx]))
+                p.seekTo(idx, pos)
+                p.prepare()
+                if (shouldPlay) p.play() else p.pause()
+            } finally {
+                internalMediaSwapInProgress = false
+            }
+        }
+    }
+
     internal fun replaceCurrentWithLocalFile(replacement: LocalTrack, positionMs: Long, playWhenReady: Boolean): Boolean {
         val p = exo ?: return false
         if (!active.value) return false
@@ -330,6 +621,25 @@ object LocalPlayer {
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun listenerFor(p: ExoPlayer): Player.Listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
+            // A seek can report BUFFERING first. Only the complete Media3 batch tells
+            // us whether playback actually ran out of data.
+            if (exo === p) {
+                val moved = events.containsAny(Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_MEDIA_ITEM_TRANSITION)
+                if (moved) {
+                    resetDelivery()
+                    rebufferPolicy.reset()
+                }
+                val waiting = p.playbackState == Player.STATE_BUFFERING && p.playWhenReady && !explicitPause
+                if (stall.update(p.isPlaying, waiting, moved)) {
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    rebufferPolicy.onStallStarted(now, (p.bufferedPosition - p.currentPosition).coerceAtLeast(0L))
+                    syncAudioStarving(true)
+                    if (rebufferPolicy.recentStallCount(now) >= 2 && !stallFaultLoggedThisEpisode) {
+                        stallFaultLoggedThisEpisode = true
+                        app.myspoti.host.android.Logbook.markFault("audio_rebuffer_stall")
+                    }
+                }
+            }
             if (events.containsAny(
                     Player.EVENT_PLAYBACK_STATE_CHANGED,
                     Player.EVENT_PLAY_WHEN_READY_CHANGED,
@@ -352,30 +662,71 @@ object LocalPlayer {
         }
 
         // Each change of what the player does, one line each, so a song that never starts says why.
+        override fun onRenderedFirstFrame() {
+            if (exo === p) {
+                activeUnifiedClip?.let { spec -> onUnifiedFirstFrame?.invoke(p, spec.attemptTag) }
+            }
+        }
+        override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+            if (exo === p) {
+                activeUnifiedClip?.let { spec -> onUnifiedVideoSize?.invoke(videoSize, spec.attemptTag) }
+            }
+        }
         override fun onPlaybackStateChanged(state: Int) {
+            if (exo === p && state != Player.STATE_IDLE) _ytmPlaybackFailure.value = null
+            if (exo === p && !unifiedVideoDisabled && (state == Player.STATE_BUFFERING || state == Player.STATE_READY)) {
+                activeUnifiedClip?.let { spec -> onUnifiedPlaybackState?.invoke(p, state, spec.attemptTag) }
+            }
             val route = routeLabelFor(p.currentMediaItem?.localConfiguration?.uri ?: current()?.uri)
             val bufferedMs = (p.bufferedPosition - p.currentPosition).coerceAtLeast(0L)
             val nowMs = android.os.SystemClock.elapsedRealtime()
             val reason = when (state) {
                 Player.STATE_BUFFERING -> {
+                    ahead?.cancel()
+                    ahead = null
+                    prefetchedNextUri = null
                     if (bufferingStartedAtMs == 0L) bufferingStartedAtMs = nowMs
                     "buffering"
                 }
                 Player.STATE_READY -> {
                     val waited = if (bufferingStartedAtMs > 0L) nowMs - bufferingStartedAtMs else 0L
                     bufferingStartedAtMs = 0L
+                    stallFaultLoggedThisEpisode = false
+                    rebufferPolicy.onStallEnded(nowMs)
                     if (waited > 0L) "ready_after_${waited}ms" else "ready"
                 }
                 Player.STATE_ENDED -> {
                     bufferingStartedAtMs = 0L
+                    rebufferPolicy.onStallEnded(nowMs)
+                    syncAudioStarving(false)
                     "ended"
                 }
                 else -> {
                     bufferingStartedAtMs = 0L
+                    syncAudioStarving(false)
                     "idle"
                 }
             }
+            traceAudio(p, "audio_${stateName(state)}")
             log("transitionId=$currentTransitionId route=$route engine=local state=${stateName(state)} positionMs=${p.currentPosition} bufferedMs=$bufferedMs reason=$reason item=${p.currentMediaItemIndex + 1}/${p.mediaItemCount}")
+            app.myspoti.host.android.Logbook.event(
+                category = "audio",
+                stage = "buffer",
+                transitionId = currentTransitionId,
+                itemIndex = p.currentMediaItemIndex,
+                catalog = if (route == "ytm-online") "ytm" else "local",
+                engine = "local",
+                mode = if (route == "ytm-online") "online" else "offline",
+                trackIdOrAlias = playbackKeyOf(current()),
+                reason = reason,
+                metrics = mapOf(
+                    "state" to stateName(state),
+                    "posMs" to p.currentPosition.toString(),
+                    "bufferedMs" to bufferedMs.toString(),
+                    "rebufferThrMs" to rebufferPolicy.currentRebufferThresholdMs().toString(),
+                ),
+            )
+            reportActualProgress(p)
             // Casting: this player keeps the queue only, stopped; the song plays on the device.
             if (CastPlayback.active && state != Player.STATE_IDLE) { p.stop(); return }
             if (state == Player.STATE_BUFFERING && p.playWhenReady) {
@@ -401,6 +752,23 @@ object LocalPlayer {
                 }
                 syncYtmAudioMetadata(p)
                 checkLength(p)
+                // A tap on a list starts preparation before the player sheet is attached.
+                // Recheck at READY only for an unstarted item. The session owns eligibility,
+                // hold, timeout and release, including a frame that arrived before audio.
+                if (!clipStartHeld && p.playWhenReady && !explicitPause && p.currentPosition == 0L &&
+                    p.currentMediaItem?.localConfiguration?.uri?.scheme == YtmAudioResolver.SCHEME) {
+                    val video = com.music.spotui.video.MusicVideoController
+                    val key = ytmVideoIdOf(current())?.let { "ytm:$it" }
+                    if (key != null && video.shouldHoldLocalStartForClip(key)) video.onLocalAudioReady(key)
+                } else if (clipStartHeld) {
+                    val readyTrack = current()
+                    val readyKey = readyTrack?.let { tr -> ytmVideoIdOf(tr)?.let { "ytm:$it" } ?: spotifyId(tr) }.orEmpty()
+                    if (readyKey.isNotBlank()) {
+                        com.music.spotui.video.MusicVideoController.onLocalAudioReady(readyKey)
+                    } else {
+                        setClipStartHold(false)
+                    }
+                }
             }
             // A station's server that closes the stream: a drop like any other, never "the end".
             val station = current()?.takeIf { it.isRadio }
@@ -422,18 +790,62 @@ object LocalPlayer {
         // Moves the player makes by itself (not a seek, not a song's end): logged, so a song
         // jumping elsewhere shows where it went and why.
         override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
-            if (reason == Player.DISCONTINUITY_REASON_SEEK) { mixMoved(); return }
-            if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) return
+            if (internalMediaSwapInProgress) return
+            if (exo === p) bufferedClock.resetSample()
+            val outTrack = tracks.getOrNull(old.mediaItemIndex) ?: lastObservedTrack
+            val action = classifyLocalDiscontinuity(
+                reason = reason,
+                oldMediaItemIndex = old.mediaItemIndex,
+                newMediaItemIndex = new.mediaItemIndex,
+            )
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                if (outTrack != null && action != DiscontinuityHistoryAction.SUPPRESS) {
+                    val dur = lastObservedDurMs.takeIf { it > 0L } ?: outTrack.durationMs
+                    val isFinal = action == DiscontinuityHistoryAction.REPORT_FINAL
+                    SongPlayer.reportLocalTrackLeaving(
+                        t = outTrack,
+                        finalPositionMs = old.positionMs.coerceAtLeast(0L),
+                        durationMs = dur,
+                        wasActuallyPlaying = lastObservedActuallyPlaying,
+                        isFinal = isFinal,
+                    )
+                    if (isFinal) {
+                        markLeavingReported(outTrack)
+                    }
+                }
+                mixMoved()
+                return
+            }
+            if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION ||
+                reason == Player.DISCONTINUITY_REASON_SKIP ||
+                reason == Player.DISCONTINUITY_REASON_REMOVE
+            ) {
+                if (outTrack != null && action == DiscontinuityHistoryAction.REPORT_FINAL) {
+                    val dur = lastObservedDurMs.takeIf { it > 0L } ?: outTrack.durationMs
+                    SongPlayer.reportLocalTrackLeaving(
+                        t = outTrack,
+                        finalPositionMs = old.positionMs.coerceAtLeast(0L),
+                        durationMs = dur,
+                        wasActuallyPlaying = lastObservedActuallyPlaying,
+                        isFinal = true,
+                    )
+                    markLeavingReported(outTrack)
+                }
+                if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) return
+            }
             log("moved by the player from ${old.positionMs} to ${new.positionMs} ms (reason $reason), item ${new.mediaItemIndex + 1}")
         }
         // The queue grew or shrank: a queue of one song repeated loops it as repeat one does.
         override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) = applyRepeat(p)
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (exo === p) bufferedClock.resetSample()
+            traceAudio(p, if (isPlaying) "audio_play" else "audio_stop")
             log("isPlaying $isPlaying at ${p.currentPosition} ms")
             prefetchNext(p)
             if (isPlaying) {
                 errors.played()
                 val curTrack = current()
+                ytmVideoIdOf(curTrack)?.let(YtmAudioResolver::onPlaybackConfirmed)
                 if (curTrack?.uri?.scheme == YtmAudioResolver.SCHEME) {
                     com.music.spotui.data.offline.NetworkMonitor.notifyYtmReachable()
                 }
@@ -448,19 +860,59 @@ object LocalPlayer {
                         )
                     }
                 }
+                handler.removeCallbacks(progressTicker)
+                handler.postDelayed(progressTicker, PROGRESS_TICK_MS)
+            } else {
+                handler.removeCallbacks(progressTicker)
             }
+            reportActualProgress(p)
             if (isPlaying) tick.run()
             // A station that plays on for a while has its reconnect tries back (see reconnectRadio).
             handler.removeCallbacks(radioSteady)
             if (isPlaying && current()?.isRadio == true) handler.postDelayed(radioSteady, RADIO_STEADY_MS)
         }
-        override fun onPlaybackSuppressionReasonChanged(reason: Int) =
+        override fun onPlaybackSuppressionReasonChanged(reason: Int) {
             log("suppressed: ${if (reason == Player.PLAYBACK_SUPPRESSION_REASON_NONE) "no" else "reason $reason"}")
+            reportActualProgress(p)
+        }
 
         // The next song an extension streams is asked for as soon as this one starts: it then
         // starts at once instead of waiting for the extension when this one ends.
         // The last one starting asks what goes on after it (see continueIfLast).
         override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+            if (internalMediaSwapInProgress) {
+                _currentPlaybackUri.value = if (active.value) {
+                    mediaItem?.localConfiguration?.uri ?: p.currentMediaItem?.localConfiguration?.uri ?: current()?.uri
+                } else null
+                return
+            }
+            if (exo === p && activeUnifiedClip != null) {
+                activeUnifiedClip = null
+                unifiedVideoDisabled = false
+                if (p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO)) {
+                    p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+                        .build()
+                }
+                onUnifiedTrackCleared?.invoke()
+            }
+            if (exo === p) _ytmPlaybackFailure.value = null
+            val prevTrack = tracks.getOrNull(p.previousMediaItemIndex) ?: lastObservedTrack
+            val sameIdentity = prevTrack != null && current()?.let { playbackKeyOf(prevTrack) == playbackKeyOf(it) } == true
+            if (prevTrack != null && !sameIdentity && !wasLeavingRecentlyReported(prevTrack)) {
+                SongPlayer.reportLocalTrackLeaving(
+                    t = prevTrack,
+                    finalPositionMs = lastObservedPosMs.coerceAtLeast(0L),
+                    durationMs = lastObservedDurMs.takeIf { it > 0L } ?: prevTrack.durationMs,
+                    wasActuallyPlaying = lastObservedActuallyPlaying,
+                    isFinal = true,
+                )
+                markLeavingReported(prevTrack)
+            }
+            lastObservedTrack = current()
+            lastObservedPosMs = p.currentPosition.coerceAtLeast(0L)
+            lastObservedDurMs = p.duration.takeIf { it > 0L } ?: (current()?.durationMs ?: 0L)
+            lastObservedActuallyPlaying = p.isPlaying
             val activeUri = mediaItem?.localConfiguration?.uri ?: p.currentMediaItem?.localConfiguration?.uri ?: current()?.uri
             _currentPlaybackUri.value = if (active.value) activeUri else null
             val reasonLabel = when (reason) {
@@ -471,7 +923,25 @@ object LocalPlayer {
                 else -> "reason_$reason"
             }
             nextTransitionId(reason = "item_$reasonLabel", route = routeLabelFor(activeUri), posMs = p.currentPosition)
+            traceAudio(p, "item_$reasonLabel")
+            val newTrack = current()
+            if (newTrack != null) {
+                OfflineSwitchController.ownership.claim(
+                    catalog = if (listUri == com.music.spotui.ai.AiDjSessionManager.AI_DJ_CONTEXT_URI) PlaybackCatalog.MIXED_DJ
+                        else if (ytmVideoIdOf(newTrack) != null) PlaybackCatalog.YTM
+                        else PlaybackCatalog.LOCAL,
+                    queueId = listUri.ifBlank { "standalone" },
+                    itemIndex = p.currentMediaItemIndex,
+                    trackKey = playbackKeyOf(newTrack),
+                    playIntent = p.playWhenReady && !explicitPause,
+                    explicitPause = explicitPause,
+                    standaloneSearch = listUri.isBlank() && tracks.size <= 1,
+                )
+            }
             bufferingStartedAtMs = 0L
+            resetAdaptiveTracking()
+            rebufferPolicy.reset()
+            syncAudioStarving(false)
             // Anything but the transition the fade itself makes (a skip, a tap in the queue) ends the fade.
             if (!startingFade) endFade()
             planned = null; preparationFailures = 0; planningPair = null; segueWork = null
@@ -497,6 +967,20 @@ object LocalPlayer {
         // hook) is never skipped silently: asked again once if the stream itself failed,
         // then Spotify plays it, where it was, and goes on; a queue that keeps failing stops.
         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+            if (exo === p) {
+                val spec = activeUnifiedClip
+                if (spec != null) {
+                    val curUri = p.currentMediaItem?.localConfiguration?.uri ?: current()?.uri
+                    val isLocal = curUri?.scheme == "file" || curUri?.scheme == "content"
+                    if (com.music.spotui.video.UnifiedClipPolicy.isUnifiedVideoError(error, spec.videoStreamUrl, isLocal)) {
+                        val wasPlaying = !explicitPause && !CastPlayback.active && (p.playWhenReady || active.value)
+                        log("unified video error detached cleanly (audio continues): ${error.errorCodeName}")
+                        detachUnifiedClip(keepAudioPlaying = wasPlaying)
+                        onUnifiedVideoError?.invoke(spec.attemptTag, error)
+                        return
+                    }
+                }
+            }
             log("error ${error.errorCodeName}: ${generic(error.cause?.toString() ?: error.message.orEmpty())}")
             val station = current()?.takeIf { it.isRadio }
             if (station != null) { radioError(p, station, error); return }
@@ -506,7 +990,36 @@ object LocalPlayer {
                 val t = current() ?: return
                 val videoId = YtmAudioResolver.videoIdFromUri(item)
                 val exactKey = if (videoId.isNotBlank()) "${com.music.spotui.data.offline.YTM_PREFIX}$videoId" else ""
-                val networkError = isNetworkPlaybackErrorCode(error.errorCode)
+                val noAudio = com.music.spotui.extensions.AudioRoute.isNoAudio(error)
+                val httpStatus = generateSequence<Throwable>(error) { it.cause }
+                    .take(8)
+                    .mapNotNull { it as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException }
+                    .firstOrNull()?.responseCode
+                traceAudio(p, "audio_error code=${error.errorCode} http=${httpStatus ?: 0} noAudio=$noAudio")
+                val isSingleTrackHttpError = httpStatus == 404 || httpStatus == 410
+                val isHttpRefusal = httpStatus == 401 || httpStatus == 403 || isSingleTrackHttpError
+                val networkError = !isHttpRefusal && !noAudio && isNetworkPlaybackErrorCode(error.errorCode)
+                app.myspoti.host.android.Logbook.markFault("ytm_player_error_${error.errorCodeName}")
+                app.myspoti.host.android.Logbook.event(
+                    category = "audio",
+                    stage = "decoder",
+                    transitionId = currentTransitionId,
+                    itemIndex = p.currentMediaItemIndex,
+                    catalog = "ytm",
+                    engine = "local",
+                    mode = "online",
+                    trackIdOrAlias = videoId,
+                    decision = "rejected",
+                    reason = error.errorCodeName,
+                    metrics = mapOf(
+                        "httpCode" to (httpStatus?.toString() ?: "unknown"),
+                        "posMs" to p.currentPosition.toString(),
+                    ),
+                )
+                if (com.music.spotui.extensions.AudioRoute.isYtmSignInRequired(error)) {
+                    stopFailedYtmAudio(p, videoId, true)
+                    return
+                }
                 val ytmOnline = if (com.music.spotui.data.offline.NetworkMonitor.isInitialized) {
                     com.music.spotui.data.offline.NetworkMonitor.isYtmEffectivelyOnline
                 } else {
@@ -514,59 +1027,70 @@ object LocalPlayer {
                 }
                 if (networkError && !ytmOnline) {
                     // Network stall on YTM stream: delegate to 20s recovery controller; NEVER fire StreamErrors.SKIP!
-                    OfflineSwitchController.onLocalStreamNetworkStall(t, p.currentPosition, isYtm = true, playWhenReady = p.playWhenReady)
+                    OfflineSwitchController.onLocalStreamNetworkStall(t, p.currentPosition, isYtm = true, playWhenReady = p.playWhenReady && !explicitPause)
                     return
                 }
                 val again = errors.alreadyRetried(item.toString())
-                if (!again && videoId.isNotBlank()) {
-                    log("${t.title}: ytmusic stream failed, refreshing URL once")
+                val canSingleRefresh = videoId.isNotBlank() && !noAudio && !isSingleTrackHttpError && !again && YtmAudioResolver.canAttemptRefresh(videoId)
+                if (canSingleRefresh) {
+                    log("${t.title}: ytmusic stream failed (http=${httpStatus ?: "?"}), refreshing URL once")
                     val index = p.currentMediaItemIndex
+                    val expectedTransition = OfflineSwitchController.ownership.current().transitionGen
+                    val expectedResolveGen = YtmAudioResolver.currentGeneration(videoId)
+                    val wasPlayingBeforeError = p.playWhenReady && !explicitPause
                     prefetch.launch {
-                        val resolved = runCatching { YtmAudioResolver.resolveStream(item, forceRefresh = true) }
-                        if (resolved.isSuccess) {
+                        // Unified single 403/401 retry budget shared with OfflineCrypto/AudioRoute.
+                        val outcome = if (httpStatus == 401 || httpStatus == 403) {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                YtmAudioResolver.handlePlaybackHttpError(item, httpStatus, expectedGen = expectedResolveGen)
+                            }
+                        } else if (!YtmAudioResolver.consumeRefresh(videoId)) {
+                            YtmResolveOutcome(null, ResolveFailureKind.UNKNOWN)
+                        } else {
+                            YtmAudioResolver.resolveStreamDetailed(
+                                item,
+                                forceRefresh = true,
+                                expectedGen = expectedResolveGen,
+                            )
+                        }
+                        if (outcome.staleDiscarded) return@launch
+                        // Only mark YTM unreachable on real transport/network failure — NEVER on single-track 403/404!
+                        if (outcome.stream != null) {
                             com.music.spotui.data.offline.NetworkMonitor.notifyYtmReachable()
-                        } else if (resolved.exceptionOrNull() is java.io.IOException || networkError) {
+                        } else if (outcome.isNetworkFailure && networkError) {
                             com.music.spotui.data.offline.NetworkMonitor.notifyYtmUnreachable()
                         }
                         handler.post {
-                            if (resolved.isFailure && (networkError || resolved.exceptionOrNull() is java.io.IOException)) {
-                                if (exo === p && p.currentMediaItemIndex == index &&
-                                    p.currentMediaItem?.localConfiguration?.uri == item
-                                ) {
-                                    OfflineSwitchController.onLocalStreamNetworkStall(t, p.currentPosition, isYtm = true, playWhenReady = p.playWhenReady)
-                                }
+                            if (!OfflineSwitchController.ownership.isTransitionCurrent(expectedTransition)) return@post
+                            if (exo !== p || p.currentMediaItemIndex != index ||
+                                p.currentMediaItem?.localConfiguration?.uri != item || p.playerError !== error
+                            ) return@post
+                            if (outcome.failureKind == ResolveFailureKind.SIGN_IN_REQUIRED) {
+                                stopFailedYtmAudio(p, videoId, true)
                                 return@post
                             }
-                            // ExoPlayer retains its position and playWhenReady on prepare.
-                            // A late refresh must not rewind a seek or undo the user's pause.
-                            if (exo === p && p.currentMediaItemIndex == index &&
-                                p.currentMediaItem?.localConfiguration?.uri == item && p.playerError === error
-                            ) p.prepare()
+                            if (outcome.stream == null && outcome.isNetworkFailure) {
+                                OfflineSwitchController.onLocalStreamNetworkStall(t, p.currentPosition, isYtm = true, playWhenReady = wasPlayingBeforeError)
+                                return@post
+                            }
+                            if (outcome.stream != null) {
+                                // Retain position and respect explicit pause: never undo user's pause!
+                                p.prepare()
+                                if (wasPlayingBeforeError && !explicitPause) p.play()
+                                return@post
+                            }
+                            // Single-track failure or empty replacement: never leave silently stuck in IDLE.
+                            finishUnplayableYtmTrack(p, t, item, videoId, wasPlayingBeforeError)
                         }
                     }
                     return
                 }
-                if (networkError) {
+                if (networkError && !isHttpRefusal && !noAudio) {
                     com.music.spotui.data.offline.NetworkMonitor.notifyYtmUnreachable()
-                    OfflineSwitchController.onLocalStreamNetworkStall(t, p.currentPosition, isYtm = true, playWhenReady = p.playWhenReady)
+                    OfflineSwitchController.onLocalStreamNetworkStall(t, p.currentPosition, isYtm = true, playWhenReady = p.playWhenReady && !explicitPause)
                     return
                 }
-                if (com.music.spotui.ai.AiDjSessionManager.isActiveSession() && videoId.isNotBlank()) {
-                    com.music.spotui.ai.AiDjSessionManager.onPlaybackStartFailed(videoId, com.music.spotui.data.repository.ServiceSource.YTM)
-                }
-                when (errors.failed(item.toString(), p.hasNextMediaItem())) {
-                    StreamErrors.Step.SKIP -> {
-                        val wasPlaying = p.playWhenReady
-                        log("skipped ${t.title}: ytmusic stream unavailable")
-                        android.widget.Toast.makeText(Graph.app, Graph.app.getString(app.myspoti.engine.R.string.song_unavailable_skipped, t.title), android.widget.Toast.LENGTH_SHORT).show()
-                        p.seekToNextMediaItem(); p.prepare()
-                        if (shouldResumeAfterError(wasPlaying, p.playWhenReady)) p.play()
-                    }
-                    else -> {
-                        log("stopped on ${t.title}: ytmusic stream unavailable")
-                        android.widget.Toast.makeText(Graph.app, Graph.app.getString(app.myspoti.engine.R.string.song_unavailable, t.title), android.widget.Toast.LENGTH_LONG).show()
-                    }
-                }
+                finishUnplayableYtmTrack(p, t, item, videoId, p.playWhenReady && !explicitPause)
                 return
             }
             // A file that is gone (a download deleted while the queue played): never left stopped on it.
@@ -662,16 +1186,75 @@ object LocalPlayer {
 
     private var ahead: kotlinx.coroutines.Job? = null
 
+    private fun finishUnplayableYtmTrack(
+        p: ExoPlayer,
+        t: LocalTrack,
+        item: android.net.Uri,
+        videoId: String,
+        wasPlaying: Boolean,
+    ) {
+        if (com.music.spotui.ai.AiDjSessionManager.isActiveSession() && videoId.isNotBlank()) {
+            com.music.spotui.ai.AiDjSessionManager.onPlaybackStartFailed(videoId, com.music.spotui.data.repository.ServiceSource.YTM)
+        }
+        // Never skip the user to another track on a YTM playback error; keep the selected track paused.
+        log("stopped on ${t.title}: ytmusic stream unavailable")
+        stopFailedYtmAudio(p, videoId, false)
+        android.widget.Toast.makeText(Graph.app, Graph.app.getString(app.myspoti.engine.R.string.song_unavailable, t.title), android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    internal fun onClipTerminalFailure(videoId: String, signInRequired: Boolean) {
+        val p = exo ?: return
+        stopFailedYtmAudio(p, videoId, signInRequired)
+    }
+
+    /** Terminal YTM failure: STOP only (never skip), keep the failed track visible. */
+    private fun stopFailedYtmAudio(p: ExoPlayer, videoId: String, signInRequired: Boolean) {
+        if (p !== exo || !active.value || CastPlayback.active) return
+        val uri = p.currentMediaItem?.localConfiguration?.uri ?: return
+        if (uri.scheme != YtmAudioResolver.SCHEME) return
+        if (YtmAudioResolver.videoIdFromUri(uri) != videoId) return
+        pause()
+        _ytmPlaybackFailure.value = YtmPlaybackFailure(videoId, signInRequired)
+        traceAudio(p, "audio_terminal reason=${if (signInRequired) "sign_in" else "unavailable"}")
+        publish()
+        if (signInRequired) {
+            android.widget.Toast.makeText(
+                Graph.app,
+                "YouTube просит подтвердить, что вы не робот",
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
+    private fun isClipLoadingForPrefetch(): Boolean =
+        clipStartHeld || (com.music.spotui.video.MusicVideoController.on.value && !com.music.spotui.video.MusicVideoController.firstFrameRendered.value)
+
+    private fun resetDelivery() {
+        stall.reset()
+    }
+
+    private fun resetAdaptiveTracking() {
+        resetDelivery()
+        stallFaultLoggedThisEpisode = false
+        prefetchedNextUri = null
+    }
+
     /** Only prepare the next native URL and a bounded prefix. Never download an
      * entire song in competition with the active player or on a metered network. */
     private fun prefetchNext(p: ExoPlayer) {
         if (p !== exo) return
         ahead?.cancel()
+        ahead = null
         if (!p.isPlaying) return // onIsPlayingChanged starts it again after a pause or stall
+        if (isClipLoadingForPrefetch()) return
         val i = p.nextMediaItemIndex
-        if (i == C.INDEX_UNSET) return
+        if (i == C.INDEX_UNSET) { prefetchedNextUri = null; return }
         val uri = p.getMediaItemAt(i).localConfiguration?.uri ?: return
         if (uri.scheme != YtmAudioResolver.SCHEME) return
+        val bufNowMs = (p.bufferedPosition - p.currentPosition).coerceAtLeast(0L)
+        if (!rebufferPolicy.shouldAllowPrefetch(bufNowMs, com.music.spotui.data.DataSaver.active, p.isPlaying, android.os.SystemClock.elapsedRealtime())) {
+            return
+        }
         val key = YtmAudioResolver.videoIdFromUri(uri)
         if (key.isBlank()) return
         val next2Uri = if (i + 1 < p.mediaItemCount) {
@@ -682,15 +1265,20 @@ object LocalPlayer {
             com.music.spotui.data.DataSaver.active,
             p.playbackParameters.speed,
         ) ?: return
+        prefetchedNextUri = uri
         ahead = prefetch.launch {
             suspend fun hasBuffer() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
-                if (exo !== p || !p.isPlaying || com.music.spotui.data.DataSaver.active) return@withContext false
+                if (exo !== p || !p.isPlaying || com.music.spotui.data.DataSaver.active || isClipLoadingForPrefetch()) return@withContext false
+                val bufMs = (p.bufferedPosition - p.currentPosition).coerceAtLeast(0L)
+                val nowMs = android.os.SystemClock.elapsedRealtime()
+                if (!rebufferPolicy.shouldAllowPrefetch(bufMs, com.music.spotui.data.DataSaver.active, p.isPlaying, nowMs)) {
+                    return@withContext false
+                }
                 val next = p.nextMediaItemIndex
-                next != C.INDEX_UNSET && p.getMediaItemAt(next).localConfiguration?.uri == uri &&
-                    p.totalBufferedDuration >= 4_000L
+                next != C.INDEX_UNSET && p.getMediaItemAt(next).localConfiguration?.uri == uri
             }
             kotlinx.coroutines.delay(delayMs)
-            if (!hasBuffer()) return@launch
+            if (!hasBuffer()) { prefetchedNextUri = null; return@launch }
             val stream = try {
                 kotlinx.coroutines.runInterruptible {
                     YtmAudioResolver.resolveStreamBlocking(uri, forceRefresh = false, ahead = true)
@@ -883,8 +1471,36 @@ object LocalPlayer {
      * queue, it goes on after its last song as Spotify's does (see continueIfLast). [paused]: the song
      * is put there paused (another source picked for it while it was paused), the user's play starts it.
      */
-    fun play(list: List<LocalTrack>, index: Int, shuffle: Boolean = false, context: String? = null, contextUri: String = "", startMs: Long = 0L, continues: Boolean = false, paused: Boolean = false) {
+    fun play(
+        list: List<LocalTrack>,
+        index: Int,
+        shuffle: Boolean = false,
+        context: String? = null,
+        contextUri: String = "",
+        startMs: Long = 0L,
+        continues: Boolean = false,
+        paused: Boolean = false,
+        allowSpotifyQueue: Boolean = true,
+    ) {
         if (list.isEmpty()) return
+        app.myspoti.host.android.Logbook.newSessionId()
+        if (active.value) {
+            current()?.let { outgoingTrack ->
+                SongPlayer.reportLocalTrackLeaving(
+                    t = outgoingTrack,
+                    finalPositionMs = lastObservedPosMs.coerceAtLeast(0L),
+                    durationMs = lastObservedDurMs.takeIf { it > 0L } ?: outgoingTrack.durationMs,
+                    wasActuallyPlaying = lastObservedActuallyPlaying,
+                    isFinal = true,
+                )
+                markLeavingReported(outgoingTrack)
+            }
+        }
+        _ytmPlaybackFailure.value = null
+        explicitPause = paused
+        resetAdaptiveTracking()
+        rebufferPolicy.reset()
+        syncAudioStarving(false)
         val pickedTrack = list.getOrNull(index.coerceIn(0, list.lastIndex))
         val pickedSpotify = pickedTrack?.let(::spotifyId).orEmpty()
         val pickedYtm = ytmVideoIdOf(pickedTrack)
@@ -922,8 +1538,20 @@ object LocalPlayer {
         val isStation = list.singleOrNull()?.isRadio == true
         val isAiDj = contextUri == com.music.spotui.ai.AiDjSessionManager.AI_DJ_CONTEXT_URI
         radioRetries = 0; handler.removeCallbacks(radioSteady)
-        // Spotify's queued songs (the account's: maybe queued on another device or install) play first.
-        val (all, fromSpotify) = if (isStation || isAiDj) list to emptyList<LocalTrack>() else QueueSync.withSpotifyQueue(list, index.coerceIn(0, list.lastIndex))
+        // Spotify's queued songs (the account's: maybe queued on another device or install) play ONLY in Spotify-compatible queues.
+        val allowSpotifyImport = allowSpotifyQueue && QueueSyncRules.isSpotifyCompatibleQueue(
+            contextUri = contextUri,
+            trackSpotifyIds = list.map(::spotifyIdOf),
+            hasYtmTrack = list.any { ytmVideoIdOf(it) != null },
+            isStation = isStation,
+            isAiDj = isAiDj,
+        )
+        val (all, fromSpotify) = QueueSync.withSpotifyQueue(
+            list = list,
+            at = index.coerceIn(0, list.lastIndex),
+            contextUri = contextUri,
+            allowImport = allowSpotifyImport,
+        )
         tracks.clear(); tracks.addAll(all); unshuffled = null
         // An index kept from fading belonged to the list before: this one fades from its first song.
         noFadeFor = -1
@@ -958,8 +1586,12 @@ object LocalPlayer {
         repeat = SongPlayer.repeatMode.value
         applyRepeat(p)
         // Paused before it loads: a player left playing by a song before never starts this one.
-        if (paused) p.pause()
-        nextTransitionId(reason = if (paused) "play_paused" else "play", route = routeLabelFor(pickedTrack?.uri), posMs = startMs.coerceAtLeast(0L))
+        clipStartHeld = false
+        val pickedMediaKey = pickedYtm?.let { "ytm:$it" } ?: pickedSpotify
+        val holdForClip = !paused && !CastPlayback.active && pickedTrack != null &&
+            com.music.spotui.video.MusicVideoController.shouldHoldLocalStartForClip(pickedMediaKey)
+        if (paused || holdForClip) p.pause()
+        nextTransitionId(reason = if (paused) "play_paused" else if (holdForClip) "play_clip_barrier" else "play", route = routeLabelFor(pickedTrack?.uri), posMs = startMs.coerceAtLeast(0L))
         bufferingStartedAtMs = 0L
         // Timed (on the main thread, as Media3 wants): a long list's timeline is built here, the
         // hotspot of a 2.3.0 ANR (an audit asked for the measure before any change to it).
@@ -972,7 +1604,17 @@ object LocalPlayer {
         publish()
         p.prepare()
         if (shuffle && !whole && !isStation) setShuffle(true)
-        if (!paused) {
+        // A tap on a search result often precedes the player sheet. Do not inherit
+        // the previous item's paused intent just because no surface is attached yet.
+        com.music.spotui.video.MusicVideoController.onPlayIntentChanged(!paused && !CastPlayback.active)
+        if (holdForClip && pickedTrack != null) {
+            clipStartHeld = true
+            com.music.spotui.video.MusicVideoController.registerAudioHold(pickedMediaKey)
+            com.music.spotui.video.MusicVideoController.prepare(
+                pickedMediaKey, pickedTrack.title, pickedTrack.artist, pickedTrack.durationMs,
+            )
+            if (fadeInMs > 0L) startHandoffFadeIn(p, fadeInMs) else p.volume = 1f
+        } else if (!paused) {
             if (fadeInMs > 0L && !CastPlayback.active) startHandoffFadeIn(p, fadeInMs)
             else p.volume = 1f
             p.play()
@@ -981,10 +1623,36 @@ object LocalPlayer {
     }
 
     /** Back to Spotify: stop and forget the local queue. */
-    fun stop(fadeOutMs: Long = 0L) {
+    fun stop(fadeOutMs: Long = 0L, restoreQueue: Boolean = true) {
         if (!active.value) return
+        current()?.let { outgoingTrack ->
+            SongPlayer.reportLocalTrackLeaving(
+                t = outgoingTrack,
+                finalPositionMs = position().coerceAtLeast(0L),
+                durationMs = duration().takeIf { it > 0L } ?: outgoingTrack.durationMs,
+                wasActuallyPlaying = isPlaying(),
+                isFinal = true,
+            )
+            markLeavingReported(outgoingTrack)
+        }
+        handler.removeCallbacks(progressTicker)
+        lastObservedTrack = null
+        lastObservedPosMs = 0L
+        lastObservedDurMs = 0L
+        lastObservedActuallyPlaying = false
+        explicitPause = false
+        resetAdaptiveTracking()
+        rebufferPolicy.reset()
+        syncAudioStarving(false)
+        OfflineSwitchController.ownership.clear()
+        clipStartHeld = false
+        activeUnifiedClip = null
+        unifiedVideoDisabled = false
+        runCatching { exo?.clearVideoSurface() }
+        com.music.spotui.video.MusicVideoController.onPlayIntentChanged(false)
         CastPlayback.stop(back = false)
         endFade()
+        _ytmPlaybackFailure.value = null
         active.value = false
         _currentPlaybackUri.value = null
         SystemEqBridge.sync(localActive = false)
@@ -1004,7 +1672,7 @@ object LocalPlayer {
         }
         tracks.clear(); unshuffled = null
         queued.clear(); playingQueued = null; radioSongs.clear()
-        SongPlayer.restoreEngineQueue()
+        if (restoreQueue) SongPlayer.restoreEngineQueue()
     }
 
 
@@ -1908,6 +2576,85 @@ object LocalPlayer {
         handler.postDelayed(tick, 20L)
     }
 
+    private val bufferedClock = BufferedClock()
+    private const val PROGRESS_TICK_MS = 1_000L
+
+    private fun markLeavingReported(track: LocalTrack) {
+        lastLeavingReportedTrack = track
+        lastLeavingReportedAtMs = android.os.SystemClock.elapsedRealtime()
+    }
+
+    private fun wasLeavingRecentlyReported(track: LocalTrack): Boolean =
+        lastLeavingReportedTrack === track &&
+            (android.os.SystemClock.elapsedRealtime() - lastLeavingReportedAtMs) < 2_000L
+
+    /** Lightweight background-safe progress & buffer ticker (~1s while playing, decoupled from UI/video). */
+    private val progressTicker: Runnable = object : Runnable {
+        override fun run() {
+            handler.removeCallbacks(this)
+            val p = exo ?: return
+            if (!active.value) return
+            reportActualProgress(p)
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            val bufMs = (p.bufferedPosition - p.currentPosition).coerceAtLeast(0L)
+            val watchClock = p.isPlaying && !explicitPause && !clipStartHeld && !CastPlayback.active &&
+                mix == null && current()?.uri?.scheme == YtmAudioResolver.SCHEME
+            if (!watchClock) bufferedClock.resetSample()
+            if (watchClock && bufferedClock.shouldRecover(currentTransitionId, p.currentPosition, bufMs, nowMs)) {
+                log("audio_clock_stuck transitionId=$currentTransitionId posMs=${p.currentPosition} bufferedMs=$bufMs recovery=prepare_same_item")
+                // Media3 stop() retains the timeline and position. Do not seek, change the queue,
+                // or force play: the current playWhenReady and focus policy remain authoritative.
+                p.stop()
+                if (exo === p && active.value && !explicitPause && !CastPlayback.active &&
+                    p.mediaItemCount > 0 && p.playbackState == Player.STATE_IDLE) p.prepare()
+                return
+            }
+            stall.sample(nowMs, bufMs, p.isPlaying && p.isLoading && bufMs < rebufferPolicy.prefetchResumeBufferMs)
+            rebufferPolicy.onBufferSample(nowMs, bufMs, isPlaying = p.isPlaying)
+            val policyAllowsPrefetch = rebufferPolicy.shouldAllowPrefetch(bufMs, com.music.spotui.data.DataSaver.active, p.isPlaying, nowMs)
+            syncAudioStarving(rebufferPolicy.isPrefetchThrottled())
+            val allowPrefetch = !isClipLoadingForPrefetch() && policyAllowsPrefetch
+            if (!allowPrefetch) {
+                if (ahead?.isActive == true) {
+                    ahead?.cancel()
+                    ahead = null
+                    prefetchedNextUri = null
+                }
+            } else {
+                val nextIdx = p.nextMediaItemIndex
+                val nextUri = if (nextIdx != C.INDEX_UNSET) p.getMediaItemAt(nextIdx).localConfiguration?.uri else null
+                if (nextUri != null && nextUri.scheme == YtmAudioResolver.SCHEME && ahead?.isActive != true && prefetchedNextUri != nextUri) {
+                    prefetchNext(p)
+                }
+            }
+            if (p.isPlaying) {
+                handler.postDelayed(this, PROGRESS_TICK_MS)
+            }
+        }
+    }
+
+    private fun reportActualProgress(p: ExoPlayer) {
+        if (!active.value) return
+        val cur = current() ?: return
+        val pos = p.currentPosition.coerceAtLeast(0L)
+        val dur = p.duration.takeIf { it > 0L } ?: cur.durationMs
+        val actuallyPlaying = p.isPlaying
+        val isBuffering = p.playbackState == Player.STATE_BUFFERING
+        val suppressed = p.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE || clipStartHeld
+        lastObservedTrack = cur
+        lastObservedPosMs = pos
+        lastObservedDurMs = dur
+        lastObservedActuallyPlaying = actuallyPlaying
+        SongPlayer.reportLocalProgress(
+            t = cur,
+            actuallyPlaying = actuallyPlaying,
+            isBuffering = isBuffering,
+            audioSuppressed = suppressed,
+            positionMs = pos,
+            durationMs = dur,
+        )
+    }
+
     private val tick: Runnable = object : Runnable {
         override fun run() {
             handler.removeCallbacks(this)
@@ -2083,12 +2830,36 @@ object LocalPlayer {
     fun fadeOutPosition(): Long = outgoing?.currentPosition ?: 0L
 
     /** A player stopped by an error (idle) is prepared again first: a play alone does nothing there. */
-    fun resume() {
+    private fun failedNativeItem(p: ExoPlayer, mediaKey: String): YtmPlaybackFailure? {
+        if (!active.value || CastPlayback.active) return null
+        val uri = p.currentMediaItem?.localConfiguration?.uri ?: return null
+        if (uri.scheme != YtmAudioResolver.SCHEME) return null
+        return _ytmPlaybackFailure.value?.takeIf {
+            it.canRetry(mediaKey, YtmAudioResolver.videoIdFromUri(uri), p.playbackState == Player.STATE_IDLE)
+        }
+    }
+
+    fun resume(by: String = "user") {
+        explicitPause = false
+        com.music.spotui.video.MusicVideoController.onPlayIntentChanged(true)
+        OfflineSwitchController.ownership.setPlayIntent(playIntent = true, explicitPause = false)
+        OfflineSwitchController.ownership.advanceCommandGen()
         if (CastPlayback.active) return CastPlayback.play()
         if (OfflineSwitchController.onUserResume()) return
         val p = exo ?: return
-        if (p.playbackState == Player.STATE_IDLE && p.mediaItemCount > 0) { log("resume after an error: preparing again"); p.prepare() }
-        p.play()
+        if (p.playbackState == Player.STATE_IDLE && p.mediaItemCount > 0) {
+            log("resume ($by) after an error: preparing again")
+            val retryKey = _ytmPlaybackFailure.value?.let { "ytm:${it.videoId}" }
+            if (retryKey != null && failedNativeItem(p, retryKey) != null) {
+                _ytmPlaybackFailure.value = null
+                traceAudio(p, "audio_retry")
+                com.music.spotui.video.MusicVideoController.onYtmAudioRetry(retryKey)
+            }
+            p.prepare()
+        } else ytmVideoIdOf(current())?.let { id ->
+            com.music.spotui.video.MusicVideoController.onYtmAudioRetry("ytm:$id")
+        }
+        if (!clipStartHeld) p.play()
     }
     /** The sleep timer's fade: the player's volume (a crossfade owns it while it runs, the fade then goes on after it). */
     fun setGain(gain: Float) {
@@ -2096,13 +2867,53 @@ object LocalPlayer {
         handoffInStartAt = 0L
         if (outgoing == null && mix == null) exo?.volume = gain
     }
-    fun pause() {
+    fun pause(by: String = "user") {
+        explicitPause = true
+        OfflineSwitchController.ownership.setPlayIntent(playIntent = false, explicitPause = true)
+        OfflineSwitchController.ownership.advanceCommandGen()
+        clipStartHeld = false
+        activeUnifiedClip = null
+        unifiedVideoDisabled = false
+        runCatching { exo?.clearVideoSurface() }
+        com.music.spotui.video.MusicVideoController.onPlayIntentChanged(false)
         OfflineSwitchController.onUserPaused()
+        handler.removeCallbacks(progressTicker)
+        exo?.let(::reportActualProgress)
         if (CastPlayback.active) CastPlayback.pause() else exo?.pause()
     }
-    fun next() {
+    /** Reuse the initial clip barrier for explicit queue changes. Never hold an in-song seek. */
+    private fun playQueuePosition(p: ExoPlayer, index: Int, at: Long, prepare: Boolean, play: Boolean) {
+        val video = com.music.spotui.video.MusicVideoController
+        val target = tracks.getOrNull(index)
+        val videoId = ytmVideoIdOf(target)
+        val key = videoId?.let { "ytm:$it" }.orEmpty()
+        val waitForFrame = play && !explicitPause && !CastPlayback.active && target != null &&
+            index != p.currentMediaItemIndex && target.uri.scheme == YtmAudioResolver.SCHEME &&
+            videoId != ytmVideoIdOf(current()) && video.shouldHoldLocalStartForClip(key)
+        if (clipStartHeld) {
+            clipStartHeld = false
+            video.onPlayIntentChanged(false)
+        }
+        if (waitForFrame) p.pause()
+        p.seekTo(index, at)
+        if (prepare) p.prepare()
+        if (waitForFrame && p.currentMediaItemIndex == index && !explicitPause) {
+            clipStartHeld = true
+            video.onPlayIntentChanged(true)
+            video.registerAudioHold(key)
+            video.prepare(key, target.title, target.artist, target.durationMs)
+            // A fully cached item can already be ready by the time the hold is registered.
+            if (clipStartHeld && p.playbackState == Player.STATE_READY) video.onLocalAudioReady(key)
+        } else if (play && !explicitPause) {
+            video.onPlayIntentChanged(true)
+            p.play()
+        }
+    }
+
+    fun next(by: String = "user") {
         com.music.spotui.ai.PlaybackTelemetry.onUserSkip()
-        OfflineSwitchController.onUserTransportChange("local-next")
+        OfflineSwitchController.ownership.advanceCommandGen()
+        OfflineSwitchController.onUserTransportChange("local-next:$by")
         if (com.music.spotui.ai.AiDjSessionManager.isActiveSession()) {
             endFade()
             cancelOnce("next")
@@ -2133,44 +2944,102 @@ object LocalPlayer {
         endFade()
         cancelOnce("next")
         exo?.let {
-            if (it.hasNextMediaItem()) {
-                com.music.spotui.extensions.Extensions.skipAsked("forward"); it.seekToNextMediaItem()
+            val isIdle = it.playbackState == Player.STATE_IDLE
+            val plan = PlaybackOwnershipGuard.planTransportCommand(
+                isIdle = isIdle,
+                mediaItemCount = it.mediaItemCount,
+                currentIndex = it.currentMediaItemIndex,
+                isNext = true,
+                repeatMode = repeat,
+                playIntent = (it.playWhenReady || clipStartHeld) && !explicitPause,
+                explicitPause = explicitPause,
+                currentPositionMs = position(),
+            )
+            app.myspoti.host.android.Logbook.event(
+                category = "ownership",
+                stage = "decision",
+                transitionId = currentTransitionId,
+                itemIndex = plan.targetIndex,
+                catalog = if (ytmVideoIdOf(current()) != null) "ytm" else "local",
+                engine = "local",
+                commandSource = by,
+                decision = if (plan.accepted) "accepted" else "rejected",
+                reason = plan.reason,
+                metrics = mapOf("idle" to isIdle.toString(), "prepare" to plan.shouldPrepare.toString(), "play" to plan.shouldPlay.toString()),
+            )
+            if (plan.accepted) {
+                ytmVideoIdOf(current())?.let(YtmAudioResolver::nextGeneration)
+                com.music.spotui.extensions.Extensions.skipAsked("forward")
+                playQueuePosition(it, plan.targetIndex, plan.targetPositionMs, plan.shouldPrepare, plan.shouldPlay)
+            } else if (atEnd(it)) {
+                com.music.spotui.extensions.Extensions.skipAsked("forward")
             }
-            // A queue of one song repeated (see LocalRepeat): Next plays it again, as the queue's wrap would.
-            else if (repeat == LocalRepeat.ALL) { com.music.spotui.extensions.Extensions.skipAsked("forward"); it.seekTo(0, 0L) }
-            else if (atEnd(it)) com.music.spotui.extensions.Extensions.skipAsked("forward")
         }
     }
-    fun previous() {
+    fun previous(by: String = "user") {
         endFade()
         cancelOnce("previous")
+        OfflineSwitchController.ownership.advanceCommandGen()
         exo?.let {
             val pos = position()
             val action = decidePreviousAction(pos)
-            log("transitionId=$currentTransitionId route=${routeLabelFor(current()?.uri)} engine=local previous posMs=$pos action=$action item=${it.currentMediaItemIndex + 1}/${it.mediaItemCount}")
+            log("transitionId=$currentTransitionId route=${routeLabelFor(current()?.uri)} engine=local previous by=$by posMs=$pos action=$action item=${it.currentMediaItemIndex + 1}/${it.mediaItemCount}")
             if (action == PreviousStepAction.RESTART_CURRENT) {
                 com.music.spotui.ai.PlaybackTelemetry.onSeek(fromPositionMs = pos, toPositionMs = 0L)
                 seekTo(0)
+                if (it.playbackState == Player.STATE_IDLE && it.mediaItemCount > 0) {
+                    it.prepare()
+                    if (it.playWhenReady && !explicitPause) it.play()
+                }
             } else if (com.music.spotui.ai.AiDjSessionManager.isActiveSession()) {
-                OfflineSwitchController.onUserTransportChange("local-previous-aidj")
+                OfflineSwitchController.onUserTransportChange("local-previous-aidj:$by")
                 com.music.spotui.ai.AiDjSessionManager.playPrevious()
             } else {
-                OfflineSwitchController.onUserTransportChange("local-previous")
+                OfflineSwitchController.onUserTransportChange("local-previous:$by")
                 val curId = playbackKeyOf(current())
                 val prevId = neighbourKeys().first
                 if (OfflineSwitchController.onLocalPrevious(curId, prevId)) {
                     com.music.spotui.extensions.Extensions.skipAsked("backward")
                     return
                 }
-                if (!it.hasPreviousMediaItem()) seekTo(0)
-                else { com.music.spotui.extensions.Extensions.skipAsked("backward"); it.seekToPreviousMediaItem() }
+                val isIdle = it.playbackState == Player.STATE_IDLE
+                val plan = PlaybackOwnershipGuard.planTransportCommand(
+                    isIdle = isIdle,
+                    mediaItemCount = it.mediaItemCount,
+                    currentIndex = it.currentMediaItemIndex,
+                    isNext = false,
+                    repeatMode = repeat,
+                    playIntent = (it.playWhenReady || clipStartHeld) && !explicitPause,
+                    explicitPause = explicitPause,
+                    currentPositionMs = pos,
+                )
+                app.myspoti.host.android.Logbook.event(
+                    category = "ownership",
+                    stage = "decision",
+                    transitionId = currentTransitionId,
+                    itemIndex = plan.targetIndex,
+                    catalog = if (ytmVideoIdOf(current()) != null) "ytm" else "local",
+                    engine = "local",
+                    commandSource = by,
+                    decision = if (plan.accepted) "accepted" else "rejected",
+                    reason = plan.reason,
+                    metrics = mapOf("idle" to isIdle.toString(), "prepare" to plan.shouldPrepare.toString(), "play" to plan.shouldPlay.toString()),
+                )
+                if (plan.accepted) {
+                    if (plan.targetIndex != it.currentMediaItemIndex) {
+                        ytmVideoIdOf(current())?.let(YtmAudioResolver::nextGeneration)
+                        com.music.spotui.extensions.Extensions.skipAsked("backward")
+                    }
+                    playQueuePosition(it, plan.targetIndex, plan.targetPositionMs, plan.shouldPrepare, plan.shouldPlay)
+                }
             }
         }
     }
     /** Back to the song before the current one, wherever this one is (a previous asked on another device). */
-    fun previousItem() {
+    fun previousItem(by: String = "remote") {
         endFade()
         cancelOnce("previous")
+        OfflineSwitchController.ownership.advanceCommandGen()
         exo?.let {
             val curId = playbackKeyOf(current())
             val prevId = neighbourKeys().first
@@ -2178,30 +3047,55 @@ object LocalPlayer {
                 com.music.spotui.extensions.Extensions.skipAsked("backward")
                 return
             }
-            if (it.hasPreviousMediaItem()) { com.music.spotui.extensions.Extensions.skipAsked("backward"); it.seekToPreviousMediaItem() }
+            if (it.hasPreviousMediaItem()) {
+                com.music.spotui.extensions.Extensions.skipAsked("backward")
+                val isIdle = it.playbackState == Player.STATE_IDLE
+                it.seekToPreviousMediaItem()
+                if (isIdle) {
+                    it.prepare()
+                    if (it.playWhenReady && !explicitPause) it.play()
+                }
+            }
         }
+    }
+
+    /**
+     * The songs before and after the current one in the playing order, with repeat: the ones a
+     * horizontal swipe shows (their own covers and titles), never [SongPlayer.nowPlaying]'s Spotify
+     * neighbours. Repeat one/once never wraps (the song repeats itself, the queue goes on otherwise).
+     */
+    fun neighbourTracks(): Pair<LocalTrack?, LocalTrack?> {
+        val i = exo?.currentMediaItemIndex ?: return null to null
+        return neighbourTracksAt(tracks, i, repeat)
     }
 
     /** The Spotify ids of the songs before and after the current one ("" when none or no id). */
     fun neighbourIds(): Pair<String, String> {
-        val i = exo?.currentMediaItemIndex ?: return "" to ""
-        val prev = tracks.getOrNull(i - 1) ?: if (repeat == LocalRepeat.ALL && tracks.size > 1) tracks.lastOrNull() else null
-        val next = tracks.getOrNull(i + 1) ?: if (repeat == LocalRepeat.ALL && tracks.size > 1) tracks.firstOrNull() else null
+        val (prev, next) = neighbourTracks()
         return spotifyId(prev) to spotifyId(next)
     }
 
     private fun neighbourKeys(): Pair<String, String> {
-        val i = exo?.currentMediaItemIndex ?: return "" to ""
-        val prev = tracks.getOrNull(i - 1) ?: if (repeat == LocalRepeat.ALL && tracks.size > 1) tracks.lastOrNull() else null
-        val next = tracks.getOrNull(i + 1) ?: if (repeat == LocalRepeat.ALL && tracks.size > 1) tracks.firstOrNull() else null
+        val (prev, next) = neighbourTracks()
         return playbackKeyOf(prev) to playbackKeyOf(next)
     }
 
     fun seekTo(ms: Long) {
+        current()?.let { cur ->
+            SongPlayer.reportLocalTrackLeaving(
+                t = cur,
+                finalPositionMs = position().coerceAtLeast(0L),
+                durationMs = duration().takeIf { it > 0L } ?: cur.durationMs,
+                wasActuallyPlaying = isPlaying(),
+                isFinal = false,
+            )
+        }
         OfflineSwitchController.onUserSeek(ms)
         com.music.spotui.ai.PlaybackTelemetry.onSeek(fromPositionMs = position(), toPositionMs = ms)
         endFade()
         exo?.let { p ->
+            ytmVideoIdOf(current())?.let(YtmAudioResolver::nextGeneration)
+            resetDelivery()
             // A seek into the tail of a song is the user's choice: that song then ends as usual.
             if (CrossfadeRamp.shouldStart(CrossfadePref.seconds, duration(), ms)) noFadeFor = p.currentMediaItemIndex
             if (CastPlayback.active) { CastPlayback.seek(ms); p.seekTo(ms); return }
@@ -2257,15 +3151,21 @@ object LocalPlayer {
     fun skipTo(index: Int) {
         val p = exo ?: return
         if (index !in tracks.indices) return
+        explicitPause = false
+        OfflineSwitchController.ownership.advanceCommandGen()
         endFade()
         if (index != p.currentMediaItemIndex) cancelOnce("another song picked in the queue")
         val pickedId = playbackKeyOf(tracks[index])
+        if (index != p.currentMediaItemIndex) {
+            ytmVideoIdOf(current())?.let(YtmAudioResolver::nextGeneration)
+        }
         if (index != p.currentMediaItemIndex && pickedId.isNotBlank() && OfflineSwitchController.onLocalTrackSelected(pickedId)) {
             return
         }
         val (order, at) = LocalQueueOrder.skip(tracks.toList(), p.currentMediaItemIndex, index, isQueued)
         if (order != tracks) arrange(order)
-        p.seekTo(at, 0L); p.play()
+        val wasIdle = p.playbackState == Player.STATE_IDLE
+        playQueuePosition(p, at, 0L, prepare = wasIdle, play = true)
     }
 
     /**
@@ -2561,6 +3461,16 @@ object LocalPlayer {
     /** The song at [index] plays again from 0:00, and the Connect mirror's copy plays it anew (a new play, as Spotify's repeat counts one). */
     private fun replay(p: ExoPlayer, index: Int, endedAt: Long) {
         endFade()
+        tracks.getOrNull(index)?.let { cur ->
+            SongPlayer.reportLocalTrackLeaving(
+                t = cur,
+                finalPositionMs = endedAt.coerceAtLeast(0L),
+                durationMs = p.duration.takeIf { it > 0L } ?: cur.durationMs,
+                wasActuallyPlaying = true,
+                isFinal = true,
+            )
+            markLeavingReported(cur)
+        }
         if (repeat == LocalRepeat.ONCE) replaying = tracks.getOrNull(index)
         p.seekTo(index, 0L)
         p.play()
@@ -2732,17 +3642,54 @@ object LocalPlayer {
             runCatching { com.music.spotui.extensions.ExtensionAudio.answers.intValue++ }
         }
     }
+    /** Holds audio start on ExoPlayer during a visible Clip-mode start barrier (never touches Spotify Web Player). */
+    private var clipStartHeld = false
+
+    fun isClipStartHeld(): Boolean = clipStartHeld
+
+    fun setClipStartHold(hold: Boolean) {
+        val p = exo ?: run { clipStartHeld = hold; return }
+        if (hold) {
+            clipStartHeld = true
+            if (p.playWhenReady) p.playWhenReady = false
+        } else if (clipStartHeld) {
+            clipStartHeld = false
+            if (!explicitPause && !CastPlayback.active && active.value && p.mediaItemCount > 0) p.playWhenReady = true
+        }
+    }
+
     /** The length the player knows of the audio itself (null: not known), never Spotify's. */
     fun knownLength(): Long? = if (CastPlayback.active) null else exo?.duration?.takeIf { it != C.TIME_UNSET && it > 0 }
     /** How far ahead of the position the song is loaded, ms (null: nothing playing here); read by "Stats for nerds" only. */
     fun bufferedAheadMs(): Long? = if (CastPlayback.active) null else exo?.let { (it.bufferedPosition - it.currentPosition).coerceAtLeast(0L) }
+    /** True when the active local ExoPlayer item is a downloaded file on device storage. */
+    fun isLocalFile(): Boolean {
+        if (CastPlayback.active || !active.value) return false
+        val uri = exo?.currentMediaItem?.localConfiguration?.uri ?: return false
+        return uri.scheme == "file" || uri.scheme == "content"
+    }
+    /** Real buffered fraction [0f..1f] for remote streams only; null when local file, Cast, or unknown. */
+    fun bufferedFraction(): Float? {
+        if (CastPlayback.active || !active.value) return null
+        val p = exo ?: return null
+        val uri = p.currentMediaItem?.localConfiguration?.uri ?: return null
+        val unifiedActive = activeUnifiedClip != null && !unifiedVideoDisabled
+        if (!unifiedActive && (uri.scheme == "file" || uri.scheme == "content")) return null
+        val d = p.duration
+        if (d == C.TIME_UNSET || d <= 0L) return null
+        val b = p.bufferedPosition
+        return if (b > 0L) (b.toFloat() / d.toFloat()).coerceIn(0f, 1f) else null
+    }
     fun current(): LocalTrack? = exo?.currentMediaItemIndex?.let { tracks.getOrNull(it) }
+    fun currentQueueIndex(): Int = if (active.value && !CastPlayback.active) exo?.currentMediaItemIndex ?: -1 else -1
 
     /** Only consume a tag for the media item which owns the current playback tick. */
     fun currentGenre(uri: android.net.Uri): String? {
         val player = exo ?: return null
         if (player.currentMediaItem?.localConfiguration?.uri != uri) return null
-        return player.mediaMetadata.genre?.toString()?.trim()?.takeIf { it.isNotBlank() }
+        val fromMeta = player.mediaMetadata.genre?.toString()?.trim()?.takeIf { it.isNotBlank() }
+        if (fromMeta != null) return fromMeta
+        return current()?.takeIf { it.uri == uri }?.genre?.trim()?.takeIf { it.isNotBlank() }
     }
 
     /**

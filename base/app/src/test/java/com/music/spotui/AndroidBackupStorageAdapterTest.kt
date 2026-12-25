@@ -17,8 +17,6 @@ import com.music.spotui.data.preferences.HiddenSongs
 import com.music.spotui.data.preferences.HubFeedPrefs
 import com.music.spotui.data.preferences.OrpheusBackupArchive
 import com.music.spotui.data.preferences.PinnedShelfRef
-import com.music.spotui.data.preferences.ScrubberStyle
-import com.music.spotui.data.preferences.ScrubberStylePref
 import com.music.spotui.data.preferences.SettingsBackup
 import com.music.spotui.data.preferences.SettingsBackupSnapshot
 import com.music.spotui.data.repository.ServiceSource
@@ -208,7 +206,6 @@ class AndroidBackupStorageAdapterTest {
         graphApp.set(com.music.spotui.di.Graph, context as android.app.Application)
 
         DoubleLikePref.set(context, true)
-        ScrubberStylePref.set(context, ScrubberStyle.WAVE_96)
         HiddenSongs.replaceAll(context, emptyList())
 
         val storage = AndroidBackupStorageAdapter(context)
@@ -244,7 +241,6 @@ class AndroidBackupStorageAdapterTest {
 
         // Before Main drains queued runnables, Compose state holders were NOT mutated off-Main.
         assertTrue("DoubleLikePref must not be mutated off-Main", DoubleLikePref.on)
-        assertEquals("ScrubberStylePref must not be mutated off-Main", ScrubberStyle.WAVE_96, ScrubberStylePref.style)
         assertTrue("HiddenSongs Compose state must not be mutated off-Main", HiddenSongs.songs.isEmpty())
         // Underlying SharedPreferences are already persisted synchronously on IO.
         assertEquals(restoredSongs, storage.readHiddenSongs())
@@ -252,7 +248,6 @@ class AndroidBackupStorageAdapterTest {
         // Once Main looper runs, Compose state holders update cleanly on Main.
         Shadows.shadowOf(Looper.getMainLooper()).idle()
         assertFalse(DoubleLikePref.on)
-        assertEquals(ScrubberStyle.CLEAN_RAIL, ScrubberStylePref.style)
         assertEquals(restoredSongs, HiddenSongs.songs)
 
         // applyRestoredLanguageIfChanged applies only when tag differs.

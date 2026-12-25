@@ -611,6 +611,7 @@ private fun ProfileSheet(onOpen: (route: String) -> Unit = {}, onDismiss: () -> 
             val homeCtx = androidx.compose.ui.platform.LocalContext.current
             val dlQualityLabel = when (com.music.spotui.data.preferences.getDownloadQuality(homeCtx)) {
                 com.music.spotui.data.preferences.DownloadQuality.FLAC -> stringResource(R.string.quality_download_flac)
+                com.music.spotui.data.preferences.DownloadQuality.MEDIUM -> stringResource(R.string.quality_download_medium)
                 com.music.spotui.data.preferences.DownloadQuality.LOSSY -> stringResource(R.string.quality_download_lossy)
                 com.music.spotui.data.preferences.DownloadQuality.OFF -> stringResource(R.string.quality_download_off)
             }

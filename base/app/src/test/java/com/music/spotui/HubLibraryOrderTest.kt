@@ -423,10 +423,10 @@ class HubLibraryOrderTest {
             sort = HubLibrarySort.RECENT,
             query = "",
         )
-        assertEquals(4, unownedResult.tracks.size)
+        assertEquals(0, unownedResult.tracks.size)
         assertTrue(unownedResult.collections.isEmpty())
         assertEquals(129_000_000L, unownedResult.totalBytes)
-        assertFalse(unownedResult.showEmptyState)
+        assertTrue(unownedResult.showEmptyState)
 
         // 2. Empty index -> empty state
         val emptyResult = com.music.spotui.data.local.HubDownloadedFilterEngine.compute(
@@ -487,7 +487,7 @@ class HubLibraryOrderTest {
             sort = HubLibrarySort.RECENT,
             query = "",
         )
-        assertEquals(1, sharedResult.tracks.size)
+        assertEquals(0, sharedResult.tracks.size)
         assertEquals(2, sharedResult.collections.size)
 
         // 5. Profile switch -> new account with no tracks shows empty immediately
@@ -567,5 +567,40 @@ class HubLibraryOrderTest {
         )
         assertFalse(plExp.isUnknownLegacy)
         assertTrue(plExp.detailLines.any { it.contains("Road Trip") })
+    }
+
+    @Test
+    fun systemTopThreeOrderHoldsEvenWhenAllUnpinned() {
+        val spLiked = HubLibraryItem(
+            id = "liked", uri = "spotify:collection:tracks", name = "Любимые треки", subtitle = "Spotify",
+            coverUri = "", service = ServiceSource.SPOTIFY, isPlaylist = true, isPinnedLiked = true,
+            kind = HubLibraryKind.PLAYLIST,
+        )
+        val ytmLiked = HubLibraryItem(
+            id = "liked", uri = "ytmusic:collection:liked", name = "Любимые треки", subtitle = "YT Music",
+            coverUri = "", service = ServiceSource.YTM, isPlaylist = true, isPinnedLiked = true,
+            kind = HubLibraryKind.PLAYLIST,
+        )
+        val downloads = HubLibraryItem(
+            id = com.music.spotui.data.local.DOWNLOADS_COLLECTION_ID,
+            uri = com.music.spotui.data.local.DOWNLOADS_COLLECTION_URI,
+            name = "Скачанное", subtitle = "Офлайн",
+            coverUri = "", service = ServiceSource.SPOTIFY, isPlaylist = true,
+            kind = HubLibraryKind.PLAYLIST,
+        )
+        val other = HubLibraryItem(
+            id = "p1", uri = "spotify:playlist:p1", name = "AAA Pinned Custom", subtitle = "Spotify",
+            coverUri = "", service = ServiceSource.SPOTIFY, isPlaylist = true, isServicePinned = true,
+            kind = HubLibraryKind.PLAYLIST,
+        )
+        val arranged = HubLibrarySortEngine.arrange(
+            items = listOf(other, downloads, ytmLiked, spLiked),
+            facets = HubLibraryFacets(),
+            sort = HubLibrarySort.ALPHABETICAL,
+        )
+        assertEquals(
+            listOf("spotify:collection:tracks", "ytmusic:collection:liked", com.music.spotui.data.local.DOWNLOADS_COLLECTION_URI, "spotify:playlist:p1"),
+            arranged.map { it.uri },
+        )
     }
 }

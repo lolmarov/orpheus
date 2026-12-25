@@ -35,6 +35,8 @@ data class LocalTrack(
     val speech: Boolean = false,
     /** Requested catalogue key when the physical download belongs to another entry. */
     val catalogKey: String? = null,
+    /** Embedded MediaStore genre tag (API 30+), empty when unknown. */
+    val genre: String = "",
 )
 
 /** The device's music files, read through MediaStore (no file access beyond audio). */
@@ -63,12 +65,19 @@ object LocalMusic {
         if (!hasPermission(context)) return@withContext emptyList()
         cache?.takeIf { !refresh }?.let { return@withContext it }
         val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
-        val projection = arrayOf(
-            MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST,
-            MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.ALBUM_ID,
-            MediaStore.Audio.Media.RELATIVE_PATH, MediaStore.Audio.Media.TRACK,
-            MediaStore.Audio.Media.IS_PODCAST, MediaStore.Audio.Media.IS_AUDIOBOOK,
-        )
+        val projection = buildList {
+            add(MediaStore.Audio.Media._ID)
+            add(MediaStore.Audio.Media.TITLE)
+            add(MediaStore.Audio.Media.ARTIST)
+            add(MediaStore.Audio.Media.ALBUM)
+            add(MediaStore.Audio.Media.DURATION)
+            add(MediaStore.Audio.Media.ALBUM_ID)
+            add(MediaStore.Audio.Media.RELATIVE_PATH)
+            add(MediaStore.Audio.Media.TRACK)
+            add(MediaStore.Audio.Media.IS_PODCAST)
+            add(MediaStore.Audio.Media.IS_AUDIOBOOK)
+            if (Build.VERSION.SDK_INT >= 30) add(MediaStore.Audio.Media.GENRE)
+        }.toTypedArray()
         val out = ArrayList<LocalTrack>()
         // Android's index decides what is "music": a phone full of recorded or downloaded audio can
         // come back empty while another player lists those very files (reported: 29 tracks with a
@@ -94,9 +103,12 @@ object LocalMusic {
             val iTrack = c.getColumnIndex(MediaStore.Audio.Media.TRACK)
             val iPodcast = c.getColumnIndex(MediaStore.Audio.Media.IS_PODCAST)
             val iBook = c.getColumnIndex(MediaStore.Audio.Media.IS_AUDIOBOOK)
+            val iGenre = if (Build.VERSION.SDK_INT >= 30) c.getColumnIndex(MediaStore.Audio.Media.GENRE) else -1
             while (c.moveToNext()) {
                 val id = c.getLong(iId)
                 val artist = c.getString(iArtist)?.takeIf { it != MediaStore.UNKNOWN_STRING }.orEmpty()
+                val rawGenre = if (iGenre >= 0 && !c.isNull(iGenre)) c.getString(iGenre).orEmpty().trim() else ""
+                val genre = rawGenre.takeUnless { it == MediaStore.UNKNOWN_STRING }.orEmpty()
                 out += LocalTrack(
                     id = id,
                     uri = ContentUris.withAppendedId(collection, id),
@@ -108,6 +120,7 @@ object LocalMusic {
                     folder = if (iPath >= 0) c.getString(iPath).orEmpty() else "",
                     trackNo = if (iTrack >= 0 && !c.isNull(iTrack)) c.getInt(iTrack).coerceAtLeast(0) else 0,
                     speech = (iPodcast >= 0 && c.getInt(iPodcast) != 0) || (iBook >= 0 && c.getInt(iBook) != 0),
+                    genre = genre,
                 )
             }
         }

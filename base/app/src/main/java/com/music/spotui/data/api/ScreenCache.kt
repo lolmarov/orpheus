@@ -28,6 +28,7 @@ object ScreenCache {
     // One thread: writes and clear() run in call order, so a write already in
     // flight at logout cannot land after the clear and restore the old account.
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val pageLock = Any()
     private val dir: File by lazy { File(Graph.app.filesDir, DIR).also { it.mkdirs() } }
 
     val home = Entry("home", HomeFeedModel.serializer())
@@ -80,19 +81,29 @@ object ScreenCache {
 
         /** Blocking read: call from a background thread. */
         fun read(): T? = runCatching {
-            if (!file.baseFile.exists()) return null
-            json.decodeFromString(serializer, file.readFully().decodeToString())
-        }.onFailure { Log.w(TAG, "drop unreadable $name: ${it.javaClass.simpleName}"); runCatching { file.delete() } }.getOrNull()
+            val bytes = synchronized(pageLock) {
+                val f = file
+                if (!f.baseFile.exists()) return null
+                f.readFully()
+            }
+            json.decodeFromString(serializer, bytes.decodeToString())
+        }.onFailure {
+            // A newer page may have replaced the bad snapshot while it was decoding.
+            Log.w(TAG, "ignore unreadable $name: ${it.javaClass.simpleName}")
+        }.getOrNull()
 
         fun write(value: T) {
             io.launch {
                 runCatching {
-                    val f = file
-                    val out = f.startWrite()
-                    try {
-                        out.write(json.encodeToString(serializer, value).encodeToByteArray())
-                        f.finishWrite(out)
-                    } catch (t: Throwable) { f.failWrite(out); throw t }
+                    val bytes = json.encodeToString(serializer, value).encodeToByteArray()
+                    synchronized(pageLock) {
+                        val f = file
+                        val out = f.startWrite()
+                        try {
+                            out.write(bytes)
+                            f.finishWrite(out)
+                        } catch (t: Throwable) { f.failWrite(out); throw t }
+                    }
                 }.onFailure { Log.w(TAG, "could not save $name: ${it.javaClass.simpleName}") }
             }
         }

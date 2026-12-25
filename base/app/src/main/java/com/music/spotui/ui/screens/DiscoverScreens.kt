@@ -87,7 +87,6 @@ import app.myspoti.host.android.MyspotiRuntime
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.GlideImage
-import com.music.spotui.data.local.ArtistDiscovery
 import com.music.spotui.data.local.ClipRankItem
 import com.music.spotui.data.local.DjDiscoveryStats
 import com.music.spotui.data.local.EntryStat
@@ -551,13 +550,12 @@ internal fun StatsFeedContent(
     }
     var expandedGenres by remember(selectedPeriod) { mutableStateOf(false) }
     var openGenreName by remember(selectedPeriod) { mutableStateOf<String?>(null) }
-    var topCategoryTab by remember(selectedPeriod) { mutableIntStateOf(0) }
-    var expandedTopList by remember(selectedPeriod, topCategoryTab) { mutableStateOf(false) }
+    var expandedTopArtists by remember(selectedPeriod) { mutableStateOf(false) }
+    var expandedTopTracks by remember(selectedPeriod) { mutableStateOf(false) }
     var expandedClips by remember(selectedPeriod) { mutableStateOf(false) }
-    var expandedDiscoveries by remember(selectedPeriod) { mutableStateOf(false) }
 
     val peakHourDefault = remember(report.hours) {
-        report.hours.maxByOrNull { it.playedMs }?.hour ?: 21
+        report.hours.filter { it.playedMs > 0L }.maxByOrNull { it.playedMs }?.hour ?: 21
     }
     var selectedHour by remember(selectedPeriod, peakHourDefault) { mutableIntStateOf(peakHourDefault) }
 
@@ -658,38 +656,45 @@ internal fun StatsFeedContent(
                 )
             }
 
-            // 2. Genres (genre-detail.png) — hidden if zero verified genres exist
-            if (report.hasVerifiedGenres && report.genres.isNotEmpty()) {
-                item(key = "genres") {
-                    StatsSectionDivider()
-                    StatsGenresSection(
-                        genres = report.genres,
-                        totalPlayedMs = report.totalPlayedMs,
-                        expandedAll = expandedGenres,
-                        openGenreName = openGenreName,
-                        onToggleGenre = { name ->
-                            openGenreName = if (openGenreName == name) null else name
-                        },
-                        onToggleExpandAll = {
-                            expandedGenres = !expandedGenres
-                            openGenreName = null
-                        },
-                    )
-                }
+            // 2. Genres (genre-detail.png) — always visible, with an honest empty state
+            item(key = "genres") {
+                StatsSectionDivider()
+                StatsGenresSection(
+                    genres = report.genres,
+                    totalPlayedMs = report.totalPlayedMs,
+                    expandedAll = expandedGenres,
+                    openGenreName = openGenreName,
+                    onToggleGenre = { name ->
+                        openGenreName = if (openGenreName == name) null else name
+                    },
+                    onToggleExpandAll = {
+                        expandedGenres = !expandedGenres
+                        openGenreName = null
+                    },
+                )
             }
 
-            // 3. Most Played (Больше всего времени)
-            item(key = "most_played") {
+            // 3. Top Artists (always visible block, expanded on demand)
+            item(key = "top_artists") {
                 StatsSectionDivider()
-                StatsMostPlayedSection(
-                    report = report,
-                    selectedTab = topCategoryTab,
-                    expanded = expandedTopList,
-                    onSelectTab = {
-                        topCategoryTab = it
-                        expandedTopList = false
-                    },
-                    onToggleExpand = { expandedTopList = !expandedTopList },
+                StatsTopListSection(
+                    title = "Топ исполнителей",
+                    list = report.topArtists,
+                    isArtists = true,
+                    expanded = expandedTopArtists,
+                    onToggleExpand = { expandedTopArtists = !expandedTopArtists },
+                )
+            }
+
+            // 4. Top Tracks (always visible block, expanded on demand)
+            item(key = "top_tracks") {
+                StatsSectionDivider()
+                StatsTopListSection(
+                    title = "Топ треков",
+                    list = report.topTracks,
+                    isArtists = false,
+                    expanded = expandedTopTracks,
+                    onToggleExpand = { expandedTopTracks = !expandedTopTracks },
                 )
             }
 
@@ -713,18 +718,6 @@ internal fun StatsFeedContent(
                     StatsTasteEvolutionSection(
                         trends = visibleTrends,
                         period = selectedPeriod,
-                    )
-                }
-            }
-
-            // 6. New Artists (Новые для вас артисты, stats-new.png)
-            if (report.discoveries.isNotEmpty()) {
-                item(key = "discoveries") {
-                    StatsSectionDivider()
-                    StatsDiscoveriesSection(
-                        discoveries = report.discoveries,
-                        expanded = expandedDiscoveries,
-                        onToggleExpand = { expandedDiscoveries = !expandedDiscoveries },
                     )
                 }
             }
@@ -1208,6 +1201,68 @@ private fun StatsSummaryHero(    report: ListeningReport,
         StatsSummaryNumber(value = report.uniqueArtists.toString(), label = "артистов")
         StatsSummaryNumber(value = report.uniqueTracks.toString(), label = "треков")
     }
+
+    val peakDay = report.habits.peakDay
+    val peakHour = report.hours.filter { it.playedMs > 0L }.maxByOrNull { it.playedMs }
+    if (peakDay != null || peakHour != null) {
+        Spacer(Modifier.height(12.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            peakDay?.let { day ->
+                StatsPeakFact(
+                    label = "Самый активный день",
+                    primaryValue = StatsFormatters.formatShortDateRu(day.date),
+                    duration = StatsFormatters.formatDurationRu(day.minutes),
+                    tag = "stats_peak_day",
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            peakHour?.let { hour ->
+                StatsPeakFact(
+                    label = "Любимое время",
+                    primaryValue = StatsFormatters.formatHourRange(hour.hour),
+                    duration = StatsFormatters.formatDurationRu(hour.minutes),
+                    tag = "stats_peak_hour",
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatsPeakFact(
+    label: String,
+    primaryValue: String,
+    duration: String,
+    tag: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.testTag(tag)) {
+        Text(
+            text = label,
+            color = StatsTextMuted,
+            fontSize = 11.5.sp,
+            lineHeight = 15.sp,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = primaryValue,
+            color = StatsTextPrimary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            style = StatsTnumStyle,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = duration,
+            color = StatsTextSecondary,
+            fontSize = 12.sp,
+            style = StatsTnumStyle,
+        )
+    }
 }
 
 @Composable
@@ -1265,7 +1320,28 @@ private fun StatsGenresSection(
     onToggleGenre: (String) -> Unit,
     onToggleExpandAll: () -> Unit,
 ) {
-    StatsSectionHeading("Жанры")
+    val verifiedGenres = remember(genres) { genres.filter { it.verified } }
+    val verifiedMs = remember(verifiedGenres) { verifiedGenres.sumOf { it.playedMs } }
+    val coveragePercent = if (totalPlayedMs > 0L) ((verifiedMs * 100.0) / totalPlayedMs).roundToInt() else 0
+
+    StatsSectionHeading(
+        title = "Жанры",
+        subtitle = if (verifiedGenres.isNotEmpty() && coveragePercent in 1..99) {
+            "Жанры указаны для $coveragePercent% прослушанного времени"
+        } else {
+            null
+        },
+    )
+    if (verifiedGenres.isEmpty()) {
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "У прослушанных треков пока нет данных о жанре",
+            color = StatsTextSecondary,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+        )
+        return
+    }
     Spacer(Modifier.height(12.dp))
 
     // Horizontal proportional spectrum bar
@@ -1276,7 +1352,7 @@ private fun StatsGenresSection(
             .height(10.dp)
             .clip(RoundedCornerShape(4.dp)),
     ) {
-        genres.forEachIndexed { idx, g ->
+        verifiedGenres.forEachIndexed { idx, g ->
             val weight = g.playedMs.coerceAtLeast(1L).toFloat()
             Box(
                 modifier = Modifier
@@ -1288,7 +1364,7 @@ private fun StatsGenresSection(
     }
 
     Spacer(Modifier.height(10.dp))
-    val visibleGenres = if (expandedAll) genres else genres.take(3)
+    val visibleGenres = if (expandedAll) verifiedGenres else verifiedGenres.take(3)
     visibleGenres.forEachIndexed { idx, genre ->
         val color = StatsGenrePalette[idx % StatsGenrePalette.size]
         val isOpen = openGenreName == genre.name
@@ -1401,69 +1477,34 @@ private fun StatsGenresSection(
         }
     }
 
-    if (genres.size > 3) {
+    if (verifiedGenres.size > 3) {
         StatsMoreButton(
-            label = if (expandedAll) "Свернуть" else "Все жанры · ${genres.size}",
+            label = if (expandedAll) "Свернуть" else "Все жанры · ${verifiedGenres.size}",
             onClick = onToggleExpandAll,
         )
     }
 }
 
 @Composable
-private fun StatsMostPlayedSection(
-    report: ListeningReport,
-    selectedTab: Int,
+private fun StatsTopListSection(
+    title: String,
+    list: List<RankedItem>,
+    isArtists: Boolean,
     expanded: Boolean,
-    onSelectTab: (Int) -> Unit,
     onToggleExpand: () -> Unit,
 ) {
-    StatsSectionHeading("Больше всего времени")
-    Spacer(Modifier.height(10.dp))
-
-    val tabs = listOf("Треки", "Артисты", "Альбомы")
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        tabs.forEachIndexed { idx, label ->
-            val selected = idx == selectedTab
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .heightIn(min = 44.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(if (selected) StatsChipActive else StatsChipInactive)
-                    .selectable(selected = selected, role = Role.Tab, onClick = { onSelectTab(idx) })
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-            ) {
-                Text(
-                    text = label,
-                    color = if (selected) StatsChipActiveInk else StatsTextPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                )
-            }
-        }
-    }
-
-    val list: List<RankedItem> = when (selectedTab) {
-        1 -> report.topArtists
-        2 -> report.topAlbums
-        else -> report.topTracks
-    }
-
+    StatsSectionHeading(title)
     Spacer(Modifier.height(8.dp))
-    val limit = if (expanded) 10 else 3
-    list.take(limit).forEachIndexed { idx, item ->
-        val subtitle = if (selectedTab == 1) {
-            "Прослушиваний · ${item.count}"
-        } else {
-            item.subtitle
-        }
+    val visible = if (expanded) list.take(10) else list.take(3)
+    visible.forEachIndexed { idx, item ->
+        val subtitle = if (isArtists) "Прослушиваний · ${item.count}" else item.subtitle
         StatsRankedRow(
             rank = idx + 1,
             cover = item.cover,
             title = item.name,
             subtitle = subtitle,
             trailingTop = StatsFormatters.formatDurationRu(item.minutes),
-            trailingBottom = if (selectedTab == 1) null else "${item.count} ×",
+            trailingBottom = if (isArtists) null else "${item.count} ×",
         )
     }
 
@@ -1613,63 +1654,6 @@ private fun StatsTasteEvolutionSection(
         StatsHabitRow(
             label = shift.genre,
             value = "${shift.prevPercent.roundToInt()}% → ${shift.nowPercent.roundToInt()}%",
-        )
-    }
-}
-
-@Composable
-private fun StatsDiscoveriesSection(
-    discoveries: List<ArtistDiscovery>,
-    expanded: Boolean,
-    onToggleExpand: () -> Unit,
-) {
-    StatsSectionHeading(
-        title = "Новые для вас артисты",
-        subtitle = "Первое прослушивание за всю историю Orpheus",
-    )
-    Spacer(Modifier.height(8.dp))
-    val visible = if (expanded) discoveries else discoveries.take(3)
-    visible.forEach { d ->
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 8.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = d.artist,
-                    color = StatsTextPrimary,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(end = 8.dp),
-                )
-                Text(
-                    text = StatsFormatters.formatShortDateRu(d.firstDay),
-                    color = StatsTextSecondary,
-                    fontSize = 12.sp,
-                    style = StatsTnumStyle,
-                )
-            }
-            Spacer(Modifier.height(3.dp))
-            Text(
-                text = "Первый трек · ${d.firstTrackTitle} · ${d.entryContext.label}",
-                color = StatsTextSecondary,
-                fontSize = 12.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-    if (discoveries.size > 3) {
-        StatsMoreButton(
-            label = if (expanded) "Свернуть" else "Все артисты · ${discoveries.size}",
-            onClick = onToggleExpand,
         )
     }
 }
@@ -2015,12 +1999,6 @@ private fun StatsHoursSection(
 @Composable
 private fun StatsHabitsSection(habits: ListeningHabits) {
     StatsHabitRow("Активных дней", habits.activeDays.toString())
-    habits.peakDay?.let { peak ->
-        StatsHabitRow(
-            label = "Самый активный день",
-            value = "${StatsFormatters.formatShortDateRu(peak.date)} · ${StatsFormatters.formatDurationRu(peak.minutes)}",
-        )
-    }
     if (habits.completed90MeasuredCount > 0) {
         StatsHabitRow(
             label = "Прослушали хотя бы 90% трека",

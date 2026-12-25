@@ -615,12 +615,18 @@ internal fun VideosShelf16x9(
     videos: List<VideoClipItem>,
     showCornerBadge: Boolean,
     cornerRadius: Dp,
+    leadingSlot: (@Composable () -> Unit)? = null,
     onClick: (VideoClipItem) -> Unit,
 ) {
     LazyRow(
         contentPadding = PaddingValues(horizontal = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (leadingSlot != null) {
+            item(key = "videos-leading-slot") {
+                leadingSlot()
+            }
+        }
         itemsIndexed(
             items = videos,
             key = { idx, it -> "$idx:${it.videoId}" },

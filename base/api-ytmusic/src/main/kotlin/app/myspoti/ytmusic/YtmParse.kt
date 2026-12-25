@@ -13,6 +13,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import java.math.BigDecimal
 
 /**
  * Reads the web app's answers (browse, search, watch-next) into the app's models, leniently: the
@@ -82,8 +83,27 @@ object YtmParse {
 
     private fun watchOf(o: JsonObject?): JsonObject? = o?.o("navigationEndpoint")?.o("watchEndpoint")
 
-    private fun videoType(watch: JsonObject?): String? =
-        watch?.o("watchEndpointMusicSupportedConfigs")?.o("watchEndpointMusicConfig")?.s("musicVideoType")
+    /** videoId → MUSIC_VIDEO_TYPE_OMV/_ATV/_UGC, learned from parsed answers; bounded, LRU. */
+    private val videoTypeCache = object : LinkedHashMap<String, String>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 512
+    }
+
+    private fun videoType(watch: JsonObject?): String? {
+        if (watch == null) return null
+        val type = watch.o("watchEndpointMusicSupportedConfigs")?.o("watchEndpointMusicConfig")?.s("musicVideoType")
+            ?: return null
+        // Only the clip marks, and only for the id carried by this very watchEndpoint.
+        if (type == OMV || type == "MUSIC_VIDEO_TYPE_ATV" || type == UGC) {
+            watch.s("videoId")?.takeIf { it.isNotBlank() }?.let { id ->
+                synchronized(videoTypeCache) { videoTypeCache[id] = type }
+            }
+        }
+        return type
+    }
+
+    /** The clip mark already seen in a parsed answer for [videoId], or null if it is unknown. */
+    fun knownVideoType(videoId: String): String? =
+        if (videoId.isBlank()) null else synchronized(videoTypeCache) { videoTypeCache[videoId] }
 
     private val W_H_PARAM = Regex("""=w(\d+)-h(\d+)[^&?\s]*""")
     private val S_PARAM = Regex("""=s(\d+)[^&?\s]*""")
@@ -122,10 +142,23 @@ object YtmParse {
 
     private fun inferYtimgDimensions(url: String): Pair<Int, Int>? = when {
         url.contains("/maxresdefault.", ignoreCase = true) -> 1280 to 720
+        url.contains("/hq720.", ignoreCase = true) -> 1280 to 720
         url.contains("/sddefault.", ignoreCase = true) -> 640 to 480
         url.contains("/hqdefault.", ignoreCase = true) -> 480 to 360
         url.contains("/mqdefault.", ignoreCase = true) -> 320 to 180
         else -> null
+    }
+
+    /**
+     * Preference tier for sorting parsed thumbnails:
+     * 2 = full uncropped/unletterboxed variant (`maxresdefault`, `hq720`, Google-hosted, non-legacy),
+     * 1 = legacy 4:3 `i.ytimg.com` (`sddefault`, `hqdefault`, `default`) which may have baked bars,
+     * 0 = video/Canvas URL (never preferred as a poster).
+     */
+    private fun thumbnailPreferenceTier(img: Image): Int = when {
+        app.myspoti.api.isVideoOrCanvasMediaUrl(img.url) -> 0
+        app.myspoti.api.isLegacyLetterboxedYtimgUrl(img.url) -> 1
+        else -> 2
     }
 
     fun images(o: JsonObject?): List<Image> {
@@ -155,7 +188,10 @@ object YtmParse {
                 else -> rawW to rawH
             }
             Image(upgraded, outW, outH)
-        }?.sortedByDescending { (it.width ?: 0) * (it.height ?: 0) }.orEmpty()
+        }?.sortedWith(
+            compareByDescending<Image> { thumbnailPreferenceTier(it) }
+                .thenByDescending { (it.width ?: 0) * (it.height ?: 0) },
+        ).orEmpty()
     }
 
     /** "3:45" or "1:02:03" in ms; null when it is not a length. */
@@ -242,12 +278,22 @@ object YtmParse {
                 crop == "MUSIC_THUMBNAIL_CROP_UNSPECIFIED"
         }
 
-        fun resolvedImages(imgs: List<Image>, videoId: String): List<Image> =
-            imgs.ifEmpty { listOf(fallbackVideoThumb(videoId)) }
+        fun resolvedImages(imgs: List<Image>, videoId: String): List<Image> {
+            val resolved = imgs.ifEmpty { listOf(fallbackVideoThumb(videoId)) }
+            app.myspoti.api.YtmPosterCatalog.record(videoId, resolved)
+            return resolved
+        }
 
-        fun bestThumbUrl(imgs: List<Image>, videoId: String? = null): String =
-            imgs.firstOrNull()?.url?.takeIf { it.isNotBlank() }
+        fun bestThumbUrl(imgs: List<Image>, videoId: String? = null): String {
+            if (videoId != null && imgs.isNotEmpty()) {
+                app.myspoti.api.YtmPosterCatalog.record(videoId, imgs)
+            }
+            return imgs.sortedWith(
+                compareByDescending<Image> { thumbnailPreferenceTier(it) }
+                    .thenByDescending { (it.width ?: 0) * (it.height ?: 0) },
+            ).firstOrNull { it.url.isNotBlank() && !app.myspoti.api.isVideoOrCanvasMediaUrl(it.url) }?.url
                 ?: videoId?.let { fallbackVideoThumb(it).url }.orEmpty()
+        }
 
         fun readCard(title: String, id: String, type: String?, sub: List<JsonObject>, imgs: List<Image>): Item? {
             val words = splitWords(sub)
@@ -443,6 +489,32 @@ object YtmParse {
             )
         }
 
+        private fun timeValueMs(obj: JsonObject?, key: String, seconds: Boolean): Long? {
+            val raw = (obj?.get(key) as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            if (raw.length > 32 || raw.any { !it.isDigit() && it != '.' }) return null
+            val dec = raw.toBigDecimalOrNull() ?: return null
+            if (dec.signum() < 0) return null
+            val ms = if (seconds) dec.movePointRight(3) else dec
+            if (ms > BigDecimal.valueOf(Long.MAX_VALUE)) return null
+            return ms.toLong()
+        }
+
+        private fun timeBoundMs(objs: List<JsonObject?>, keyMs: String, keySeconds: String): Long? {
+            for (obj in objs) {
+                timeValueMs(obj, keyMs, seconds = false)?.let { return it }
+                timeValueMs(obj, keySeconds, seconds = true)?.let { return it }
+            }
+            return null
+        }
+
+        /** Explicit preview bounds from watch/reel endpoints or the card itself, in milliseconds. */
+        fun sampleBounds(o: JsonObject?, watch: JsonObject?, reel: JsonObject?): Pair<Long?, Long?> {
+            val objs = listOf(watch, reel, o)
+            val start = timeBoundMs(objs, "startTimeMs", "startTimeSeconds")
+            val end = timeBoundMs(objs, "endTimeMs", "endTimeSeconds")
+            return start to end
+        }
+
         fun readSample(o: JsonObject): YtmSampleItem? {
             val watch = watchEndpoint(o, checkOverlay = true) ?: deep(o, "watchEndpoint").firstOrNull()
             val reel = reelEndpoint(o) ?: deep(o, "reelWatchEndpoint").firstOrNull()
@@ -461,8 +533,14 @@ object YtmParse {
                     ?: ""
             }
             val albumTitle = albumIn(subRuns)?.name.orEmpty()
-            val thumb = bestThumbUrl(images(o.o("thumbnailRenderer") ?: o.o("thumbnail") ?: o))
-                .ifBlank { o.o("thumbnail")?.a("sources")?.firstOrNull()?.o()?.s("url").orEmpty() }
+            val sampleImgs = images(o.o("thumbnailRenderer") ?: o.o("thumbnail") ?: o)
+            val thumb = bestThumbUrl(sampleImgs, videoId)
+                .ifBlank {
+                    o.o("thumbnail")?.a("sources")?.firstOrNull()?.o()?.s("url").orEmpty().also { src ->
+                        if (src.isNotBlank()) app.myspoti.api.YtmPosterCatalog.record(videoId, listOf(Image(src)))
+                    }
+                }
+            val (startMs, endMs) = sampleBounds(o, watch, reel)
             return YtmSampleItem(
                 videoId = videoId,
                 title = title,
@@ -471,6 +549,8 @@ object YtmParse {
                 thumbnailUrl = thumb,
                 durationText = duration,
                 playlistId = watch?.s("playlistId") ?: reel?.s("playlistId"),
+                startTimeMs = startMs,
+                endTimeMs = endMs,
             )
         }
     }
@@ -496,18 +576,48 @@ object YtmParse {
         "appendContinuationItemsAction",
     )
 
+    data class ParsedRowPage(
+        val items: List<Item>,
+        val rawRows: Int,
+        val unparsedRows: Int,
+    )
+
     /** The rows of an answer's lists (not those of its carousels of suggestions), in order, once each. */
-    fun rows(answer: JsonElement): List<Item> {
+    fun parseRowsDetailed(answer: JsonElement): ParsedRowPage {
         val containers = ROW_CONTAINERS.flatMap { deep(answer, it) }
-        val found = LinkedHashMap<JsonObject, Unit>()
-        // Nested containers hold the same rows: identity keeps each row once.
+        val found = ArrayList<JsonObject>()
+        // Nested containers hold the same rows: identity keeps each row once without collapsing
+        // structurally identical stub/unavailable rows.
         val seen = java.util.IdentityHashMap<JsonObject, Boolean>()
-        for (c in containers) for (r in deep(c, "musicResponsiveListItemRenderer")) if (seen.put(r, true) == null) found[r] = Unit
-        return found.keys.mapNotNull(::row)
+        for (c in containers) for (r in deep(c, "musicResponsiveListItemRenderer")) if (seen.put(r, true) == null) found += r
+        val items = ArrayList<Item>(found.size)
+        var unparsed = 0
+        for (r in found) {
+            val parsed = row(r)
+            if (parsed != null) items += parsed else unparsed++
+        }
+        return ParsedRowPage(items = items, rawRows = found.size, unparsedRows = unparsed)
     }
+
+    /** The rows of an answer's lists (not those of its carousels of suggestions), in order, once each. */
+    fun rows(answer: JsonElement): List<Item> = parseRowsDetailed(answer).items
 
     /** Every card of an answer (grids and carousels), in order. */
     fun cards(answer: JsonElement): List<Item> = deep(answer, "musicTwoRowItemRenderer").mapNotNull(::twoRow)
+
+    /**
+     * Prefers continuation tokens owned by the playlist/song row container so an outer
+     * `sectionListRenderer.nextContinuationData` cannot hijack `musicPlaylistShelfRenderer` paging.
+     */
+    fun rowContainerContinuation(answer: JsonElement): String? {
+        val containers = ROW_CONTAINERS.flatMap { deep(answer, it) }
+        for (c in containers) {
+            val tok = deep(c, "continuationCommand").firstNotNullOfOrNull { it.s("token") }
+                ?: deep(c, "nextContinuationData").firstNotNullOfOrNull { it.s("continuation") }
+            if (!tok.isNullOrBlank()) return tok
+        }
+        return continuation(answer)
+    }
 
     /** The token of the answer's next page, when there is one. */
     fun continuation(answer: JsonElement): String? =
@@ -834,6 +944,101 @@ object YtmParse {
         )
     }
 
+    /**
+     * Order-preserving incremental merge for progressive search UI: keeps every already-displayed
+     * item/video in [base] at its exact index (enriching blank metadata fields in-place when matched
+     * by key/videoId), ranks new unique entries from [late] among themselves, and appends them.
+     */
+    fun mergeSearchPagesIncremental(
+        query: String,
+        base: YtmSearchPage,
+        late: YtmSearchPage,
+    ): YtmSearchPage {
+        val normQuery = normalizeSearchText(query)
+        val qTokens = queryTokens(normQuery)
+        val mergedTopKeys = base.topResultKeys + late.topResultKeys
+        val mergedTopVideoIds = base.topResultVideoIds + late.topResultVideoIds
+
+        val baseItems = LinkedHashMap<String, Item>()
+        for (item in base.items) baseItems[key(item)] = item
+        val newItems = LinkedHashMap<String, Item>()
+        for (item in late.items) {
+            val k = key(item)
+            val prev = baseItems[k]
+            if (prev != null) {
+                if (prev is Item.Song && item is Item.Song) {
+                    baseItems[k] = Item.Song(mergeTrackMetadata(prev.track, item.track))
+                }
+            } else {
+                val pNew = newItems[k]
+                newItems[k] = if (pNew is Item.Song && item is Item.Song) {
+                    Item.Song(mergeTrackMetadata(pNew.track, item.track))
+                } else {
+                    pNew ?: item
+                }
+            }
+        }
+        val appendedItems = if (normQuery.isBlank()) {
+            newItems.values.toList()
+        } else {
+            newItems.values.withIndex()
+                .map { (idx, item) ->
+                    val title = itemTitle(item)
+                    val subtitle = itemSubtitle(item)
+                    val isTop = key(item) in mergedTopKeys ||
+                        (item is Item.Song && item.track.uri.substringAfterLast(':') in mergedTopVideoIds) ||
+                        (item is Item.Video && item.video.videoId in mergedTopVideoIds)
+                    val score = if (isTop && isRelevantTopResult(qTokens, title, subtitle)) {
+                        MatchScore(-1, 0)
+                    } else {
+                        matchScore(normQuery, title, subtitle)
+                    }
+                    Triple(score, idx, item)
+                }
+                .sortedWith(compareBy({ it.first.tier }, { it.first.subTier }, { it.second }))
+                .map { it.third }
+        }
+
+        val baseVideos = LinkedHashMap<String, YtmVideoCard>()
+        for (v in base.videos) baseVideos[v.videoId] = v
+        val newVideos = LinkedHashMap<String, YtmVideoCard>()
+        for (v in late.videos) {
+            val prev = baseVideos[v.videoId]
+            if (prev != null) {
+                baseVideos[v.videoId] = prev.copy(
+                    subtitle = prev.subtitle.ifBlank { v.subtitle },
+                    thumbnailUrl = prev.thumbnailUrl.ifBlank { v.thumbnailUrl },
+                    durationText = prev.durationText ?: v.durationText,
+                )
+            } else {
+                newVideos.putIfAbsent(v.videoId, v)
+            }
+        }
+        val appendedVideos = if (normQuery.isBlank()) {
+            newVideos.values.toList()
+        } else {
+            newVideos.values.withIndex()
+                .map { (idx, v) ->
+                    val isTop = v.videoId in mergedTopVideoIds || "ytmusic:video:${v.videoId}" in mergedTopKeys
+                    val score = if (isTop && isRelevantTopResult(qTokens, v.title, v.subtitle)) {
+                        MatchScore(-1, 0)
+                    } else {
+                        matchScore(normQuery, v.title, v.subtitle)
+                    }
+                    Triple(score, idx, v)
+                }
+                .sortedWith(compareBy({ it.first.tier }, { it.first.subTier }, { it.second }))
+                .map { it.third }
+        }
+
+        return YtmSearchPage(
+            items = baseItems.values.toList() + appendedItems,
+            videos = baseVideos.values.toList() + appendedVideos,
+            topResultKeys = mergedTopKeys,
+            topResultVideoIds = mergedTopVideoIds,
+        )
+    }
+
     /** Parses query autocomplete strings from `music/get_search_suggestions` in response order. */
     fun searchSuggestions(answer: JsonElement): List<String> {
         val ordered = ArrayList<String>()
@@ -930,6 +1135,111 @@ object YtmParse {
         )
     }
 
+    /** One provider segment: the song position [primaryStartMs] pairs with the clip position. */
+    data class CounterpartSegment(
+        val primaryStartMs: Long,
+        val counterpartStartMs: Long,
+        val durationMs: Long,
+    )
+
+    /** The linked clip and, only when it passed validation, its provider time map. */
+    data class LinkedClip(
+        val videoId: String,
+        val segments: List<CounterpartSegment> = emptyList(),
+    )
+
+    private data class CounterpartPair(val id: String, val entry: JsonObject)
+
+    private val COUNTERPART_VIDEO_ID = Regex("[A-Za-z0-9_-]{11}")
+    private const val MAX_COUNTERPART_SEGMENTS = 512
+    private const val COVERAGE_ROUNDING_MS = 1_500L
+
+    /** Call only for an audio track. Never use a recommendation from another row as its video. */
+    fun linkedClipId(videoId: String, answer: JsonElement): String? = linkedCounterpart(videoId, answer)?.id
+
+    /**
+     * The provider's counterpart clip and segment map for [videoId], when the map is safe to use.
+     *
+     * A map is accepted only as a whole: every segment must carry non-negative starts and a
+     * positive duration, stay on one monotone non-overlapping path on both axes, cover
+     * [songDurationMs] apart from tiny rounding, and fit in [MAX_COUNTERPART_SEGMENTS].
+     * An accepted id without segments means "use the existing audio alignment fallback".
+     */
+    fun linkedClip(videoId: String, answer: JsonElement, songDurationMs: Long): LinkedClip? {
+        val pair = linkedCounterpart(videoId, answer) ?: return null
+        return LinkedClip(pair.id, counterpartSegments(pair.entry, songDurationMs))
+    }
+
+    private fun linkedCounterpart(videoId: String, answer: JsonElement): CounterpartPair? {
+        if (videoId.isBlank()) return null
+        for (wrapper in deep(answer, "playlistPanelVideoWrapperRenderer")) {
+            val main = wrapper.o("primaryRenderer")?.o("playlistPanelVideoRenderer")
+            if (main?.s("videoId") != videoId) continue
+            for (entry in wrapper.a("counterpart").orEmpty()) {
+                val obj = entry.o() ?: continue
+                val row = obj.o("counterpartRenderer")?.o("playlistPanelVideoRenderer") ?: continue
+                val id = row.s("videoId") ?: continue
+                if (id == videoId || !id.matches(COUNTERPART_VIDEO_ID)) continue
+                val watch = watchOf(row)
+                if (watch?.s("videoId")?.let { it != id } == true) continue
+                if (videoType(watch) == "MUSIC_VIDEO_TYPE_ATV") continue
+                return CounterpartPair(id, obj)
+            }
+        }
+        return null
+    }
+
+    /** No real provider timestamp is a week long; keeps start + duration and playback seeks safe. */
+    private const val MAX_COUNTERPART_TIMESTAMP_MS = 7L * 24 * 60 * 60 * 1_000
+
+    /** All-or-nothing parse of `segmentMap.segment` in the matched counterpart entry. */
+    private fun counterpartSegments(entry: JsonObject, songDurationMs: Long): List<CounterpartSegment> {
+        if (songDurationMs <= 0L || songDurationMs > MAX_COUNTERPART_TIMESTAMP_MS) return emptyList()
+        val array = entry.o("segmentMap")?.a("segment") ?: return emptyList()
+        if (array.isEmpty() || array.size > MAX_COUNTERPART_SEGMENTS) return emptyList()
+        val parsed = ArrayList<CounterpartSegment>(array.size)
+        for (element in array) {
+            val segment = element as? JsonObject ?: return emptyList()
+            val primary = segment.millis("primaryVideoStartTimeMilliseconds") ?: return emptyList()
+            val counterpart = segment.millis("counterpartVideoStartTimeMilliseconds") ?: return emptyList()
+            val duration = segment.millis("durationMilliseconds") ?: return emptyList()
+            if (duration <= 0L) return emptyList()
+            if (primary >= songDurationMs) return emptyList()
+            if (primary > MAX_COUNTERPART_TIMESTAMP_MS - duration ||
+                counterpart > MAX_COUNTERPART_TIMESTAMP_MS - duration
+            ) {
+                return emptyList()
+            }
+            parsed += CounterpartSegment(primary, counterpart, duration)
+        }
+        parsed.sortBy { it.primaryStartMs }
+        var primaryEnd = 0L
+        var counterpartEnd = 0L
+        for (segment in parsed) {
+            if (segment.primaryStartMs < primaryEnd || segment.counterpartStartMs < counterpartEnd) return emptyList()
+            primaryEnd = segment.primaryStartMs + segment.durationMs
+            counterpartEnd = segment.counterpartStartMs + segment.durationMs
+        }
+        val tolerance = minOf(COVERAGE_ROUNDING_MS, songDurationMs / 100)
+        var covered = 0L
+        for (segment in parsed) {
+            val from = segment.primaryStartMs.coerceAtMost(songDurationMs)
+            val to = (segment.primaryStartMs + segment.durationMs).coerceAtMost(songDurationMs)
+            if (to > from) covered += to - from
+        }
+        if (covered < songDurationMs - tolerance) return emptyList()
+        return parsed
+    }
+
+    /** A provider millisecond field: a JSON number or a numeric string, truncated like the API's. */
+    private fun JsonObject.millis(key: String): Long? {
+        val raw = (this[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (raw.length > 32 || raw.any { !it.isDigit() && it != '.' }) return null
+        val dec = raw.toBigDecimalOrNull() ?: return null
+        if (dec.signum() < 0 || dec > BigDecimal.valueOf(MAX_COUNTERPART_TIMESTAMP_MS)) return null
+        return dec.toLong()
+    }
+
     /** A song's own row in its watch-next list (`playlistPanelVideoRenderer`), or null. */
     fun watchNextTrack(videoId: String, answer: JsonElement): Track? =
         RendererReader.readWatchNextTrack(videoId, answer)
@@ -947,6 +1257,8 @@ object YtmParse {
         val thumbnailUrl: String = "",
         val durationText: String? = null,
         val playlistId: String? = null,
+        val startTimeMs: Long? = null,
+        val endTimeMs: Long? = null,
     )
     data class YtmSamplesPage(
         val items: List<YtmSampleItem> = emptyList(),
@@ -1304,6 +1616,7 @@ object YtmParse {
                 is Item.Video -> {
                     val v = item.video
                     val watch = RendererReader.watchEndpoint(c, checkOverlay = true)
+                    val (startMs, endMs) = RendererReader.sampleBounds(c, watch, RendererReader.reelEndpoint(c))
                     out += YtmSampleItem(
                         videoId = v.videoId,
                         title = v.title,
@@ -1311,6 +1624,8 @@ object YtmParse {
                         thumbnailUrl = v.thumbnailUrl,
                         durationText = v.durationText,
                         playlistId = watch?.s("playlistId"),
+                        startTimeMs = startMs,
+                        endTimeMs = endMs,
                     )
                 }
                 else -> RendererReader.readSample(c)?.let { out += it }
@@ -1321,13 +1636,17 @@ object YtmParse {
             if (item is Item.Song) {
                 val t = item.track
                 val vid = t.uri.substringAfterLast(':')
-                val thumb = RendererReader.bestThumbUrl(t.album?.images.orEmpty())
+                val thumb = RendererReader.bestThumbUrl(t.album?.images.orEmpty().ifEmpty { t.images }, vid)
+                val watch = RendererReader.watchEndpoint(r, checkOverlay = true)
+                val (startMs, endMs) = RendererReader.sampleBounds(r, watch, RendererReader.reelEndpoint(r))
                 out += YtmSampleItem(
                     videoId = vid,
                     title = t.name,
                     artist = t.artists.joinToString(", ") { it.name },
                     albumTitle = t.album?.name.orEmpty(),
                     thumbnailUrl = thumb,
+                    startTimeMs = startMs,
+                    endTimeMs = endMs,
                 )
             }
         }

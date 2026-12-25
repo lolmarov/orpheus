@@ -545,6 +545,96 @@ class YtmLibraryPaginationTest {
     }
 
     @Test
+    fun `header count above exhausted unique songs keeps available count and emits safe diagnostics`() = runTest {
+        val uniqueCount = 407
+        val dupCount = 20
+        val nonSongCount = 5
+        val headerTotal = 490
+        val allRows = buildList {
+            for (i in 0 until uniqueCount) add(songItemJson(i))
+            for (i in 0 until dupCount) add(songItemJson(i))
+            for (i in 0 until nonSongCount) add(nonSongAlbumItemJson(i))
+        }
+        val pages = allRows.chunked(20)
+        val rec = Recorded { r, _ ->
+            val token = r.url.queryParameter("ctoken")
+            val pageIdx = token?.removePrefix("PAGE-")?.toInt() ?: 0
+            val next = if (pageIdx + 1 < pages.size) "PAGE-${pageIdx + 1}" else null
+            val itemsJson = buildList {
+                addAll(pages[pageIdx])
+                if (next != null) add(continuationItemJson(next))
+            }.joinToString(",")
+            if (pageIdx == 0) {
+                """
+                {
+                  "contents": { "singleColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": { "content": {
+                    "sectionListRenderer": { "contents": [{ "musicPlaylistShelfRenderer": { "contents": [$itemsJson] } }] }
+                  } } }] } },
+                  "header": { "musicResponsiveHeaderRenderer": {
+                    "title": { "runs": [{ "text": "Liked music" }] },
+                    "secondSubtitle": { "runs": [{ "text": "$headerTotal songs" }] }
+                  } }
+                }
+                """.trimIndent()
+            } else {
+                """{ "onResponseReceivedActions": [{ "appendContinuationItemsAction": { "continuationItems": [$itemsJson] } }] }"""
+            }
+        }
+
+        val lib = YtmLibrary(api(rec), maxPages = 50)
+        val page = lib.likedTracks(0, 1000)
+        assertEquals(uniqueCount, page.items.size)
+        assertEquals(uniqueCount, page.total)
+        assertNull(page.nextOffset)
+        val stats = lib.lastSongPageStats!!
+        assertEquals(headerTotal, stats.headerCount)
+        assertEquals(uniqueCount, stats.uniqueSongs)
+        assertEquals(dupCount, stats.duplicateRows)
+        assertEquals(nonSongCount, stats.nonSongRows)
+        assertFalse(stats.hasMore)
+
+        val diagnostic = lib.songPageDiagnostic()!!
+        assertTrue(diagnostic.contains("headerCount=490"))
+        assertTrue(diagnostic.contains("uniqueSongs=407"))
+        assertTrue(diagnostic.contains("duplicateRows=20"))
+        assertTrue(diagnostic.contains("nonSongRows=5"))
+        assertTrue(diagnostic.contains("continuation=false"))
+        assertFalse(diagnostic.contains("VLLM"))
+        assertFalse(diagnostic.contains("vid"))
+        assertFalse(diagnostic.contains("PAGE-"))
+
+        // Same library/session snapshot: the UI count uses the real available songs, not the header.
+        assertEquals(uniqueCount, lib.likedCount())
+    }
+
+    @Test
+    fun `small per-call maxPages still finishes more than four pages sequentially`() = runTest {
+        val pageSize = 1
+        val totalTracks = 7
+        val pages = (0 until totalTracks).chunked(pageSize)
+        val rec = Recorded { r, _ ->
+            val token = r.url.queryParameter("ctoken")
+            if (token == null) {
+                buildFirstPage(pages[0], nextToken = "PAGE-1", headerTotal = totalTracks)
+            } else {
+                val pageIdx = token.removePrefix("PAGE-").toInt()
+                val next = if (pageIdx + 1 < pages.size) "PAGE-${pageIdx + 1}" else null
+                buildContinuationPage(pages[pageIdx], nextToken = next)
+            }
+        }
+        val lib = YtmLibrary(api(rec), maxPages = 1)
+        val collected = ArrayList<String>()
+        var offset = 0
+        while (collected.size < totalTracks) {
+            val p = lib.likedTracks(offset = offset, limit = 1)
+            collected += p.items.map { it.uri }
+            offset = p.nextOffset ?: break
+        }
+        assertEquals(totalTracks, collected.size)
+        assertEquals(totalTracks, collected.toSet().size)
+    }
+
+    @Test
     fun `malformed browseMore response does not partially mutate cursor before retry`() = runTest {
         var nextCalls = 0
         val rec = Recorded { r, _ ->
@@ -566,5 +656,40 @@ class YtmLibraryPaginationTest {
         assertEquals(listOf("ytmusic:track:vid00000003", "ytmusic:track:vid00000004"), retry.items.map { it.uri })
         assertEquals(4, retry.total)
         assertNull(retry.nextOffset)
+    }
+
+    @Test
+    fun `rowContainerContinuation prefers playlist shelf token over outer section continuation`() {
+        val raw = """
+            {
+              "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                  "tabs": [{
+                    "tabRenderer": {
+                      "content": {
+                        "sectionListRenderer": {
+                          "continuations": [{ "nextContinuationData": { "continuation": "OUTER_WRONG" } }],
+                          "contents": [{
+                            "musicPlaylistShelfRenderer": {
+                              "contents": [
+                                { "musicResponsiveListItemRenderer": { "unavailable": true } },
+                                { "musicResponsiveListItemRenderer": { "unavailable": true } },
+                                { "continuationItemRenderer": { "continuationEndpoint": { "continuationCommand": { "token": "INNER_SHELF_TOKEN" } } } }
+                              ]
+                            }
+                          }]
+                        }
+                      }
+                    }
+                  }]
+                }
+              }
+            }
+        """.trimIndent()
+        val root = kotlinx.serialization.json.Json.parseToJsonElement(raw)
+        assertEquals("INNER_SHELF_TOKEN", YtmParse.rowContainerContinuation(root))
+        val parsed = YtmParse.parseRowsDetailed(root)
+        assertEquals(2, parsed.rawRows)
+        assertEquals(2, parsed.unparsedRows)
     }
 }

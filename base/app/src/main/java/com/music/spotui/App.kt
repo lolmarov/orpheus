@@ -73,6 +73,23 @@ fun App() {
     // The playlists at the top of the library, fetched ahead on Wi-Fi (see PagePrefetch).
     LaunchedEffect(Unit) { com.music.spotui.data.api.PagePrefetch.start() }
 
+    val appContext = androidx.compose.ui.platform.LocalContext.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, appContext) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                com.music.spotui.update.AppUpdateManager.onAppResumed(appContext)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(Unit) {
+        com.music.spotui.update.AppUpdateManager.init(appContext)
+        kotlinx.coroutines.delay(1_500L)
+        com.music.spotui.update.AppUpdateManager.checkForUpdates(appContext, manual = false)
+    }
+
     // A collaborative-playlist invitation was opened (see InviteLinks): its playlist page offers "Join".
     val invite by com.music.spotui.data.api.InviteLinks.pending.collectAsState()
     LaunchedEffect(invite) {
@@ -192,6 +209,20 @@ fun App() {
         }
         // Over the pages and the bottom bar: pulling it down shows them, already in place.
         com.music.spotui.ui.navigation.PlayerOverlay(navController)
+        val updateState by com.music.spotui.update.AppUpdateManager.state.collectAsState()
+        val updateSheetVisible by com.music.spotui.update.AppUpdateManager.sheetVisible.collectAsState()
+        val justUpdatedRelease by com.music.spotui.update.AppUpdateManager.justUpdatedRelease.collectAsState()
+        val whatsNewRelease by com.music.spotui.update.AppUpdateManager.whatsNewSheetRelease.collectAsState()
+        val playerSheetOpen = com.music.spotui.ui.navigation.PlayerSheet.open.value
+        val activeUpdateRelease = when (val st = updateState) {
+            is com.music.spotui.update.UpdateState.Available -> st.release
+            is com.music.spotui.update.UpdateState.Downloading -> st.release
+            is com.music.spotui.update.UpdateState.Verifying -> st.release
+            is com.music.spotui.update.UpdateState.ReadyToInstall -> st.release
+            is com.music.spotui.update.UpdateState.NeedsInstallPermission -> st.release
+            is com.music.spotui.update.UpdateState.Error -> st.release
+            else -> null
+        }
         // Unobtrusive Hub offline banner: calm single bar instead of error toast spam.
         val isOnline by com.music.spotui.data.offline.NetworkMonitor.online
         var offlineBannerDismissed by androidx.compose.runtime.remember { mutableStateOf(false) }
@@ -201,9 +232,33 @@ fun App() {
         val showOfflineBanner = AppModePref.mode == AppMode.HUB &&
             !isOnline &&
             !fullScreen &&
-            !com.music.spotui.ui.navigation.PlayerSheet.open.value &&
+            !playerSheetOpen &&
+            shownRoute != Routes.Downloads.route &&
             !(shownRoute == Routes.Library.route && com.music.spotui.data.local.HubLibraryNavigation.downloadedFilterActive) &&
             !offlineBannerDismissed
+        val showUpdateReminder by com.music.spotui.update.AppUpdateManager.reminderVisible.collectAsState()
+        val showUpdateBannerBase = !showOfflineBanner &&
+            !fullScreen &&
+            !playerSheetOpen &&
+            !updateSheetVisible &&
+            (justUpdatedRelease != null || showUpdateReminder)
+        val autoHideKey = when {
+            updateState is com.music.spotui.update.UpdateState.Downloading -> null
+            justUpdatedRelease != null -> "updated:${justUpdatedRelease!!.versionCode}"
+            activeUpdateRelease != null -> "avail:${activeUpdateRelease.versionCode}:${updateState::class.simpleName}"
+            else -> null
+        }
+        var autoHiddenBannerKey by androidx.compose.runtime.remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(showUpdateBannerBase, autoHideKey) {
+            if (showUpdateBannerBase && autoHideKey != null && autoHiddenBannerKey != autoHideKey) {
+                kotlinx.coroutines.delay(7_000L)
+                autoHiddenBannerKey = autoHideKey
+                if (justUpdatedRelease != null) {
+                    com.music.spotui.update.AppUpdateManager.dismissJustUpdatedBanner(context)
+                }
+            }
+        }
+        val showUpdateBanner = showUpdateBannerBase && (autoHideKey == null || autoHiddenBannerKey != autoHideKey)
         AnimatedVisibility(
             visible = showOfflineBanner,
             enter = slideInVertically { -it } + fadeIn(),
@@ -219,13 +274,13 @@ fun App() {
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .background(com.music.spotui.ui.theme.OrpheusColors.SurfaceElevated.copy(alpha = 0.96f))
+                    .background(androidx.compose.ui.graphics.Color(0x9E0C0B12))
                     .border(
                         1.dp,
-                        com.music.spotui.ui.theme.OrpheusColors.AccentCoral.copy(alpha = 0.40f),
+                        androidx.compose.ui.graphics.Color(0x29FFFFFF),
                         RoundedCornerShape(14.dp),
                     )
-                    .clickable { navController.navigateLibraryDownloaded() }
+                    .clickable { navController.navigateSingleTop(Routes.Downloads.route) }
                     .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
             ) {
                 Icon(
@@ -258,6 +313,56 @@ fun App() {
                     )
                 }
             }
+        }
+        AnimatedVisibility(
+            visible = showUpdateBanner,
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+        ) {
+            com.music.spotui.ui.components.AppUpdateBanner(
+                state = updateState,
+                justUpdatedRelease = justUpdatedRelease,
+                showReminder = showUpdateReminder,
+                onOpenSheet = { com.music.spotui.update.AppUpdateManager.openUpdateSheet(context) },
+                onOpenWhatsNew = { com.music.spotui.update.AppUpdateManager.openWhatsNew(it) },
+                onInstallNow = { rel, file -> com.music.spotui.update.AppUpdateManager.installNow(context, rel, file) },
+                onDismissReminder = { com.music.spotui.update.AppUpdateManager.snooze(context) },
+                onDismissJustUpdated = { com.music.spotui.update.AppUpdateManager.dismissJustUpdatedBanner(context) },
+                onDismissBanner = { com.music.spotui.update.AppUpdateManager.dismissBanner(context) },
+            )
+        }
+        if (updateSheetVisible && activeUpdateRelease != null && !fullScreen && !playerSheetOpen) {
+            com.music.spotui.ui.components.AppUpdateSheet(
+                state = updateState,
+                release = activeUpdateRelease,
+                onStartDownload = { com.music.spotui.update.AppUpdateManager.startDownload(context, activeUpdateRelease) },
+                onCancelDownload = { com.music.spotui.update.AppUpdateManager.cancelDownload() },
+                onInstall = {
+                    val file = when (val st = updateState) {
+                        is com.music.spotui.update.UpdateState.ReadyToInstall -> st.apkFile
+                        is com.music.spotui.update.UpdateState.NeedsInstallPermission -> st.apkFile
+                        else -> null
+                    }
+                    if (file != null) {
+                        com.music.spotui.update.AppUpdateManager.installNow(context, activeUpdateRelease, file)
+                    }
+                },
+                onOpenInstallSettings = { com.music.spotui.update.AppUpdateManager.openInstallPermissionSettings(context) },
+                onSnooze = { com.music.spotui.update.AppUpdateManager.snooze(context) },
+                onMinimize = { com.music.spotui.update.AppUpdateManager.closeUpdateSheet(context) },
+                onSkip = { com.music.spotui.update.AppUpdateManager.skipCurrentVersion(context) },
+                onDismiss = { com.music.spotui.update.AppUpdateManager.closeUpdateSheet(context) },
+            )
+        }
+        whatsNewRelease?.let { rel ->
+            com.music.spotui.ui.components.WhatsNewSheet(
+                release = rel,
+                onDismiss = { com.music.spotui.update.AppUpdateManager.closeWhatsNew() },
+            )
         }
         // "Not interested" and its Undo, over the pages and the players.
         com.music.spotui.ui.components.HiddenSongUndo()

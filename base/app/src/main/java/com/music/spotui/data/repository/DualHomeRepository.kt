@@ -176,6 +176,7 @@ object DualHomeRepository {
         pinnedKeys = { HubFeedPrefs.pinned.value.mapTo(HashSet()) { it.key.trim().lowercase() } },
         pinnedRefs = { HubFeedPrefs.pinned.value },
         ytmSessionEpoch = { YtmSessionManager.sessionEpoch },
+        ytmAccountKeyProvider = { YtmSessionManager.accountKey.value },
     )
 
     val homeState: StateFlow<DualHomeState> get() = feed.homeState
@@ -184,6 +185,9 @@ object DualHomeRepository {
 
     suspend fun loadHome(force: Boolean = false, ytmChipParams: String? = null) =
         feed.loadHome(force = force, ytmChipParams = ytmChipParams)
+
+    suspend fun refreshSpotifySectionIfMissing(force: Boolean = false): Boolean =
+        feed.refreshSpotifySectionIfMissing(force = force)
 
     fun clearYtmChip() = feed.clearYtmChip()
 

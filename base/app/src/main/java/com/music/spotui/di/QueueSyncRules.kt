@@ -51,13 +51,35 @@ object QueueSyncRules {
     }
 
     /**
+     * Whether a local queue may import Spotify's queued tracks via [QueueSync.withSpotifyQueue].
+     * Strictly allows ONLY explicit Spotify-compatible queues; rejects YTM, mixed, local-only,
+     * radio stations, AI DJ, and standalone non-Spotify contexts (even when backed by local files).
+     */
+    fun isSpotifyCompatibleQueue(
+        contextUri: String,
+        trackSpotifyIds: List<String>,
+        hasYtmTrack: Boolean,
+        isStation: Boolean = false,
+        isAiDj: Boolean = false,
+    ): Boolean {
+        if (isStation || isAiDj || hasYtmTrack) return false
+        val ctx = contextUri.trim().lowercase()
+        if (ctx.isNotEmpty() && !ctx.startsWith("spotify:")) return false
+        return trackSpotifyIds.isNotEmpty() && trackSpotifyIds.all { it.isNotBlank() }
+    }
+
+    /**
      * A local player starts on a list ([localNext]: the songs after the picked one, in order) while
      * Spotify's queue holds [pageQueued]: those play first, as Spotify plays its queue before the list.
      * For each queued song in order, the index in [localNext] of the song that is it (the list
      * already has it right there: the takeover lists put Spotify's queue after the picked song), or
      * null when it must be added. The matched ones are always the first of [localNext], in order.
+     *
+     * Refuses to adopt Spotify's queue when [localNext] contains any non-Spotify item (YTM, mixed,
+     * or local-only track).
      */
     fun adopt(localNext: List<String>, pageQueued: List<String>): List<Int?> {
+        if (localNext.any { !it.startsWith("spotify:track:") }) return emptyList()
         var k = 0
         return pageQueued.map { uri -> if (localNext.getOrNull(k) == uri) k++ else null }
     }

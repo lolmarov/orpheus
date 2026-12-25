@@ -1068,6 +1068,7 @@ private fun OrpheusQueueBottomControls(
     onCycleRepeat: () -> Unit,
 ) {
     val durationMs = SongPlayer.getDuration().coerceAtLeast(0L)
+    val trackKey = SongPlayer.nowPlaying.value.uri
     val frame = rememberFrameClock(playing && !SongPlayer.isBuffering, fps = 60, allowHighFps = true)
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableFloatStateOf(0f) }
@@ -1082,23 +1083,32 @@ private fun OrpheusQueueBottomControls(
             .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(22.dp))
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
-        OrpheusWaveformScrubber(
+        com.music.spotui.ui.components.OrpheusScaleScrubber(
             fraction = {
                 frame.value
                 val d = SongPlayer.getDuration().coerceAtLeast(0L)
                 if (dragging) dragValue
                 else if (d > 0) (SongPlayer.getCurrentPosition().toFloat() / d).coerceIn(0f, 1f) else 0f
             },
+            durationMs = { SongPlayer.getDuration().coerceAtLeast(0L) },
+            bufferedFraction = {
+                if (com.music.spotui.di.LocalPlayer.active.value) com.music.spotui.di.LocalPlayer.bufferedFraction()
+                else null
+            },
+            trackKey = trackKey,
             onDrag = {
                 dragging = true
                 dragValue = it
             },
             onRelease = {
                 val d = SongPlayer.getDuration().coerceAtLeast(0L)
-                if (d > 0) SongPlayer.seekTo((dragValue * d).toLong())
+                if (d > 0) SongPlayer.seekTo(com.music.spotui.data.preferences.ScaleScrubberGeometry.seekTargetMs(dragValue, d))
                 dragging = false
             },
-            modifier = Modifier.fillMaxWidth().height(28.dp),
+            onCancel = {
+                dragging = false
+            },
+            modifier = Modifier.fillMaxWidth(),
         )
 
         Spacer(Modifier.height(4.dp))

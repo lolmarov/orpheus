@@ -259,7 +259,7 @@ internal class OkHttpSourcesAuthTransport(
         private const val MAX_RESPONSE_BYTES = 16_384
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
-        fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+        fun defaultHttpClient(): OkHttpClient = app.myspoti.extensions.SharedHttp.baseClient.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
             .retryOnConnectionFailure(false)
@@ -320,6 +320,7 @@ class GatewayAuthClient(
     private val readExtensionGatewaySettings: () -> Pair<String?, String?> = { null to null },
     private val syncExtensionSettings: (url: String?, token: String?) -> Unit = { _, _ -> },
     private val generateInstallationId: () -> String = { UUID.randomUUID().toString() },
+    private val probePairedReachable: (suspend (url: String, token: String) -> Boolean)? = null,
 ) {
     private val mutex = Mutex()
     private val storeLock = Any()
@@ -363,14 +364,35 @@ class GatewayAuthClient(
             return@withLock GatewayAuthResult.Revoked
         }
 
-        // 2. Preserve manual pairing: NEVER overwrite with auto-registration.
+        // 2. Preserve manual pairing: NEVER overwrite with auto-registration,
+        //    except when an unreachable legacy *.ts.net / private pairing traps upgrades away from the public default.
         if (current.authMode == AUTH_MODE_PAIRED) {
             val (extUrl, extToken) = readExtensionGatewaySettings()
             val effectiveUrl = current.gatewayUrl.ifBlank { extUrl.orEmpty() }
             val effectiveToken = current.token.ifBlank { extToken.orEmpty() }
             if (effectiveUrl.isNotBlank() && effectiveToken.isNotBlank()) {
-                _status.value = computeStatus(current.copy(gatewayUrl = effectiveUrl, token = effectiveToken), busy = false)
-                return@withLock GatewayAuthResult.PreservedPaired(effectiveUrl)
+                val probe = probePairedReachable
+                val shouldMigrateLegacy = validatedDefaultUrl != null &&
+                    isLegacyTailscaleOrPrivateUrl(effectiveUrl) &&
+                    probe != null &&
+                    !runCatching { probe(effectiveUrl, effectiveToken) }.getOrDefault(false)
+                if (shouldMigrateLegacy) {
+                    synchronized(storeLock) {
+                        val cleared = store.load().copy(
+                            authMode = "",
+                            token = "",
+                            deviceId = "",
+                            expiresAtMs = 0L,
+                            gatewayUrl = validatedDefaultUrl,
+                            lastError = "",
+                            revoked = false,
+                        )
+                        store.save(cleared)
+                    }
+                } else {
+                    _status.value = computeStatus(current.copy(gatewayUrl = effectiveUrl, token = effectiveToken), busy = false)
+                    return@withLock GatewayAuthResult.PreservedPaired(effectiveUrl)
+                }
             }
         }
 
@@ -432,6 +454,25 @@ class GatewayAuthClient(
 
     /** Handles a 401 `session_expired` signal from the extension: attempts one refresh. */
     suspend fun refreshOnUnauthorized(): GatewayAuthResult = ensureRegistered(forceRefresh = true)
+
+    /** Clears legacy paired/revoked state and performs a fresh automatic registration against [validatedDefaultUrl]. */
+    suspend fun reconnectAuto(): GatewayAuthResult {
+        synchronized(storeLock) {
+            val cleared = store.load().copy(
+                authMode = "",
+                revoked = false,
+                token = "",
+                deviceId = "",
+                expiresAtMs = 0L,
+                lastError = "",
+                gatewayUrl = validatedDefaultUrl.orEmpty(),
+            )
+            store.save(cleared)
+            syncExtensionSettings(validatedDefaultUrl, null)
+            _status.value = computeStatus(cleared, busy = true)
+        }
+        return ensureRegistered(forceRefresh = true)
+    }
 
     /** Marks the device as revoked after receiving explicit `device_revoked` from the sources gateway. */
     fun markRevoked(): GatewayAuthStatus = synchronized(storeLock) {
@@ -744,6 +785,13 @@ class GatewayAuthClient(
             appVersion: String,
         ): String = "orpheus-install-v1\n$action\n$challengeId\n$nonce\n$installationId\n$appVersion"
 
+        /** True for legacy Tailscale (`*.ts.net`) or private/invalid HTTPS URLs that cannot serve public zero-touch auth. */
+        fun isLegacyTailscaleOrPrivateUrl(raw: String): Boolean {
+            val clean = validatePublicGatewayUrl(raw) ?: return true
+            val host = runCatching { URI(clean).host?.lowercase(Locale.US) }.getOrNull() ?: return true
+            return host == "ts.net" || host.endsWith(".ts.net")
+        }
+
         /**
          * Validates a public HTTPS sources gateway origin/base URL:
          * - `https://` only
@@ -837,6 +885,7 @@ object GatewayAuthManager {
                 appVersion = BuildConfig.VERSION_NAME,
                 readExtensionGatewaySettings = ::readBundledExtensionGateway,
                 syncExtensionSettings = ::syncBundledExtensionGateway,
+                probePairedReachable = { url, token -> probeStatusCode(url, token) == 200 },
             )
             client = created
             scope.launch {
@@ -882,7 +931,7 @@ object GatewayAuthManager {
         }
     }
 
-    /** Explicit retry triggered by Settings UI («Повторить подключение»). */
+    /** Explicit retry triggered by Settings UI («Переподключить»). */
     fun retryNow(context: Context) {
         val c = ensureClient(context)
         scope.launch {
@@ -891,6 +940,50 @@ object GatewayAuthManager {
                 runCatching { com.music.spotui.data.offline.OfflineDownloader.onFlacSourcesRecovered() }
             }
         }
+    }
+
+    /** Explicit reset + auto-registration against the default public gateway. */
+    suspend fun reconnectAuto(context: Context): GatewayAuthResult {
+        val c = ensureClient(context)
+        val res = runCatching { c.reconnectAuto() }.getOrElse { GatewayAuthResult.Unavailable(GatewayAuthClient.ERR_NETWORK) }
+        if (res is GatewayAuthResult.ConnectedAuto || res is GatewayAuthResult.PreservedPaired) {
+            runCatching { com.music.spotui.data.offline.OfflineDownloader.onFlacSourcesRecovered() }
+        }
+        return res
+    }
+
+    /** Ensures auto-registration / token sync has settled before running an explicit source check. */
+    suspend fun ensureReadyForCheck(context: Context) {
+        val c = ensureClient(context)
+        val res = runCatching { c.ensureRegistered(forceRefresh = false) }.getOrNull()
+        val gwUrl = GatewayAuthClient.validatePublicGatewayUrl(BuildConfig.SOURCES_GATEWAY_URL)
+        if (res is GatewayAuthResult.ConnectedAuto && gwUrl != null) {
+            val code = kotlinx.coroutines.withContext(Dispatchers.IO) { probeStatusCode(gwUrl, res.token) }
+            if (code == 401) {
+                runCatching { c.refreshOnUnauthorized() }
+            }
+        }
+    }
+
+    private suspend fun probeStatusCode(baseUrl: String, token: String): Int = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val clean = baseUrl.trimEnd('/')
+        val url = "$clean/v1/status".toHttpUrlOrNull() ?: return@withContext 0
+        val client = app.myspoti.extensions.SharedHttp.baseClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .cookieJar(CookieJar.NO_COOKIES)
+            .connectTimeout(2500, TimeUnit.MILLISECONDS)
+            .readTimeout(2500, TimeUnit.MILLISECONDS)
+            .callTimeout(3000, TimeUnit.MILLISECONDS)
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .get()
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .build()
+        runCatching { client.newCall(req).execute().use { it.code } }.getOrDefault(0)
     }
 
     /** Synchronizes status on screen open (e.g. after app upgrade from 0.5.11). */
@@ -987,7 +1080,8 @@ object GatewayAuthManager {
     }
 
     private fun isBundledLosslessInstalled(): Boolean = runCatching {
-        Extensions.registry.value.find(Extensions.BUNDLED_LOSSLESS_ID)?.source == "bundled"
+        val ext = Extensions.registry.value.find(Extensions.BUNDLED_LOSSLESS_ID)
+        ext != null && (ext.source == "bundled" || ext.source == "file")
     }.getOrDefault(false)
 
     private fun decodeJsonString(raw: String?): String? = raw?.let {

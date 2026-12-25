@@ -42,6 +42,7 @@ class SpotifyPlayerCharacterizationTest {
     private lateinit var player: SpotifyPlayer
 
     @BeforeEach fun up() {
+        app.myspoti.spotify.bridge.PageDevice.resetForTests()
         AdBlock.ahead.value = null
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         host = FakeHost()
@@ -52,6 +53,7 @@ class SpotifyPlayerCharacterizationTest {
     }
 
     @AfterEach fun down() {
+        app.myspoti.spotify.bridge.PageDevice.resetForTests()
         AdBlock.ahead.value = null
         scope.cancel()
     }
@@ -235,5 +237,41 @@ class SpotifyPlayerCharacterizationTest {
         val plays = sent("player.play").map { it.second }
         assertEquals(1, plays.size, "one play: ${host.calls.map { it.first }}")
         assertTrue("spotify:track:P" in plays.single() && "spotify:track:Q" in plays.single(), "the pick, in its order, not the song after A: ${plays.single()}")
+    }
+
+    @Test fun `play waits for device join, reloads once on DEVICE_NOT_FOUND, and respects user pause`() = runBlocking {
+        reloadingHost()
+        app.myspoti.spotify.bridge.PageDevice.enableJoinTracking()
+        host.post("""{"type":"ready"}""")
+        waitFor("page ready") { bridge.ready.value }
+
+        val playJob = scope.launch {
+            player.play("spotify:track:T1")
+        }
+        delay(200)
+        assertTrue(sent("player.play").isEmpty(), "play must wait for PageDevice.joined before dispatching")
+        app.myspoti.spotify.bridge.PageDevice.joined()
+        playJob.join()
+        waitFor("first play dispatched") { sent("player.play").size == 1 }
+
+        // Simulate async 404 DEVICE_NOT_FOUND on local device -> single reload + replay once joined.
+        app.myspoti.spotify.bridge.PageDevice.commandLost()
+        waitFor("single reload after commandLost") { reloads == 1 }
+        app.myspoti.spotify.bridge.PageDevice.joined()
+        waitFor("single replay after DEVICE_NOT_FOUND") { sent("player.play").size == 2 }
+        delay(600)
+        assertEquals(2, sent("player.play").size, "DEVICE_NOT_FOUND must trigger exactly one replay, not two")
+        assertEquals(1, reloads, "DEVICE_NOT_FOUND must trigger exactly one reload")
+
+        // User pause cancels any pending DEVICE_NOT_FOUND replay.
+        val pauseJob = scope.launch {
+            player.play("spotify:track:T2")
+        }
+        pauseJob.join()
+        waitFor("third play sent") { sent("player.play").size == 3 }
+        player.pause()
+        app.myspoti.spotify.bridge.PageDevice.commandLost()
+        delay(600)
+        assertEquals(3, sent("player.play").size, "paused play must never replay after commandLost")
     }
 }

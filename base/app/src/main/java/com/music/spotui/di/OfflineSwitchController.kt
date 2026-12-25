@@ -46,9 +46,229 @@ internal data class PlaybackRunSnapshot(
     val shuffled: Boolean = false,
     val preferOffline: Boolean = false,
     val isAiDj: Boolean = false,
+    val standaloneSearch: Boolean = false,
 ) {
     val contextKnown: Boolean
-        get() = contextKey.isNotBlank() && orderedTracks.isNotEmpty() && currentIndex in orderedTracks.indices
+        get() = !standaloneSearch && contextKey.isNotBlank() && orderedTracks.isNotEmpty() && currentIndex in orderedTracks.indices
+}
+
+/** Explicit active playback owner record (§ 4). */
+internal data class PlaybackOwner(
+    val sessionId: Long = 0L,
+    val catalog: PlaybackCatalog = PlaybackCatalog.SPOTIFY,
+    val queueId: String = "",
+    val queueGen: Long = 0L,
+    val itemIndex: Int = -1,
+    val trackKey: String = "",
+    val transitionGen: Long = 0L,
+    val playIntent: Boolean = false,
+    val explicitPause: Boolean = false,
+    val standaloneSearch: Boolean = false,
+)
+
+/** Outcome when a Spotify Web Player snapshot arrives while LocalPlayer is active (§ 4). */
+internal enum class SpotifySnapshotDecision {
+    /** Connect mirror handles its own state. */
+    DELEGATE_MIRROR,
+    /** Snapshot is paused or muted: never disturb local playback. */
+    IGNORE_PAUSED_OR_MUTED,
+    /** Within startup grace window right after local playback began. */
+    IGNORE_GRACE,
+    /** Leftover pre-local Spotify track was still playing: pause Spotify again once. */
+    REPAUSE_LEFTOVER,
+    /** Spotify started playing elsewhere without explicit transfer: leave local track & queue intact. */
+    IGNORE_PASSIVE_OTHER_DEVICE,
+    /** Verified explicit transfer to this device (or explicit Spotify pick): stop local first, then yield. */
+    YIELD_TO_EXPLICIT_TRANSFER,
+}
+
+/** Exact plan for a transport command (Next / Previous / BT / System) executed from any ExoPlayer state (§ 4). */
+internal data class IdleCommandPlan(
+    val accepted: Boolean,
+    val targetIndex: Int,
+    val targetPositionMs: Long,
+    val shouldPrepare: Boolean,
+    val shouldPlay: Boolean,
+    val reason: String,
+)
+
+/** Pure JVM-testable ownership & idle-command guard (§ 4). */
+internal class PlaybackOwnershipGuard {
+    private val lock = Any()
+    private var owner = PlaybackOwner()
+
+    fun current(): PlaybackOwner = synchronized(lock) { owner }
+
+    fun claim(
+        catalog: PlaybackCatalog,
+        queueId: String,
+        itemIndex: Int,
+        trackKey: String,
+        playIntent: Boolean,
+        explicitPause: Boolean = false,
+        standaloneSearch: Boolean = false,
+    ): PlaybackOwner = synchronized(lock) {
+        val queueChanged = owner.catalog != catalog || owner.queueId != queueId
+        val nextSession = if (queueChanged || owner.sessionId == 0L) owner.sessionId + 1L else owner.sessionId
+        val nextQueueGen = if (queueChanged || owner.queueGen == 0L) owner.queueGen + 1L else owner.queueGen
+        owner = PlaybackOwner(
+            sessionId = nextSession,
+            catalog = catalog,
+            queueId = queueId,
+            queueGen = nextQueueGen,
+            itemIndex = itemIndex,
+            trackKey = trackKey,
+            transitionGen = owner.transitionGen + 1L,
+            playIntent = playIntent && !explicitPause,
+            explicitPause = explicitPause,
+            standaloneSearch = standaloneSearch,
+        )
+        owner
+    }
+
+    fun updateItem(
+        expectedTransitionGen: Long,
+        itemIndex: Int,
+        trackKey: String,
+        playIntent: Boolean? = null,
+        explicitPause: Boolean? = null,
+    ): Boolean = synchronized(lock) {
+        if (expectedTransitionGen != owner.transitionGen) return@synchronized false
+        val nextExplicitPause = explicitPause ?: owner.explicitPause
+        val nextPlayIntent = (playIntent ?: owner.playIntent) && !nextExplicitPause
+        owner = owner.copy(
+            itemIndex = itemIndex,
+            trackKey = trackKey,
+            transitionGen = owner.transitionGen + 1L,
+            playIntent = nextPlayIntent,
+            explicitPause = nextExplicitPause,
+        )
+        true
+    }
+
+    fun setPlayIntent(playIntent: Boolean, explicitPause: Boolean): PlaybackOwner = synchronized(lock) {
+        owner = owner.copy(
+            playIntent = playIntent && !explicitPause,
+            explicitPause = explicitPause,
+        )
+        owner
+    }
+
+    fun advanceCommandGen(): Long = synchronized(lock) {
+        owner = owner.copy(transitionGen = owner.transitionGen + 1L)
+        owner.transitionGen
+    }
+
+    fun isTransitionCurrent(expectedTransitionGen: Long): Boolean = synchronized(lock) {
+        owner.transitionGen == expectedTransitionGen
+    }
+
+    fun clear() = synchronized(lock) {
+        owner = PlaybackOwner(transitionGen = owner.transitionGen + 1L)
+    }
+
+    /**
+     * Decides how to handle a Spotify Web Player snapshot while LocalPlayer owns playback.
+     * Passive playback on another device MUST NEVER interrupt local YTM/file playback.
+     */
+    fun evaluateSpotifySnapshot(
+        mirrorRunning: Boolean,
+        isPaused: Boolean,
+        isMuted: Boolean,
+        isBuffering: Boolean,
+        yieldAllowedByNetwork: Boolean,
+        inLocalGraceWindow: Boolean,
+        sameAsBeforeLocal: Boolean,
+        alreadyRepaused: Boolean,
+        explicitTransferToThisDevice: Boolean,
+    ): SpotifySnapshotDecision = synchronized(lock) {
+        if (mirrorRunning) return@synchronized SpotifySnapshotDecision.DELEGATE_MIRROR
+        if (isPaused || isMuted) return@synchronized SpotifySnapshotDecision.IGNORE_PAUSED_OR_MUTED
+        if (!yieldAllowedByNetwork && !explicitTransferToThisDevice) {
+            return@synchronized SpotifySnapshotDecision.IGNORE_PASSIVE_OTHER_DEVICE
+        }
+        if (inLocalGraceWindow && !explicitTransferToThisDevice) {
+            return@synchronized SpotifySnapshotDecision.IGNORE_GRACE
+        }
+        if (sameAsBeforeLocal && !alreadyRepaused && !explicitTransferToThisDevice) {
+            return@synchronized SpotifySnapshotDecision.REPAUSE_LEFTOVER
+        }
+        if (isBuffering && !explicitTransferToThisDevice) {
+            return@synchronized SpotifySnapshotDecision.IGNORE_PASSIVE_OTHER_DEVICE
+        }
+        if (!explicitTransferToThisDevice) {
+            return@synchronized SpotifySnapshotDecision.IGNORE_PASSIVE_OTHER_DEVICE
+        }
+        SpotifySnapshotDecision.YIELD_TO_EXPLICIT_TRANSFER
+    }
+
+    companion object {
+        /**
+         * Plans a Next / Previous transport command for any ExoPlayer state (including STATE_IDLE after error).
+         * Ensures the selected item is prepared AT MOST ONCE and respects play intent, explicit pause,
+         * queue end, and repeat modes.
+         */
+        fun planTransportCommand(
+            isIdle: Boolean,
+            mediaItemCount: Int,
+            currentIndex: Int,
+            isNext: Boolean,
+            repeatMode: Int,
+            playIntent: Boolean,
+            explicitPause: Boolean,
+            currentPositionMs: Long = 0L,
+            restartThresholdMs: Long = 3_000L,
+        ): IdleCommandPlan {
+            if (mediaItemCount <= 0) {
+                return IdleCommandPlan(false, -1, 0L, false, false, "empty_queue")
+            }
+            val safeIdx = currentIndex.coerceIn(0, mediaItemCount - 1)
+            val shouldPlay = playIntent && !explicitPause
+            if (isNext) {
+                val target = when {
+                    safeIdx + 1 < mediaItemCount -> safeIdx + 1
+                    repeatMode == LocalRepeat.ALL -> 0
+                    else -> return IdleCommandPlan(false, safeIdx, currentPositionMs.coerceAtLeast(0L), false, false, "end_of_queue")
+                }
+                return IdleCommandPlan(
+                    accepted = true,
+                    targetIndex = target,
+                    targetPositionMs = 0L,
+                    shouldPrepare = isIdle,
+                    shouldPlay = shouldPlay,
+                    reason = if (isIdle) "next_from_idle" else "next",
+                )
+            }
+            // Previous
+            if (currentPositionMs >= restartThresholdMs) {
+                return IdleCommandPlan(
+                    accepted = true,
+                    targetIndex = safeIdx,
+                    targetPositionMs = 0L,
+                    shouldPrepare = isIdle,
+                    shouldPlay = shouldPlay,
+                    reason = if (isIdle) "restart_from_idle" else "restart",
+                )
+            }
+            val target = when {
+                safeIdx > 0 -> safeIdx - 1
+                repeatMode == LocalRepeat.ALL -> mediaItemCount - 1
+                else -> 0
+            }
+            return IdleCommandPlan(
+                accepted = true,
+                targetIndex = target,
+                targetPositionMs = 0L,
+                shouldPrepare = isIdle,
+                shouldPlay = shouldPlay,
+                reason = if (isIdle) "prev_from_idle" else "prev",
+            )
+        }
+
+        /** Matches ONLY an exact catalog/track ID — never a same-title foreign download (§ 4). */
+        fun hasExactLocalCopy(targetTrackId: String, availableDownloadIds: Set<String>): Boolean =
+            targetTrackId.isNotBlank() && targetTrackId in availableDownloadIds
+    }
 }
 
 internal data class RecoveryEpisodeState(
@@ -232,6 +452,7 @@ internal class PlaybackRecoveryEngine {
         shuffled: Boolean = false,
         preferOffline: Boolean = false,
         isAiDj: Boolean = false,
+        standaloneSearch: Boolean = false,
     ): PlaybackRunSnapshot = synchronized(lock) {
         val id = nextRunId.incrementAndGet()
         val snap = PlaybackRunSnapshot(
@@ -249,6 +470,7 @@ internal class PlaybackRecoveryEngine {
             shuffled = shuffled,
             preferOffline = preferOffline,
             isAiDj = isAiDj,
+            standaloneSearch = standaloneSearch,
         )
         run = snap
         episode = RecoveryEpisodeState(
@@ -638,6 +860,7 @@ object OfflineSwitchController {
     }
 
     private val recoveryEngine = PlaybackRecoveryEngine()
+    internal val ownership = PlaybackOwnershipGuard()
     private val _recoveryState = MutableStateFlow(PlaybackRecoveryUiState())
     val recoveryState: StateFlow<PlaybackRecoveryUiState> = _recoveryState.asStateFlow()
 
@@ -910,12 +1133,26 @@ object OfflineSwitchController {
         }
     }
 
+    /** Clears all run/recovery/ownership state when the user switches accounts (§ 4). */
+    fun onAccountChanged(newAccountKey: String) {
+        val curRun = recoveryEngine.activeRun()
+        if (curRun != null && curRun.accountKey == newAccountKey) return
+        cancelRecoveryTimer()
+        cancelStallWatchdog()
+        activeOnlineStreamStalled = false
+        activeLocalStreamStalled = false
+        clearSession()
+        ownership.clear()
+        log("account changed -> cleared recovery & ownership state")
+    }
+
     fun clearSession() {
         synchronized(contextTracksLock) {
             contextTracksMap.clear()
         }
         activeRunSongs = emptyList()
         recoveryEngine.clear()
+        ownership.clear()
         resetRecoveryUi()
         clearHybridState()
     }
@@ -1504,6 +1741,27 @@ object OfflineSwitchController {
         main.post { switchPending = false; startHybridAt(nextIdx, direction = +1) }
         return true
     }
+
+    internal fun evaluateSpotifySnapshotWhileLocal(
+        mirrorRunning: Boolean,
+        isPaused: Boolean,
+        isMuted: Boolean,
+        isBuffering: Boolean,
+        inLocalGraceWindow: Boolean,
+        sameAsBeforeLocal: Boolean,
+        alreadyRepaused: Boolean,
+        explicitTransferToThisDevice: Boolean,
+    ): SpotifySnapshotDecision = ownership.evaluateSpotifySnapshot(
+        mirrorRunning = mirrorRunning,
+        isPaused = isPaused,
+        isMuted = isMuted,
+        isBuffering = isBuffering,
+        yieldAllowedByNetwork = shouldYieldLocalToEngine(isBuffering),
+        inLocalGraceWindow = inLocalGraceWindow,
+        sameAsBeforeLocal = sameAsBeforeLocal,
+        alreadyRepaused = alreadyRepaused,
+        explicitTransferToThisDevice = explicitTransferToThisDevice,
+    )
 
     fun shouldYieldLocalToEngine(isEngineBuffering: Boolean): Boolean =
         OfflineSwitchLogic.shouldYieldLocalToEngine(

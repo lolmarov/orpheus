@@ -1,5 +1,7 @@
 package com.music.spotui.data.repository
 
+import android.content.Context
+import android.content.SharedPreferences
 import app.myspoti.api.Album
 import app.myspoti.api.Artist
 import app.myspoti.api.LibraryFilter
@@ -17,6 +19,7 @@ import com.music.spotui.data.local.CollectionOfflineSnapshot
 import com.music.spotui.data.local.HubLibraryItem
 import com.music.spotui.data.local.HubLibraryKind
 import com.music.spotui.data.local.HubLibraryOfflineSummaryEngine
+import com.music.spotui.data.local.HubLibrarySort
 import com.music.spotui.data.local.HubRecentOpenedStore
 import com.music.spotui.data.local.canonicalLibraryCollectionUri
 import com.music.spotui.data.offline.NetworkMonitor
@@ -43,19 +46,47 @@ import kotlinx.coroutines.withTimeoutOrNull
 private const val LOCAL_PLAYLIST_PREFIX = "local-playlist:"
 private const val SPOTIFY_READY_TIMEOUT_MS = 30_000L
 
+data class HubLibraryProfilePrefs(
+    val pinnedUris: Set<String>? = null,
+    val isGrid: Boolean = false,
+    val sort: HubLibrarySort = HubLibrarySort.RECENT,
+)
+
 data class HubLibraryState(
     val accountKey: String = "",
     val items: List<HubLibraryItem> = emptyList(),
     val cachedCompositions: Map<String, CollectionCompositionInput> = emptyMap(),
     val offlineSummaries: Map<String, CollectionOfflineSnapshot> = emptyMap(),
+    val pinnedUris: Set<String> = emptySet(),
+    val hasCustomPins: Boolean = false,
+    val isGrid: Boolean = false,
+    val sort: HubLibrarySort = HubLibrarySort.RECENT,
     val loading: Boolean = false,
     val refreshing: Boolean = false,
     val hasCatalogData: Boolean = false,
     val spotifyFailed: Boolean = false,
     val ytmFailed: Boolean = false,
+    /** Same-account/snapshot available liked songs from a completed YTM library read; null until observed. */
+    val ytmLikedAvailableCount: Int? = null,
+    val ytmLikedDeclaredCount: Int? = null,
+    val ytmLikedExhausted: Boolean = false,
     val scrollIndex: Int = 0,
     val scrollOffset: Int = 0,
-)
+) {
+    /**
+     * Formatted YTM Liked count label: shows `"$available / $declared"` only once the full read is
+     * exhausted and fewer unique tracks are available than declared; otherwise shows one number.
+     */
+    fun ytmLikedCountLabel(fallbackDeclared: Int? = null): String? {
+        val declared = ytmLikedDeclaredCount ?: fallbackDeclared
+        val available = ytmLikedAvailableCount
+        return if (ytmLikedExhausted && available != null) {
+            available.toString()
+        } else {
+            (available ?: declared)?.toString()
+        }
+    }
+}
 
 interface HubLibrarySource {
     suspend fun fetchSpotifyEntries(
@@ -79,9 +110,19 @@ interface HubLibrarySource {
     fun currentDownloadedTrackIds(): Set<String> = emptySet()
 
     fun lastOpenedAt(uri: String): Long = 0L
+
+    fun loadProfilePrefs(accountKey: String): HubLibraryProfilePrefs = HubLibraryProfilePrefs()
+
+    fun saveProfilePrefs(accountKey: String, prefs: HubLibraryProfilePrefs) {}
 }
 
 internal class DefaultHubLibrarySource : HubLibrarySource {
+    private var prefs: SharedPreferences? = null
+
+    fun initPrefs(context: Context) {
+        if (prefs != null) return
+        prefs = context.applicationContext.getSharedPreferences(PROFILE_PREFS_NAME, Context.MODE_PRIVATE)
+    }
     override suspend fun fetchSpotifyEntries(
         onPartial: (suspend (List<LibraryEntry>) -> Unit)?,
     ): Result<List<LibraryEntry>> {
@@ -154,7 +195,7 @@ internal class DefaultHubLibrarySource : HubLibrarySource {
         runCatchingExceptCancellation { YtmSessionManager.library.albums() }
 
     override suspend fun fetchYtmArtists(): Result<List<Artist>> =
-        runCatchingExceptCancellation { YtmSessionManager.library.artists() }
+        runCatchingExceptCancellation { YtmSessionManager.library.subscribedArtists() }
 
     override suspend fun resolveOfflineCompositions(
         items: List<HubLibraryItem>,
@@ -202,10 +243,60 @@ internal class DefaultHubLibrarySource : HubLibrarySource {
         OfflineCollections.collections.values.map(::toCollectionCompositionInput)
 
     override fun currentDownloadedTrackIds(): Set<String> =
-        OfflineStore.tracks.keys.toSet()
+        OfflineStore.tracks.values
+            .asSequence()
+            .filter { OfflineStore.isFileReadable(it) }
+            .map { it.trackId }
+            .toHashSet()
 
     override fun lastOpenedAt(uri: String): Long =
         HubRecentOpenedStore.lastOpenedAt(uri)
+
+    override fun loadProfilePrefs(accountKey: String): HubLibraryProfilePrefs {
+        val p = prefs ?: return HubLibraryProfilePrefs(sort = HubRecentOpenedStore.sort)
+        if (accountKey.isBlank()) return HubLibraryProfilePrefs(sort = HubRecentOpenedStore.sort)
+        val hasCustomPins = p.getBoolean("$KEY_HAS_CUSTOM_PINS$accountKey", false)
+        val pins = if (hasCustomPins) {
+            p.getStringSet("$KEY_PINS$accountKey", emptySet())?.let { HashSet(it) } ?: emptySet()
+        } else {
+            null
+        }
+        val isGrid = p.getBoolean("$KEY_GRID$accountKey", false)
+        val sortName = p.getString("$KEY_SORT$accountKey", null)
+        val sort = sortName?.let { name ->
+            runCatching { HubLibrarySort.valueOf(name) }.getOrNull()
+        } ?: HubRecentOpenedStore.sort
+        return HubLibraryProfilePrefs(
+            pinnedUris = pins,
+            isGrid = isGrid,
+            sort = sort,
+        )
+    }
+
+    override fun saveProfilePrefs(accountKey: String, prefs: HubLibraryProfilePrefs) {
+        val p = this.prefs ?: return
+        if (accountKey.isBlank()) return
+        p.edit().apply {
+            val pins = prefs.pinnedUris
+            if (pins != null) {
+                putBoolean("$KEY_HAS_CUSTOM_PINS$accountKey", true)
+                putStringSet("$KEY_PINS$accountKey", HashSet(pins))
+            } else {
+                remove("$KEY_HAS_CUSTOM_PINS$accountKey")
+                remove("$KEY_PINS$accountKey")
+            }
+            putBoolean("$KEY_GRID$accountKey", prefs.isGrid)
+            putString("$KEY_SORT$accountKey", prefs.sort.name)
+        }.apply()
+    }
+
+    companion object {
+        private const val PROFILE_PREFS_NAME = "hub_library_profile_prefs"
+        private const val KEY_HAS_CUSTOM_PINS = "has_custom_pins:"
+        private const val KEY_PINS = "pins:"
+        private const val KEY_GRID = "grid:"
+        private const val KEY_SORT = "sort:"
+    }
 }
 
 private inline fun <T> runCatchingExceptCancellation(block: () -> T): Result<T> = try {
@@ -243,10 +334,18 @@ class HubLibraryStoreController(
         var lastDownloadedTrackIds: Set<String> = emptySet()
         var hasOfflineUpdateFromObserver: Boolean = false
         val summaryEngine = HubLibraryOfflineSummaryEngine()
+        var prefsLoaded: Boolean = false
+        var customPinnedUris: Set<String>? = null
+        var isGrid: Boolean = false
+        var sort: HubLibrarySort = HubLibrarySort.RECENT
         var hasCompletedInitialLoad: Boolean = false
         var refreshing: Boolean = false
         var spotifyFailed: Boolean = false
         var ytmFailed: Boolean = false
+        /** Available unique liked songs from this account's completed YTM library snapshot. */
+        var ytmLikedAvailableCount: Int? = null
+        var ytmLikedDeclaredCount: Int? = null
+        var ytmLikedExhausted: Boolean = false
         var scrollIndex: Int = 0
         var scrollOffset: Int = 0
 
@@ -277,6 +376,7 @@ class HubLibraryStoreController(
                 activeAccountKey = accountKey
             }
             val bucket = buckets.getOrPut(accountKey) { AccountBucket(accountKey) }
+            ensurePrefsLoadedLocked(bucket)
             val accountChangedFlags = bucket.account != account
             bucket.account = account
             if (bucket.items.isEmpty() || accountChangedFlags) {
@@ -305,6 +405,7 @@ class HubLibraryStoreController(
                 activeAccountKey = accountKey
             }
             val bucket = buckets.getOrPut(accountKey) { AccountBucket(accountKey) }
+            ensurePrefsLoadedLocked(bucket)
             bucket.account = account
 
             val existing = activeRefreshJob
@@ -354,6 +455,35 @@ class HubLibraryStoreController(
         }
     }
 
+    fun updateYtmLikedAvailableCount(
+        accountKey: String,
+        ytmAccountKey: String?,
+        count: Int,
+        declaredCount: Int? = null,
+        exhausted: Boolean = true,
+    ): HubLibraryState? = synchronized(lock) {
+        if (count < 0 || accountKey.isBlank()) return@synchronized null
+        val expectedYtm = ytmAccountKey?.trim().orEmpty()
+        if (expectedYtm.isBlank()) return@synchronized null
+        val existing = buckets[accountKey]
+        if (existing == null && !accountKey.endsWith("|ytm:1:id:$expectedYtm")) {
+            return@synchronized null
+        }
+        val bucket = existing ?: buckets.getOrPut(accountKey) { AccountBucket(accountKey) }
+        val currentYtm = bucket.account.ytmAccountKey?.trim().orEmpty()
+        if (bucket.hasCompletedInitialLoad && (!bucket.account.ytmConnected || currentYtm.isBlank() || currentYtm != expectedYtm)) {
+            return@synchronized null
+        }
+        if (currentYtm.isNotBlank() && currentYtm != expectedYtm) return@synchronized null
+        if (bucket.accountKey != accountKey) return@synchronized null
+        bucket.ytmLikedAvailableCount = count
+        if (declaredCount != null && declaredCount > 0) bucket.ytmLikedDeclaredCount = declaredCount
+        bucket.ytmLikedExhausted = exhausted
+        val snapshot = buildStateLocked(bucket)
+        if (activeAccountKey == accountKey) _state.value = snapshot
+        snapshot
+    }
+
     fun saveScrollPosition(accountKey: String, index: Int, offset: Int) {
         synchronized(lock) {
             val bucket = buckets[accountKey] ?: return
@@ -366,6 +496,94 @@ class HubLibraryStoreController(
                 )
             }
         }
+    }
+
+    fun togglePin(accountKey: String, rawUri: String): HubLibraryState {
+        val canonical = canonicalLibraryCollectionUri(rawUri)
+        return synchronized(lock) {
+            val bucket = buckets.getOrPut(accountKey) { AccountBucket(accountKey) }
+            ensurePrefsLoadedLocked(bucket)
+            val next = LinkedHashSet(effectivePinnedUrisLocked(bucket))
+            if (canonical.isNotBlank()) {
+                if (!next.add(canonical)) next.remove(canonical)
+            }
+            bucket.customPinnedUris = next
+            saveProfilePrefsLocked(bucket)
+            buildStateLocked(bucket).also { snapshot ->
+                if (activeAccountKey == accountKey) _state.value = snapshot
+            }
+        }
+    }
+
+    fun setPinned(accountKey: String, rawUri: String, pinned: Boolean): HubLibraryState {
+        val canonical = canonicalLibraryCollectionUri(rawUri)
+        return synchronized(lock) {
+            val bucket = buckets.getOrPut(accountKey) { AccountBucket(accountKey) }
+            ensurePrefsLoadedLocked(bucket)
+            val next = LinkedHashSet(effectivePinnedUrisLocked(bucket))
+            if (canonical.isNotBlank()) {
+                if (pinned) next.add(canonical) else next.remove(canonical)
+            }
+            bucket.customPinnedUris = next
+            saveProfilePrefsLocked(bucket)
+            buildStateLocked(bucket).also { snapshot ->
+                if (activeAccountKey == accountKey) _state.value = snapshot
+            }
+        }
+    }
+
+    fun setGridMode(accountKey: String, isGrid: Boolean): HubLibraryState {
+        return synchronized(lock) {
+            val bucket = buckets.getOrPut(accountKey) { AccountBucket(accountKey) }
+            ensurePrefsLoadedLocked(bucket)
+            bucket.isGrid = isGrid
+            saveProfilePrefsLocked(bucket)
+            buildStateLocked(bucket).also { snapshot ->
+                if (activeAccountKey == accountKey) _state.value = snapshot
+            }
+        }
+    }
+
+    fun setSort(accountKey: String, sort: HubLibrarySort): HubLibraryState {
+        return synchronized(lock) {
+            val bucket = buckets.getOrPut(accountKey) { AccountBucket(accountKey) }
+            ensurePrefsLoadedLocked(bucket)
+            bucket.sort = sort
+            saveProfilePrefsLocked(bucket)
+            buildStateLocked(bucket).also { snapshot ->
+                if (activeAccountKey == accountKey) _state.value = snapshot
+            }
+        }
+    }
+
+    private fun ensurePrefsLoadedLocked(bucket: AccountBucket) {
+        if (bucket.prefsLoaded) return
+        val loaded = source.loadProfilePrefs(bucket.accountKey)
+        bucket.customPinnedUris = loaded.pinnedUris?.let { LinkedHashSet(it) }
+        bucket.isGrid = loaded.isGrid
+        bucket.sort = loaded.sort
+        bucket.prefsLoaded = true
+    }
+
+    private fun saveProfilePrefsLocked(bucket: AccountBucket) {
+        source.saveProfilePrefs(
+            accountKey = bucket.accountKey,
+            prefs = HubLibraryProfilePrefs(
+                pinnedUris = bucket.customPinnedUris?.let { LinkedHashSet(it) },
+                isGrid = bucket.isGrid,
+                sort = bucket.sort,
+            ),
+        )
+    }
+
+    private fun effectivePinnedUrisLocked(bucket: AccountBucket): Set<String> {
+        val custom = bucket.customPinnedUris
+        if (custom != null) return custom
+        return bucket.items
+            .asSequence()
+            .filter { it.isPinnedLiked || it.isSystemDownloads }
+            .map { canonicalLibraryCollectionUri(it.uri) }
+            .toCollection(LinkedHashSet())
     }
 
     fun clearAccount(accountKey: String) {
@@ -660,6 +878,7 @@ class HubLibraryStoreController(
     }
 
     private fun buildStateLocked(bucket: AccountBucket): HubLibraryState {
+        ensurePrefsLoadedLocked(bucket)
         val hasAnyService = bucket.account.spotifyConnected || bucket.account.ytmConnected
         val isLoading = hasAnyService && !bucket.hasCompletedInitialLoad && !bucket.hasCatalogData
         return HubLibraryState(
@@ -667,6 +886,10 @@ class HubLibraryStoreController(
             items = bucket.items,
             cachedCompositions = bucket.cachedCompositions,
             offlineSummaries = bucket.offlineSummaries,
+            pinnedUris = effectivePinnedUrisLocked(bucket),
+            hasCustomPins = bucket.customPinnedUris != null,
+            isGrid = bucket.isGrid,
+            sort = bucket.sort,
             loading = isLoading,
             refreshing = bucket.refreshing,
             hasCatalogData = bucket.hasCatalogData,
@@ -674,7 +897,40 @@ class HubLibraryStoreController(
             ytmFailed = bucket.ytmFailed,
             scrollIndex = bucket.scrollIndex,
             scrollOffset = bucket.scrollOffset,
+            ytmLikedAvailableCount = bucket.ytmLikedAvailableCount,
+            ytmLikedDeclaredCount = bucket.ytmLikedDeclaredCount,
+            ytmLikedExhausted = bucket.ytmLikedExhausted,
         )
+    }
+
+    private data class ClassifiedSpotifyEntry(val uri: String, val kind: HubLibraryKind)
+
+    private fun classifySpotifyEntry(e: LibraryEntry): ClassifiedSpotifyEntry? {
+        if (e.isFolder || e.spotifyId.isBlank()) return null
+        if (e.spotifyId == Api.LIKED_SONGS_ID ||
+            e.spotifyId == Api.LOCAL_FILES_ID ||
+            e.spotifyId == Api.DOWNLOADS_ID ||
+            e.spotifyId == Api.EPISODES_ID ||
+            e.spotifyId.startsWith(LOCAL_PLAYLIST_PREFIX)
+        ) return null
+        val rawUri = e.uri.trim()
+        if (rawUri.isNotEmpty()) {
+            if (rawUri.startsWith("spotify:user:") || rawUri.contains(":folder:")) return null
+            val kind = when {
+                rawUri.startsWith("spotify:playlist:") -> HubLibraryKind.PLAYLIST
+                rawUri.startsWith("spotify:album:") -> HubLibraryKind.ALBUM
+                else -> return null
+            }
+            if (rawUri.substringAfterLast(':').isBlank()) return null
+            return ClassifiedSpotifyEntry(rawUri, kind)
+        }
+        val kind = if (e.isPlaylist) HubLibraryKind.PLAYLIST else HubLibraryKind.ALBUM
+        val fallbackUri = if (kind == HubLibraryKind.PLAYLIST) {
+            "spotify:playlist:${e.spotifyId}"
+        } else {
+            "spotify:album:${e.spotifyId}"
+        }
+        return ClassifiedSpotifyEntry(fallbackUri, kind)
     }
 
     private fun buildItems(bucket: AccountBucket, account: AccountStatus): List<HubLibraryItem> {
@@ -710,19 +966,30 @@ class HubLibraryStoreController(
                 kind = HubLibraryKind.PLAYLIST,
             )
         }
+        val dlTracks = runCatching {
+            com.music.spotui.data.offline.OfflineStore.snapshotTracks()
+                .distinctBy { it.file.ifBlank { it.trackId } }
+        }.getOrDefault(emptyList())
+        out += HubLibraryItem(
+            id = com.music.spotui.data.local.DOWNLOADS_COLLECTION_ID,
+            uri = com.music.spotui.data.local.DOWNLOADS_COLLECTION_URI,
+            name = "Скачанное",
+            subtitle = "На устройстве",
+            coverUri = "",
+            service = ServiceSource.SPOTIFY,
+            isPlaylist = true,
+            isPinnedLiked = false,
+            isDownloaded = dlTracks.isNotEmpty(),
+            downloadedCount = dlTracks.size,
+            totalCount = dlTracks.size,
+            lastOpenedAt = source.lastOpenedAt(com.music.spotui.data.local.DOWNLOADS_COLLECTION_URI),
+            kind = HubLibraryKind.PLAYLIST,
+        )
 
         if (account.spotifyConnected) {
-            bucket.spotifyEntries.orEmpty().filter {
-                !it.isFolder &&
-                    it.spotifyId != Api.LIKED_SONGS_ID &&
-                    it.spotifyId != Api.LOCAL_FILES_ID &&
-                    it.spotifyId != Api.DOWNLOADS_ID &&
-                    it.spotifyId != Api.EPISODES_ID &&
-                    !it.spotifyId.startsWith(LOCAL_PLAYLIST_PREFIX)
-            }.forEach { e ->
-                val itemUri = e.uri.ifBlank {
-                    if (e.isPlaylist) "spotify:playlist:${e.spotifyId}" else "spotify:album:${e.spotifyId}"
-                }
+            bucket.spotifyEntries.orEmpty().forEach { e ->
+                val classified = classifySpotifyEntry(e) ?: return@forEach
+                val itemUri = classified.uri
                 out += HubLibraryItem(
                     id = e.spotifyId,
                     uri = itemUri,
@@ -730,13 +997,13 @@ class HubLibraryStoreController(
                     subtitle = e.subtitle,
                     coverUri = e.coverUri,
                     service = ServiceSource.SPOTIFY,
-                    isPlaylist = e.isPlaylist,
+                    isPlaylist = classified.kind == HubLibraryKind.PLAYLIST,
                     isPinnedLiked = false,
                     isServicePinned = e.pinned,
                     isDownloaded = false,
                     lastOpenedAt = source.lastOpenedAt(itemUri),
                     artists = e.artists,
-                    kind = if (e.isPlaylist) HubLibraryKind.PLAYLIST else HubLibraryKind.ALBUM,
+                    kind = classified.kind,
                 )
             }
             bucket.spotifyArtists.orEmpty().filter { it.id.isNotBlank() }.forEach { a ->
@@ -757,8 +1024,13 @@ class HubLibraryStoreController(
         }
 
         if (account.ytmConnected) {
-            bucket.ytmPlaylists.orEmpty().filterNot { it.uri.endsWith(":LM") }.forEach { pl ->
+            bucket.ytmPlaylists.orEmpty().forEach { pl ->
+                if (!pl.uri.startsWith("ytmusic:playlist:") ||
+                    pl.uri.endsWith(":LM") ||
+                    canonicalLibraryCollectionUri(pl.uri) == "ytmusic:collection:liked"
+                ) return@forEach
                 val cleanId = pl.uri.substringAfterLast(':').removePrefix("VL")
+                if (cleanId.isBlank()) return@forEach
                 val itemUri = "ytmusic:playlist:$cleanId"
                 val ownerClean = pl.owner?.trim()?.takeIf { o ->
                     o.isNotBlank() &&
@@ -785,7 +1057,9 @@ class HubLibraryStoreController(
                 )
             }
             bucket.ytmAlbums.orEmpty().forEach { al ->
+                if (!al.uri.startsWith("ytmusic:album:")) return@forEach
                 val cleanId = al.uri.substringAfterLast(':')
+                if (cleanId.isBlank()) return@forEach
                 val itemUri = "ytmusic:album:$cleanId"
                 val artistText = al.artists.joinToString(", ") { it.name }
                 out += HubLibraryItem(
@@ -803,7 +1077,9 @@ class HubLibraryStoreController(
                 )
             }
             bucket.ytmArtists.orEmpty().forEach { ar ->
+                if (!ar.uri.startsWith("ytmusic:artist:")) return@forEach
                 val cleanId = ar.uri.substringAfterLast(':')
+                if (cleanId.isBlank()) return@forEach
                 val itemUri = "ytmusic:artist:$cleanId"
                 out += HubLibraryItem(
                     id = cleanId,
@@ -825,9 +1101,14 @@ class HubLibraryStoreController(
 }
 
 object HubLibraryStore {
-    private val controller = HubLibraryStoreController(DefaultHubLibrarySource())
+    private val defaultSource = DefaultHubLibrarySource()
+    private val controller = HubLibraryStoreController(defaultSource)
 
     val state: StateFlow<HubLibraryState> get() = controller.state
+
+    fun init(context: Context) {
+        defaultSource.initPrefs(context)
+    }
 
     fun activateAccount(accountKey: String, account: AccountStatus): HubLibraryState =
         controller.activateAccount(accountKey, account)
@@ -843,6 +1124,32 @@ object HubLibraryStore {
 
     fun saveScrollPosition(accountKey: String, index: Int, offset: Int) =
         controller.saveScrollPosition(accountKey, index, offset)
+
+    fun togglePin(accountKey: String, rawUri: String): HubLibraryState =
+        controller.togglePin(accountKey, rawUri)
+
+    fun setPinned(accountKey: String, rawUri: String, pinned: Boolean): HubLibraryState =
+        controller.setPinned(accountKey, rawUri, pinned)
+
+    fun setGridMode(accountKey: String, isGrid: Boolean): HubLibraryState =
+        controller.setGridMode(accountKey, isGrid)
+
+    fun setSort(accountKey: String, sort: HubLibrarySort): HubLibraryState =
+        controller.setSort(accountKey, sort)
+
+    fun updateYtmLikedAvailableCount(
+        accountKey: String,
+        ytmAccountKey: String?,
+        count: Int,
+        declaredCount: Int? = null,
+        exhausted: Boolean = true,
+    ): HubLibraryState? = controller.updateYtmLikedAvailableCount(
+        accountKey = accountKey,
+        ytmAccountKey = ytmAccountKey,
+        count = count,
+        declaredCount = declaredCount,
+        exhausted = exhausted,
+    )
 
     fun clearAccount(accountKey: String) = controller.clearAccount(accountKey)
 

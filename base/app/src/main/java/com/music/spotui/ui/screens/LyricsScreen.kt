@@ -982,6 +982,7 @@ private fun OrpheusLyricsBottomDock(
     modifier: Modifier = Modifier,
 ) {
     val durationMs = SongPlayer.getDuration().coerceAtLeast(0L)
+    val trackKey = SongPlayer.nowPlaying.value.uri
     val frame = rememberFrameClock(playing && !SongPlayer.isBuffering, fps = 60, allowHighFps = true)
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableFloatStateOf(0f) }
@@ -996,21 +997,31 @@ private fun OrpheusLyricsBottomDock(
             .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(22.dp))
             .padding(horizontal = 16.dp, vertical = 14.dp),
     ) {
-        OrpheusWaveformScrubber(
+        com.music.spotui.ui.components.OrpheusScaleScrubber(
             fraction = {
                 frame.value
                 if (dragging) dragValue
                 else if (durationMs > 0) (position().toFloat() / durationMs).coerceIn(0f, 1f) else 0f
             },
+            durationMs = { durationMs },
+            bufferedFraction = {
+                if (com.music.spotui.di.LocalPlayer.active.value) com.music.spotui.di.LocalPlayer.bufferedFraction()
+                else null
+            },
+            trackKey = trackKey,
             onDrag = {
                 dragging = true
                 dragValue = it
             },
             onRelease = {
-                if (durationMs > 0) SongPlayer.seekTo((dragValue * durationMs).toLong())
+                val target = com.music.spotui.data.preferences.ScaleScrubberGeometry.seekTargetMs(dragValue, durationMs)
+                if (durationMs > 0) SongPlayer.seekTo(target)
                 dragging = false
             },
-            modifier = Modifier.fillMaxWidth().height(28.dp),
+            onCancel = {
+                dragging = false
+            },
+            modifier = Modifier.fillMaxWidth(),
         )
 
         Spacer(Modifier.height(4.dp))

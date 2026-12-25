@@ -39,7 +39,6 @@ class SettingsSearchTest {
             R.string.settings_download_sync_title,
         )
         val appearanceIds = setOf(
-            R.string.settings_scrubber_style_title,
             R.string.settings_mini_player_style_title,
             R.string.settings_collage_style_title,
             R.string.settings_single_cover_style_title,
@@ -105,5 +104,82 @@ class SettingsSearchTest {
         assertTrue(R.string.settings_collage_style_title in titles)
         assertTrue(R.string.settings_single_cover_style_title in titles)
         assertTrue(R.string.lyrics_extra_title in titles)
+    }
+
+    @Test fun legacyAliasesRouteToCurrentRows() {
+        val text = mapOf(
+            R.string.settings_group_accounts to "Аккаунты и сервисы",
+            R.string.spotify_account to "Spotify",
+            R.string.ytm_account_title to "YouTube Music",
+            R.string.settings_double_like_title to "Двойной лайк",
+            R.string.settings_double_like_detail to "",
+            R.string.settings_group_ai to "ИИ-подбор",
+            R.string.settings_ai_api_title to "ИИ DJ",
+            R.string.ai_api_screen_title to "",
+            R.string.settings_group_playback_video to "Воспроизведение и аудио",
+            R.string.settings_group_appearance to "Оформление",
+            R.string.settings_mini_player_style_title to "Стиль мини-плеера",
+            R.string.settings_mini_player_style_detail to "",
+            R.string.settings_group_downloads_sources to "Скачивание",
+            R.string.settings_downloads_sources_detail to "",
+            R.string.settings_download_quality_row_title to "Качество скачивания",
+            R.string.quality_download_detail to "",
+            R.string.flac_source_mode_title to "Источник скачивания",
+            R.string.flac_source_mode_detail to "",
+            R.string.settings_offline_cache_title to "Офлайн и кэш",
+            R.string.settings_storage_clear_cache to "",
+            R.string.settings_download_lyrics_title to "Скачивать тексты",
+            R.string.settings_download_lyrics_detail to "",
+            R.string.settings_download_sync_title to "Скачанные треки Spotify (только локально)",
+            R.string.settings_download_sync_detail to "",
+            R.string.settings_ytm_history_sync_title to "Отправлять прослушивания в историю YouTube Music",
+            R.string.settings_ytm_history_sync_detail to "",
+            R.string.settings_group_about to "О приложении",
+            R.string.settings_backup_logs_title to "Резервная копия и логи",
+            R.string.settings_backup_logs_detail to "",
+            R.string.settings_backup_export_title to "Экспорт резервной копии",
+            R.string.settings_backup_export_detail to "",
+        )
+        val lookup: (Int) -> String = { id -> text[id] ?: "str_$id" }
+
+        val legacySpotifySync = SettingsSearch.search(SettingsSearch.classic, "синхронизировать скачанные треки со spotify", lookup)
+        assertEquals(R.string.settings_download_sync_title, legacySpotifySync.first().title)
+        assertEquals(SettingsSearch.SUB_STORAGE, SettingsSearch.subScreenForPlace(legacySpotifySync.first().place))
+
+        val ytmRecap = SettingsSearch.search(SettingsSearch.classic, "recap", lookup)
+        assertEquals(R.string.settings_ytm_history_sync_title, ytmRecap.first().title)
+        assertEquals(SettingsSearch.SUB_STORAGE, SettingsSearch.subScreenForPlace(ytmRecap.first().place))
+
+        val flacSource = SettingsSearch.search(SettingsSearch.classic, "только сервер", lookup)
+        assertEquals(R.string.flac_source_mode_title, flacSource.first().title)
+        assertEquals(SettingsSearch.SUB_DOWNLOAD_QUALITY, SettingsSearch.subScreenForPlace(flacSource.first().place))
+
+        val aacAlias = SettingsSearch.search(SettingsSearch.classic, "aac", lookup)
+        assertTrue(aacAlias.any { it.title == R.string.settings_group_downloads_sources || it.title == R.string.settings_download_quality_row_title })
+
+        val appearanceAlias = SettingsSearch.search(SettingsSearch.classic, "внешний вид", lookup)
+        assertEquals(R.string.settings_group_appearance, appearanceAlias.first().title)
+
+        val privacyAlias = SettingsSearch.search(SettingsSearch.classic, "приватная сессия", lookup)
+        assertTrue(privacyAlias.any { it.title == R.string.settings_backup_logs_title })
+    }
+
+    @Test fun matchesRespectsAliasesAcrossMultipleWords() {
+        assertTrue(
+            SettingsSearch.matches(
+                query = "только локально spotify",
+                title = "Скачанные треки Spotify",
+                detail = "",
+                aliases = listOf("только локально"),
+            ),
+        )
+        assertFalse(
+            SettingsSearch.matches(
+                query = "только сервер",
+                title = "Скачанные треки Spotify",
+                detail = "",
+                aliases = listOf("только локально"),
+            ),
+        )
     }
 }

@@ -6,7 +6,18 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.dp
 import com.music.spotui.ui.look.rememberReduceMotion
 
@@ -27,6 +38,40 @@ import com.music.spotui.ui.look.rememberReduceMotion
 fun Modifier.titleMarquee(enabled: Boolean = true, iterations: Int = 2): Modifier {
     if (!enabled || rememberReduceMotion()) return this
     val state by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    return if (state != Lifecycle.State.RESUMED) this
-    else this.basicMarquee(iterations = iterations, repeatDelayMillis = 2_500, initialDelayMillis = 1_800, velocity = 28.dp)
+    if (state != Lifecycle.State.RESUMED) return this
+    var overflows by remember { mutableStateOf(false) }
+    val fade = if (overflows) {
+        Modifier
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                val leftEdge = 6.dp.toPx().coerceAtMost(size.width * 0.08f)
+                val rightEdge = 12.dp.toPx().coerceAtMost(size.width * 0.12f)
+                if (size.width > leftEdge + rightEdge && leftEdge > 0f && rightEdge > 0f) {
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            0f to Color.Transparent,
+                            (leftEdge / size.width) to Color.Black,
+                            (1f - rightEdge / size.width) to Color.Black,
+                            1f to Color.Transparent,
+                        ),
+                        blendMode = BlendMode.DstIn,
+                    )
+                }
+            }
+    } else Modifier
+    return this
+        .then(fade)
+        .layout { measurable, constraints ->
+            if (constraints.hasBoundedWidth) {
+                val maxW = runCatching { measurable.maxIntrinsicWidth(constraints.maxHeight) }.getOrDefault(0)
+                val next = maxW > constraints.maxWidth
+                if (overflows != next) overflows = next
+            }
+            val placeable = measurable.measure(constraints)
+            layout(placeable.width, placeable.height) {
+                placeable.placeRelative(0, 0)
+            }
+        }
+        .basicMarquee(iterations = iterations, repeatDelayMillis = 2_500, initialDelayMillis = 1_800, velocity = 28.dp)
 }

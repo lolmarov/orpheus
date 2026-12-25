@@ -40,13 +40,55 @@ object CanvasPlayer {
         }
     }
 
+    /**
+     * Permanently downloads the Canvas clip [url] atomically into [dest] (e.g. `OfflineStore.canvasFile`)
+     * so offline playback never loses it to LRU `mediaCache` eviction or cache clearing.
+     */
+    suspend fun saveForOffline(url: String, dest: java.io.File): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching {
+            dest.parentFile?.mkdirs()
+            val tmp = java.io.File(dest.parentFile, "${dest.name}.tmp")
+            val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 10_000
+                readTimeout = 20_000
+                instanceFollowRedirects = true
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@withContext false
+                val ok = conn.inputStream.use { input ->
+                    tmp.outputStream().use { out ->
+                        val copied = input.copyTo(out)
+                        copied > 1_024L
+                    }
+                }
+                if (!ok) {
+                    tmp.delete()
+                    return@withContext false
+                }
+                if (dest.exists()) dest.delete()
+                if (!tmp.renameTo(dest)) {
+                    tmp.copyTo(dest, overwrite = true)
+                    tmp.delete()
+                }
+                true
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault(false)
+    }
+
     fun get(context: android.content.Context, url: String): androidx.media3.exoplayer.ExoPlayer {
         val player = exo ?: run {
-            val cached = androidx.media3.datasource.cache.CacheDataSource.Factory()
+            val httpFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
+            val cachedHttp = androidx.media3.datasource.cache.CacheDataSource.Factory()
                 .setCache(SongPlayer.mediaCache(context.applicationContext))
-                .setUpstreamDataSourceFactory(androidx.media3.datasource.DefaultHttpDataSource.Factory())
+                .setUpstreamDataSourceFactory(httpFactory)
+            val dataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(
+                context.applicationContext,
+                cachedHttp,
+            )
             androidx.media3.exoplayer.ExoPlayer.Builder(context.applicationContext)
-                .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(cached))
+                .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dataSourceFactory))
                 .build().apply {
                     repeatMode = androidx.media3.common.Player.REPEAT_MODE_ALL
                     volume = 0f

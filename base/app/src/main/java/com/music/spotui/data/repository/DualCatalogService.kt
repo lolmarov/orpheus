@@ -24,6 +24,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -56,16 +58,23 @@ data class DualSearchResult(
     val ytm: ServiceSearchBucket = ServiceSearchBucket(),
     val spotifyFailed: Boolean = false,
     val ytmFailed: Boolean = false,
+    val query: String = "",
+    val spotifyPending: Boolean = false,
+    val ytmPending: Boolean = false,
 ) {
+    val isComplete: Boolean
+        get() = !spotifyPending && !ytmPending
+
     val hasFailure: Boolean
         get() = (spotifyConnected && spotifyFailed) || (ytmConnected && ytmFailed)
 
     /**
-     * Only cache results when every active service succeeded with non-empty data, so partial
-     * network failures or transient empty answers do not stick in the short-lived search cache.
+     * Only cache results when every active service finished and succeeded with non-empty data, so
+     * progressive partial emissions, network failures, or transient empty answers never stick.
      */
     val isCacheable: Boolean
         get() {
+            if (!isComplete) return false
             if (hasFailure) return false
             if (spotifyConnected && spotify.isEmpty) return false
             if (ytmConnected && ytm.isEmpty) return false
@@ -88,9 +97,240 @@ class DualSearchExecutor(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val ytmFilteredSearch: (suspend (String, Int, YtmSearchFilter) -> YtmSearchBundle)? = null,
     private val awaitSpotifyReady: suspend (Long) -> Boolean = { spotifyReady() },
+    private val ytmFilteredSearchFlow: ((String, Int, YtmSearchFilter) -> kotlinx.coroutines.flow.Flow<app.myspoti.ytmusic.YtmSearchBundleProgress>)? = null,
 ) {
     private companion object {
         const val SPOTIFY_READY_WAIT_MS = 4_000L
+    }
+
+    private fun mapSpotifyBucket(spRes: SearchResults?): ServiceSearchBucket = if (spRes != null) {
+        ServiceSearchBucket(
+            tracks = spRes.tracks.items.map { t ->
+                val id = t.uri.substringAfterLast(':')
+                val artist = t.artists.joinToString(", ") { it.name }
+                DualTrackItem(
+                    id = id,
+                    uri = t.uri,
+                    title = t.name,
+                    artist = artist,
+                    album = t.album?.name.orEmpty(),
+                    coverUri = t.album?.images?.best(200)?.url.orEmpty(),
+                    durationMs = t.durationMs,
+                    service = ServiceSource.SPOTIFY,
+                    playUrl = buildPlayQuery(id, t.name, artist),
+                    explicit = t.explicit,
+                )
+            },
+            playlists = spRes.playlists.items.map { pl ->
+                DualCardItem(
+                    id = pl.uri.substringAfterLast(':'),
+                    uri = pl.uri,
+                    title = pl.name,
+                    subtitle = pl.owner?.takeIf { it.isNotBlank() } ?: "Spotify",
+                    coverUri = pl.images.best(200)?.url.orEmpty(),
+                    service = ServiceSource.SPOTIFY,
+                    kind = MediaKind.PLAYLIST,
+                )
+            },
+            artists = spRes.artists.items.map { a ->
+                DualCardItem(
+                    id = a.uri.substringAfterLast(':'),
+                    uri = a.uri,
+                    title = a.name,
+                    subtitle = "Исполнитель",
+                    coverUri = a.images.best(200)?.url.orEmpty(),
+                    service = ServiceSource.SPOTIFY,
+                    kind = MediaKind.ARTIST,
+                )
+            },
+            albums = spRes.albums.items.map { al ->
+                val artist = al.artists.joinToString(", ") { it.name }
+                DualCardItem(
+                    id = al.uri.substringAfterLast(':'),
+                    uri = al.uri,
+                    title = al.name,
+                    subtitle = artist.ifBlank { "Альбом" },
+                    coverUri = al.images.best(200)?.url.orEmpty(),
+                    service = ServiceSource.SPOTIFY,
+                    kind = MediaKind.ALBUM,
+                    artist = artist,
+                )
+            },
+        )
+    } else ServiceSearchBucket()
+
+    private fun mapYtmBucket(ytBundle: YtmSearchBundle?): ServiceSearchBucket = if (ytBundle != null) {
+        val ytRes = ytBundle.results
+        ServiceSearchBucket(
+            tracks = ytRes.tracks.items.map { t ->
+                val vid = t.uri.substringAfterLast(':')
+                val artist = t.artists.joinToString(", ") { it.name }
+                DualTrackItem(
+                    id = vid,
+                    uri = t.uri,
+                    title = t.name,
+                    artist = artist,
+                    album = t.album?.name.orEmpty(),
+                    coverUri = t.bestCoverUrl(),
+                    durationMs = t.durationMs,
+                    service = ServiceSource.YTM,
+                    playUrl = t.uri,
+                    explicit = t.explicit,
+                )
+            },
+            videos = ytBundle.videos.map { v ->
+                VideoClipItem(
+                    videoId = v.videoId,
+                    title = v.title,
+                    subtitle = v.subtitle,
+                    thumbnailUrl = v.thumbnailUrl,
+                    durationText = v.durationText.orEmpty(),
+                    service = ServiceSource.YTM,
+                )
+            },
+            playlists = ytRes.playlists.items.map { pl ->
+                val cleanId = pl.uri.substringAfterLast(':').removePrefix("VL")
+                DualCardItem(
+                    id = cleanId,
+                    uri = "ytmusic:playlist:$cleanId",
+                    title = pl.name,
+                    subtitle = pl.owner?.takeIf { it.isNotBlank() } ?: "YouTube Music",
+                    coverUri = pl.images.best(200)?.url.orEmpty(),
+                    service = ServiceSource.YTM,
+                    kind = MediaKind.PLAYLIST,
+                )
+            },
+            artists = ytRes.artists.items.map { a ->
+                DualCardItem(
+                    id = a.uri.substringAfterLast(':'),
+                    uri = a.uri,
+                    title = a.name,
+                    subtitle = "Исполнитель",
+                    coverUri = a.images.best(200)?.url.orEmpty(),
+                    service = ServiceSource.YTM,
+                    kind = MediaKind.ARTIST,
+                )
+            },
+            albums = ytRes.albums.items.map { al ->
+                val artist = al.artists.joinToString(", ") { it.name }
+                DualCardItem(
+                    id = al.uri.substringAfterLast(':'),
+                    uri = al.uri,
+                    title = al.name,
+                    subtitle = artist.ifBlank { "Альбом" },
+                    coverUri = al.images.best(200)?.url.orEmpty(),
+                    service = ServiceSource.YTM,
+                    kind = MediaKind.ALBUM,
+                    artist = artist,
+                )
+            },
+        )
+    } else ServiceSearchBucket()
+
+    /** Progressive search emitting the first useful service/branch immediately without caching partial states. */
+    fun searchFlow(
+        query: String,
+        includeSpotify: Boolean,
+        includeYtm: Boolean,
+        ytmFilter: YtmSearchFilter = YtmSearchFilter.ALL,
+        requestId: Long = 0L,
+        onEvent: ((stage: String, metrics: Map<String, String>) -> Unit)? = null,
+    ): kotlinx.coroutines.flow.Flow<DualSearchResult> = kotlinx.coroutines.flow.channelFlow {
+        val q = query.trim()
+        if (q.isBlank()) {
+            send(DualSearchResult(spotifyConnected = includeSpotify, ytmConnected = includeYtm, query = q))
+            return@channelFlow
+        }
+        val emitMutex = Mutex()
+        var spPending = includeSpotify
+        var ytPending = includeYtm
+        var spFailed = false
+        var ytFailed = false
+        var spBucket = ServiceSearchBucket()
+        var ytBucket = ServiceSearchBucket()
+        fun snapshot() = DualSearchResult(
+            spotifyConnected = includeSpotify,
+            ytmConnected = includeYtm,
+            spotify = spBucket,
+            ytm = ytBucket,
+            spotifyFailed = spFailed,
+            ytmFailed = ytFailed,
+            query = q,
+            spotifyPending = spPending,
+            ytmPending = ytPending,
+        )
+        suspend fun updateAndEmit(mutate: () -> Unit): DualSearchResult =
+            emitMutex.withLock {
+                mutate()
+                val next = snapshot()
+                if (!next.spotify.isEmpty || !next.ytm.isEmpty || next.isComplete) send(next)
+                next
+            }
+        val spJob = if (includeSpotify) launch(ioDispatcher) {
+            val t0 = System.nanoTime()
+            val ready = spotifyReady() || awaitSpotifyReady(SPOTIFY_READY_WAIT_MS)
+            onEvent?.invoke("sp_ready_wait", mapOf("reqId" to requestId.toString(), "dtMs" to ((System.nanoTime() - t0) / 1_000_000L).toString(), "ready" to ready.toString()))
+            val outcome = if (!ready) {
+                Result.failure(IllegalStateException("Spotify not ready"))
+            } else {
+                runCatching { spotifySearch(q, 15) }
+            }
+            val dt = (System.nanoTime() - t0) / 1_000_000L
+            val next = updateAndEmit {
+                spPending = false
+                if (outcome.isSuccess) {
+                    spBucket = mapSpotifyBucket(outcome.getOrNull())
+                } else {
+                    spFailed = true
+                }
+            }
+            onEvent?.invoke("sp_done", mapOf("reqId" to requestId.toString(), "dtMs" to dt.toString(), "ok" to outcome.isSuccess.toString(), "tracks" to next.spotify.tracks.size.toString()))
+        } else null
+        val ytJob = if (includeYtm) launch(ioDispatcher) {
+            val t0 = System.nanoTime()
+            try {
+                val flow = ytmFilteredSearchFlow?.invoke(q, 15, ytmFilter)
+                if (flow != null) {
+                    flow.collect { prog ->
+                        val next = updateAndEmit {
+                            ytBucket = mapYtmBucket(prog.bundle)
+                            ytPending = !prog.isComplete
+                        }
+                        val dt = (System.nanoTime() - t0) / 1_000_000L
+                        onEvent?.invoke(
+                            if (prog.isComplete) "yt_done" else "yt_partial",
+                            mapOf("reqId" to requestId.toString(), "dtMs" to dt.toString(), "branch" to prog.branch, "tracks" to next.ytm.tracks.size.toString(), "videos" to next.ytm.videos.size.toString()),
+                        )
+                    }
+                    emitMutex.withLock {
+                        if (ytPending) {
+                            ytPending = false
+                            val next = snapshot()
+                            if (!next.ytm.isEmpty || !next.spotify.isEmpty || next.isComplete) send(next)
+                        }
+                    }
+                } else {
+                    val bundle = ytmFilteredSearch?.invoke(q, 15, ytmFilter) ?: ytmSearch(q, 15)
+                    val dt = (System.nanoTime() - t0) / 1_000_000L
+                    val next = updateAndEmit {
+                        ytPending = false
+                        ytBucket = mapYtmBucket(bundle)
+                    }
+                    onEvent?.invoke("yt_done", mapOf("reqId" to requestId.toString(), "dtMs" to dt.toString(), "ok" to "true", "tracks" to next.ytm.tracks.size.toString(), "videos" to next.ytm.videos.size.toString()))
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                val dt = (System.nanoTime() - t0) / 1_000_000L
+                updateAndEmit {
+                    ytPending = false
+                    ytFailed = true
+                }
+                onEvent?.invoke("yt_done", mapOf("reqId" to requestId.toString(), "dtMs" to dt.toString(), "ok" to "false"))
+            }
+        } else null
+        spJob?.join()
+        ytJob?.join()
     }
 
     suspend fun search(
@@ -251,10 +491,11 @@ class DualSearchExecutor(
                 DualSearchResult(
                     spotifyConnected = includeSpotify,
                     ytmConnected = ytActive,
-                    spotify = spBucket,
-                    ytm = ytBucket,
+                    spotify = mapSpotifyBucket(spRes),
+                    ytm = mapYtmBucket(ytBundle),
                     spotifyFailed = spOutcome?.isFailure == true,
                     ytmFailed = ytOutcome?.isFailure == true,
+                    query = q,
                 )
             }
         }
@@ -458,7 +699,36 @@ object DualCatalogService {
         buildPlayQuery = { id, title, artist -> SongPlayer.buildSpotifyPlayQuery(id, title, artist) },
         ytmFilteredSearch = { q, limit, filter -> YtmSessionManager.metadata.searchAll(q, limit = limit, filter = filter) },
         awaitSpotifyReady = { timeoutMs -> withTimeoutOrNull(timeoutMs) { MyspotiRuntime.api.ready.first { it } } == true },
+        ytmFilteredSearchFlow = { q, limit, filter ->
+            YtmSessionManager.metadata.searchAllFlow(q, limit = limit, filter = filter) { stage, dtMs, ok, items, videos ->
+                Logbook.event(
+                    category = "search",
+                    stage = stage,
+                    metrics = mapOf(
+                        "dtMs" to dtMs.toString(),
+                        "ok" to ok.toString(),
+                        "items" to items.toString(),
+                        "videos" to videos.toString(),
+                    ),
+                )
+            }
+        },
     )
+
+    fun searchFlow(
+        query: String,
+        includeSpotify: Boolean? = null,
+        includeYtm: Boolean? = null,
+        ytmFilter: YtmSearchFilter = YtmSearchFilter.ALL,
+        requestId: Long = 0L,
+    ): kotlinx.coroutines.flow.Flow<DualSearchResult> {
+        val status = AccountRepository.status.value
+        val spUse = includeSpotify ?: status.spotifyConnected
+        val ytUse = includeYtm ?: status.ytmConnected
+        return searchExecutor.searchFlow(query, includeSpotify = spUse, includeYtm = ytUse, ytmFilter = ytmFilter, requestId = requestId) { stage, metrics ->
+            Logbook.event(category = "search", stage = stage, transitionId = requestId, metrics = metrics)
+        }
+    }
 
     suspend fun search(
         query: String,

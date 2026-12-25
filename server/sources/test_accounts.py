@@ -60,7 +60,7 @@ class DeploymentTests(unittest.TestCase):
         for pid in ("qobuz", "tidal", "deezer"):
             data = {"provider_id": pid, "priority": 75, "label": "Second"}
             row = self.owner("accounts", data)["source"]
-            self.assertFalse(row["can_connect"])
+            self.assertEqual(row["can_connect"], pid == "deezer")
             self.assertTrue(row["removable"])
             other = self.owner("accounts", data)["source"]
             self.assertNotEqual(row["id"], other["id"])

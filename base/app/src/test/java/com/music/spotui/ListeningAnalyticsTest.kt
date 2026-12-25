@@ -98,6 +98,26 @@ class ListeningAnalyticsTest {
     // ── Port of listening.test.cjs ──────────────────────────────────────────────
 
     @Test
+    fun onlyUnambiguousTagsForSameRecordingAndProfileFillMissingGenres() {
+        val events = listOf(
+            ev(trackKey = "spotify:track:one", genre = "pop"),
+            ev(trackKey = "spotify:track:one", genre = ""),
+            ev(trackKey = "spotify:track:two", genre = ""),
+            ev(trackKey = "spotify:track:two", genre = "rock", profileId = "other"),
+            ev(trackKey = "spotify:track:three", genre = "jazz"),
+            ev(trackKey = "spotify:track:three", genre = "pop"),
+            ev(trackKey = "spotify:track:three", genre = ""),
+        )
+        val report = ListeningAnalytics.buildReport(
+            events, StatsPeriod.Last7Days, today = LocalDate.parse("2024-01-10"), profileId = "p1",
+        )
+        assertEquals(9L, report.genres.single { it.name == "pop" }.minutes)
+        assertEquals(6L, report.genres.single { !it.verified }.minutes)
+        assertEquals(18L, report.totalMinutes)
+        assertFalse(report.genres.any { it.name == "rock" })
+    }
+
+    @Test
     fun measuredWeekCannotBeComparedToLegacyOnlyWeek() {
         val history = listOf(ev(day = "2024-01-03").copy(legacy = true), ev(day = "2024-01-10"))
         val report = ListeningAnalytics.buildReport(history, StatsPeriod.Last7Days, today = LocalDate.parse("2024-01-10"))
@@ -1212,5 +1232,32 @@ class ListeningAnalyticsTest {
             val empty = tempFolder.newFolder("offline_episode_empty")
             com.music.spotui.data.offline.OfflineStore.load(empty)
         }
+    }
+
+    @Test
+    fun normalizeVerifiedGenreRejectsPlaceholdersAndAnalyticsMergesCaseInsensitively() {
+        assertNull(com.music.spotui.data.local.normalizeVerifiedGenre(""))
+        assertNull(com.music.spotui.data.local.normalizeVerifiedGenre("unknown"))
+        assertNull(com.music.spotui.data.local.normalizeVerifiedGenre("Без жанра"))
+        assertNull(com.music.spotui.data.local.normalizeVerifiedGenre("none"))
+        assertEquals("Symphonic Metal", com.music.spotui.data.local.normalizeVerifiedGenre(" Symphonic Metal "))
+
+        assertTrue(GenreSource.TRACK_METADATA.priority > GenreSource.ALBUM_METADATA.priority)
+        assertTrue(GenreSource.ALBUM_METADATA.priority > GenreSource.CATALOG_VERIFIED.priority)
+
+        val report = ListeningAnalytics.buildReport(
+            events = listOf(
+                ev(id = "g1", trackKey = "t1", genre = "Pop", mins = 3L),
+                ev(id = "g2", trackKey = "t2", genre = "pop", mins = 2L),
+                ev(id = "g3", trackKey = "t3", genre = "Rock", mins = 4L),
+            ),
+            period = StatsPeriod.Last7Days,
+            today = LocalDate.parse("2024-01-10"),
+            profileId = "p1",
+        )
+        assertEquals(2, report.genres.size)
+        val popBucket = report.genres.single { it.name.equals("pop", ignoreCase = true) }
+        assertEquals(5L, popBucket.minutes)
+        assertEquals(2, popBucket.tracks.size)
     }
 }

@@ -12,17 +12,23 @@ import secrets
 import threading
 import time
 from collections import Counter, OrderedDict, deque
+from concurrent.futures import ThreadPoolExecutor, wait
 from http import HTTPStatus
 from pathlib import Path
 from urllib.parse import parse_qs
 
-from adapters import TestSourceAdapter, UnconnectedPlaceholderAdapter
+import upstream
+from adapters import ResolveOutcome, TestSourceAdapter, UnconnectedPlaceholderAdapter
+from app_updates import AppUpdateError, AppUpdateStore, FileRangeStream
 from auth import AuthStore
 
-VERSION = "0.3.0"
+VERSION = "0.5.0"
+RESOLVE_TOTAL_BUDGET_S = 3.5
 MAX_BODY = 16384
+MAX_PUBLISH_BODY = 65536
 CONFIG = Path("/etc/orpheus-sources")
 STATE_DIR = Path(os.environ.get("ORPHEUS_SOURCES_STATE_DIR", "/var/lib/orpheus-sources"))
+RELEASES_DIR = Path(os.environ.get("ORPHEUS_RELEASES_DIR", str(STATE_DIR / "releases")))
 FORBIDDEN_URL_KEYS = {"url", "target_url", "fetch_url", "media_url", "download_url", "stream_url"}
 VALID_QUALITIES = {"hi-res", "cd", "small", "flac", "lossy", "aac320"}
 _RANGE_RE = re.compile(r"^bytes=(\d{0,18})-(\d{0,18})$")
@@ -220,15 +226,15 @@ class _FileHashCache:
                 self._items.popitem(last=False)
 
 
-def build_waitress_options(trust_proxy_header: bool | None = None) -> dict:
+def build_waitress_options(trust_proxy_header: bool | None = None, *, threads: int = 4) -> dict:
     """Build hardened Waitress options; enable trusted loopback proxy only when explicitly configured."""
     trust = _truthy_env("ORPHEUS_TRUST_PROXY_HEADER") if trust_proxy_header is None else bool(trust_proxy_header)
     options = dict(
         host="127.0.0.1",
-        threads=4,
+        threads=max(4, min(64, int(threads))),
         channel_timeout=12,
         cleanup_interval=5,
-        connection_limit=40,
+        connection_limit=max(40, int(threads) * 2),
         max_request_header_size=8192,
         max_request_body_size=MAX_BODY,
         expose_tracebacks=False,
@@ -316,14 +322,17 @@ def create_app(
     clock=time.time,
     accounts=None,
     trust_proxy_header: bool | None = None,
+    updates_store: AppUpdateStore | None = None,
 ):
     if adapters is None:
         adapters = [
             TestSourceAdapter(clock=clock),
             UnconnectedPlaceholderAdapter("qobuz_account", "Qobuz", "lossless"),
             UnconnectedPlaceholderAdapter("tidal_account", "Tidal", "lossless"),
+            UnconnectedPlaceholderAdapter("deezer_account", "Deezer", "lossless"),
         ]
     static_adapters = list(adapters)
+    app_updates = updates_store if updates_store is not None else AppUpdateStore(RELEASES_DIR, clock=clock)
 
     started_at = clock()
     tel_lock = threading.Lock()
@@ -331,6 +340,80 @@ def create_app(
     error_history = deque(maxlen=_MAX_TELEMETRY_HISTORY)  # (ts, unified_error_code)
     outage_history = deque(maxlen=_MAX_TELEMETRY_HISTORY)  # (ts, unified_error_code, retry_until | None)
     file_hash_cache = _FileHashCache(_FILE_HASH_CACHE_MAX)
+
+    # ── Resolve helpers: priority, parallel fan-out, negative cache, single-flight ──
+    resolve_neg_lock = threading.Lock()
+    resolve_neg: OrderedDict = OrderedDict()  # (source_id, identity, quality) -> (expires_at, outcome)
+    resolve_inflight: dict = {}  # same key -> {"event": Event, "result": outcome|None}
+
+    def _resolve_identity(query: dict) -> str:
+        version = str(query.get("version") or "").strip().lower()
+        isrc = str(query.get("isrc") or "").strip().lower()
+        if isrc:
+            return "isrc:" + isrc + "|" + version
+        def _n(value) -> str:
+            return re.sub(r"\s+", " ", str(value or "").lower()).strip()
+        return ("meta:" + _n(query.get("title")) + "|" + _n(query.get("artist")) + "|"
+                + str(query.get("duration_ms") or 0) + "|" + version)
+
+    def _neg_lookup(key):
+        now = clock()
+        with resolve_neg_lock:
+            entry = resolve_neg.get(key)
+            if entry is None:
+                return None
+            if entry[0] <= now:
+                resolve_neg.pop(key, None)
+                return None
+            return entry[1]
+
+    def _neg_put(key, outcome) -> None:
+        with resolve_neg_lock:
+            resolve_neg[key] = (clock() + 600, outcome)
+            resolve_neg.move_to_end(key)
+            while len(resolve_neg) > 512:
+                resolve_neg.popitem(last=False)
+
+    def _resolve_one_source(adapter, query, trust_scope, identity):
+        key = (adapter.id, trust_scope, identity, str(query.get("quality") or ""))
+        cached = _neg_lookup(key)
+        if cached is not None:
+            return cached
+        with resolve_neg_lock:
+            entry = resolve_inflight.get(key)
+            if entry is None:
+                entry = {"event": threading.Event(), "result": None}
+                resolve_inflight[key] = entry
+                leader = True
+            else:
+                leader = False
+        if not leader:
+            entry["event"].wait(timeout=RESOLVE_TOTAL_BUDGET_S)
+            if entry["result"] is not None:
+                return entry["result"]
+            return ResolveOutcome(ok=False, http_status=504, error_code="upstream_timeout", source_id=adapter.id)
+        try:
+            src_retry, src_reason = auth_store.check_source_rate(adapter.id)
+            if src_reason:
+                outcome = ResolveOutcome(ok=False, http_status=429, error_code="rate_limited",
+                                         retry_after=src_retry, reason=src_reason or "source_rate_limit",
+                                         source_id=adapter.id)
+            else:
+                try:
+                    outcome = _call_adapter_resolve(adapter, query, trust_scope)
+                except Exception:
+                    outcome = ResolveOutcome(ok=False, http_status=503,
+                                             error_code="upstream_unavailable", source_id=adapter.id)
+            if (not outcome.ok and outcome.http_status in (404, 422)
+                    and outcome.error_code in ("not_found", "version_mismatch", "quality_unavailable",
+                                               "isrc_mismatch", "duration_mismatch")):
+                _neg_put(key, outcome)
+            entry["result"] = outcome
+            return outcome
+        finally:
+            with resolve_neg_lock:
+                resolve_inflight.pop(key, None)
+            entry["event"].set()
 
     def record_event(
         kind: str,
@@ -449,14 +532,14 @@ def create_app(
                 extra.append(("Retry-After", str(int(retry_after))))
             return send_json(status, body, extra)
 
-        def read_json(required: bool = False):
+        def read_json(required: bool = False, max_body: int = MAX_BODY):
             try:
                 length = int(env.get("CONTENT_LENGTH") or "0")
             except ValueError:
                 return None, err(400, "bad_request")
             if length < 0:
                 return None, err(400, "bad_request")
-            if length > MAX_BODY:
+            if length > max_body:
                 return None, err(413, "body_too_large")
             if length == 0:
                 if required:
@@ -649,7 +732,153 @@ def create_app(
                     record_event("source.connect_cancel", src_id, None, "ok", st_code)
                     return send_json(st_code, resp)
 
+            if route == "/owner/app/release":
+                if method == "GET":
+                    return send_json(200, app_updates.owner_status())
+                if method == "DELETE":
+                    res = app_updates.delete_release()
+                    record_event("app.release_deleted", None, None, "ok", 200)
+                    return send_json(200, res)
+                return err(405, "method_not_allowed")
+
+            if route == "/owner/app/release/publish":
+                if method != "POST":
+                    return err(405, "post_required")
+                body, bad = read_json(required=True, max_body=MAX_PUBLISH_BODY)
+                if bad:
+                    return bad
+                if any(k in body for k in FORBIDDEN_URL_KEYS):
+                    return err(400, "arbitrary_url_rejected")
+                try:
+                    rel = app_updates.publish_release(body)
+                except AppUpdateError as ue:
+                    return err(ue.status, ue.code, ue.message)
+                record_event("app.release_published", None, None, "ok", 200)
+                return send_json(200, {"ok": True, "release": rel})
+
+            if route == "/owner/app/release/rollback":
+                if method != "POST":
+                    return err(405, "post_required")
+                try:
+                    rel = app_updates.rollback_release()
+                except AppUpdateError as ue:
+                    return err(ue.status, ue.code, ue.message)
+                record_event("app.release_rolled_back", None, None, "ok", 200)
+                return send_json(200, {"ok": True, "release": rel})
+
+            m_owner_apk = re.fullmatch(r"/owner/app/releases/(\d+)/([a-z0-9-]+)\.apk", route)
+            if m_owner_apk:
+                if method != "PUT":
+                    return err(405, "put_required")
+                try:
+                    content_length = int(env.get("CONTENT_LENGTH") or "0")
+                except ValueError:
+                    return err(400, "invalid_content_length")
+                expected_sha = env.get("HTTP_X_EXPECTED_SHA256", "")
+                try:
+                    res = app_updates.save_apk_stream(
+                        int(m_owner_apk.group(1)),
+                        m_owner_apk.group(2),
+                        env["wsgi.input"],
+                        content_length,
+                        expected_sha256=expected_sha,
+                    )
+                except AppUpdateError as ue:
+                    return err(ue.status, ue.code, ue.message)
+                record_event("app.apk_uploaded", None, None, "ok", 200)
+                return send_json(200, res)
+
             return err(404, "not_found")
+
+        # ── Public App Update API (/v1/app/...) — no device token required ──────
+        if route == "/v1/app/update":
+            if method != "GET":
+                return err(405, "get_required")
+            ip_retry, ip_reason = auth_store.check_ip_request_rate(client_ip)
+            if ip_reason:
+                return err(429, "rate_limited", retry_after=ip_retry, reason=ip_reason)
+            try:
+                params = parse_qs(env.get("QUERY_STRING", ""), max_num_fields=12)
+            except ValueError:
+                return err(400, "bad_request")
+            vc_raw = (params.get("versionCode", ["0"])[0] or "0").strip()
+            abi_raw = (params.get("abi", ["arm64-v8a"])[0] or "arm64-v8a").strip()
+            channel_raw = (params.get("channel", ["stable"])[0] or "stable").strip()
+            try:
+                etag, payload = app_updates.check_update(int(vc_raw), abi_raw, channel_raw)
+            except ValueError:
+                return err(400, "invalid_version_code")
+            except AppUpdateError as ue:
+                return err(ue.status, ue.code, ue.message)
+            inm = (env.get("HTTP_IF_NONE_MATCH") or "").strip()
+            if inm and (inm == etag or inm == "*"):
+                start_response("304 Not Modified", [
+                    ("ETag", etag),
+                    ("Cache-Control", "no-cache"),
+                    ("X-Content-Type-Options", "nosniff"),
+                ])
+                return []
+            return send_json(200, payload, [
+                ("ETag", etag),
+                ("Cache-Control", "no-cache"),
+            ])
+
+        if route.startswith("/v1/app/releases/"):
+            m_rel_apk = re.fullmatch(r"/v1/app/releases/(\d+)/([a-z0-9-]+)\.apk", route)
+            if not m_rel_apk:
+                return err(404, "not_found")
+            if method not in ("GET", "HEAD"):
+                return err(405, "method_not_allowed")
+            ip_retry, ip_reason = auth_store.check_ip_request_rate(client_ip)
+            if ip_reason:
+                return err(429, "rate_limited", retry_after=ip_retry, reason=ip_reason)
+            try:
+                apk_path, size, sha_hex, ver_name = app_updates.open_apk_file(
+                    int(m_rel_apk.group(1)),
+                    m_rel_apk.group(2),
+                )
+            except AppUpdateError as ue:
+                return err(ue.status, ue.code, ue.message)
+            etag = f'"{sha_hex}"'
+            range_hdr = (env.get("HTTP_RANGE") or "").strip()
+            if_range = (env.get("HTTP_IF_RANGE") or "").strip()
+            resp_status = 200
+            start_pos = 0
+            end_pos = size - 1
+            if range_hdr and (not if_range or if_range == etag):
+                parsed = _parse_byte_range(range_hdr, size)
+                if parsed is None:
+                    return err(
+                        416,
+                        "range_not_satisfiable",
+                        extra_headers=[("Content-Range", f"bytes */{size}"), ("Accept-Ranges", "bytes")],
+                    )
+                start_pos, end_pos = parsed
+                resp_status = 206
+            send_len = end_pos - start_pos + 1
+            safe_ver = re.sub(r"[^A-Za-z0-9._-]", "_", ver_name)
+            headers = [
+                ("Content-Type", "application/vnd.android.package-archive"),
+                ("Content-Length", str(send_len)),
+                ("Accept-Ranges", "bytes"),
+                ("ETag", etag),
+                ("Cache-Control", "no-store"),
+                ("Content-Disposition", f'attachment; filename="Orpheus-{safe_ver}-{m_rel_apk.group(2)}.apk"'),
+                ("X-Content-Type-Options", "nosniff"),
+            ]
+            if resp_status == 206:
+                headers.append(("Content-Range", f"bytes {start_pos}-{end_pos}/{size}"))
+            if method == "HEAD":
+                start_response(f"{resp_status} {HTTPStatus(resp_status).phrase}", headers)
+                return []
+            try:
+                f = apk_path.open("rb")
+                if start_pos > 0:
+                    f.seek(start_pos)
+            except OSError:
+                return err(404, "apk_not_found")
+            start_response(f"{resp_status} {HTTPStatus(resp_status).phrase}", headers)
+            return FileRangeStream(f, send_len)
 
         # ── Public Device Auth API (/v1/pair/claim, /v1/install/...) ────────────
         if route == "/v1/pair/claim":
@@ -780,7 +1009,7 @@ def create_app(
             if method == "GET" and m_grant:
                 # Rate-limit and acquire device/IP/global concurrency slot BEFORE consume_grant
                 retry_after, cap_reason = auth_store.try_acquire_request_slot(
-                    device_key, client_ip=client_ip, source_id=None, count_rate=True
+                    device_key, client_ip=client_ip, grant_id=m_grant.group(1), device_id=dev_id
                 )
                 if cap_reason:
                     corr = record_event(
@@ -906,6 +1135,127 @@ def create_app(
                             if f is not None:
                                 f.close()
 
+                    if grant.get("media_url"):
+                        # Remote streaming source: relay bytes, never expose the upstream URL.
+                        adapter = adapter_map.get(source_id)
+                        if not adapter or not adapter.configured or adapter.status()["state"] != "connected":
+                            record_event("device.grant", source_id, dev_id, "error", 403, error_code="service_unavailable")
+                            return err(403, "source_disabled")
+                        if hasattr(adapter, "is_grant_authorized"):
+                            if not adapter.is_grant_authorized(grant["track_key"], grant["media_sha256"], trust_scope):
+                                record_event("device.grant", source_id, dev_id, "error", 403, error_code="download_forbidden")
+                                return err(403, "download_forbidden")
+                        upstream_expires = grant.get("upstream_expires_at")
+                        if upstream_expires and upstream_expires <= clock():
+                            return err(410, "recording_unavailable")
+                        decrypt_cfg = grant.get("decrypt")
+                        is_deezer_decrypt = (
+                            isinstance(decrypt_cfg, dict)
+                            and decrypt_cfg.get("scheme") == "deezer_bf_cbc_stripe"
+                            and decrypt_cfg.get("track_id")
+                        )
+                        client_range = upstream.normalize_range(env.get("HTTP_RANGE", ""))
+                        dz_trim = 0
+                        if is_deezer_decrypt and client_range:
+                            from deezer_account import align_deezer_range
+                            up_range, dz_trim, _rs, _re = align_deezer_range(client_range)
+                        else:
+                            up_range = client_range
+                        try:
+                            up = upstream.open_stream(
+                                grant["media_url"],
+                                grant.get("upstream_host_suffixes") or (),
+                                headers=grant.get("upstream_headers") or {},
+                                range_header=up_range,
+                                timeout=20.0,
+                            )
+                        except upstream.UpstreamError as ue:
+                            record_event("device.grant", source_id, dev_id, "error", 502, error_code=ue.code)
+                            if ue.code == "range_not_satisfiable":
+                                return err(416, "range_not_satisfiable")
+                            if ue.code == "rate_limited":
+                                return err(429, "rate_limited", retry_after=15, reason="upstream_rate_limited")
+                            if ue.code == "upstream_timeout":
+                                return err(504, "upstream_timeout")
+                            return err(502, "upstream_unavailable")
+                        try:
+                            up_status = up.status
+                            if up_status not in (200, 206):
+                                raise upstream.UpstreamError("upstream_unavailable")
+                            out_content_range = ""
+                            if up_status == 206:
+                                content_range = up.header("Content-Range", "")
+                                m_cr = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+|\*)", content_range.strip())
+                                if not m_cr:
+                                    raise upstream.UpstreamError("upstream_unavailable")
+                                up_start = int(m_cr.group(1))
+                                up_end = int(m_cr.group(2))
+                                up_total = m_cr.group(3)
+                                out_start = up_start + dz_trim
+                                if out_start > up_end:
+                                    return err(416, "range_not_satisfiable")
+                                send_len = up_end - out_start + 1
+                                if send_len <= 0 or send_len > upstream.MAX_STREAM_BYTES:
+                                    raise upstream.UpstreamError("upstream_unavailable")
+                                quota_len = send_len
+                                out_content_range = f"bytes {out_start}-{up_end}/{up_total}"
+                            else:
+                                up_start = 0
+                                dz_trim = 0
+                                send_len = upstream.content_length(up)
+                                if send_len < 0 or send_len > upstream.MAX_STREAM_BYTES:
+                                    raise upstream.UpstreamError("upstream_unavailable")
+                                # Unknown Content-Length (chunked 200) is allowed up to MAX_STREAM_BYTES.
+                                quota_len = send_len
+                                if send_len == 0:
+                                    send_len = None
+                            if quota_len:
+                                vol_retry, vol_reason = auth_store.check_and_record_volume(
+                                    device_key, client_ip, source_id, quota_len
+                                )
+                                if vol_reason:
+                                    corr = record_event(
+                                        "device.grant", source_id, dev_id, "error", 429,
+                                        error_code="rate_limited", retry_after=vol_retry, reason=vol_reason,
+                                    )
+                                    return err(429, "rate_limited", corr_id=corr, retry_after=vol_retry, reason=vol_reason)
+                            headers = [
+                                ("Content-Type", grant["content_type"] or "audio/flac"),
+                                ("Cache-Control", "no-store"),
+                                ("X-Content-Type-Options", "nosniff"),
+                            ]
+                            if send_len is not None:
+                                headers.append(("Content-Length", str(send_len)))
+                            if up_status == 200:
+                                headers.append(("Accept-Ranges", "bytes"))
+                            if up_status == 206:
+                                headers.append(("Content-Range", out_content_range))
+                            stream_source = up
+                            if is_deezer_decrypt:
+                                from deezer_account import DeezerDecryptStream
+                                stream_source = DeezerDecryptStream(
+                                    up,
+                                    decrypt_cfg["track_id"],
+                                    start_byte=up_start,
+                                    trim_prefix=dz_trim,
+                                )
+                            stream = _GrantStream(
+                                stream_source,
+                                send_len if send_len is not None else upstream.MAX_STREAM_BYTES,
+                                lambda d_key=device_key, s_id=acquired_source: auth_store.release_request_slot(
+                                    d_key, source_id=s_id
+                                ),
+                            )
+                            up = None
+                            transferred = True
+                            start_response(f"{up_status} {HTTPStatus(up_status).phrase}", headers)
+                            return stream
+                        except upstream.UpstreamError:
+                            return err(502, "upstream_unavailable")
+                        finally:
+                            if up is not None:
+                                up.close()
+
                     # In-memory grant bytes (e.g., TestSourceAdapter)
                     raw_bytes = grant["data_bytes"]
                     size = len(raw_bytes)
@@ -943,7 +1293,7 @@ def create_app(
                     return err(400, val_err)
 
                 retry_after, cap_reason = auth_store.try_acquire_request_slot(
-                    device_key, client_ip=client_ip, source_id=None, count_rate=True
+                    device_key, client_ip=client_ip
                 )
                 if cap_reason:
                     corr = record_event(
@@ -960,7 +1310,8 @@ def create_app(
                     )
 
                 try:
-                    # Try configured active sources in priority order; retain highest-severity failure if all miss.
+                    # Ask every active source (in parallel when there is more than one), keep the
+                    # highest-priority success, else the worst failure. One source: no fan-out.
                     def _outcome_priority(outcome) -> int:
                         if outcome.http_status in (429, 401, 403) or outcome.http_status >= 500:
                             return 3
@@ -968,52 +1319,15 @@ def create_app(
                             return 2
                         return 1
 
-                    best_outcome = None
+                    if query.get("quality") == "small":
+                        corr = record_event("device.resolve", None, dev_id, "error", 422,
+                                            error_code="quality_unavailable")
+                        return err(422, "quality_unavailable", "Низкое качество берётся на телефоне", corr_id=corr)
+
                     active_adapters = [a for a in adapter_list if a.configured and
                                        (not accounts or a.status()["state"] == "connected")]
-                    for a in active_adapters:
-                        src_retry, src_reason = auth_store.check_source_rate(a.id)
-                        if src_reason:
-                            corr = record_event(
-                                "device.resolve", a.id, dev_id, "error", 429,
-                                error_code="rate_limited", retry_after=src_retry,
-                            )
-                            return err(429, "rate_limited", corr_id=corr, retry_after=src_retry, reason=src_reason)
 
-                        res = _call_adapter_resolve(a, query, trust_scope)
-                        if res.ok:
-                            grant = auth_store.issue_grant(
-                                device_id=dev_id,
-                                source_id=res.source_id,
-                                track_key=res.track_key,
-                                fmt=res.fmt,
-                                content_type=res.content_type,
-                                data_bytes=res.media_bytes,
-                                media_path=getattr(res, "media_path", None),
-                                media_sha256=getattr(res, "media_sha256", ""),
-                                visibility=getattr(res, "visibility", "private"),
-                                ttl_s=120,
-                            )
-                            corr = record_event("device.resolve", res.source_id, dev_id, "ok", 200)
-                            return send_json(200, {
-                                "correlation_id": corr,
-                                "source_id": res.source_id,
-                                "provider": "Orpheus" if accounts else res.provider,
-                                "format": res.fmt,
-                                "bit_depth": res.bit_depth,
-                                "sample_rate": res.sample_rate,
-                                "bitrate": res.bitrate or None,
-                                "duration_ms": res.duration_ms,
-                                "version": res.version,
-                                "isrc_matched": res.isrc_matched,
-                                "grant_id": grant["grant_id"],
-                                "grant_url": grant["grant_url"],
-                                "expires_in": grant["expires_in"],
-                            })
-                        if best_outcome is None or _outcome_priority(res) > _outcome_priority(best_outcome):
-                            best_outcome = res
-
-                    if best_outcome is None:
+                    if not active_adapters:
                         if accounts:
                             corr = record_event(
                                 "device.resolve", None, dev_id, "error", 404,
@@ -1026,6 +1340,80 @@ def create_app(
                         )
                         return err(503, "service_unavailable", "Аккаунт не подключён", corr_id=corr)
 
+                    identity = _resolve_identity(query)
+                    results: list = []
+                    if len(active_adapters) == 1:
+                        results = [(active_adapters[0], _resolve_one_source(active_adapters[0], query, trust_scope, identity))]
+                    else:
+                        pool = ThreadPoolExecutor(max_workers=min(4, len(active_adapters)))
+                        futures = [pool.submit(_resolve_one_source, a, query, trust_scope, identity)
+                                   for a in active_adapters]
+                        try:
+                            wait(futures, timeout=RESOLVE_TOTAL_BUDGET_S)
+                            for adapter, future in zip(active_adapters, futures):
+                                if future.done():
+                                    try:
+                                        outcome = future.result()
+                                    except Exception:
+                                        outcome = ResolveOutcome(ok=False, http_status=503,
+                                                                 error_code="upstream_unavailable", source_id=adapter.id)
+                                else:
+                                    outcome = ResolveOutcome(ok=False, http_status=504,
+                                                             error_code="upstream_timeout", source_id=adapter.id)
+                                results.append((adapter, outcome))
+                        finally:
+                            pool.shutdown(wait=False, cancel_futures=True)
+
+                    success = [(a, r) for a, r in results if r.ok]
+                    if success:
+                        res = success[0][1]
+                        streaming = bool(res.media_url or res.dash)
+                        grant = auth_store.issue_grant(
+                            device_id=dev_id,
+                            source_id=res.source_id,
+                            track_key=res.track_key,
+                            fmt=res.fmt,
+                            content_type=res.content_type,
+                            data_bytes=res.media_bytes,
+                            media_path=getattr(res, "media_path", None),
+                            media_sha256=getattr(res, "media_sha256", ""),
+                            visibility=getattr(res, "visibility", "private"),
+                            media_url=res.media_url,
+                            upstream_host_suffixes=getattr(res, "upstream_host_suffixes", ()),
+                            upstream_headers=getattr(res, "upstream_headers", {}),
+                            upstream_expires_at=getattr(res, "upstream_expires_at", None),
+                            size=getattr(res, "size", 0),
+                            dash=getattr(res, "dash", None),
+                            decrypt=getattr(res, "decrypt", None),
+                            ttl_s=900 if streaming else 120,
+                            max_uses=512 if res.dash else (64 if res.media_url else None),
+                        )
+                        corr = record_event("device.resolve", res.source_id, dev_id, "ok", 200)
+                        payload = {
+                            "correlation_id": corr,
+                            "source_id": res.source_id,
+                            "provider": "Orpheus" if accounts else res.provider,
+                            "format": res.fmt,
+                            "bit_depth": res.bit_depth,
+                            "sample_rate": res.sample_rate,
+                            "bitrate": res.bitrate or None,
+                            "duration_ms": res.duration_ms,
+                            "version": res.version,
+                            "isrc_matched": res.isrc_matched,
+                            "grant_id": grant["grant_id"],
+                            "grant_url": grant["grant_url"],
+                            "expires_in": grant["expires_in"],
+                        }
+                        if getattr(res, "quality_id", ""):
+                            payload["quality"] = res.quality_id
+                        return send_json(200, payload)
+
+                    best_outcome = None
+                    for _adapter, r in results:
+                        if best_outcome is None or _outcome_priority(r) > _outcome_priority(best_outcome):
+                            best_outcome = r
+                    if best_outcome is None:
+                        best_outcome = ResolveOutcome(ok=False, http_status=503, error_code="service_unavailable")
                     corr = record_event(
                         "device.resolve",
                         best_outcome.source_id,
@@ -1042,6 +1430,7 @@ def create_app(
                         best_outcome.detail,
                         corr_id=corr,
                         retry_after=best_outcome.retry_after,
+                        reason=getattr(best_outcome, "reason", "") or "",
                     )
                 finally:
                     auth_store.release_request_slot(device_key, source_id=None)
@@ -1071,12 +1460,18 @@ if __name__ == "__main__":
 
     tok_path = CONFIG / "owner-token-hash"
     owner_hash = tok_path.read_text(encoding="utf-8").strip() if tok_path.exists() else ""
-    store = AuthStore(owner_token_hash=owner_hash, state_path=STATE_DIR / "devices.json")
+    store = AuthStore(
+        owner_token_hash=owner_hash,
+        state_path=STATE_DIR / "devices.json",
+        download_quotas_enabled=os.environ.get("ORPHEUS_SOURCES_DOWNLOAD_QUOTAS") == "1",
+    )
     accounts = Accounts(STATE_DIR, CONFIG / "providers.json", Path("/srv/orpheus-library"))
-    application = create_app(store, adapters=[], accounts=accounts)
-    options = build_waitress_options()
+    updates_store = AppUpdateStore(RELEASES_DIR)
+    application = create_app(store, adapters=[], accounts=accounts, updates_store=updates_store)
+    owner_options = build_waitress_options(threads=8)
+    device_options = build_waitress_options(threads=32)
     # Separate event maps, shared process for one-use pairing and revocation.
-    owner = create_server(restricted(application, public=False), map={}, port=19188, **options)
-    device = create_server(restricted(application, public=True), map={}, port=19189, **options)
+    owner = create_server(restricted(application, public=False), map={}, port=19188, **owner_options)
+    device = create_server(restricted(application, public=True), map={}, port=19189, **device_options)
     threading.Thread(target=owner.run, daemon=True, name="owner").start()
     device.run()

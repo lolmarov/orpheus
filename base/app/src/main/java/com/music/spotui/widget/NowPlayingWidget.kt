@@ -111,9 +111,8 @@ class NowPlayingWidget : AppWidgetProvider() {
             val manager = AppWidgetManager.getInstance(app)
             val ids = manager.getAppWidgetIds(ComponentName(app, NowPlayingWidget::class.java))
             if (ids.isNotEmpty()) render(app, manager, ids)
-            // Fetch/cache the cover even when no widget is placed yet: a widget added later
-            // (onUpdate) must be able to render the current track's art instead of the launcher icon.
-            ensureCover(app, manager)
+            // onUpdate loads remote artwork if a widget is added later.
+            if (ids.isNotEmpty() || !next.coverUrl.orEmpty().startsWith("http")) ensureCover(app, manager)
         }
 
         private fun ensureCover(app: Context, manager: AppWidgetManager) {
@@ -198,7 +197,10 @@ class NowPlayingWidget : AppWidgetProvider() {
                 coverUrl.startsWith("http://") || coverUrl.startsWith("https://") ->
                     http.newCall(Request.Builder().url(coverUrl).build()).execute().use { r ->
                         if (!r.isSuccessful) return@use null
-                        decodeSampledBytes(r.body.bytes())
+                        val limit = 8L * 1024 * 1024
+                        val source = r.body.source()
+                        if (r.body.contentLength() > limit || source.request(limit + 1)) return@use null
+                        decodeSampledBytes(source.readByteArray())
                     }
                 coverUrl.startsWith("file://") ->
                     Uri.parse(coverUrl).path?.let(::decodeSampledFile)

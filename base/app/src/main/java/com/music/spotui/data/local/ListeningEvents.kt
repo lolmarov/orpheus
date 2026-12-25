@@ -78,6 +78,25 @@ enum class GenreSource {
 
     val isVerified: Boolean
         get() = this == TRACK_METADATA || this == ALBUM_METADATA || this == CATALOG_VERIFIED
+
+    val priority: Int
+        get() = when (this) {
+            NONE, LEGACY_UNVERIFIED -> 0
+            CATALOG_VERIFIED -> 1
+            ALBUM_METADATA -> 2
+            TRACK_METADATA -> 3
+        }
+}
+
+private val INVALID_GENRE_TOKENS = setOf("unknown", "none", "other", "n/a", "null", "без жанра", "<unknown>")
+
+/** Rejects blank and placeholder tags so unverified metadata never blocks real catalog enrichment. */
+fun normalizeVerifiedGenre(raw: String?): String? {
+    val clean = raw?.trim().orEmpty()
+    if (clean.isEmpty()) return null
+    val lower = clean.lowercase(java.util.Locale.ROOT)
+    if (lower in INVALID_GENRE_TOKENS) return null
+    return clean
 }
 
 enum class EventKind {
@@ -175,14 +194,22 @@ fun classifyLocalPlayback(
     spotifyTrackId: String,
     uriScheme: String?,
     isOfflineFile: Boolean,
-): Pair<ListeningCatalog, PlaybackDelivery> = when {
-    !ytmVid.isNullOrBlank() -> ListeningCatalog.YTM to if (isOfflineFile || uriScheme == "file") PlaybackDelivery.OFFLINE else PlaybackDelivery.ONLINE
-    spotifyTrackId.isNotBlank() -> when {
-        uriScheme == "ext-audio" -> ListeningCatalog.SPOTIFY to PlaybackDelivery.EXTENSION
-        isOfflineFile || uriScheme == "file" -> ListeningCatalog.SPOTIFY to PlaybackDelivery.OFFLINE
-        else -> ListeningCatalog.SPOTIFY to PlaybackDelivery.ONLINE
+): Pair<ListeningCatalog, PlaybackDelivery> {
+    val cleanYtm = ytmVid?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("spotify:") }
+    val cleanSpotify = spotifyTrackId.trim().takeIf { it.isNotEmpty() && !it.startsWith("ytmusic:") }
+    return when {
+        cleanYtm != null -> ListeningCatalog.YTM to when {
+            isOfflineFile || uriScheme == "file" -> PlaybackDelivery.OFFLINE
+            uriScheme == "ext-audio" -> PlaybackDelivery.EXTENSION
+            else -> PlaybackDelivery.ONLINE
+        }
+        cleanSpotify != null -> when {
+            uriScheme == "ext-audio" -> ListeningCatalog.SPOTIFY to PlaybackDelivery.EXTENSION
+            isOfflineFile || uriScheme == "file" -> ListeningCatalog.SPOTIFY to PlaybackDelivery.OFFLINE
+            else -> ListeningCatalog.SPOTIFY to PlaybackDelivery.ONLINE
+        }
+        else -> ListeningCatalog.LOCAL to PlaybackDelivery.LOCAL_FILE
     }
-    else -> ListeningCatalog.LOCAL to PlaybackDelivery.LOCAL_FILE
 }
 
 /**
@@ -471,7 +498,12 @@ class ListeningSessionTracker(
             return@synchronized
         }
         val effectiveVisibleClip = visibleOfficialClip && clipVideoType == ClipVideoType.OFFICIAL
-        val isYtm = catalog == ListeningCatalog.YTM || trackKey.startsWith("ytmusic:")
+        val effectiveCatalog = when {
+            catalog == ListeningCatalog.YTM && trackKey.startsWith("spotify:") -> ListeningCatalog.SPOTIFY
+            catalog == ListeningCatalog.SPOTIFY && trackKey.startsWith("ytmusic:") -> ListeningCatalog.YTM
+            else -> catalog
+        }
+        val isYtm = effectiveCatalog == ListeningCatalog.YTM || trackKey.startsWith("ytmusic:")
         val resolvedYtmOwner = if (isYtm) {
             ytmOwnerProvider()?.trim()?.takeIf { it.isNotBlank() } ?: "default"
         } else null
@@ -480,7 +512,7 @@ class ListeningSessionTracker(
         if (cur != null) {
             val sameTrack = cur.trackKey == trackKey &&
                 cur.profileId == profileId &&
-                cur.catalog == catalog &&
+                cur.catalog == effectiveCatalog &&
                 cur.ytmOwnerKey == resolvedYtmOwner
             val autoRepeat = sameTrack &&
                 cur.durationMs >= minPlayedMs &&
@@ -495,7 +527,7 @@ class ListeningSessionTracker(
                 accumulateLocked(cur, elapsedNowMs, wallNowMs, positionMs, advancePosition = true)
                 if (durationMs > 0L) cur.durationMs = durationMs
                 if (artistId.isNotBlank() && cur.artistId.isBlank()) cur.artistId = artistId
-                if (genreSource.isVerified && !cur.genreSource.isVerified) {
+                if (genreSource.isVerified && (!cur.genreSource.isVerified || genreSource.priority > cur.genreSource.priority)) {
                     cur.genre = genre
                     cur.genreSource = genreSource
                 }
@@ -527,7 +559,7 @@ class ListeningSessionTracker(
             artists = artists.ifEmpty { listOf(artist.substringBefore(",").trim()).filter { it.isNotBlank() } },
             album = album,
             cover = cover,
-            catalog = catalog,
+            catalog = effectiveCatalog,
             delivery = delivery,
             startedAtMs = wallNowMs,
             zoneId = zoneId,

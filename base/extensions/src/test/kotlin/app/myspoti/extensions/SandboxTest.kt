@@ -488,6 +488,9 @@ class SandboxTest {
                 """[{"url":"http://10.0.0.2/a.flac","format":"flac"}]""", """[{"format":"dash-flac"}]""", "\"text\"")) {
             try { DownloadFile.parseList(bad); fail(bad) } catch (_: ExtensionException) {}
         }
+        assertTrue("medium" in DownloadQuery.QUALITIES)
+        val mediumJson = DownloadQuery.toJson(track.copy(isrc = "USUM71703861"), "medium")
+        assertTrue(mediumJson.contains("\"quality\":\"medium\""))
         try { DownloadQuery.toJson(track, "best"); fail("unknown quality") } catch (_: IllegalArgumentException) {}
     }
 

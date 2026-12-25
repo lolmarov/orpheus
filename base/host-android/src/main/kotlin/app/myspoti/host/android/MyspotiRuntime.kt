@@ -40,7 +40,7 @@ object MyspotiRuntime {
      * the phone changes network ([resetApiConnections]).
      */
     val apiHttp: okhttp3.OkHttpClient by lazy {
-        okhttp3.OkHttpClient.Builder()
+        app.myspoti.extensions.SharedHttp.baseClient.newBuilder()
             // The user's own proxy (settings): the selector reads it as each connection is made.
             .proxySelector(ProxyGate.selector())
             .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
@@ -50,8 +50,8 @@ object MyspotiRuntime {
             .build()
     }
 
-    /** The phone moved to another network: the API's idle connections belong to the old one. Not on the main thread. */
-    fun resetApiConnections() { if (::host.isInitialized) apiHttp.connectionPool.evictAll() }
+    /** The phone moved to another network: evict idle connections across the shared HTTP pool. Not on the main thread. */
+    fun resetApiConnections() { app.myspoti.extensions.SharedHttp.evictIdleConnections() }
 
     /** [loadPage] false (data saver on a metered network): nothing goes out until [resume]. */
     fun start(context: Context, loadPage: Boolean = true) {

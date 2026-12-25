@@ -28,7 +28,7 @@ function loadWithMock(responder, opts) {
   const ALLOWED_EVENTS = new Set(['track', 'playback', 'auth', 'online', 'setting']);
   global.myspoti = {
     apiVersion: 1,
-    extension: { id: 'dev.mark.lossless', name: 'Lossless sources', version: '4.6.0' },
+    extension: { id: 'dev.mark.lossless', name: 'Lossless sources', version: '4.7.1' },
     features: ['audio.manifest', 'audio.expires', 'audio.quality', 'audio.source', 'audio.ahead', 'http.all', 'status', 'results', 'util.sleep'],
     provide(n, f) { hooks[n] = f; },
     on(n, f) {

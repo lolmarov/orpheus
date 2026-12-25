@@ -53,6 +53,7 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
 
     fun install() {
         NetworkReport.logOnce(view.context.applicationContext)
+        app.myspoti.spotify.bridge.PageDevice.enableJoinTracking()
         // Before Android 14: Cronet from Play services, ready before any refusal needs it.
         CronetStack.prepare(view.context)
         channel = view.exposeToPlayer("MyspotiNet", ::onMessage)
@@ -198,12 +199,13 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
             Logbook.log("402 matrix (first refused command): $line")
             Logbook.fact("402 matrix", line)
         }
+        val reqPageGen = app.myspoti.spotify.bridge.PageDevice.pageGen
         val command = COMMAND.containsMatchIn(url)
         val kind = if (command) commandKind(url, body) else ""
         fun finish(answer: Answer) {
             matrixDone(page = answer.code == 402)
             if (command) app.myspoti.spotify.report.Refusal402.command(kind, answer.code, retried = refusal != null)
-            handle(id, doc, url, method, body, registration, asked, answer)
+            handle(id, doc, url, method, body, registration, asked, answer, reqPageGen)
         }
         fun attempt(route: RelayRoute) {
             tried += route
@@ -316,7 +318,7 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
     }
 
     /** What the page gets back, and what the logs keep of it. */
-    private fun handle(id: Int, doc: String, url: String, method: String, body: String?, registration: Boolean, asked: Long, it: Answer) {
+    private fun handle(id: Int, doc: String, url: String, method: String, body: String?, registration: Boolean, asked: Long, it: Answer, reqPageGen: Long = app.myspoti.spotify.bridge.PageDevice.pageGen) {
         val out = JSONObject()
         it.headers.forEach { (name, value) -> out.put(name, value) }
         val text = it.text
@@ -330,8 +332,11 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
         if (it.code >= 400) Logbook.log("relay error body: ${text.take(400)}")
         // The page's token went stale (a network change seen to do it): the player reloads the page.
         if (it.code == 401) app.myspoti.spotify.bridge.PageAuth.unauthorized("relay $method $path")
-        // A command sent before the page's device joined: the player sends its play again once it has.
-        if (it.code == 404 && COMMAND.containsMatchIn(url) && "DEVICE_NOT_FOUND" in text) app.myspoti.spotify.bridge.PageDevice.commandLost()
+        // A command targeting this local device sent before it joined: invalidate join and let player recover.
+        if (it.code == 404 && COMMAND.containsMatchIn(url) && "DEVICE_NOT_FOUND" in text &&
+            app.myspoti.spotify.bridge.PageDevice.isLocalDeviceCommand(url, self)) {
+            app.myspoti.spotify.bridge.PageDevice.commandLost(System.currentTimeMillis(), reqPageGen)
+        }
         if (it.code in 200..299 && method == "POST" && url.substringBefore('?').endsWith("/track-playback/v1/devices")) onDeviceRegistered?.invoke()
         if (it.code == 402 && !(COMMAND.containsMatchIn(url) || registration)) logRefusal(it, body)
         if (registration) effectiveLicense(text)?.let { Logbook.log("registration: effective_license=$it") }

@@ -557,6 +557,7 @@ class ResolveOutcome:
     error_code: str = ""
     detail: str = ""
     retry_after: int = 0
+    reason: str = ""
     source_id: str = ""
     provider: str = ""
     fmt: str = ""
@@ -572,6 +573,19 @@ class ResolveOutcome:
     media_path: Path | None = None
     media_sha256: str = ""
     visibility: str = "private"
+    # Remote streaming sources (Qobuz/TIDAL): the upstream URL stays server-side and is
+    # never serialized to clients; the phone only ever receives a /v1/grants/<id> link.
+    media_url: str = ""
+    # Host suffixes the proxy may contact for this stream (never a client-supplied list).
+    upstream_host_suffixes: tuple = ()
+    upstream_headers: dict = field(default_factory=dict)
+    upstream_expires_at: float | None = None
+    size: int = 0
+    quality_id: str = ""
+    # DASH (segmented) stream description: {"template": str, "segments": [...], "init": str, ...}
+    dash: dict | None = None
+    # Optional on-the-fly stream decryption descriptor (e.g. Deezer BF_CBC_STRIPE).
+    decrypt: dict | None = None
 
 
 class SourceAdapter:

@@ -1548,4 +1548,65 @@ class HomeFeedTest {
             feed.homeState.value.mainRecommendations.first { it.uri == rrUri }.coverUri,
         )
     }
+
+    @Test
+    fun preserveLastGoodSpotifyCardsAndProfileScopedCacheRejectFallbacksAndCrossProfileLeak() {
+        val goodDiscover = DualRecCard(
+            id = "37i9dQZEVXcREAL1",
+            uri = "spotify:playlist:37i9dQZEVXcREAL1",
+            title = "Открытия недели",
+            subtitle = "Spotify · каждый пн",
+            coverUri = "https://i.scdn.co/image/dw-real",
+            service = ServiceSource.SPOTIFY,
+            kind = MediaKind.PLAYLIST,
+        )
+        val goodRelease = DualRecCard(
+            id = "37i9dQZEVXbREAL2",
+            uri = "spotify:playlist:37i9dQZEVXbREAL2",
+            title = "Радар новинок",
+            subtitle = "Spotify · пятница",
+            coverUri = "https://i.scdn.co/image/rr-real",
+            service = ServiceSource.SPOTIFY,
+            kind = MediaKind.PLAYLIST,
+        )
+        val discoverFallback = DualRecCard(
+            id = "sp-discover-fallback",
+            uri = "spotify:fallback:discover-weekly",
+            title = "Открытия недели",
+            subtitle = "Spotify · каждый пн",
+            coverUri = "",
+            service = ServiceSource.SPOTIFY,
+        )
+        val releaseFallback = DualRecCard(
+            id = "sp-release-fallback",
+            uri = "spotify:fallback:release-radar",
+            title = "Радар новинок",
+            subtitle = "Spotify · пятница",
+            coverUri = "",
+            service = ServiceSource.SPOTIFY,
+        )
+
+        val preserved = DualHomeMerge.preserveLastGoodSpotifyCards(
+            freshMainRecs = listOf(discoverFallback, releaseFallback),
+            previousGoodMainRecs = listOf(goodDiscover, goodRelease),
+        )
+        assertEquals(listOf(goodDiscover.uri, goodRelease.uri), preserved.map { it.uri })
+        assertTrue(DualHomeMerge.hasRealSpotifyMixCards(preserved))
+
+        val cache = InMemorySpotifyHomeCache()
+        cache.save(
+            PersistedSpotifyHomeCache(
+                profileId = "sp:alice",
+                mainRecommendations = listOf(goodDiscover, discoverFallback, releaseFallback),
+                spotifyShelf = emptyList(),
+                spotifySections = emptyList(),
+                savedAtMs = 1_000L,
+            ),
+        )
+        // Synthetic fallbacks are stripped on save; bob cannot read alice's entry.
+        val alice = cache.load("sp:alice")!!
+        assertEquals(listOf(goodDiscover.uri), alice.mainRecommendations.map { it.uri })
+        assertFalse(alice.mainRecommendations.any { DualHomeMerge.isSyntheticSpotifyFallback(it) })
+        assertEquals(null, cache.load("sp:bob"))
+    }
 }

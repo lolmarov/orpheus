@@ -81,4 +81,45 @@ class AppModeNavigationTest {
             assertFalse(shouldFallbackToHomeOnModeChange(null, target))
         }
     }
+
+    @Test
+    fun selectedTabHighlightDerivesStrictlyFromActualDestinationAndBackStack() {
+        val hubRoutes = tabRoutesForMode(AppMode.HUB)
+        assertEquals(Routes.Library.route, resolveSelectedTabRoute(Routes.Library.route, hubRoutes))
+        assertEquals(Routes.Search.route, resolveSelectedTabRoute(Routes.Search.route, hubRoutes))
+        assertEquals(Routes.Explore.route, resolveSelectedTabRoute(Routes.Explore.route, hubRoutes))
+        assertEquals(Routes.Home.route, resolveSelectedTabRoute(Routes.Home.route, hubRoutes))
+
+        // On a detail page opened from Library, highlight Library (not stale Search).
+        assertEquals(
+            Routes.Library.route,
+            resolveSelectedTabRoute(
+                currentRoute = "playlist/123",
+                modeRoutes = hubRoutes,
+                backStackRoutes = listOf(Routes.Home.route, Routes.Library.route, "playlist/123"),
+            ),
+        )
+
+        // When currentRoute is Library even if Search somehow lingered earlier on the stack,
+        // the actual destination (Library) ALWAYS wins.
+        assertEquals(
+            Routes.Library.route,
+            resolveSelectedTabRoute(
+                currentRoute = Routes.Library.route,
+                modeRoutes = hubRoutes,
+                backStackRoutes = listOf(Routes.Home.route, Routes.Search.route, Routes.Library.route),
+            ),
+        )
+
+        // Route unavailable in current mode (e.g. Search in YTM) falls back to Home or nearest valid tab.
+        val ytmRoutes = tabRoutesForMode(AppMode.YTM)
+        assertEquals(
+            Routes.Home.route,
+            resolveSelectedTabRoute(Routes.Search.route, ytmRoutes, listOf(Routes.Home.route, Routes.Search.route)),
+        )
+        assertEquals(
+            Routes.Library.route,
+            resolveSelectedTabRoute(Routes.Search.route, ytmRoutes, listOf(Routes.Home.route, Routes.Library.route, Routes.Search.route)),
+        )
+    }
 }

@@ -60,10 +60,43 @@ class ConnectMirrorTest {
         assertFalse(elsewhereStop.shouldPausePage)
         assertTrue(elsewhereStop.shouldUnmutePage)
 
-        // !preferOffline protection stays intact.
+        // PLAN.MD § 5.3: downloaded Spotify files keep local history only and never launch a hidden Web Player.
         val id = "4uLU6hMCjMI75M1A2tKUQC"
-        assertTrue(MirrorRules.eligible(MirrorRules.Origin.DOWNLOAD, id, on = false, dataSaver = false, downloads = true, online = true, preferOffline = false))
-        assertFalse(MirrorRules.eligible(MirrorRules.Origin.DOWNLOAD, id, on = false, dataSaver = false, downloads = true, online = true, preferOffline = true))
+        assertFalse(MirrorRules.eligible(MirrorRules.Origin.DOWNLOAD, id, on = false, dataSaver = false, downloads = true, online = true, preferOffline = false))
+        assertFalse(MirrorRules.eligible(MirrorRules.Origin.DOWNLOAD, id, on = true, dataSaver = false, downloads = true, online = true, preferOffline = true))
+        assertFalse(MirrorRules.eligible(MirrorRules.Origin.DOWNLOAD, id, on = false, dataSaver = false, downloads = true, online = true, preferOffline = true, privateSession = true))
+        assertFalse(MirrorRules.eligible(MirrorRules.Origin.DOWNLOAD, id, on = false, dataSaver = true, downloads = true, online = true, preferOffline = true))
+        assertFalse(MirrorRules.eligible(MirrorRules.Origin.DOWNLOAD, id, on = false, dataSaver = false, downloads = true, online = false, preferOffline = true))
+        assertFalse(MirrorRules.eligible(MirrorRules.Origin.DOWNLOAD, "ytm:dQw4w9WgXcQ", on = false, dataSaver = false, downloads = true, online = true, preferOffline = true))
+        // Extension streams keep Connect mirroring intact when allowed.
+        assertTrue(MirrorRules.eligible(MirrorRules.Origin.AUDIO_SOURCE, id, on = true, dataSaver = false))
+    }
+
+    @Test
+    fun `classifyLocalPlayback keeps single catalog attribution for extension and offline audio`() {
+        val ytmExt = com.music.spotui.data.local.classifyLocalPlayback(
+            ytmVid = "dQw4w9WgXcQ",
+            spotifyTrackId = "4uLU6hMCjMI75M1A2tKUQC",
+            uriScheme = "ext-audio",
+            isOfflineFile = false,
+        )
+        assertEquals(ListeningCatalog.YTM to PlaybackDelivery.EXTENSION, ytmExt)
+
+        val spExt = com.music.spotui.data.local.classifyLocalPlayback(
+            ytmVid = "   ",
+            spotifyTrackId = "4uLU6hMCjMI75M1A2tKUQC",
+            uriScheme = "ext-audio",
+            isOfflineFile = false,
+        )
+        assertEquals(ListeningCatalog.SPOTIFY to PlaybackDelivery.EXTENSION, spExt)
+
+        val localOnly = com.music.spotui.data.local.classifyLocalPlayback(
+            ytmVid = null,
+            spotifyTrackId = "",
+            uriScheme = "file",
+            isOfflineFile = true,
+        )
+        assertEquals(ListeningCatalog.LOCAL to PlaybackDelivery.LOCAL_FILE, localOnly)
     }
 
     @Test

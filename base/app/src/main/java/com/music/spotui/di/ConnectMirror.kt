@@ -8,7 +8,6 @@ import app.myspoti.host.android.MyspotiRuntime
 import app.myspoti.spotify.bridge.PageDevice
 import com.music.spotui.data.local.LocalTrack
 import com.music.spotui.data.preferences.ConnectMirrorPref
-import com.music.spotui.data.preferences.DownloadSyncPref
 import com.music.spotui.di.MirrorRules.Follow
 import com.music.spotui.di.MirrorRules.Lead
 import com.music.spotui.di.MirrorRules.Want
@@ -27,8 +26,8 @@ import kotlinx.coroutines.sync.withLock
  * another phone) see the song and command it. Their pause, seek or skip reach the page, whose state
  * the local player follows here; the phone's own controls drive the local player as before, and the
  * page follows it. The play is the page's own, counted by Spotify as any other: the app reports
- * nothing itself. A download with a Spotify id is mirrored the same way while the phone is online
- * ("Sync downloaded songs with Spotify", [DownloadSyncPref]); files of the device never are.
+ * nothing itself. Downloaded Spotify files and device files play locally without launching a
+ * hidden parallel Web Player for history (local Orpheus history still records them).
  *
  * Everything runs on the main thread, on the two players' own events (and one slow drift check).
  */
@@ -174,27 +173,20 @@ object ConnectMirror {
         localWasPlaying = playing; localAtMs = positionMs; localAtTime = now
         localOrigin = origin
         val download = origin == MirrorRules.Origin.DOWNLOAD
-        // A download is mirrored by its own setting, only online (Spotify reachable) and not in Offline mode.
-        val online = !download || if (com.music.spotui.data.offline.NetworkMonitor.isInitialized) {
-            com.music.spotui.data.offline.NetworkMonitor.isSpotifyEffectivelyOnline
-        } else {
-            com.music.spotui.data.offline.OfflineStore.isOnline(com.music.spotui.di.Graph.app)
-        }
-        val preferOffline = download && com.music.spotui.data.preferences.OfflineModePref.isPreferOffline(LocalPlayer.contextUri)
-        // An extension that mirrors the download itself (playback.mirror) keeps the page, as before that setting.
-        val extensionHolds = download && (yieldedUri == uri || com.music.spotui.extensions.Extensions.mirror.active != null)
         // Played off 1× (the equalizer's speed): Spotify's page plays music at 1× only, it would
         // be put back every few seconds; the song plays alone, as with the setting off.
-        if (LocalPlayer.rate() != 1f) {
+        if (!download && LocalPlayer.rate() != 1f) {
             if (running) stop("the song plays at ${LocalPlayer.rate()}×, Spotify plays at 1× only")
             return
         }
-        if (extensionHolds || !MirrorRules.eligible(origin, id, ConnectMirrorPref.on, com.music.spotui.data.DataSaver.active, DownloadSyncPref.on, online, preferOffline)) {
+        // Downloaded Spotify files never launch a hidden parallel Web Player for history.
+        val privateSession = com.music.spotui.data.local.ListenHistory.privateSession
+        if (download || !MirrorRules.eligible(origin, id, ConnectMirrorPref.on, com.music.spotui.data.DataSaver.active, false, false, false, privateSession)) {
             if (running) stop(when {
-                preferOffline -> "offline mode is on for this list"
+                privateSession -> "private session is enabled"
                 origin == MirrorRules.Origin.AUDIO_SOURCE -> "not mirrored: ${t.title}"
                 else -> "a download or a file of the phone plays"
-            })
+            }, pausePage = true)
             return
         }
         if (running) trackStall(playing)
@@ -241,18 +233,10 @@ object ConnectMirror {
         val w = want ?: return
         val item = s.item ?: return
         if (localOrigin == MirrorRules.Origin.DOWNLOAD) {
-            val spotifyOnline = if (com.music.spotui.data.offline.NetworkMonitor.isInitialized) {
-                com.music.spotui.data.offline.NetworkMonitor.isSpotifyEffectivelyOnline
-            } else {
-                com.music.spotui.data.offline.OfflineStore.isOnline(com.music.spotui.di.Graph.app)
-            }
-            if (!spotifyOnline || com.music.spotui.data.DataSaver.active ||
-                com.music.spotui.data.preferences.OfflineModePref.isPreferOffline(LocalPlayer.contextUri)
-            ) {
-                // Always pause the local Web Player before unmuting so buffered audio cannot play alongside the download.
-                stop("offline: local download plays alone", pausePage = true)
-                return
-            }
+            // Downloaded Spotify files never keep a hidden parallel Web Player running.
+            // Always pause the local Web Player before unmuting so buffered audio cannot play alongside the download.
+            stop("offline: local download plays alone", pausePage = true)
+            return
         }
         val now = System.currentTimeMillis()
         // An ad, a song still loading, Spotify limiting plays: nothing to judge on. The page's clock
@@ -395,7 +379,9 @@ object ConnectMirror {
         recoverUntil = SystemClock.elapsedRealtime() + RECOVER_MS
         // In the list the local queue came from, as at the start: the track alone would replace the
         // list on Spotify for every other device (#144).
-        pendingContext = MirrorRules.playContext(LocalPlayer.contextUri, w.uri, missedContexts); newSong = false
+        val preferOfflineDownload = localOrigin == MirrorRules.Origin.DOWNLOAD &&
+            com.music.spotui.data.preferences.OfflineModePref.isPreferOffline(LocalPlayer.contextUri)
+        pendingContext = if (preferOfflineDownload) w.uri else MirrorRules.playContext(LocalPlayer.contextUri, w.uri, missedContexts); newSong = false
         echo.sent(PLAY_ECHO_MS)
         main.removeCallbacks(sendPlay); main.postDelayed(sendPlay, START_COALESCE_MS)
     }
@@ -424,8 +410,10 @@ object ConnectMirror {
         previousUri = want?.uri
         want = Want(uri, paused = false); landed = false; retries = 0; resends = 0; lastWeb = null; gapFrom = null
         failedUri = null; backoffStep = 0
-        // In the list the local queue came from, as the phone would play it: other devices see that queue after it.
-        pendingContext = MirrorRules.playContext(LocalPlayer.contextUri, uri, missedContexts)
+        // In Offline-mode playlists, mirror the track URI alone so Spotify's remote queue is untouched.
+        val preferOfflineDownload = localOrigin == MirrorRules.Origin.DOWNLOAD &&
+            com.music.spotui.data.preferences.OfflineModePref.isPreferOffline(LocalPlayer.contextUri)
+        pendingContext = if (preferOfflineDownload) uri else MirrorRules.playContext(LocalPlayer.contextUri, uri, missedContexts)
         newSong = true
         log("$uri plays unheard on Spotify from $at ms")
         // A skip right after this one replaces it: one play for a burst of skips (they landed out of order).
@@ -570,18 +558,19 @@ object ConnectMirror {
 
     /** "Count extension plays on Spotify" was switched: off ends the mirror, on starts it on the song playing. */
     fun settingChanged() {
-        val on = if (localOrigin == MirrorRules.Origin.DOWNLOAD) DownloadSyncPref.on else ConnectMirrorPref.on
+        val on = !com.music.spotui.data.local.ListenHistory.privateSession &&
+            localOrigin != MirrorRules.Origin.DOWNLOAD && ConnectMirrorPref.on
         if (!on) { stop("the setting was turned off"); failedUri = null }
         else main.post(::poke)
     }
 
     /** Where the local player's song at the last event came from (which setting mirrors it). */
     @Volatile private var localOrigin: MirrorRules.Origin? = null
-    /** The download whose page an extension's own mirror asked for: not mirrored here until the song changes. */
+    /** Kept for compatibility; downloaded Spotify files never launch a hidden mirror. */
     private var yieldedUri: String? = null
 
-    /** The mirror holds the page for a download (an extension's own mirror may take it, see [yieldToExtension]). */
-    val mirrorsDownload: Boolean get() = running && localOrigin == MirrorRules.Origin.DOWNLOAD
+    /** Downloaded Spotify files are never mirrored in a hidden Web Player. */
+    val mirrorsDownload: Boolean get() = false
 
     /**
      * An extension's own mirror (player.setLocalMute) was let in while this mirror holds the page for

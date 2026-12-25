@@ -350,4 +350,86 @@ class DualCatalogServiceTest {
         assertEquals("vidFallback789", DualCatalogService.trackIdOf(fallbackSong))
         assertEquals("sp999", DualCatalogService.trackIdOf(spotifySong))
     }
+
+    @Test
+    fun `searchFlow emits fast service immediately as non-cacheable then completes`() = runBlocking {
+        val spReleased = java.util.concurrent.CountDownLatch(1)
+        val executor = DualSearchExecutor(
+            spotifyReady = { true },
+            spotifySearch = { _, _ ->
+                spReleased.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                spotifyResults("Late Spotify")
+            },
+            ytmSearch = { _, _ -> ytmBundle() },
+            spotifySuggestions = { _, _ -> emptyList() },
+            ytmSuggestions = { _, _ -> emptyList() },
+            buildPlayQuery = { id, title, _ -> "spotify:track:$id|$title" },
+            ioDispatcher = Dispatchers.IO,
+        )
+
+        val emissions = ArrayList<DualSearchResult>()
+        executor.searchFlow("nightwish", includeSpotify = true, includeYtm = true, requestId = 7L).collect { r ->
+            emissions += r
+            if (!r.isComplete) {
+                spReleased.countDown()
+            }
+        }
+
+        assertEquals(2, emissions.size)
+        assertFalse(emissions[0].isComplete)
+        assertFalse(emissions[0].isCacheable)
+        assertTrue(emissions[0].spotifyPending)
+        assertFalse(emissions[0].ytmPending)
+        assertEquals(listOf("YTM Song"), emissions[0].ytm.tracks.map { it.title })
+
+        assertTrue(emissions[1].isComplete)
+        assertTrue(emissions[1].isCacheable)
+        assertFalse(emissions[1].spotifyPending)
+        assertFalse(emissions[1].ytmPending)
+        assertEquals(listOf("Late Spotify"), emissions[1].spotify.tracks.map { it.title })
+        assertEquals(listOf("YTM Song"), emissions[1].ytm.tracks.map { it.title })
+    }
+
+    @Test
+    fun `searchFlow concurrent simultaneous completions never lose results or emit stale snapshot after complete`() = runBlocking {
+        repeat(50) { iteration ->
+            val barrier = java.util.concurrent.CyclicBarrier(2)
+            val executor = DualSearchExecutor(
+                spotifyReady = { true },
+                spotifySearch = { _, _ ->
+                    barrier.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    spotifyResults("Spotify $iteration")
+                },
+                ytmSearch = { _, _ ->
+                    barrier.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    ytmBundle()
+                },
+                spotifySuggestions = { _, _ -> emptyList() },
+                ytmSuggestions = { _, _ -> emptyList() },
+                buildPlayQuery = { id, title, _ -> "spotify:track:$id|$title" },
+                ioDispatcher = Dispatchers.Default,
+            )
+
+            val emissions = ArrayList<DualSearchResult>()
+            executor.searchFlow("race-$iteration", includeSpotify = true, includeYtm = true, requestId = iteration.toLong())
+                .collect { emissions += it }
+
+            assertTrue("Iteration $iteration produced no emissions", emissions.isNotEmpty())
+            var prevSp = 0
+            var prevYt = 0
+            var seenComplete = false
+            for (e in emissions) {
+                assertFalse("Iteration $iteration emitted incomplete snapshot after complete", seenComplete && !e.isComplete)
+                assertTrue("Iteration $iteration lost Spotify tracks", e.spotify.tracks.size >= prevSp)
+                assertTrue("Iteration $iteration lost YTM tracks", e.ytm.tracks.size >= prevYt)
+                prevSp = e.spotify.tracks.size
+                prevYt = e.ytm.tracks.size
+                if (e.isComplete) seenComplete = true
+            }
+            val last = emissions.last()
+            assertTrue("Iteration $iteration final emission not complete", last.isComplete)
+            assertEquals(listOf("Spotify $iteration"), last.spotify.tracks.map { it.title })
+            assertEquals(listOf("YTM Song"), last.ytm.tracks.map { it.title })
+        }
+    }
 }

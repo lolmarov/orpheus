@@ -495,4 +495,55 @@ class YtmHistoryIsolationCatalogAuditTest {
         ListenHistory.recordEvent(backEvents[0])
         assertEquals(1, ListenHistory.allEvents().count { it.title == "Delayed A Song" })
     }
+
+    @Test
+    fun singleCatalogAttributionPreventsCrossCatalogDuplicationOnMismatchedCatalogHint() {
+        val recorded = mutableListOf<ListeningEvent>()
+        val tracker = com.music.spotui.data.local.ListeningSessionTracker(
+            minPlayedMs = 30_000L,
+            onRecord = { ev -> recorded += ev },
+            ytmOwnerProvider = { "ytm_channel_test" },
+        )
+        // Spotify key passed with YTM catalog hint -> stays attributed solely to SPOTIFY.
+        tracker.onTick(
+            profileId = "p1",
+            trackKey = "spotify:track:4uLU6hMCjMI75M1A2tKUQC",
+            title = "Liked In Both",
+            artist = "Artist",
+            artists = listOf("Artist"),
+            album = "Album",
+            cover = "",
+            catalog = ListeningCatalog.YTM,
+            delivery = PlaybackDelivery.EXTENSION,
+            durationMs = 200_000L,
+            positionMs = 0L,
+            isPlaying = true,
+            isBuffering = false,
+            visibleOfficialClip = false,
+            elapsedNowMs = 1_000L,
+            wallNowMs = 1_710_000_000_000L,
+        )
+        tracker.onTick(
+            profileId = "p1",
+            trackKey = "spotify:track:4uLU6hMCjMI75M1A2tKUQC",
+            title = "Liked In Both",
+            artist = "Artist",
+            artists = listOf("Artist"),
+            album = "Album",
+            cover = "",
+            catalog = ListeningCatalog.YTM,
+            delivery = PlaybackDelivery.EXTENSION,
+            durationMs = 200_000L,
+            positionMs = 40_000L,
+            isPlaying = true,
+            isBuffering = false,
+            visibleOfficialClip = false,
+            elapsedNowMs = 41_000L,
+            wallNowMs = 1_710_000_040_000L,
+        )
+        tracker.flush(41_000L, 1_710_000_040_000L)
+        assertEquals(1, recorded.size)
+        assertEquals(ListeningCatalog.SPOTIFY, recorded[0].catalog)
+        assertEquals("p1", recorded[0].serviceOwnerKey)
+    }
 }

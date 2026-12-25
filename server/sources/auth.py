@@ -99,8 +99,10 @@ class AuthStore:
     AUTO_TOKEN_TTL_S = 3600
     DEFAULT_GRANT_MAX_USES = 16
 
-    def __init__(self, owner_token_hash: str = "", state_path: Path | None = None, clock=time.time):
+    def __init__(self, owner_token_hash: str = "", state_path: Path | None = None, clock=time.time,
+                 *, download_quotas_enabled: bool = False):
         self._lock = threading.Lock()
+        self.download_quotas_enabled = download_quotas_enabled
         self._clock = clock
         self.owner_token_hash = (owner_token_hash or "").strip().lower()
         self.state_path = Path(state_path) if state_path else None
@@ -746,41 +748,48 @@ class AuthStore:
         device_key: str,
         client_ip: str = "",
         source_id: str | None = None,
-        count_rate: bool = True,
+        grant_id: str | None = None,
+        device_id: str | None = None,
     ) -> tuple[int, str | None]:
-        """Acquire rate + concurrency slots across device/installation, IP, source, and global layers."""
+        """Keep overload protection and throttle invalid grants even without download quotas."""
         ip_key = (client_ip or "").strip()[:64]
         with self._lock:
-            now = self._clock()
-            cutoff = now - self.RATE_WINDOW_S
+            # This pre-check only selects the rate policy. consume_grant still
+            # validates ownership, scope, expiry and remaining uses atomically.
+            grant = self._grants.get(grant_id) if grant_id is not None else None
+            invalid_grant = grant_id is not None and (not grant or grant["device_id"] != device_id)
+            count_rate = self.download_quotas_enabled or invalid_grant
+            if count_rate:
+                now = self._clock()
+                cutoff = now - self.RATE_WINDOW_S
 
-            # Check rate limits first (without mutating anything until all layers pass)
-            dev_win = self._lru_deque_locked(self._rate_windows, device_key)
-            self._prune_ts_deque(dev_win, cutoff)
-            if count_rate and len(dev_win) >= self.RATE_LIMIT_PER_DEVICE:
-                return self._retry_after_for_ts(dev_win, self.RATE_WINDOW_S, now), "device_rate_limit"
+                # Check rate limits first (without mutating anything until all layers pass)
+                dev_win = self._lru_deque_locked(self._rate_windows, device_key)
+                self._prune_ts_deque(dev_win, cutoff)
+                if len(dev_win) >= self.RATE_LIMIT_PER_DEVICE:
+                    return self._retry_after_for_ts(dev_win, self.RATE_WINDOW_S, now), "device_rate_limit"
 
-            ip_win = None
-            if ip_key:
-                ip_win = self._lru_deque_locked(self._ip_rate_windows, ip_key)
-                self._prune_ts_deque(ip_win, cutoff)
-                if count_rate and len(ip_win) >= self.RATE_LIMIT_PER_IP:
-                    return self._retry_after_for_ts(ip_win, self.RATE_WINDOW_S, now), "ip_rate_limit"
+                ip_win = None
+                if ip_key:
+                    ip_win = self._lru_deque_locked(self._ip_rate_windows, ip_key)
+                    self._prune_ts_deque(ip_win, cutoff)
+                    if len(ip_win) >= self.RATE_LIMIT_PER_IP:
+                        return self._retry_after_for_ts(ip_win, self.RATE_WINDOW_S, now), "ip_rate_limit"
 
-            src_win = None
-            if source_id:
-                src_win = self._lru_deque_locked(self._source_rate_windows, source_id)
-                self._prune_ts_deque(src_win, cutoff)
-                if count_rate and len(src_win) >= self.RATE_LIMIT_PER_SOURCE:
-                    return self._retry_after_for_ts(src_win, self.RATE_WINDOW_S, now), "source_rate_limit"
+                src_win = None
+                if source_id:
+                    src_win = self._lru_deque_locked(self._source_rate_windows, source_id)
+                    self._prune_ts_deque(src_win, cutoff)
+                    if len(src_win) >= self.RATE_LIMIT_PER_SOURCE:
+                        return self._retry_after_for_ts(src_win, self.RATE_WINDOW_S, now), "source_rate_limit"
 
-            self._prune_ts_deque(self._global_rate_window, cutoff)
-            if count_rate and len(self._global_rate_window) >= self.RATE_LIMIT_GLOBAL:
-                return self._retry_after_for_ts(self._global_rate_window, self.RATE_WINDOW_S, now), "global_rate_limit"
+                self._prune_ts_deque(self._global_rate_window, cutoff)
+                if len(self._global_rate_window) >= self.RATE_LIMIT_GLOBAL:
+                    return self._retry_after_for_ts(self._global_rate_window, self.RATE_WINDOW_S, now), "global_rate_limit"
 
             # Check concurrency caps across device, source, and global
             active_dev = self._active_counts.get(device_key, 0)
-            if active_dev >= self.CONCURRENCY_CAP_PER_DEVICE:
+            if count_rate and active_dev >= self.CONCURRENCY_CAP_PER_DEVICE:
                 return 15, "device_concurrency_limit"
             if source_id:
                 active_src = self._active_source_counts.get(source_id, 0)
@@ -808,16 +817,12 @@ class AuthStore:
         if not source_id:
             return 0, None
         with self._lock:
-            now = self._clock()
-            cutoff = now - self.RATE_WINDOW_S
-            src_win = self._lru_deque_locked(self._source_rate_windows, source_id)
-            self._prune_ts_deque(src_win, cutoff)
-            if len(src_win) >= self.RATE_LIMIT_PER_SOURCE:
-                return self._retry_after_for_ts(src_win, self.RATE_WINDOW_S, now), "source_rate_limit"
             active_src = self._active_source_counts.get(source_id, 0)
             if active_src >= self.CONCURRENCY_CAP_PER_SOURCE:
                 return 15, "source_concurrency_limit"
-            src_win.append(now)
+            retry_after, reason = self._check_source_rate_locked(source_id)
+            if reason:
+                return retry_after, reason
             self._active_source_counts[source_id] = active_src + 1
             return 0, None
 
@@ -839,17 +844,19 @@ class AuthStore:
 
     def check_source_rate(self, source_id: str) -> tuple[int, str | None]:
         """Record and check per-source sliding-window rate limit."""
-        if not source_id:
-            return 0, None
         with self._lock:
-            now = self._clock()
-            cutoff = now - self.RATE_WINDOW_S
-            src_win = self._lru_deque_locked(self._source_rate_windows, source_id)
-            self._prune_ts_deque(src_win, cutoff)
-            if len(src_win) >= self.RATE_LIMIT_PER_SOURCE:
-                return self._retry_after_for_ts(src_win, self.RATE_WINDOW_S, now), "source_rate_limit"
-            src_win.append(now)
+            return self._check_source_rate_locked(source_id)
+
+    def _check_source_rate_locked(self, source_id: str) -> tuple[int, str | None]:
+        if not source_id or not self.download_quotas_enabled:
             return 0, None
+        now = self._clock()
+        src_win = self._lru_deque_locked(self._source_rate_windows, source_id)
+        self._prune_ts_deque(src_win, now - self.RATE_WINDOW_S)
+        if len(src_win) >= self.RATE_LIMIT_PER_SOURCE:
+            return self._retry_after_for_ts(src_win, self.RATE_WINDOW_S, now), "source_rate_limit"
+        src_win.append(now)
+        return 0, None
 
     def check_and_record_volume(
         self,
@@ -859,7 +866,7 @@ class AuthStore:
         num_bytes: int,
     ) -> tuple[int, str | None]:
         """Enforce sliding-window egress volume caps across device, IP, source, and global layers."""
-        if num_bytes <= 0:
+        if not self.download_quotas_enabled or num_bytes <= 0:
             return 0, None
         ip_key = (client_ip or "").strip()[:64]
         with self._lock:
@@ -924,6 +931,13 @@ class AuthStore:
         media_path: Path | None = None,
         media_sha256: str = "",
         visibility: str = "private",
+        media_url: str = "",
+        upstream_host_suffixes: tuple = (),
+        upstream_headers: dict | None = None,
+        upstream_expires_at: float | None = None,
+        size: int = 0,
+        dash: dict | None = None,
+        decrypt: dict | None = None,
     ) -> dict:
         uses_cap = self.DEFAULT_GRANT_MAX_USES if max_uses is None else max(1, int(max_uses))
         digest = media_sha256 or (hashlib.sha256(data_bytes).hexdigest() if data_bytes else "")
@@ -946,6 +960,13 @@ class AuthStore:
                 "expires_at": now + ttl_s,
                 "uses": 0,
                 "max_uses": uses_cap,
+                "media_url": media_url or "",
+                "upstream_host_suffixes": tuple(str(s) for s in (upstream_host_suffixes or ())),
+                "upstream_headers": dict(upstream_headers or {}),
+                "upstream_expires_at": upstream_expires_at,
+                "size": int(size or 0),
+                "dash": dash,
+                "decrypt": decrypt,
             }
             return {
                 "grant_id": grant_id,
@@ -987,6 +1008,13 @@ class AuthStore:
                 "format": grant["format"],
                 "range_requests": grant["uses"],
                 "max_uses": grant["max_uses"],
+                "media_url": grant.get("media_url") or "",
+                "upstream_host_suffixes": tuple(grant.get("upstream_host_suffixes") or ()),
+                "upstream_headers": dict(grant.get("upstream_headers") or {}),
+                "upstream_expires_at": grant.get("upstream_expires_at"),
+                "size": grant.get("size") or 0,
+                "dash": grant.get("dash"),
+                "decrypt": grant.get("decrypt"),
             }
             if grant["uses"] >= grant["max_uses"]:
                 del self._grants[grant_id]

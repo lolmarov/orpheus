@@ -16,7 +16,7 @@ function grab(name) {
 }
 
 const code = [
-  grab('norm'),
+  grab('norm('),
   (function () {
     const at = src.indexOf('var NOT_THE_SONG');
     const open = src.indexOf('[', at);
@@ -109,6 +109,9 @@ const CASES = [
   ['Test Drive', 'Test Drive Lesson', false, 'урок отброшен'],
   ['POP IN 2', 'POP IN 2 (Short Ver.)', false, 'полная версия не матчит Short Ver'],
   ['POP IN 2 (Full Ver.)', 'POP IN 2 (Short Ver.)', false, 'Full Ver не матчит Short Ver'],
+  // Russian conjunction 'и' inside feat credits
+  ['Damascus (feat. Yasiin Bey и Omar Souleyman)', 'Damascus (feat. Yasiin Bey & Omar Souleyman)', true, 'русский союз и в feat', 'Gorillaz'],
+  ['Orange County (feat. Bizarrap и Kara Jackson)', 'Orange County (feat. Bizarrap, Kara Jackson)', true, 'русский союз и с запятой', 'Gorillaz'],
 ];
 
 let ok = 0, bad = 0;

@@ -187,10 +187,11 @@ data class ContextHeaderState(
         ): ContextHeaderState {
             val isYtm = page.uri.startsWith("ytmusic:")
             val isLiked = page.type == "liked" || page.type == "liked-artist" || page.type == "liked-ytm"
+            val isDownloads = page.type == "downloads"
             val isPlaylist = page.type == "playlist"
             val isAlbum = page.type == "album"
             val isHub = appMode == AppMode.HUB
-            val findable = page.type == "liked" || isPlaylist
+            val findable = page.type == "liked" || isPlaylist || isDownloads
 
             val aggregation = precomputedAggregation ?: computeDownloadAggregation(
                 uniqueDownloadable = uniqueDownloadable,
@@ -204,14 +205,18 @@ data class ContextHeaderState(
 
             val canAddSongs = isPlaylist && editableContext && !page.isBlend
             val canSearch = findable && visibleTrackCount > 0
-            val showSaveHeart = !isLiked && !(isPlaylist && ownPlaylist)
-            val showDeleteDownloads = if (isHub) {
+            val showSaveHeart = !isLiked && !isDownloads && !(isPlaylist && ownPlaylist)
+            val showDeleteDownloads = if (isDownloads) {
+                false
+            } else if (isHub) {
                 downloadedCount > 0 || listKeptOffline
             } else {
                 downloadedCount > 0
             }
-            // Hub Cinema strictly omits ⋮ on «Любимые треки» as well as Shuffle & Sort.
-            val showMoreMenu = if (isHub) {
+            // Hub Cinema strictly omits ⋮ on «Любимые треки» and «Скачанное» as well as Sort.
+            val showMoreMenu = if (isDownloads) {
+                false
+            } else if (isHub) {
                 isPlaylist || isAlbum
             } else {
                 isPlaylist || isAlbum || page.type == "liked" || page.type == "liked-artist"
@@ -239,10 +244,10 @@ data class ContextHeaderState(
                 isSaved = isSaved,
                 showDeleteDownloads = showDeleteDownloads,
                 showMoreMenu = showMoreMenu,
-                showShuffle = !isHub,
+                showShuffle = !isHub || isDownloads,
                 showSort = !isHub && canSearch,
-                showMoveReorder = !isHub && !isYtm && canMove,
-                showModePill = isHub || isPlaylist || isAlbum || page.type == "liked" || page.type == "liked-artist",
+                showMoveReorder = !isHub && !isYtm && !isDownloads && canMove,
+                showModePill = !isDownloads && (isHub || isPlaylist || isAlbum || page.type == "liked" || page.type == "liked-artist"),
                 moving = moving,
                 shuffleActive = shuffleActive,
                 smartShuffleActive = smartShuffleActive,

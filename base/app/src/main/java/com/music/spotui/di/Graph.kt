@@ -41,6 +41,10 @@ object Graph {
         com.music.spotui.data.local.LocalPlaylists.init(application)
         com.music.spotui.data.local.LibraryOrder.init(application)
         runCatching { com.music.spotui.data.DataSaverGlide.install(application) }
+        // Background cleanup of deprecated waveform96 scrubber cache (never touches AutoMix or downloads).
+        Thread {
+            runCatching { java.io.File(application.cacheDir, "waveform96").deleteRecursively() }
+        }.apply { isDaemon = true; name = "cleanup-waveform96" }.start()
         com.music.spotui.data.offline.OfflineDownloader.resumePending()
         // Episodes have their own queue and their own file: resumed the same way.
         com.music.spotui.data.offline.PodcastDownloader.resumePending()

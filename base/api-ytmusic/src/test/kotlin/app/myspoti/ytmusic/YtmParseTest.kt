@@ -1576,4 +1576,233 @@ class YtmParseTest {
         )
         assertEquals(1234, YtmParse.likedCount(vllmRu))
     }
+
+    @Test fun `images and bestFullPoster prefer uncropped unletterboxed variants across aspect ratios`() {
+        val mixedJson = """
+            {
+              "thumbnail": {
+                "thumbnails": [
+                  { "url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/sddefault.jpg", "width": 640, "height": 480 },
+                  { "url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg", "width": 480, "height": 360 },
+                  { "url": "https://lh3.googleusercontent.com/clean169=w640-h360-l90-rj", "width": 640, "height": 360 },
+                  { "url": "https://canvaz.scdn.co/upload/video.mp4", "width": 1080, "height": 1920 }
+                ]
+              }
+            }
+        """.trimIndent()
+        val parsed = YtmParse.images(Json.parseToJsonElement(mixedJson) as JsonObject)
+        assertEquals(
+            "https://lh3.googleusercontent.com/clean169=w640-h360-l90-rj",
+            parsed.first().url,
+        )
+        assertEquals(
+            "https://lh3.googleusercontent.com/clean169=w640-h360-l90-rj",
+            app.myspoti.api.resolveYtmFullPoster(parsed, null, "ytmusic:track:dQw4w9WgXcQ").primaryUrl,
+        )
+
+        // Preserve original aspect ratios for 1:1, 4:3, 16:9, 9:16
+        val sq = app.myspoti.api.resolveYtmFullPoster(listOf(app.myspoti.api.Image("https://lh3.googleusercontent.com/sq=w600-h600-l90-rj", 600, 600)), null, null)
+        assertEquals(1f, sq.aspectRatio!!, 0.01f)
+        val r43 = app.myspoti.api.resolveYtmFullPoster(listOf(app.myspoti.api.Image("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg", 480, 360)), null, "ytmusic:track:dQw4w9WgXcQ")
+        assertEquals(4f / 3f, r43.aspectRatio!!, 0.01f)
+        assertTrue(r43.hasNoBetterVariant)
+        val r169 = app.myspoti.api.resolveYtmFullPoster(listOf(app.myspoti.api.Image("https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg", 1280, 720)), null, "ytmusic:track:dQw4w9WgXcQ")
+        assertEquals(16f / 9f, r169.aspectRatio!!, 0.01f)
+        assertFalse(r169.hasNoBetterVariant)
+        val r916 = app.myspoti.api.resolveYtmFullPoster(listOf(app.myspoti.api.Image("https://lh3.googleusercontent.com/tall=w720-h1280-l90-rj", 720, 1280)), null, null)
+        assertEquals(9f / 16f, r916.aspectRatio!!, 0.01f)
+    }
+
+    @Test fun `YtmParse populates YtmPosterCatalog and flows real candidates to resolveYtmFullPoster`() {
+        app.myspoti.api.YtmPosterCatalog.clear()
+        val videoId = "dQw4w9WgXcQ"
+        val rowJson = Json.parseToJsonElement(
+            """
+            {
+              "musicResponsiveListItemRenderer": {
+                "flexColumns": [
+                  { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "DEMON'S SHOT", "navigationEndpoint": { "watchEndpoint": { "videoId": "$videoId" } } }] } } },
+                  { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Artist" }] } } }
+                ],
+                "thumbnail": {
+                  "musicThumbnailRenderer": {
+                    "thumbnail": {
+                      "thumbnails": [
+                        { "url": "https://i.ytimg.com/vi/$videoId/hqdefault.jpg", "width": 480, "height": 360 },
+                        { "url": "https://lh3.googleusercontent.com/clean-full=w640-h360-l90-rj", "width": 640, "height": 360 }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+            """.trimIndent(),
+        ) as JsonObject
+        val parsed = YtmParse.row(rowJson["musicResponsiveListItemRenderer"] as JsonObject)
+        assertTrue(parsed is Item.Song)
+
+        // Parsing a later legacy-only row for the same videoId must NOT overwrite or drop the non-legacy variant.
+        val legacyOnlyJson = Json.parseToJsonElement(
+            """
+            {
+              "musicResponsiveListItemRenderer": {
+                "flexColumns": [
+                  { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "DEMON'S SHOT", "navigationEndpoint": { "watchEndpoint": { "videoId": "$videoId" } } }] } } },
+                  { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Artist" }] } } }
+                ],
+                "thumbnail": {
+                  "musicThumbnailRenderer": {
+                    "thumbnail": {
+                      "thumbnails": [
+                        { "url": "https://i.ytimg.com/vi/$videoId/sddefault.jpg", "width": 640, "height": 480 }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+            """.trimIndent(),
+        ) as JsonObject
+        YtmParse.row(legacyOnlyJson["musicResponsiveListItemRenderer"] as JsonObject)
+
+        val candidates = app.myspoti.api.YtmPosterCatalog.candidatesFor("ytmusic:track:$videoId")
+        assertEquals(3, candidates.size)
+        val poster = app.myspoti.api.resolveYtmFullPoster(
+            candidates = candidates,
+            fallbackCoverUri = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+            uriOrUrl = "ytmusic:track:$videoId",
+        )
+        assertEquals("https://lh3.googleusercontent.com/clean-full=w640-h360-l90-rj", poster.primaryUrl)
+        assertFalse(poster.isLegacyLetterboxed)
+        assertFalse(poster.hasNoBetterVariant)
+        assertTrue(
+            poster.fallbackUrl.isNotBlank() && poster.fallbackUrl != poster.primaryUrl,
+            "Expected distinct real fallbackUrl, got '${poster.fallbackUrl}'",
+        )
+        assertEquals("https://i.ytimg.com/vi/$videoId/sddefault.jpg", poster.fallbackUrl)
+    }
+
+    @Test fun `YtmParse populates YtmPosterCatalog for video cards and samples`() {
+        app.myspoti.api.YtmPosterCatalog.clear()
+        val sampleVid = "AbCdEf12345"
+        val sampleJson = Json.parseToJsonElement(
+            """
+            {
+              "contents": [{
+                "musicImmersiveItemRenderer": {
+                  "videoId": "$sampleVid",
+                  "title": { "runs": [{ "text": "Sample Song" }] },
+                  "subtitle": { "runs": [{ "text": "Sample Artist" }] },
+                  "thumbnail": {
+                    "thumbnails": [
+                      { "url": "https://i.ytimg.com/vi/$sampleVid/maxresdefault.jpg", "width": 1280, "height": 720 },
+                      { "url": "https://i.ytimg.com/vi/$sampleVid/hqdefault.jpg", "width": 480, "height": 360 }
+                    ]
+                  }
+                }
+              }]
+            }
+            """.trimIndent(),
+        )
+        val page = YtmParse.samplesPage(sampleJson)
+        assertEquals(1, page.items.size)
+        val resolved = app.myspoti.api.resolveYtmFullPoster(
+            candidates = app.myspoti.api.YtmPosterCatalog.candidatesFor("ytmusic:track:$sampleVid"),
+            fallbackCoverUri = null,
+            uriOrUrl = "ytmusic:track:$sampleVid",
+        )
+        assertEquals("https://i.ytimg.com/vi/$sampleVid/maxresdefault.jpg", resolved.primaryUrl)
+        assertEquals("https://i.ytimg.com/vi/$sampleVid/hqdefault.jpg", resolved.fallbackUrl)
+    }
+
+    @Test fun `YtmPosterCatalog enforces LRU bound of 512 and thread safety`() {
+        app.myspoti.api.YtmPosterCatalog.clear()
+        fun vid(i: Int): String = "vid%08d".format(i)
+        for (i in 0 until 512) {
+            app.myspoti.api.YtmPosterCatalog.record(
+                vid(i),
+                listOf(app.myspoti.api.Image("https://i.ytimg.com/vi/${vid(i)}/maxresdefault.jpg", 1280, 720)),
+            )
+        }
+        assertEquals(512, app.myspoti.api.YtmPosterCatalog.size())
+        // Touch vid(0) so vid(1) becomes least-recently-used.
+        assertEquals(1, app.myspoti.api.YtmPosterCatalog.candidatesFor(vid(0)).size)
+        app.myspoti.api.YtmPosterCatalog.record(
+            vid(512),
+            listOf(app.myspoti.api.Image("https://i.ytimg.com/vi/${vid(512)}/maxresdefault.jpg", 1280, 720)),
+        )
+        assertEquals(512, app.myspoti.api.YtmPosterCatalog.size())
+        assertEquals(1, app.myspoti.api.YtmPosterCatalog.candidatesFor(vid(0)).size)
+        assertTrue(app.myspoti.api.YtmPosterCatalog.candidatesFor(vid(1)).isEmpty())
+        assertEquals(1, app.myspoti.api.YtmPosterCatalog.candidatesFor(vid(512)).size)
+
+        // Concurrent readers/writers never throw and stay bounded.
+        app.myspoti.api.YtmPosterCatalog.clear()
+        val threads = (0 until 8).map { t ->
+            Thread {
+                for (k in 0 until 150) {
+                    val id = vid((t * 1000 + k) % 700)
+                    app.myspoti.api.YtmPosterCatalog.record(
+                        id,
+                        listOf(app.myspoti.api.Image("https://i.ytimg.com/vi/$id/hqdefault.jpg", 480, 360)),
+                    )
+                    app.myspoti.api.YtmPosterCatalog.candidatesFor(id)
+                }
+            }
+        }
+        threads.forEach(Thread::start)
+        threads.forEach(Thread::join)
+        assertTrue(app.myspoti.api.YtmPosterCatalog.size() <= app.myspoti.api.YtmPosterCatalog.MAX_ENTRIES)
+    }
+
+    @Test fun `samplesPage parses explicit clip bounds from watch, reel and card with overflow guard`() {
+        val raw = """
+            {
+              "contents": [
+                {
+                  "musicImmersiveItemRenderer": {
+                    "title": { "runs": [{ "text": "Watch Bound" }] },
+                    "subtitle": { "runs": [{ "text": "Artist W" }] },
+                    "navigationEndpoint": { "watchEndpoint": { "videoId": "vidBndW", "startTimeSeconds": "12.5", "endTimeSeconds": 20 } }
+                  }
+                },
+                {
+                  "musicImmersiveItemRenderer": {
+                    "title": { "runs": [{ "text": "Reel Bound" }] },
+                    "subtitle": { "runs": [{ "text": "Artist R" }] },
+                    "onTap": { "innertubeCommand": { "reelWatchEndpoint": { "videoId": "vidBndR", "startTimeMs": "1500", "endTimeMs": 2500 } } }
+                  }
+                },
+                {
+                  "musicImmersiveItemRenderer": {
+                    "videoId": "vidBndC",
+                    "title": { "runs": [{ "text": "Card Bound" }] },
+                    "subtitle": { "runs": [{ "text": "Artist C" }] },
+                    "startTimeSeconds": 0,
+                    "endTimeMs": "999999999999999999999999"
+                  }
+                },
+                {
+                  "musicImmersiveItemRenderer": {
+                    "videoId": "vidBndO",
+                    "title": { "runs": [{ "text": "Overflow Bound" }] },
+                    "subtitle": { "runs": [{ "text": "Artist O" }] },
+                    "startTimeMs": "9223372036854775808",
+                    "endTimeSeconds": 1e30
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val page = YtmParse.samplesPage(Json.parseToJsonElement(raw))
+        val byId = page.items.associateBy { it.videoId }
+        assertEquals(12_500L, byId.getValue("vidBndW").startTimeMs)
+        assertEquals(20_000L, byId.getValue("vidBndW").endTimeMs)
+        assertEquals(1_500L, byId.getValue("vidBndR").startTimeMs)
+        assertEquals(2_500L, byId.getValue("vidBndR").endTimeMs)
+        assertEquals(0L, byId.getValue("vidBndC").startTimeMs)
+        assertNull(byId.getValue("vidBndC").endTimeMs)
+        assertNull(byId.getValue("vidBndO").startTimeMs)
+        assertNull(byId.getValue("vidBndO").endTimeMs)
+    }
 }

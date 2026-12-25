@@ -479,12 +479,9 @@ private fun ArtistOverviewContent(
     LaunchedEffect(overview.id, ytmConnected, isYtm) {
         if (!caps.canUseYtmSubscribeStatus) return@LaunchedEffect
         val artists = withContext(Dispatchers.IO) {
-            runCatching { YtmSessionManager.library.artists() }.getOrDefault(emptyList())
+            runCatching { YtmSessionManager.library.subscribedArtists() }.getOrDefault(emptyList())
         }
-        val normName = normalizeArtistText(displayName)
-        ytmSubscribed = artists.any { a ->
-            a.uri == overview.id || (normName.isNotBlank() && normalizeArtistText(a.name) == normName)
-        }
+        ytmSubscribed = artists.any { it.uri == overview.id }
     }
 
     LaunchedEffect(overview.id, spotifyConnected, ytmConnected, isYtm, isHubMode) {

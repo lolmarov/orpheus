@@ -102,4 +102,40 @@ class QueueSyncRulesTest {
         assertFalse(QueueSyncRules.pullsHere(firstPlay = false, elsewhere = true))
         assertFalse(QueueSyncRules.pullsHere(firstPlay = true, elsewhere = false))
     }
+
+    @Test fun `ytm track keys never match spotify queue items or trigger skipTo`() {
+        val ytm = "ytmusic:track:dQw4w9WgXcQ"
+        assertEquals(Way.Play, QueueSyncRules.way(ytm, pageUri = c, pagePlaying = true, pageQueued = listOf(a, b)))
+        assertEquals(listOf(null), QueueSyncRules.adopt(listOf(a, b), listOf(ytm)))
+    }
+
+    @Test fun `ytm playlist queue never adopts spotify queued tracks`() {
+        val ytmNext = listOf("ytmusic:track:b", "ytmusic:track:c")
+        val spotifyQueued = listOf(a, f)
+        assertEquals(emptyList<Int?>(), QueueSyncRules.adopt(ytmNext, spotifyQueued))
+    }
+
+    @Test fun `mixed or local-only queue never adopts spotify queued tracks`() {
+        assertEquals(emptyList<Int?>(), QueueSyncRules.adopt(listOf(a, "ytmusic:track:b"), listOf(c)))
+        assertEquals(emptyList<Int?>(), QueueSyncRules.adopt(listOf("", ""), listOf(a)))
+    }
+
+    @Test fun `isSpotifyCompatibleQueue isolates ytm search, playlists, downloads, mixed and local queues`() {
+        // YTM search (streamed & downloaded copy)
+        assertFalse(QueueSyncRules.isSpotifyCompatibleQueue("ytmusic:track:abc", listOf(""), hasYtmTrack = true))
+        assertFalse(QueueSyncRules.isSpotifyCompatibleQueue("", listOf(""), hasYtmTrack = true))
+        // YTM playlist (streamed & downloaded copies)
+        assertFalse(QueueSyncRules.isSpotifyCompatibleQueue("ytmusic:playlist:PL123", listOf("", ""), hasYtmTrack = true))
+        assertFalse(QueueSyncRules.isSpotifyCompatibleQueue("ytmusic:collection:liked", listOf("sp1"), hasYtmTrack = false))
+        // Mixed queue (Spotify + YTM)
+        assertFalse(QueueSyncRules.isSpotifyCompatibleQueue("", listOf("sp1", ""), hasYtmTrack = true))
+        // Local-only queue
+        assertFalse(QueueSyncRules.isSpotifyCompatibleQueue("", listOf("", ""), hasYtmTrack = false))
+        // Station / AI DJ
+        assertFalse(QueueSyncRules.isSpotifyCompatibleQueue("spotify:playlist:1", listOf("sp1"), hasYtmTrack = false, isStation = true))
+        assertFalse(QueueSyncRules.isSpotifyCompatibleQueue("aidj:session", listOf("sp1"), hasYtmTrack = false, isAiDj = true))
+        // Pure Spotify queue (playlist or standalone Spotify tracks)
+        assertTrue(QueueSyncRules.isSpotifyCompatibleQueue("spotify:playlist:1", listOf("sp1", "sp2"), hasYtmTrack = false))
+        assertTrue(QueueSyncRules.isSpotifyCompatibleQueue("", listOf("sp1"), hasYtmTrack = false))
+    }
 }

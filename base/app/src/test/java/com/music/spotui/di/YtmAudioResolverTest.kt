@@ -215,4 +215,409 @@ class YtmAudioResolverTest {
         )
         assertEquals(listOf("ytm:v1", "ytm:v2", "ext:spOld"), droppedByExtensionAudio)
     }
+
+    @Test
+    fun `http 403 refreshes once and succeeds on fresh url`() {
+        var calls = 0
+        val engine = YtmResolverEngine(
+            hasAudioExtension = { false },
+            askExtension = { _, _ -> null },
+            fetchYoutube = { id, _, forceRefresh ->
+                calls++
+                assertTrue("Expected forceRefresh on 403 recovery", forceRefresh)
+                stream("https://yt.example/$id/fresh.webm", "ytmusic")
+            },
+        )
+
+        val outcome = engine.handlePlaybackHttpError(YtmTrackRequest("v403"), httpCode = 403)
+        assertEquals(1, calls)
+        assertTrue(outcome.refreshed)
+        assertEquals("https://yt.example/v403/fresh.webm", outcome.stream?.url)
+        assertEquals(ResolveFailureKind.NONE, outcome.failureKind)
+    }
+
+    @Test
+    fun `repeat http 403 does not loop and isolates single track failure`() {
+        var calls = 0
+        val engine = YtmResolverEngine(
+            hasAudioExtension = { false },
+            askExtension = { _, _ -> null },
+            fetchYoutube = { _, _, _ ->
+                calls++
+                throw java.io.IOException("HTTP 403 forbidden")
+            },
+        )
+
+        val first = engine.handlePlaybackHttpError(YtmTrackRequest("v403loop"), httpCode = 403)
+        val second = engine.handlePlaybackHttpError(YtmTrackRequest("v403loop"), httpCode = 403)
+
+        assertEquals("403 must refresh at most once per episode", 1, calls)
+        assertTrue(first.refreshed)
+        assertEquals(false, second.refreshed)
+        assertEquals(ResolveFailureKind.HTTP_403, second.failureKind)
+        assertTrue(second.isSingleTrackFailure)
+
+        // Confirming playback resets the single-refresh guard for future episodes.
+        engine.onPlaybackConfirmed("v403loop")
+        assertTrue(engine.canAttemptRefresh("v403loop"))
+    }
+
+    @Test
+    fun `http 404 is isolated single track failure without refresh or network outage`() {
+        var fetchCalled = false
+        val engine = YtmResolverEngine(
+            hasAudioExtension = { false },
+            askExtension = { _, _ -> null },
+            fetchYoutube = { _, _, _ -> fetchCalled = true; null },
+        )
+
+        val outcome = engine.handlePlaybackHttpError(YtmTrackRequest("v404"), httpCode = 404)
+        assertEquals(false, fetchCalled)
+        assertEquals(ResolveFailureKind.HTTP_404, outcome.failureKind)
+        assertTrue(outcome.isSingleTrackFailure)
+        assertEquals(false, outcome.isNetworkFailure)
+    }
+
+    @Test
+    fun `timeout and connection reset are classified as network failures`() {
+        val timeoutEngine = YtmResolverEngine(
+            hasAudioExtension = { false },
+            askExtension = { _, _ -> null },
+            fetchYoutube = { _, _, _ -> throw java.net.SocketTimeoutException("read timed out") },
+        )
+        val resetEngine = YtmResolverEngine(
+            hasAudioExtension = { false },
+            askExtension = { _, _ -> null },
+            fetchYoutube = { _, _, _ -> throw java.net.ConnectException("Connection reset by peer") },
+        )
+
+        val t = timeoutEngine.resolveDetailed(YtmTrackRequest("vt"))
+        assertEquals(ResolveFailureKind.TIMEOUT, t.failureKind)
+        assertTrue(t.isNetworkFailure)
+        assertEquals(false, t.isSingleTrackFailure)
+
+        val r = resetEngine.resolveDetailed(YtmTrackRequest("vr"))
+        assertEquals(ResolveFailureKind.CONNECTION_RESET, r.failureKind)
+        assertTrue(r.isNetworkFailure)
+    }
+
+    @Test
+    fun `stale response after seek generation bump is discarded`() {
+        val engine = YtmResolverEngine(
+            hasAudioExtension = { false },
+            askExtension = { _, _ -> null },
+            fetchYoutube = { id, _, _ -> stream("https://yt.example/$id/late.webm", "ytmusic") },
+        )
+        val oldGen = engine.nextGeneration("vseek")
+        // Simulate user seek / track transition bumping generation while old request is in flight.
+        engine.nextGeneration("vseek")
+
+        val late = engine.resolveDetailed(YtmTrackRequest("vseek"), expectedGen = oldGen)
+        assertTrue(late.staleDiscarded)
+        assertNull(late.stream)
+        assertNull("Stale response must not pollute cache", engine.streamOf("vseek"))
+    }
+
+    @Test
+    fun `format scoped cache keys isolate bitrates and respect manual quality`() {
+        val highKey = com.music.spotui.data.offline.ExtStreamCache.youtubeKey("abc", "itag251")
+        val lowKey = com.music.spotui.data.offline.ExtStreamCache.youtubeKey("abc", "itag249")
+        assertTrue(highKey != lowKey)
+        assertEquals(
+            listOf(highKey, lowKey),
+            com.music.spotui.data.offline.ExtStreamCache.filterTrackKeys(
+                listOf(highKey, lowKey, "ytm:native:other:itag251", "ext:abc"),
+                "abc",
+            ),
+        )
+
+        val seenMax = mutableListOf<Int?>()
+        val engine = YtmResolverEngine(
+            hasAudioExtension = { false },
+            askExtension = { _, _ -> null },
+            fetchYoutube = { _, _, _ -> null },
+            fetchYoutubeWithQuality = { id, _, _, maxKbps ->
+                seenMax += maxKbps
+                val fmt = if (maxKbps == 64) "itag249" else "itag251"
+                stream("https://yt.example/$id/$fmt.webm", "ytmusic") to fmt
+            },
+        )
+        engine.qualityMode = AudioQualityMode.AUTO
+        val autoHigh = engine.resolveDetailed(YtmTrackRequest("fmt1"))
+        val autoLow = engine.resolveDetailed(YtmTrackRequest("fmt1", maxBitrateKbps = 64))
+        assertEquals("itag251", autoHigh.formatKey)
+        assertEquals("itag249", autoLow.formatKey)
+        assertTrue(autoHigh.stream?.url != autoLow.stream?.url)
+
+        engine.qualityMode = AudioQualityMode.MANUAL
+        engine.resolveDetailed(YtmTrackRequest("fmt2", maxBitrateKbps = 64))
+        assertEquals(listOf(null, 64, null), seenMax)
+    }
+
+    @Test
+    fun `cold start cache key resolution bypasses untagged cache and isolates bitrate switch`() {
+        // Cold start before format is pinned: must return null so bytes never hit shared untagged key
+        assertNull(com.music.spotui.data.offline.ExtStreamCache.resolveCacheKey("vidCold", uriFmt = null, knownFmt = null))
+        assertNull(com.music.spotui.data.offline.ExtStreamCache.resolveCacheKey("vidCold", uriFmt = " ", knownFmt = ""))
+        // Once resolver resolves format, cache uses strict format-scoped key
+        assertEquals(
+            "ytm:native:vidCold:itag251",
+            com.music.spotui.data.offline.ExtStreamCache.resolveCacheKey("vidCold", uriFmt = null, knownFmt = "itag251"),
+        )
+        // Explicit URI fmt (e.g. a user-selected format cap) takes precedence and never collides with prior format
+        assertEquals(
+            "ytm:native:vidCold:itag250",
+            com.music.spotui.data.offline.ExtStreamCache.resolveCacheKey("vidCold", uriFmt = "itag250", knownFmt = "itag251"),
+        )
+    }
+
+    private class FakeHttpException(val code: Int) : java.io.IOException("HTTP $code")
+
+    @Test
+    fun `two layer 403 to 403 refreshes exactly once across AudioRoute and YtmResolverEngine`() {
+        var resolveCalls = 0
+        val engine = YtmResolverEngine(
+            hasAudioExtension = { false },
+            askExtension = { _, _ -> null },
+            fetchYoutube = { id, _, _ ->
+                resolveCalls++
+                stream("https://yt.example/$id/attempt-$resolveCalls.webm", "ytmusic")
+            },
+        )
+        val req = YtmTrackRequest("v403two")
+        val gen = engine.currentGeneration("v403two")
+
+        val thrown = runCatching {
+            com.music.spotui.extensions.AudioRoute.openStream(
+                ask = { again -> engine.resolveBlocking(req, forceRefresh = again) },
+                onRefused = { code -> engine.handlePlaybackHttpError(req, code, expectedGen = gen).stream },
+                open = { throw FakeHttpException(403) },
+                status = { t -> (t as? FakeHttpException)?.code },
+                sourceLabel = "YT Music",
+            )
+        }.exceptionOrNull()
+
+        assertTrue("Expected NoAudioException, got $thrown", com.music.spotui.extensions.AudioRoute.isNoAudio(thrown))
+        // Layer 2 (LocalPlayer) checking the same failure episode must NOT trigger a second refresh
+        assertEquals(false, engine.canAttemptRefresh("v403two"))
+        val layer2 = engine.handlePlaybackHttpError(req, 403, expectedGen = gen)
+        assertEquals(false, layer2.refreshed)
+        assertNull(layer2.stream)
+        // Total: 1 initial resolve + 1 single refresh = 2 fetches across BOTH layers
+        assertEquals("Initial resolve + single refresh only", 2, resolveCalls)
+
+        // Confirming playback resets the budget for a future episode
+        engine.onPlaybackConfirmed("v403two")
+        assertTrue(engine.canAttemptRefresh("v403two"))
+    }
+
+    @Test
+    fun `two layer 404 performs zero refreshes and fails cleanly as single track`() {
+        var resolveCalls = 0
+        val engine = YtmResolverEngine(
+            hasAudioExtension = { false },
+            askExtension = { _, _ -> null },
+            fetchYoutube = { id, _, _ ->
+                resolveCalls++
+                stream("https://yt.example/$id/dead.webm", "ytmusic")
+            },
+        )
+        val req = YtmTrackRequest("v404two")
+        val gen = engine.currentGeneration("v404two")
+        var lastOutcome: YtmResolveOutcome? = null
+
+        val thrown = runCatching {
+            com.music.spotui.extensions.AudioRoute.openStream(
+                ask = { again -> engine.resolveBlocking(req, forceRefresh = again) },
+                onRefused = { code ->
+                    engine.handlePlaybackHttpError(req, code, expectedGen = gen).also { lastOutcome = it }.stream
+                },
+                open = { throw FakeHttpException(404) },
+                status = { t -> (t as? FakeHttpException)?.code },
+                sourceLabel = "YT Music",
+            )
+        }.exceptionOrNull()
+
+        assertTrue(com.music.spotui.extensions.AudioRoute.isNoAudio(thrown))
+        assertEquals("404 must NOT trigger any refresh", 1, resolveCalls)
+        assertEquals(ResolveFailureKind.HTTP_404, lastOutcome?.failureKind)
+        assertEquals(false, lastOutcome?.isNetworkFailure)
+        assertTrue(lastOutcome?.isSingleTrackFailure == true)
+    }
+
+    @Test
+    fun `two layer 403 with empty refresh result fails cleanly without hanging`() {
+        var resolveCalls = 0
+        val engine = YtmResolverEngine(
+            hasAudioExtension = { false },
+            askExtension = { _, _ -> null },
+            fetchYoutube = { id, _, forceRefresh ->
+                resolveCalls++
+                if (forceRefresh) null else stream("https://yt.example/$id/expired.webm", "ytmusic")
+            },
+        )
+        val req = YtmTrackRequest("v403empty")
+        val gen = engine.currentGeneration("v403empty")
+
+        val thrown = runCatching {
+            com.music.spotui.extensions.AudioRoute.openStream(
+                ask = { again -> engine.resolveBlocking(req, forceRefresh = again) },
+                onRefused = { code -> engine.handlePlaybackHttpError(req, code, expectedGen = gen).stream },
+                open = { throw FakeHttpException(403) },
+                status = { t -> (t as? FakeHttpException)?.code },
+                sourceLabel = "YT Music",
+            )
+        }.exceptionOrNull()
+
+        assertTrue(com.music.spotui.extensions.AudioRoute.isNoAudio(thrown))
+        assertEquals(2, resolveCalls)
+        assertEquals(false, engine.canAttemptRefresh("v403empty"))
+    }
+
+    @Test
+    fun `two layer 403 with seek or next generation bump discards stale refresh`() {
+        var resolveCalls = 0
+        val engine = YtmResolverEngine(
+            hasAudioExtension = { false },
+            askExtension = { _, _ -> null },
+            fetchYoutube = { id, _, forceRefresh ->
+                resolveCalls++
+                if (forceRefresh) stream("https://yt.example/$id/stale.webm", "ytmusic")
+                else stream("https://yt.example/$id/initial.webm", "ytmusic")
+            },
+        )
+        val req = YtmTrackRequest("v403seek")
+        val oldGen = engine.nextGeneration("v403seek")
+
+        val thrown = runCatching {
+            com.music.spotui.extensions.AudioRoute.openStream(
+                ask = { again -> engine.resolveBlocking(req, forceRefresh = again) },
+                onRefused = { code ->
+                    // User seeks or hits Next before the 403 refresh starts/completes
+                    engine.nextGeneration("v403seek")
+                    engine.handlePlaybackHttpError(req, code, expectedGen = oldGen).stream
+                },
+                open = { throw FakeHttpException(403) },
+                status = { t -> (t as? FakeHttpException)?.code },
+                sourceLabel = "YT Music",
+            )
+        }.exceptionOrNull()
+
+        assertTrue(com.music.spotui.extensions.AudioRoute.isNoAudio(thrown))
+        assertEquals("Stale 403 after seek/Next must NOT perform wasted refresh", 1, resolveCalls)
+    }
+
+    private fun lateCacheBoundary(which: Int) {
+        lateinit var engine: YtmResolverEngine
+        var notifications = 0
+        engine = YtmResolverEngine(
+            hasAudioExtension = { false },
+            askExtension = { _, _ -> null },
+            onResolved = { _, _ -> notifications++ },
+            fetchYoutube = { id, _, _ ->
+                when (which) {
+                    0 -> engine.forgetAll()
+                    1 -> engine.forgetAllBut("other")
+                    2 -> engine.invalidate(id)
+                    3 -> engine.invalidate("other")
+                    4 -> engine.forgetAllBut(id)
+                }
+                stream("https://invalid.example/late", "ytmusic")
+            },
+        )
+        val result = engine.resolveDetailed(YtmTrackRequest("A"), expectedGen = if (which == 0) 0L else null)
+        assertEquals("case=$which", which <= 2, result.staleDiscarded)
+        assertEquals(if (which > 2) "https://invalid.example/late" else null, result.stream?.url)
+        assertEquals(which > 2, engine.streamOf("A") != null)
+        assertEquals(if (which > 2) 1 else 0, notifications)
+    }
+
+    @Test fun `late resolve is discarded after forgetAll even with expectedGen zero`() = lateCacheBoundary(0)
+
+    @Test fun `late resolve is discarded after forgetAllBut for another track`() = lateCacheBoundary(1)
+
+    @Test fun `late resolve is discarded after invalidate of same track`() = lateCacheBoundary(2)
+
+    @Test fun `late resolve commits after invalidate of another track`() = lateCacheBoundary(3)
+
+    @Test fun `late resolve commits after forgetAllBut keeps current track`() = lateCacheBoundary(4)
+
+    @Test(timeout = 5000)
+    fun `invalidate during in-flight resolve does not publish cache format or callback`() {
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        var notifications = 0
+        val engine = YtmResolverEngine(
+            hasAudioExtension = { false },
+            askExtension = { _, _ -> null },
+            onResolved = { _, _ -> notifications++ },
+            fetchYoutube = { _, _, _ ->
+                entered.countDown()
+                release.await()
+                stream("https://invalid.example/parallel", "ytmusic")
+            },
+        )
+        val outcome = java.util.concurrent.atomic.AtomicReference<YtmResolveOutcome?>()
+        val worker = Thread { outcome.set(engine.resolveDetailed(YtmTrackRequest("par"))) }
+        worker.start()
+        try {
+            assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+            engine.invalidate("par")
+        } finally {
+            release.countDown()
+            worker.join(3000)
+        }
+        val res = outcome.get()!!
+        assertTrue(res.staleDiscarded)
+        assertNull(res.stream)
+        assertNull(res.formatKey)
+        assertNull(engine.streamOf("par"))
+        assertNull(engine.formatKeyOf("par"))
+        assertEquals(0, notifications)
+    }
+
+    @Test
+    fun `stale updateCached after eviction and replacement is rejected`() {
+        var url = "https://yt.example/one"
+        val engine = YtmResolverEngine(
+            hasAudioExtension = { false },
+            askExtension = { _, _ -> null },
+            fetchYoutube = { _, _, _ -> stream(url, "ytmusic") },
+        )
+        val old = engine.resolveBlocking(YtmTrackRequest("evict"))!!
+        engine.invalidate("evict")
+        url = "https://yt.example/two"
+        val fresh = engine.resolveBlocking(YtmTrackRequest("evict"))!!
+        assertEquals(false, engine.updateCached("evict", old.copy(codec = "opus", source = "old")))
+        assertEquals(fresh, engine.streamOf("evict"))
+    }
+
+    @Test
+    fun `playback refresh and recovery never inject a bitrate cap or lower the resolved format`() {
+        val seenMax = mutableListOf<Int?>()
+        var attempt = 0
+        val engine = YtmResolverEngine(
+            hasAudioExtension = { false },
+            askExtension = { _, _ -> null },
+            fetchYoutube = { _, _, _ -> null },
+            fetchYoutubeWithQuality = { id, _, _, maxKbps ->
+                seenMax += maxKbps
+                attempt++
+                stream("https://yt.example/$id/attempt-$attempt.webm", "ytmusic") to "itag251"
+            },
+        )
+
+        val initial = engine.resolveDetailed(YtmTrackRequest("vstall", title = "Song"))
+        assertEquals("itag251", initial.formatKey)
+        engine.resolveDetailed(YtmTrackRequest("vstall", title = "Song"), forceRefresh = true)
+        val recovered = engine.handlePlaybackHttpError(YtmTrackRequest("vstall", title = "Song"), httpCode = 403)
+
+        assertTrue("403 recovery still refreshes once", recovered.refreshed)
+        assertEquals("itag251", recovered.formatKey)
+        assertEquals(3, seenMax.size)
+        assertTrue("Playback refresh/recovery must never inject maxKbps, saw $seenMax", seenMax.all { it == null })
+        assertEquals("itag251", engine.requestFormat("vstall", maxKbps = null))
+        assertNull("No capped cache identity may be generated", engine.requestFormat("vstall", maxKbps = 64))
+        assertNull("No capped stream may be generated", engine.streamOf("vstall", maxBitrateKbps = 64))
+    }
 }

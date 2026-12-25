@@ -94,7 +94,7 @@ import com.music.spotui.di.YtmSessionManager
 import com.music.spotui.ui.navigation.PlayerSheet
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.albumRoute
-import com.music.spotui.ui.navigation.navigateSingleTop
+import com.music.spotui.ui.navigation.navigateTopLevelTab
 import app.myspoti.api.best
 import app.myspoti.ytmusic.YtmParse
 import kotlinx.coroutines.Dispatchers
@@ -678,7 +678,7 @@ fun SongOptionsSheet(
                         CrossServiceSearchBridge.requestSearch(crossQuery, ServiceSource.YTM)
                         if (nowPlaying) PlayerSheet.close()
                         onDismiss()
-                        navController.navigateSingleTop(Routes.Search.route)
+                        navController.navigateTopLevelTab(Routes.Search.route, saveState = true, restoreState = false)
                     }
                 } else {
                     MenuRow(
@@ -689,7 +689,7 @@ fun SongOptionsSheet(
                         CrossServiceSearchBridge.requestSearch(crossQuery, ServiceSource.SPOTIFY)
                         if (nowPlaying) PlayerSheet.close()
                         onDismiss()
-                        navController.navigateSingleTop(Routes.Search.route)
+                        navController.navigateTopLevelTab(Routes.Search.route, saveState = true, restoreState = false)
                     }
                 }
             }

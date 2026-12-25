@@ -214,15 +214,20 @@ internal fun headersOf(e: kotlinx.serialization.json.JsonElement?): Map<String, 
 
 /**
  * What a `download-source` extension is asked: the song, and the quality the user wants
- * ([QUALITIES]: `hi-res` = the best there is, `cd` = 16-bit lossless, `small` = a small lossy file).
+ * ([QUALITIES]: `hi-res` = Hi-Res first, `cd` = lossless CD first (Hi-Res fallback),
+ * `medium` = 320 kbps (MP3/AAC), `small` = low lossy).
  */
 object DownloadQuery {
-    val QUALITIES = listOf("hi-res", "cd", "small")
+    val QUALITIES = listOf("hi-res", "cd", "medium", "small")
 
-    fun toJson(track: TrackInfo, quality: String): String {
+    fun toJson(track: TrackInfo, quality: String, sourceMode: String? = null): String {
         require(quality in QUALITIES) { "quality $quality" }
         val o = ExtJson.encodeToJsonElement(TrackInfo.serializer(), track).jsonObject
-        return JsonObject(o + ("quality" to JsonPrimitive(quality))).toString()
+        val extra = buildMap<String, kotlinx.serialization.json.JsonElement> {
+            put("quality", JsonPrimitive(quality))
+            if (!sourceMode.isNullOrBlank()) put("sourceMode", JsonPrimitive(sourceMode))
+        }
+        return JsonObject(o + extra).toString()
     }
 }
 

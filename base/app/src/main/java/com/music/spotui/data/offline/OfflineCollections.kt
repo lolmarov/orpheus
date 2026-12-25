@@ -294,10 +294,10 @@ object OfflineCollections {
                 .map(OfflineStore::canonicalTrackKey)
                 .filter { it.isNotBlank() && !isEpisodeKey(it) }
                 .toSet()
-            val downloadedNew = targetKeys.count { OfflineStore.isExactDownloaded(it) }
+            val downloadedNew = targetKeys.count { OfflineStore.isDownloadedOrCrossCatalog(it) }
             val workingHasAny = col.trackIds.any {
                 val ck = OfflineStore.canonicalTrackKey(it)
-                ck.isNotBlank() && !isEpisodeKey(ck) && OfflineStore.isExactDownloaded(ck)
+                ck.isNotBlank() && !isEpisodeKey(ck) && OfflineStore.isDownloadedOrCrossCatalog(ck)
             }
             return CollectionOfflineSummary(
                 tracked = !col.stopped,
@@ -314,7 +314,7 @@ object OfflineCollections {
             .map(OfflineStore::canonicalTrackKey)
             .filter { it.isNotBlank() && !isEpisodeKey(it) }
             .toSet()
-        val downloaded = keys.count { OfflineStore.isExactDownloaded(it) }
+        val downloaded = keys.count { OfflineStore.isDownloadedOrCrossCatalog(it) }
         val isFull = !col.stopped && col.completeSnapshot && keys.isNotEmpty() && downloaded >= keys.size
         return CollectionOfflineSummary(
             tracked = !col.stopped,
@@ -350,10 +350,10 @@ object OfflineCollections {
                 uniqueSongs += song
             }
         }
-        val downloaded = uniqueSongs.count { OfflineStore.isExactDownloaded(it) }
+        val downloaded = uniqueSongs.count { OfflineStore.isDownloaded(it) }
         val workingHasAny = col?.trackIds?.any {
             val ck = OfflineStore.canonicalTrackKey(it)
-            ck.isNotBlank() && !isEpisodeKey(ck) && OfflineStore.isExactDownloaded(ck)
+            ck.isNotBlank() && !isEpisodeKey(ck) && OfflineStore.isDownloadedOrCrossCatalog(ck)
         } == true
         val hasPendingIncomplete = col?.pendingSnapshot != null && col.pendingSnapshot.status != SnapshotUpdateStatus.REJECTED_EMPTY
         val isFull = completeSnapshot && col?.stopped != true && !hasPendingIncomplete && uniqueSongs.isNotEmpty() && downloaded >= uniqueSongs.size
@@ -368,10 +368,19 @@ object OfflineCollections {
         )
     }
 
-    /** A song still has a reason to stay on the phone (standalone single, active snapshot, or staged pending snapshot). */
+    /** A song still has a reason to stay on the phone (standalone single, active snapshot, or staged pending snapshot, including cross-catalog aliases). */
     fun isKept(trackId: String): Boolean = synchronized(lock) {
-        trackId in singles || collections.values.any {
-            trackId in it.trackIds || trackId in (it.pendingSnapshot?.trackIds ?: emptySet())
+        val canon = OfflineStore.canonicalTrackKey(trackId)
+        val keysToCheck = buildSet {
+            if (trackId.isNotBlank()) add(trackId)
+            if (canon.isNotBlank()) add(canon)
+            OfflineStore.crossCatalogAliasFor(trackId)?.let { add(it) }
+            addAll(OfflineStore.reverseAliasesFor(trackId))
+        }
+        keysToCheck.any { k ->
+            k in singles || collections.values.any {
+                k in it.trackIds || k in (it.pendingSnapshot?.trackIds ?: emptySet())
+            }
         }
     }
 
@@ -691,7 +700,7 @@ object OfflineCollections {
      */
     fun sync(page: ContextPageModel, force: Boolean = false) {
         val allowNet = runCatching {
-            OfflineStore.isOnline(Graph.app) && !com.music.spotui.data.DataSaver.metered
+            OfflineStore.isOnline(Graph.app) && !OfflineDownloader.isDownloadBlockedByNetworkPolicy()
         }.getOrDefault(false)
         val uri = canonicalUri(page.uri)
         syncWithHooks(
@@ -776,7 +785,7 @@ object OfflineCollections {
             return
         }
 
-        val missing = uniqueSongs.filter { !OfflineStore.isExactDownloaded(downloadKeyOf(it)) }
+        val missing = uniqueSongs.filter { !OfflineStore.isDownloaded(it) }
         if (missing.isEmpty()) {
             commitSnapshotSwitchLockedOrSafe(uri, canonicalPage, newIds, removeFile)
             return

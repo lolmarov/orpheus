@@ -61,8 +61,19 @@ object QueueSync {
         main.postDelayed(sync, SETTLE_MS)
     }
 
+    private fun isCurrentQueueSpotifyCompatible(): Boolean {
+        val ctx = LocalPlayer.contextUri
+        val cur = LocalPlayer.current() ?: return false
+        return QueueSyncRules.isSpotifyCompatibleQueue(
+            contextUri = ctx,
+            trackSpotifyIds = listOf(LocalPlayer.spotifyIdOf(cur)),
+            hasYtmTrack = LocalPlayer.ytmVideoIdOf(cur) != null,
+        )
+    }
+
     private fun usable(): Boolean =
-        (ConnectMirrorPref.on || com.music.spotui.data.preferences.DownloadSyncPref.on) && LocalPlayer.active.value && ConnectMirror.running && !SongPlayer.routing &&
+        ConnectMirrorPref.on && LocalPlayer.active.value && ConnectMirror.running && !SongPlayer.routing &&
+            isCurrentQueueSpotifyCompatible() &&
             api.ready.value && !page.playsElsewhere.value && !page.adPlaying.value
 
     private val sync = Runnable {
@@ -113,15 +124,33 @@ object QueueSync {
      * asked to the extensions when it plays, as any queued song). Returns the list to play and the
      * songs to mark queued. Unchanged with the mirror's setting off or nothing queued on Spotify.
      */
-    fun withSpotifyQueue(list: List<LocalTrack>, at: Int): Pair<List<LocalTrack>, List<LocalTrack>> {
+    fun withSpotifyQueue(
+        list: List<LocalTrack>,
+        at: Int,
+        contextUri: String = "",
+        allowImport: Boolean = true,
+    ): Pair<List<LocalTrack>, List<LocalTrack>> {
         lastLocal = emptyList()
-        if (!ConnectMirrorPref.on) return list to emptyList()
+        if (!ConnectMirrorPref.on || !allowImport) {
+            synchronized(owned) { owned.clear() }
+            return list to emptyList()
+        }
+        val compatible = QueueSyncRules.isSpotifyCompatibleQueue(
+            contextUri = contextUri,
+            trackSpotifyIds = list.map(LocalPlayer::spotifyIdOf),
+            hasYtmTrack = list.any { LocalPlayer.ytmVideoIdOf(it) != null },
+        )
+        if (!compatible) {
+            synchronized(owned) { owned.clear() }
+            return list to emptyList()
+        }
         // The new local queue is made of what Spotify's holds now: the sync owns those, nothing else.
         synchronized(owned) { owned.clear() }
         val queued = api.player.queue.value?.queued.orEmpty().filter { it.kind == ItemKind.TRACK && it.uri.startsWith(TRACK_PREFIX) }
         if (queued.isEmpty()) return list to emptyList()
         val next = list.drop(at + 1)
         val ways = QueueSyncRules.adopt(next.map { t -> LocalPlayer.spotifyIdOf(t).let { if (it.isBlank()) "" else TRACK_PREFIX + it } }, queued.map { it.uri })
+        if (ways.isEmpty()) return list to emptyList()
         val taken = ways.mapIndexedNotNull { i, k ->
             k?.let(next::get) ?: com.music.spotui.extensions.ExtensionAudio.queueTrack(SongPlayer.songOf(queued[i]))
         }
