@@ -57,14 +57,6 @@ cd base
 ./gradlew :app:assembleRelease -Pabis=arm64-v8a
 ```
 
-Для подключения собственного шлюза источников и обновлений передайте публичный HTTPS-origin через Gradle-свойство:
-
-```bash
-./gradlew :app:assembleRelease -Pabis=arm64-v8a -PsourcesGatewayUrl=https://<your-gateway>
-```
-
-На Windows используйте `.\gradlew.bat` вместо `./gradlew`.
-
 ---
 
 <div align="center">
