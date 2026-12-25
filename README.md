@@ -60,5 +60,5 @@ cd base
 ---
 
 <div align="center">
-  <img src="assets/made-with-gemini.svg" alt="Сделано с помощью Gemini" width="276" />
+  <img src="https://vibecoded.fyi/badges/flat/animated/llms/gemini.svg" alt="Gemini" />
 </div>
